@@ -2147,6 +2147,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]) }
     : undefined;
 
+  // PBI 809: the base commit this claim fetched and didn't merge, because GitHub reported that the PR merges cleanly
+  // with its base. The attempt that reads CI says so, naming the commit CI was read on.
+  let unmerged: string | null = null;
+  const keptNote = (sha: string) => {
+    if (!unmerged || !current) return;
+    current.notes = [...(current.notes ?? []), `GitHub reports that PR #${ctx.prNumber} merges cleanly with \`${ctx.base}\`, so this claim left the branch as it is on GitHub and didn't merge \`origin/${ctx.base}\` at ${unmerged} into it. CI was read on ${sha}.`];
+  };
+
   // PBI 515: the wait an earlier claim ended on, while CI on the commit its stage pushed was still running. The stage it
   // names takes it once, and goes on from that CI read without its agent running again.
   let ciWait = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait : null;
@@ -2161,6 +2169,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // and CI is read on it. So the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
   // CI still running on the merged head ends this claim too, and the next one waits on that commit.
   const ciAfterWait = async (w: { sha: string; since: string }): Promise<{ sha: string; ci: CheckAnswer }> => {
+    keptNote(w.sha);
     const ci = await readCi(w.sha, w.since);
     const head = await git.head();
     if (ci.status !== "success" || head === w.sha) return { sha: w.sha, ci };
@@ -2592,6 +2601,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // address doesn't run the addresser again, so it has none to post. No thread is resolved as fixed, since CI
         // hasn't passed on the fix: the stopped report hands the fixed threads to the next claim, each with its comment
         // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
+        keptNote(head);
         const ci = await readCi(head).catch(async (e: unknown) => {
           if (e instanceof CiRunning) {
             await answerThreads(replies, new Set());
@@ -2678,8 +2688,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // attempt fails and says why, as open-pr's does, and the poller or the webhook moves the item to Accepted (PBI 194).
     // It's asked before the base merge: a squash- or rebase-merged branch lacks the commit that landed on the base, so
     // merging the base could conflict and run a merge agent, or block, on a PR that has already merged.
+    let mergeable: boolean | null = null;
     if (ctx.nextStage === "address" && ctx.prNumber !== null) {
       const state = await d.repoHost.prState(ctx.repo, ctx.prNumber, []);
+      mergeable = state.mergeable;
       if (state.merged) {
         await begin("address");
         throw new AlreadyMerged(`PR #${ctx.prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory has nothing to address on it.`);
@@ -2707,9 +2719,22 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // A merge that fails, not on a conflict, such as a fetch still failing on the network after its retries, ends an
     // attempt of the stage the run resumes at, so the attempt's message says why (PBI 259). A fenced cell opens no
     // attempt: the lease is lost or can't be renewed, so it rethrows the fence's reason for finish to act on.
+    // PBI 809: a claim at address, or one at pr-review that resumes a CI wait, merges the base only when GitHub reports
+    // that the PR conflicts with it, or can't yet say. When the PR merges cleanly, the branch stays as it is on GitHub:
+    // a wait's next claim reads CI on the commit it waited on, and address builds the addresser's fix on the PR's head,
+    // so a busy main can't keep an item pushing base merges and waiting on CI again. A pr-review claim that resumes no
+    // wait, such as one a restart cut short, merges the base as before.
+    if (ctx.nextStage === "pr-review" && ctx.prNumber !== null && ciWait?.stageId === "pr-review") {
+      mergeable = (await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, ctx.prNumber!, [])).catch(() => null))?.mergeable ?? null;
+    }
     let baseAt = "";
     const conflict = await (async () => {
       baseAt = await git.fetchBase(ctx.base, { signal: fence.signal });
+      if (mergeable === true) {
+        const held = await run("git", ["merge-base", "--is-ancestor", baseAt, "HEAD"], { cwd: dir }).then(() => true, () => false);
+        if (!held) unmerged = baseAt;
+        return [];
+      }
       return git.mergeAt(ctx.base, baseAt);
     })().catch(async (e: unknown) => {
       if (fence.signal.aborted) throw fence.signal.reason ?? e;

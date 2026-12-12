@@ -68,4 +68,13 @@ describe("slot loans", dbTest, () => {
     await claim({ only: [p] });
     assert.deepEqual(await openLoans(db.pool), []);
   });
+
+  test("claiming the lender withdraws the recall of its loan, so the borrower carries on", async () => {
+    const p = await item("P", "Queued", 1, "pr-review");
+    const b = await item("B", "Queued", 2);
+    await claim({ only: [b], lentBy: p });
+    await recallLoan(db.pool, b);
+    await claim({ only: [p] });
+    assert.deepEqual(await loanOf(db.pool, b), { lender: p, recalled: false });
+  });
 });

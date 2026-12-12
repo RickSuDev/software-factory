@@ -538,7 +538,8 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * With `only`, only those items can be claimed (PBI 711). With `bugOnly`, only the bug item of a standing break is
  * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712). With `noOpenPr`, no item
  * whose run resumes at open-pr is claimed, and `lentBy` records the PR item whose slot the claim takes on loan, for
- * this claim's lease generation alone (PBI 735).
+ * this claim's lease generation alone (PBI 735). Claiming a lender withdraws the recall of a loan it made, since the
+ * lender holds a slot again and no longer needs that one back.
  */
 export async function claimNext(
   c: pg.PoolClient, owner: string, now: Date, opts: ClaimFilter = {},
@@ -551,6 +552,11 @@ export async function claimNext(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
        lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false where id = $1 returning lease_generation`,
     [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null],
+  );
+  // PBI 735: a lender claimed back into a slot no longer needs the loan it recalled, so its borrower carries on.
+  await c.query(
+    "update item set loan_recalled = false where lent_by = $1 and loan_recalled and state = 'InProgress' and lent_generation = lease_generation",
+    [itemId],
   );
   const open = await c.query<{ id: string; next_stage: string | null }>(
     "select id, next_stage from run where item_id = $1 and ended_at is null order by started_at desc limit 1",

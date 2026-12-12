@@ -383,17 +383,38 @@ A task that touches one of them follows this section and does not restate it.
    `tick` first claims a standing break's bug item into a free slot (PBI 255).
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
    the `ready` ones first
-   (Queued, or SignOff or NeedsInput with an answer: work to do now or waiting only on CI),
+   (Queued, or SignOff or NeedsInput with an answer: work to do now),
+   then the PR items waiting on CI at pr-review (`lending`: Queued at pr-review with its claim ended on CI still running, PBI 515),
    then those waiting on a person (InReview, FeatureChangeRequest, an unanswered question),
    each in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
-   A slot kept for an InReview item or one waiting on CI stays empty.
+   A slot kept for an InReview item stays empty.
+   PBI 735: a slot kept for a PR item waiting on CI at pr-review is lent.
+   One waiting on CI at address keeps its slot empty.
+   After the free slots,
+   each lent slot takes the next item in claim order through `claimNext`'s `lentBy`,
+   which records the lender on the item (`item.lent_by`, migration 031) for that claim's lease generation alone,
+   so the loan ends with the claim.
+   At or over `review_capacity` a lent slot still takes work,
+   but `claimNext`'s `noOpenPr` passes over an item whose run resumes at open-pr.
+   A lent slot's claim always sets `noStartNow`,
+   which passes over an item marked Start now,
+   so the Start now claims after it take that item over the limit with no loan,
+   and a recalled loan never tells a Start now cell to hand back (PBI 712).
+   Once the tick's claims are done,
+   `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now that CI on its PR finished,
+   while no slot is free.
+   A lease renewal then answers `restarting: true` to that borrower's cell,
+   and its release records `reason: "loan_recalled"` on its `lease_expired`.
+   The lender, a PR item, takes the slot on the next tick, ahead of every other Queued item save a standing break's bug item.
    Below `review_capacity` open factory PRs the slots left take other work as usual.
    At or over it,
    nothing but PR work is claimed,
    a priority-1 item included,
    and a lease renewal answers `restarting: true` to every cell whose item isn't PR work or a standing break's bug item,
    so the cell ends its claim at the next stage boundary as under a drain.
+   A cell in a slot lent by a PR item that's still idle is the exception until its run's next stage is open-pr,
+   so it hands back after self-review and opens no PR (PBI 735).
    Its release records `reason: "review_capacity"` on its `lease_expired`.
    An answered SignOff or NeedsInput item is claimable below the cap,
    and an address run is a PR item's,
@@ -2561,7 +2582,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     An item whose every scenario is `@local` still fails Red,
     with "no scenario carrying <tag> runs in the cell",
     so the owner builds it by hand.
-    Specify's traceability check still counts `@local` scenarios.
+    Specify's traceability check still counts `@local` scenarios,
+    but since PBI 367 Specify also fails an item when `bdd.run` leaves out every scenario of it that isn't `@regression`,
+    or every scenario of one criterion,
+    so such a feature fails before sign-off locks it rather than at Red.
     `greenGate` reads the cell's report,
     so it needs every scenario the cell ran to be green,
     and the `@db` ones gate the PR through CI's checks.
@@ -6165,6 +6189,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so adding or removing it doesn't re-gate the item.
   - `claimNext(c, owner, now, { only })` claims only from `only`,
     which `tick` uses to claim a PR item into the slot it keeps (PBI 711).
+    With `lentBy`,
+    the claim takes that PR item's slot on loan and records it,
+    and with `noOpenPr` it passes over an item whose run resumes at open-pr (PBI 735).
+    With `noStartNow`,
+    which `tick` sets for every lent slot,
+    it passes over an item marked Start now (PBI 735).
     With `startNowOnly`,
     only an item with an active `start_now` override counts (PBI 712).
 
@@ -6508,6 +6538,20 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       so answering never deadlocks.
     The lease answer at review capacity has its tests in `src/control/lease-answer.test.ts`,
     and PBI 711's scenarios cover the rest.
+  - **Lent slots (PBI 735).**
+    `src/store/loans.test.ts` covers the loan a claim records and `noOpenPr`.
+    With `tick`:
+    - A PR item waiting on CI lends its slot,
+      and once CI finishes with no slot free the tick recalls the loan.
+    - A free slot beside the lent one takes the first claim,
+      which holds no loan.
+    - At review capacity a lent slot passes over an item resuming at open-pr.
+    - A Start now item never takes a lent slot:
+      it's claimed over the limit with no loan,
+      the lent slot goes to the next item in claim order,
+      and CI finishing recalls nothing of it.
+    `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
+    and PBI 735's scenarios cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,
@@ -6871,7 +6915,7 @@ from spec §6 rows 1 to 7:
 | Stage | Exit check in code | On failure |
 |---|---|---|
 | understand | Agent output lists each criterion with an `@ac-N` tag | `blocked`, with the agent's question |
-| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
+| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
 | sign-off | No cell runs it. `decide` moves `next_stage` to `red` or back to `specify`, per Run contract 1 | none |
 | red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `bdd.run`, which overwrites the report, and `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
 | green | `greenGate`, `commands.test` and `commands.lint` pass, and no locked feature file needed restoring. The green report is uploaded the same way. Then the `dod.md` criteria are checked per Run contract 11: the engine runs the `run:` lines, an agent judges the rest, and the verdicts go to `POST /policy-results`. A `failed` `dod.md` verdict counts as a green failure. A `person` verdict goes to the PR checklist unticked and doesn't fail green. When a `dod.md` line names a `ci:` check, Green pushes its commit and CI's checks on it stand in for `greenGate`, `commands.test` and `commands.lint`, and CI still running ends the claim at green, charging nothing (PBI 550) | 3 retries, then `retries_exhausted` |

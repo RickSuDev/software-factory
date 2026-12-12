@@ -53,6 +53,12 @@ export type Git = {
    * "rewrites" when a pushed commit was reworded, squashed or dropped.
    */
   historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites">;
+  /**
+   * PBI 535: every path the working tree or the index holds that HEAD doesn't: a modified, deleted, staged or renamed
+   * tracked file, both of a rename's paths, and each untracked file git doesn't ignore, inside new folders too. Empty
+   * when the tree is clean. It only reads: nothing is staged, committed or stashed.
+   */
+  uncommitted(): Promise<string[]>;
 };
 
 /** Runs one git command in `cwd`. It rejects as execFile does, with the exit code, signal and stderr on the error. */
@@ -149,6 +155,19 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       // loses its other parent here, and the next claim's merge of the base records it again.
       await git("reset", "-q", "--soft", tip);
       return lost;
+    },
+    async uncommitted() {
+      // NUL-separated, so a path is never quoted, and not trimmed, since an entry's status may start with a space. A
+      // rename or copy entry is followed by its source path as an entry of its own.
+      const out = (await exec(["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir })).stdout;
+      const fields = out.split("\0").filter(Boolean);
+      const paths: string[] = [];
+      for (let i = 0; i < fields.length; i++) {
+        const f = fields[i]!;
+        paths.push(f.slice(3));
+        if (f[0] === "R" || f[0] === "C") paths.push(fields[++i]!);
+      }
+      return [...new Set(paths)];
     },
     async historyFrom(tip) {
       if (await git("merge-base", "--is-ancestor", tip, "HEAD").then(() => true, () => false)) return "adds";

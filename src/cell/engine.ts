@@ -1943,6 +1943,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [];
   };
 
+  // PBI 535: Green passes only with a clean working tree. What its agent left uncommitted, a modified, deleted, staged
+  // or untracked path git doesn't ignore, fails the attempt with one finding that lists every such path, before the
+  // gate runs. The engine commits, stages and stashes none of it, so the next attempt's agent finds it where it was and
+  // the push carries only the commits the agent made. A locked feature file is left to keepLock, which restores it.
+  const uncommitted = async (): Promise<string[]> => {
+    const paths = (await git.uncommitted()).filter((p) => !ctx.lockedFiles.includes(p));
+    if (!paths.length) return [];
+    const finding = `the working tree has uncommitted changes, and Green passes only when it's clean: commit or remove ${paths.map((p) => `\`${p}\``).join(", ")}`;
+    if (current) current.message = current.message ? `${current.message}\n\n${finding}` : finding;
+    return [finding];
+  };
+
   // Green's attempts are counted across the run, so open-pr sending the item back to green spends the same budget.
   let greenTries = 0;
   const green = async (carried: string[]) => {
@@ -1969,6 +1981,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       wait = null;
       if (!waited) {
         const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, resumed("green"), retryNote(briefed)));
+        const left = await uncommitted();
+        if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
         if (undone.length) return undone;
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());

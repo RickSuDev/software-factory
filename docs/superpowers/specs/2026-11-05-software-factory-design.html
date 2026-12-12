@@ -2047,6 +2047,16 @@ stateDiagram-v2
 
       and no <code>dod.md</code> line failed.
 
+      Green passes only when its working tree is clean once its agent ends (PBI 535).
+
+      A modified, deleted or staged tracked file, or an untracked file git doesn't ignore, fails the attempt before its gate runs,
+
+      and the failure reason lists every uncommitted path.
+
+      The engine neither commits nor stashes those changes, so they stay in the worktree for the next attempt.
+
+      Files git ignores, such as build output, don't count.
+
       When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
 
       Green pushes its commit to the item's branch

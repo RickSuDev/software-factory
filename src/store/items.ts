@@ -614,7 +614,9 @@ export const CELL_DEATHS_TO_FAIL = 3;
  * PBI 549: a lease that runs out means the item's cell died, so the open run counts its deaths in a row at the stage
  * it died at: the stage of an attempt still started, or the run's next stage when its cell died before it started one.
  * A death at another stage counts from 1 again, and so does a passed or failed attempt, which the cell API resets. A
- * claim a restart or a drain ended goes through endClaimForWrapUp, not here, so it leaves the count as it is. The
+ * claim a restart or a drain ended goes through endClaimForWrapUp, not here, so it leaves the count as it is. So does
+ * a claim whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an
+ * operator's stop: the run's cell_stopped_generation names that claim, and its cell didn't die. The
  * CELL_DEATHS_TO_FAIL'th death in a row sends the item to Failed through cell_died, whose payload names the stage.
  */
 export async function expireLeases(c: pg.PoolClient, now: Date): Promise<string[]> {
@@ -634,16 +636,17 @@ export async function expireLeases(c: pg.PoolClient, now: Date): Promise<string[
   return r.rows.map((row) => row.id);
 }
 
-/** Counts a death of the item's cell on its open run (PBI 549), and returns the stage and the deaths in a row there. */
+/** Counts a death of the item's cell on its open run (PBI 549), and returns the stage and the deaths in a row there. A claim marked as stopped counts none. */
 async function countDeath(c: pg.PoolClient, itemId: string): Promise<{ stage: string; deaths: number } | null> {
   const r = await c.query<{ stage: string; deaths: number }>(
     `update run r set cell_death_stage = d.stage,
        cell_deaths = case when r.cell_death_stage is not distinct from d.stage then r.cell_deaths + 1 else 1 end
-     from (select o.id, coalesce(
+     from (select o.id, o.cell_stopped_generation, coalesce(
              (select s.stage_id from stage_run s where s.run_id = o.id and s.status = 'started' order by s.started_at desc, s.attempt desc limit 1),
              o.next_stage) as stage
            from run o where o.item_id = $1 and o.ended_at is null order by o.started_at desc limit 1) d
      where r.id = d.id and d.stage is not null
+       and d.cell_stopped_generation is distinct from (select lease_generation from item where id = $1)
      returning r.cell_death_stage as stage, r.cell_deaths as deaths`,
     [itemId],
   );

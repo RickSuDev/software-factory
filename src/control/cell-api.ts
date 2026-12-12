@@ -411,6 +411,15 @@ const leaseReply = (a: { stop: boolean; restarting: boolean; mainRed: boolean })
   ({ ok: true, stop: a.stop, ...(a.restarting ? { restarting: true } : {}), ...(a.mainRed ? { mainRed: true } : {}) });
 
 /**
+ * PBI 549: marks the run's current claim as one whose cell stopped and said so. expireLeases counts no cell death when
+ * that claim's lease runs out, as it does under a pause or the kill switch. The mark names the lease generation, so the
+ * next claim starts unmarked.
+ */
+async function markCellStopped(c: pg.PoolClient, run: Run): Promise<void> {
+  await c.query("update run set cell_stopped_generation = $2 where id = $1", [run.run_id, run.generation]);
+}
+
+/**
  * Ends the claim of a cell that stopped under a restart being prepared (PBI 140), or that ended at a stage boundary
  * under a restart being prepared (PBI 301) or a drain (PBI 379): the item goes back to Queued at its run's next stage.
  * `boundary` is the latter: a stopped cell's claim ends only for a restart, since the stop came from a pause, the kill
@@ -845,6 +854,9 @@ const routes: Record<string, Route> = {
     // through lease_expired, so the next claim would find no wait and run the stage's agent again on a pushed commit.
     const supersededBy = status === "stopped" && body.supersededBy !== undefined ? str(body.supersededBy, "supersededBy") : null;
     if (status === "stopped") {
+      // PBI 549: a cell that reported its attempt stopped was alive to report it, so this claim's lease running out,
+      // should a pause, the kill switch or an operator's stop keep the claim, isn't a cell death.
+      await markCellStopped(c, run);
       const ciStop = (supersededBy !== null || ciPending !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
       if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);
@@ -871,6 +883,7 @@ const routes: Record<string, Route> = {
   // A cell also releases when a pause, the kill switch or an operator's stop caught it between stages. The route can't
   // tell that from a boundary, so a drain ends the claim only while none of those is set: their handling keeps it.
   "POST release": async (deps, { c, run, now }) => {
+    await markCellStopped(c, run);
     await endClaimForWrapUp(c, run, now, !leaseAnswer(await overridesOver(deps, c, run, now)).stop);
     return { ok: true };
   },

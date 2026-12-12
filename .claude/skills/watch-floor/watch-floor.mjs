@@ -3,6 +3,7 @@
 // /bff/v1/floor and /bff/v1/configuration. It signs in again when the BFF answers 401, as after a restart.
 // Run from the repo root: node .claude/skills/watch-floor/watch-floor.mjs                  (watch)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --approve <item> (approve a sign-off)
+//                         node .claude/skills/watch-floor/watch-floor.mjs --restart        (drain, pull main, restart)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --selftest       (check the digest)
 // FLOOR_URL names the BFF, http://localhost:7400 unless set. FLOOR_USER and FLOOR_PASSWORD name who signs in, the
 // realm's test owner in aspire-apphost/keycloak/factory-realm.json unless set.
@@ -149,6 +150,68 @@ async function approve(item) {
   console.log(`approved: ${out.outcome}; item ${run.item?.state ?? "?"}${run.run?.next_stage ? `, resumes at ${run.run.next_stage}` : ""}`);
 }
 
+/** Files whose change needs more than a service restart: an npm install or an AppHost restart, which stay the owner's. */
+export const BY_HAND = /^(package(-lock)?\.json|web\/package(-lock)?\.json|aspire-apphost\/)/;
+
+/**
+ * Answers the Floor's "restart needed" prompt: posts Prepare restart, waits until no cell runs, fast-forwards the main
+ * checkout to origin/main, restarts the services through Aspire, and waits until the worker runs main. Stops, saying why,
+ * before posting anything when main changes a file in BY_HAND or one the main checkout has uncommitted changes to.
+ */
+async function restart() {
+  const root = repoRoot();
+  const apphost = join(root, "aspire-apphost");
+  const sh = (cmd) => execSync(cmd, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const say = (m) => console.log(new Date().toISOString().slice(11, 19), m);
+  const stop = (m, code) => { say(`STOP: ${m}`); process.exit(code); };
+  let jar = await signIn();
+  const floor = async () => {
+    try { return await call(jar, "/bff/v1/floor"); } catch (e) { if (e.status !== 401 && e.status) throw e; jar = await signIn().catch(() => null); return null; }
+  };
+
+  const first = await call(jar, "/bff/v1/floor");
+  if (!first.cellImage?.restart) stop("the Floor shows no \"restart needed\" prompt", 2);
+  sh("git fetch -q origin");
+  const from = sh("git rev-parse HEAD"), to = sh("git rev-parse origin/main");
+  const changed = from === to ? [] : sh(`git diff --name-only ${from} ${to}`).split("\n").filter(Boolean);
+  const byHand = changed.filter((p) => BY_HAND.test(p));
+  if (byHand.length) stop(`main changes ${byHand.join(", ")}, which needs an npm install or an AppHost restart by hand`, 3);
+  const dirty = new Set(sh("git status --porcelain").split("\n").filter(Boolean).map((l) => l.slice(3)));
+  const clash = changed.filter((p) => dirty.has(p));
+  if (clash.length) stop(`the main checkout has uncommitted changes to ${clash.join(", ")}, which main also changes`, 4);
+
+  if (first.restart) say(`Prepare restart already in force, ${first.restart.running} running`);
+  else {
+    await call(jar, "/bff/v1/overrides", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "restart", reason: `Restart for main at ${to.slice(0, 7)}, which the Floor asked for (watch-floor).` }),
+    });
+    say(`posted Prepare restart for ${to.slice(0, 7)}`);
+  }
+
+  for (let i = 0; ; i++) {
+    const f = await floor();
+    const running = f ? (f.restart?.running ?? f.productionLine.filter((r) => r.state === "InProgress").length) : null;
+    if (running === 0) break;
+    if (i >= 240) stop(`${running} cell(s) still running after 120 minutes; Prepare restart is left on`, 5);
+    await new Promise((r) => setTimeout(r, 30_000));
+  }
+  say("no cell running");
+
+  if (from !== to) { sh("git pull -q --ff-only origin main"); say(`main checkout now at ${to.slice(0, 7)}`); }
+  const restartResource = (r) => { say(`restarting ${r}`); sh(`aspire resource ${r} restart --apphost "${apphost}"`); };
+  if (changed.some((p) => p.startsWith("db/migrations/"))) restartResource("migrate");
+  if (changed.some((p) => p.startsWith("web/"))) restartResource("spa-build");
+  for (const r of ["api", "cell-api", "bff", "worker"]) restartResource(r);
+
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 15_000));
+    const f = await floor().catch(() => null);
+    if (f && !f.restart && !f.cellImage?.restart && f.cellImage?.started === to) { say(`done: the factory runs ${to.slice(0, 7)}`); return; }
+  }
+  stop(`10 minutes after the restart the Floor still shows a restart or a worker not on ${to.slice(0, 7)}; read aspire logs worker`, 6);
+}
+
 function selftest() {
   const now = Date.parse("2026-11-26T12:00:00Z");
   const check = (name, got, want) => { if (got !== want) { console.error(`selftest failed: ${name}\n got: ${got}\nwant: ${want}`); process.exit(1); } };
@@ -191,6 +254,8 @@ function selftest() {
   check("empty Failed list", digest({ ...empty, failed: [] }, pause(null), now), "waiting: none | in flight: none | next up: none");
   check("past pause", digest(empty, pause("2026-11-26T01:00:00Z"), now), "waiting: none | in flight: none | next up: none");
   check("no pause", digest(empty, pause(null), now), "waiting: none | in flight: none | next up: none");
+  const byHand = ["package.json", "package-lock.json", "web/package.json", "web/package-lock.json", "aspire-apphost/apphost.mts", "src/worker/main.ts", "web/src/api.ts", "db/migrations/0042.sql", "docs/package.json"];
+  check("by hand", byHand.filter((p) => BY_HAND.test(p)).join(" "), "package.json package-lock.json web/package.json web/package-lock.json aspire-apphost/apphost.mts");
   console.log("selftest passed");
 }
 
@@ -198,5 +263,6 @@ function selftest() {
 if (import.meta.main) {
   if (process.argv.includes("--selftest")) selftest();
   else if (process.argv.includes("--approve")) await approve(process.argv[process.argv.indexOf("--approve") + 1]);
+  else if (process.argv.includes("--restart")) await restart();
   else await watch();
 }

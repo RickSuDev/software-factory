@@ -7,7 +7,7 @@
 //                         node .claude/skills/watch-floor/watch-floor.mjs --selftest       (check the digest)
 // FLOOR_URL names the BFF, http://localhost:7400 unless set. FLOOR_USER and FLOOR_PASSWORD name who signs in, the
 // realm's test owner in aspire-apphost/keycloak/factory-realm.json unless set.
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -162,7 +162,10 @@ export const BY_HAND = /^(package(-lock)?\.json|web\/package(-lock)?\.json|aspir
 async function restart() {
   const root = repoRoot();
   const apphost = join(root, "aspire-apphost");
-  const sh = (cmd) => execSync(cmd, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  // execFileSync, not a shell: cmd.exe would strip the ^ in rev^{commit}.
+  const run = (file, args) => execFileSync(file, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = (...args) => run("git", args);
+  const aspire = (...args) => run("aspire", [...args, "--apphost", apphost, "--non-interactive"]);
   const say = (m) => console.log(new Date().toISOString().slice(11, 19), m);
   const stop = (m, code) => { say(`STOP: ${m}`); process.exit(code); };
   const lines = (out) => out.split("\n").filter(Boolean);
@@ -174,17 +177,17 @@ async function restart() {
 
   const first = await call(jar, "/bff/v1/floor");
   if (!first.cellImage?.restart) stop("the Floor shows no \"restart needed\" prompt", 2);
-  try { sh("git fetch -q origin"); } catch (e) { stop(`git fetch failed: ${e.message.split("\n")[0]}`, 3); }
-  const head = sh("git rev-parse HEAD"), to = sh("git rev-parse origin/main");
+  try { git("fetch", "-q", "origin"); } catch (e) { stop(`git fetch failed: ${e.message.split("\n")[0]}`, 3); }
+  const head = git("rev-parse", "HEAD"), to = git("rev-parse", "origin/main");
   let base;
-  try { base = sh(`git rev-parse ${first.cellImage.started ?? head}^{commit}`); } catch { stop(`the services run ${first.cellImage.started}, a commit this checkout lacks`, 3); }
+  try { base = git("rev-parse", `${first.cellImage.started ?? head}^{commit}`); } catch { stop(`the services run ${first.cellImage.started}, a commit this checkout lacks`, 3); }
   // What the deploy changes, from what the services run; --no-renames so a file moved out of a BY_HAND path still lists.
-  const changed = base === to ? [] : lines(sh(`git diff --no-renames --name-only ${base} ${to}`));
+  const changed = base === to ? [] : lines(git("diff", "--no-renames", "--name-only", base, to));
   const byHand = changed.filter((p) => BY_HAND.test(p));
   if (byHand.length) stop(`main changes ${byHand.join(", ")}, which needs an npm install or an AppHost restart by hand`, 3);
-  try { sh(`git merge-base --is-ancestor ${head} ${to}`); } catch { stop(`the main checkout's HEAD ${head.slice(0, 7)} has commits origin/main lacks, so it can't fast-forward`, 4); }
-  const pulled = head === to ? [] : lines(sh(`git diff --no-renames --name-only ${head} ${to}`));
-  const dirty = new Set(lines(sh("git status --porcelain -uall --no-renames")).map((l) => l.slice(3)));
+  try { git("merge-base", "--is-ancestor", head, to); } catch { stop(`the main checkout's HEAD ${head.slice(0, 7)} has commits origin/main lacks, so it can't fast-forward`, 4); }
+  const pulled = head === to ? [] : lines(git("diff", "--no-renames", "--name-only", head, to));
+  const dirty = new Set(lines(git("status", "--porcelain", "-uall", "--no-renames")).map((l) => l.slice(3)));
   const clash = pulled.filter((p) => dirty.has(p));
   if (clash.length) stop(`the main checkout has uncommitted or untracked changes to ${clash.join(", ")}, which main also changes`, 4);
 
@@ -212,20 +215,27 @@ async function restart() {
       stop(`${what} failed (${e.message.split("\n")[0]}); done so far: ${done.join(", ") || "nothing"}; Prepare restart is left on`, 6);
     }
   };
-  if (head !== to) step(`fast-forward to ${to.slice(0, 7)}`, () => sh(`git merge -q --ff-only ${to}`));
-  const aspire = (args) => sh(`aspire ${args} --apphost "${apphost}" --non-interactive`);
-  // migrate and spa-build run once and exit; their dependants restart only after a clean exit.
-  const runOnce = (r) => { say(`restarting ${r}`); step(r, () => {
+  if (head !== to) step(`fast-forward to ${to.slice(0, 7)}`, () => git("merge", "-q", "--ff-only", to));
+  // migrate and spa-build run once and exit, so a Finished one offers start, not restart. Their dependants restart only
+  // after the new run has stopped with exit code 0.
+  const describe = (r) => { const out = aspire("describe", r, "--format", "Json"); return JSON.parse(out.slice(out.indexOf("{"))).resources.find((x) => x.displayName === r); };
+  const runOnce = async (r) => {
+    say(`running ${r}`);
     const since = Date.now();
-    aspire(`resource ${r} restart`);
-    aspire(`wait ${r} --status down --timeout 600`);
-    const out = aspire(`describe ${r} --format Json`);
-    const res = JSON.parse(out.slice(out.indexOf("{"))).resources.find((x) => x.displayName === r);
-    if (!res || !(Date.parse(res.stopTimestamp) >= since) || res.exitCode !== 0) throw new Error(`${r} ended with exit code ${res?.exitCode ?? "?"}`);
-  }); };
-  if (changed.some((p) => p.startsWith("db/migrations/"))) runOnce("migrate");
-  if (changed.some((p) => p.startsWith("web/"))) runOnce("spa-build");
-  for (const r of ["api", "cell-api", "bff", "worker"]) { say(`restarting ${r}`); step(r, () => aspire(`resource ${r} restart`)); }
+    step(r, () => aspire("resource", r, describe(r)?.commands?.restart?.state === "Enabled" ? "restart" : "start"));
+    for (let t = 0; t < 120; t++) {
+      await new Promise((ok) => setTimeout(ok, 5_000));
+      let res; try { res = describe(r); } catch { continue; }
+      if (res && Date.parse(res.stopTimestamp) >= since) {
+        if (res.exitCode === 0) return;
+        stop(`${r} ended with exit code ${res.exitCode}; done so far: ${done.join(", ")}; Prepare restart is left on`, 6);
+      }
+    }
+    stop(`${r} didn't finish within 10 minutes; done so far: ${done.join(", ")}; Prepare restart is left on`, 6);
+  };
+  if (changed.some((p) => p.startsWith("db/migrations/"))) await runOnce("migrate");
+  if (changed.some((p) => p.startsWith("web/"))) await runOnce("spa-build");
+  for (const r of ["api", "cell-api", "bff", "worker"]) { say(`restarting ${r}`); step(r, () => aspire("resource", r, "restart")); }
 
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 15_000));

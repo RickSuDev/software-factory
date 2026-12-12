@@ -113,7 +113,9 @@ function claimed(world: object, stage: string): Ctx {
     async openOrUpdatePr(p: { body: string }) { cell.prBodies.push(p.body); return { number: PR, url: `https://github.com/acme/app/pull/${PR}` }; },
     async requestReviewers() { return []; },
     async openReviewComments() { return []; },
-    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: true, lastChangesRequestedAt: null }; },
+    // The branch conflicts with main's b4se001, so GitHub reports the PR as conflicting with its base, and a claim at
+    // address merges the base (PBI 809).
+    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: false, lastChangesRequestedAt: null }; },
   };
   const m: Ctx = { cell, pusher, fetchLog, labels: new Map([["b4se001", b1]]), moves: "none", agent: "resolves" };
   (world as { pbi331?: Ctx }).pbi331 = m;

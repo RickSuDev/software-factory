@@ -1013,6 +1013,14 @@ stateDiagram-v2
 
     so no PR opens from a lent slot.
 
+    A lent slot never takes an item marked Start now either,
+
+    since a Start now item's cell isn't told to hand back (PBI 712):
+
+    the Start now claims take that item over the limit with no loan,
+
+    and the lent slot goes to the next item in claim order.
+
     When CI on the lender's PR finishes and no slot is free,
 
     the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,

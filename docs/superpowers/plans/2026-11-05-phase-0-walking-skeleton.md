@@ -397,6 +397,10 @@ A task that touches one of them follows this section and does not restate it.
    so the loan ends with the claim.
    At or over `review_capacity` a lent slot still takes work,
    but `claimNext`'s `noOpenPr` passes over an item whose run resumes at open-pr.
+   A lent slot's claim always sets `noStartNow`,
+   which passes over an item marked Start now,
+   so the Start now claims after it take that item over the limit with no loan,
+   and a recalled loan never tells a Start now cell to hand back (PBI 712).
    Once the tick's claims are done,
    `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now that CI on its PR finished,
    while no slot is free.
@@ -6188,6 +6192,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     With `lentBy`,
     the claim takes that PR item's slot on loan and records it,
     and with `noOpenPr` it passes over an item whose run resumes at open-pr (PBI 735).
+    With `noStartNow`,
+    which `tick` sets for every lent slot,
+    it passes over an item marked Start now (PBI 735).
     With `startNowOnly`,
     only an item with an active `start_now` override counts (PBI 712).
 
@@ -6539,6 +6546,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     - A free slot beside the lent one takes the first claim,
       which holds no loan.
     - At review capacity a lent slot passes over an item resuming at open-pr.
+    - A Start now item never takes a lent slot:
+      it's claimed over the limit with no loan,
+      the lent slot goes to the next item in claim order,
+      and CI finishing recalls nothing of it.
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
     and PBI 735's scenarios cover the rest.
   - **Usage reserve.**

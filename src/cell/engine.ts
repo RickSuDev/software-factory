@@ -14,7 +14,7 @@ import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGat
 import { DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
 import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
-import { CI_BACK_TO_GREEN } from "../core/questions.ts";
+import { CI_BACK_TO_GREEN, isBasePassedAnswer } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, type Sop, type SopStage, type StageId } from "../config/sop.ts";
@@ -2186,6 +2186,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (carry?.stageId === "green") return carry.findings;
     // Open-pr's own carry, from an earlier claim that ended at its attempt boundary (PBI 393), seeds its tries and findings.
     const from = carriedOver("open-pr");
+    // PBI 754: a claim that began at Red, Green or Self-review with no PR open left the base unmerged. The PR is about to
+    // open, so the base is merged now, as a claim at Open PR merges it, and setup runs again when the merge moved the head,
+    // since the merge can change a lockfile.
+    if (!baseMerged && await mergeBase("open-pr") && config.commands.setup) {
+      const r = await exec(config.commands.setup);
+      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
+    }
     let attempt = await begin("open-pr");
     // A person may have merged the run's PR while the item was InProgress, during address for example. Opening a new
     // PR for the merged branch would only fail, claim after claim, so the attempt fails here and says why.
@@ -2671,6 +2678,49 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
   };
 
+  // Merges the base into the branch. A conflict gets one agent pass, then blocks with its paths. The pass is an
+  // attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
+  // the check after the pass merges the same commit again, so a base that moved while the agent worked doesn't block
+  // the item on a conflict the agent was never asked to resolve. Those newer commits reach the branch through the PR
+  // conflicting with its base, which sends the item back to Queued (PBI 331).
+  // A merge that fails, not on a conflict, such as a fetch still failing on the network after its retries, ends an
+  // attempt of `stage`, the stage the merge comes before, so the attempt's message says why (PBI 259). A fenced cell
+  // opens no attempt: the lease is lost or can't be renewed, so it rethrows the fence's reason for finish to act on.
+  // Returns whether the merge moved the branch's head. `baseMerged` says whether this claim has merged the base yet.
+  let baseMerged = false;
+  const mergeBase = async (stage: string): Promise<boolean> => {
+    baseMerged = true;
+    const before = await git.head();
+    let baseAt = "";
+    const conflict = await (async () => {
+      baseAt = await git.fetchBase(ctx.base, { signal: fence.signal });
+      return git.mergeAt(ctx.base, baseAt);
+    })().catch(async (e: unknown) => {
+      if (fence.signal.aborted) throw fence.signal.reason ?? e;
+      if ((STAGE_IDS as readonly string[]).includes(stage)) await begin(stage as StageId);
+      throw e;
+    });
+    if (conflict.length) {
+      await begin("merge");
+      await say("merge", brief("# Resolve a merge conflict",
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, await commitNote()));
+      // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
+      const marked = /^(<{7}|>{7})( |$)/m;
+      const left: string[] = [];
+      for (const p of conflict) if (existsSync(join(dir, p)) && marked.test(await readFile(join(dir, p), "utf8"))) left.push(p);
+      if (left.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${left.join(", ")}`);
+      // PBI 614: an agent that settled the conflict by rebasing onto the base or amending a pushed commit has its work
+      // put back on top of the pushed tip, which drops the base as a parent. The mergeAt below records the base merge
+      // again, keeping the agent's side where a hunk conflicts, since that side is already its resolution.
+      const rewrote = await keepPushed();
+      await git.commitAll(`merge ${ctx.base}`);
+      const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
+      if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
+      await end("passed");
+    }
+    return (await git.head()) !== before;
+  };
+
   // ---- the run ----
 
   try {
@@ -2699,41 +2749,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       else failedHeads.delete(head);
     }
 
-    // Every claim starts by merging the base. A conflict gets one agent pass, then blocks with its paths. The pass is
-    // an attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
-    // the check after the pass merges the same commit again, so a base that moved while the agent worked doesn't block
-    // the item on a conflict the agent was never asked to resolve. Those newer commits reach the branch through the PR
-    // conflicting with its base, which sends the item back to Queued (PBI 331).
-    // A merge that fails, not on a conflict, such as a fetch still failing on the network after its retries, ends an
-    // attempt of the stage the run resumes at, so the attempt's message says why (PBI 259). A fenced cell opens no
-    // attempt: the lease is lost or can't be renewed, so it rethrows the fence's reason for finish to act on.
-    let baseAt = "";
-    const conflict = await (async () => {
-      baseAt = await git.fetchBase(ctx.base, { signal: fence.signal });
-      return git.mergeAt(ctx.base, baseAt);
-    })().catch(async (e: unknown) => {
-      if (fence.signal.aborted) throw fence.signal.reason ?? e;
-      if ((STAGE_IDS as readonly string[]).includes(ctx.nextStage)) await begin(ctx.nextStage as StageId);
-      throw e;
-    });
-    if (conflict.length) {
-      await begin("merge");
-      await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, await commitNote()));
-      // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
-      const marked = /^(<{7}|>{7})( |$)/m;
-      const left: string[] = [];
-      for (const p of conflict) if (existsSync(join(dir, p)) && marked.test(await readFile(join(dir, p), "utf8"))) left.push(p);
-      if (left.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${left.join(", ")}`);
-      // PBI 614: an agent that settled the conflict by rebasing onto the base or amending a pushed commit has its work
-      // put back on top of the pushed tip, which drops the base as a parent. The mergeAt below records the base merge
-      // again, keeping the agent's side where a hunk conflicts, since that side is already its resolution.
-      const rewrote = await keepPushed();
-      await git.commitAll(`merge ${ctx.base}`);
-      const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
-      if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
-      await end("passed");
-    }
+    // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or when
+    // the item waited on a red base and the poller answered once the base passed, so the fix reaches the branch. A
+    // claim at Red, Green or Self-review on an item with no PR open leaves the branch as it is, so a move of the base
+    // doesn't push a merge and restart CI on every branch. Such a claim that goes on to Open PR merges the base there,
+    // before the PR opens. The stages before Red keep the merge at the claim, as before.
+    const unmergedStages: readonly string[] = ["red", "green", "self-review"];
+    const needsBase = ctx.prNumber !== null || !unmergedStages.includes(ctx.nextStage) || isBasePassedAnswer(ctx.decision?.text);
+    if (needsBase) await mergeBase(ctx.nextStage);
 
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would
     // install them, so the first gate command would fail (PBI 105's open-pr exited 127). Setup runs after the merge,

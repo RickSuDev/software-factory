@@ -108,7 +108,9 @@ function claimed(world: object, stage: string): Ctx {
   assertConflicts(cell.root, cell.origin, b1);
   const fetchLog = join(cell.root, "fetches.log");
   countFetches(cell.dir, fetchLog);
-  cell.prNumber = stage === "address" ? PR : null;
+  // PBI 754: a claim merges the base, the pass this feature is about, when the item has a PR open, as the PR conflicting
+  // with its base implies. So the item has PR 57 open at every stage.
+  cell.prNumber = PR;
   cell.repoHost = {
     async openOrUpdatePr(p: { body: string }) { cell.prBodies.push(p.body); return { number: PR, url: `https://github.com/acme/app/pull/${PR}` }; },
     async requestReviewers() { return []; },

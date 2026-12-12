@@ -380,6 +380,12 @@ When("the scheduler claims the item and its cell runs", { timeout: 300_000 }, as
   if (!env) return;
   const cell = cellOf(this);
   cell.nextStage = env.RESUME_FROM;
+  // The claim carries the run's newest decision, as the cell API's /context hands it: here the poller's answer, which
+  // makes a claim with no PR open merge the base (PBI 754).
+  const decided = (await pool().query<{ decision: string | null; answer: string | null }>(
+    "select decision, answer from question where item_id = $1 and answer is not null order by answered_at desc nulls last, asked_at desc limit 1", [id],
+  )).rows[0];
+  cell.decision = decided ? { kind: decided.decision ?? "answer", text: decided.answer ?? "" } : null;
   await runTheCell(this);
 });
 

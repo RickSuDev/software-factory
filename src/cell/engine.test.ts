@@ -1023,7 +1023,7 @@ describe("runCell", () => {
     assert.ok(h.calls.findIndex((c) => c.route === "/checks" && c.body.sha === "f1x0001") < greenAt);
   });
 
-  // PBI 809: a claim at address, or one at pr-review that resumes a CI wait, merges the base only when GitHub reports the
+  // PBI 809: a claim at address, or one that resumes a CI wait at any stage, merges the base only when GitHub reports the
   // PR conflicts with it or can't yet say.
   describe("a claim that merges the base only when the PR conflicts with it (PBI 809)", () => {
     /** main gains a commit that doesn't conflict with the branch; returns its sha. */
@@ -1106,15 +1106,38 @@ describe("runCell", () => {
       assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
     });
 
-    test("an open-pr claim that resumes a CI wait merges the base as before, whatever GitHub reports", async () => {
-      const h = harness({ nextStage: "open-pr" });
+    // Green and open-pr resume CI waits too, so a busy main can't keep them pushing base merges and waiting again.
+    const waitAt = (stage: "green" | "open-pr") => {
+      const h = harness({ nextStage: stage });
+      if (stage === "green") h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
       const head = git(h.origin, "rev-parse", BRANCH);
-      h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString() };
-      const base = mainMoves(h);
-      reports(h, true);
-      assert.equal(await h.run(), "done");
-      git(h.origin, "merge-base", "--is-ancestor", base, git(h.origin, "rev-parse", BRANCH));
-    });
+      h.deps.ctx.ciWait = { stageId: stage, sha: head, since: new Date().toISOString() };
+      return { h, head };
+    };
+    for (const stage of ["green", "open-pr"] as const) {
+      test(`${stage === "green" ? "a Green" : "an open-pr"} claim that resumes a CI wait on a PR that merges cleanly reads CI on the waited commit and merges no base`, async () => {
+        const { h, head } = waitAt(stage);
+        const base = mainMoves(h);
+        reports(h, true);
+        assert.equal(await h.run(), "done");
+        assert.equal(git(h.origin, "rev-parse", BRANCH), head, "nothing was pushed");
+        assert.ok(!h.started().includes("merge"));
+        assert.deepEqual([...new Set(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha))], [head]);
+        assert.match(messages(h, stage).join("\n"), new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+      });
+
+      for (const mergeable of [false, null]) {
+        test(`${stage === "green" ? "a Green" : "an open-pr"} claim that resumes a CI wait merges the base when GitHub reports mergeable ${mergeable}`, async () => {
+          const { h, head } = waitAt(stage);
+          const base = mainMoves(h);
+          reports(h, mergeable);
+          assert.equal(await h.run(), "done");
+          const now = git(h.origin, "rev-parse", BRANCH);
+          assert.notEqual(now, head);
+          git(h.origin, "merge-base", "--is-ancestor", base, now);
+        });
+      }
+    }
   });
 
   // PBI 550: a Definition of Done that names a CI check moves Green's gate to CI on Green's pushed commit.

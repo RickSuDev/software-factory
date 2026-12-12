@@ -2555,7 +2555,7 @@ stateDiagram-v2
 
       and CI still running on that head ends the claim again.
 
-      A claim at address or PR review that resumes such a wait merges the base only when GitHub reports that the PR conflicts with it,
+      A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,
 
       or can't yet say whether it does (PBI 809).
 
@@ -2571,11 +2571,11 @@ stateDiagram-v2
 
       and builds the addresser's fix on the PR's head.
 
-      A claim at PR review that resumes no wait,
+      A claim that resumes no wait and isn't at address,
 
-      such as one a restart cut short,
+      such as a claim at PR review that a restart cut short,
 
-      and every claim at any other stage merge the base as before.
+      merges the base as before.
 
       The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
 
@@ -7628,9 +7628,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     because other items may have merged while this one waited.
 
-    A claim at address,
+    A claim that resumes a wait on CI, at any stage,
 
-    or at PR review resuming a wait on CI,
+    or a claim at address,
 
     skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
 

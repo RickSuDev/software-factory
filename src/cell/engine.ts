@@ -2719,12 +2719,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // A merge that fails, not on a conflict, such as a fetch still failing on the network after its retries, ends an
     // attempt of the stage the run resumes at, so the attempt's message says why (PBI 259). A fenced cell opens no
     // attempt: the lease is lost or can't be renewed, so it rethrows the fence's reason for finish to act on.
-    // PBI 809: a claim at address, or one at pr-review that resumes a CI wait, merges the base only when GitHub reports
+    // PBI 809: a claim at address, or one that resumes a CI wait at any stage, merges the base only when GitHub reports
     // that the PR conflicts with it, or can't yet say. When the PR merges cleanly, the branch stays as it is on GitHub:
     // a wait's next claim reads CI on the commit it waited on, and address builds the addresser's fix on the PR's head,
-    // so a busy main can't keep an item pushing base merges and waiting on CI again. A pr-review claim that resumes no
-    // wait, such as one a restart cut short, merges the base as before.
-    if (ctx.nextStage === "pr-review" && ctx.prNumber !== null && ciWait?.stageId === "pr-review") {
+    // so a busy main can't keep an item pushing base merges and waiting on CI again. A claim that resumes no wait and
+    // isn't at address, such as a pr-review claim a restart cut short, merges the base as before. `ciWait` is set only
+    // when its stage is the one this claim resumes at, and address asked GitHub above.
+    if (ctx.nextStage !== "address" && ctx.prNumber !== null && ciWait) {
       mergeable = (await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, ctx.prNumber!, [])).catch(() => null))?.mergeable ?? null;
     }
     let baseAt = "";

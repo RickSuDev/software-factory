@@ -11,7 +11,7 @@ import { createPool, withTx } from "../store/db.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
+import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
@@ -265,13 +265,39 @@ describe("the worker lock", dbTest, () => {
       const w = await start({ ...one.d, cellEvents });
       await until("the worker ticks", () => ticks(w) > 0);
       await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("hung-job")]);
-      const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(5_000).then(() => "still running")]);
+      // It waits up to FAIL_WAIT_MS for the job, then exits anyway.
+      const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(FAIL_WAIT_MS + 5_000).then(() => "still running")]);
       assert.equal(exited, "rejected");
       // A tick under way as the lock went may still end after done rejects, but no tick starts after it.
       await sleep(100);
       const n = ticks(w);
       await sleep(200);
       assert.equal(ticks(w), n, "the worker ticked after its done rejected");
+    } finally {
+      release();
+    }
+  });
+
+  // PBI 377: a job that ends within FAIL_WAIT_MS, as a tick recording the cell it launched does, ends before the exit.
+  test("a worker that loses its lock waits for a job under way that ends in time before it exits", async () => {
+    const one = deps("slow-job");
+    let released = false;
+    let release!: () => void;
+    const ended = new Promise<void>((resolve) => void (release = () => {
+      released = true;
+      resolve();
+    }));
+    const cellEvents = (): AsyncIterable<never> => ({
+      [Symbol.asyncIterator]: () => ({ next: () => ended.then(() => ({ done: true as const, value: undefined as never })) }),
+    });
+    try {
+      const w = await start({ ...one.d, cellEvents });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("slow-job")]);
+      setTimeout(release, 1_000);
+      let releasedFirst: boolean | undefined;
+      await assert.rejects(w.done.finally(() => void (releasedFirst = released)), /lost the worker lock/);
+      assert.equal(releasedFirst, true, "the worker exited before the job under way ended");
     } finally {
       release();
     }

@@ -21,7 +21,7 @@
 // and assert in Then.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import pg from "pg";
 import type { FakeClock } from "../../src/clock.ts";
 import type { Supervisor, SupervisedRun } from "../../src/worker/restart.ts";
@@ -709,6 +709,13 @@ type Local = {
   /** Each state `aspire describe` showed for the worker after that, with its exit code. */
   seen: { at: number; state: string; exitCode: unknown }[];
   stoppedAt?: number;
+  /**
+   * What the factory's database said of the worker lock while `aspire stop` ran, oldest first, up to the last answer
+   * before its Postgres went away with it, so "the worker lock is free" has something to check once it has gone.
+   */
+  lockSeen?: { at: number; held: boolean }[];
+  /** Why the lock couldn't be watched while `aspire stop` ran, when it couldn't. */
+  lockWatchFailed?: string;
 };
 
 function lc(world: object): Local {
@@ -725,6 +732,58 @@ export function isPbi377Local(world: object): boolean {
 function sh(command: string): { status: number | null; stdout: string; stderr: string } {
   const r = spawnSync(command, { shell: true, encoding: "utf8", env: { ...process.env, FACTORY_FLOAT_PORTS: "1" } });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+/** sh, without blocking the event loop, so a step can watch something while the command runs. */
+function shAsync(command: string): Promise<{ status: number | null }> {
+  return new Promise((resolve) => {
+    const child = spawn(command, { shell: true, stdio: "ignore", env: { ...process.env, FACTORY_FLOAT_PORTS: "1" } });
+    child.once("error", () => resolve({ status: null }));
+    child.once("close", (status) => resolve({ status }));
+  });
+}
+
+/** Whether a session holds the worker lock, read on `client`, which is connected to the factory's database. */
+async function lockHeldOn(client: pg.Client): Promise<boolean> {
+  const held = await client.query(
+    `select 1 from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1 and granted
+       and database = (select oid from pg_database where datname = current_database())`, [WORKER_LOCK_KEY]);
+  return (held.rowCount ?? 0) > 0;
+}
+
+/**
+ * Reads the worker lock every 250 ms on a connection opened before `aspire stop`, until `stopped` settles or the
+ * connection goes with Postgres, and records each answer in `l.lockSeen`.
+ */
+async function watchLockWhile(l: Local, stopped: Promise<unknown>): Promise<void> {
+  const seen: { at: number; held: boolean }[] = (l.lockSeen = []);
+  if (!l.dbUri) {
+    l.lockWatchFailed = "Aspire gave the worker resource no FACTORY_DB_URI";
+    return;
+  }
+  const client = new pg.Client({ connectionString: l.dbUri, connectionTimeoutMillis: 10_000 });
+  client.on("error", () => {});
+  try {
+    await client.connect();
+  } catch (e) {
+    l.lockWatchFailed = `the factory's database couldn't be reached before \`aspire stop\`: ${e instanceof Error ? e.message : e}`;
+    return;
+  }
+  let done = false;
+  void stopped.finally(() => void (done = true));
+  try {
+    while (!done) {
+      try {
+        seen.push({ at: Date.now(), held: await lockHeldOn(client) });
+      } catch {
+        // Postgres went away with `aspire run`: the answers before this one are the last it gave.
+        return;
+      }
+      await sleep(250);
+    }
+  } finally {
+    await client.end().catch(() => {});
+  }
 }
 
 /** The worker resource from `aspire describe`. Its stdout shows environment values such as FACTORY_DB_URI, so it's never printed. */
@@ -844,10 +903,13 @@ Then("the worker's log records that it took the worker lock", local, async funct
   assert.ok(took, "the worker's log doesn't show it took the worker lock again after it was started again");
 });
 
-When("the owner stops `aspire run`", local, function () {
+When("the owner stops `aspire run`", local, async function () {
   const l = lc(this);
   l.pid ??= workerState().pid;
-  sh(`aspire stop ${APPHOST}`);
+  // The AppHost's Postgres isn't persistent, so it goes with `aspire run`. The lock is read while the stop runs, so
+  // "the worker lock is free" can check what Postgres last said of it before it went.
+  const stopping = shAsync(`aspire stop ${APPHOST}`);
+  await Promise.all([stopping, watchLockWhile(l, stopping)]);
   l.stoppedAt = Date.now();
 });
 
@@ -861,26 +923,31 @@ Then("no worker process is left running on the machine", local, async function (
   assert.ok(gone, `worker processes still run: ${JSON.stringify(workerProcesses())}`);
 });
 
-// The @db scenarios read the test database's pg_locks. The @local one reads the factory's, which may have gone with
-// `aspire run`: a database that can't be reached holds no session, so it holds no lock.
+// The @db scenarios read the test database's pg_locks. The @local one reads the factory's, or, once that has gone with
+// `aspire run`, what it last said while `aspire stop` ran.
 Then("the worker lock is free", long, async function () {
   const l = (this as { pbi377local?: Local }).pbi377local;
   if (l) {
     if (!l.dbUri) assert.fail("Aspire gave the worker resource no FACTORY_DB_URI");
+    // A Postgres that outlived `aspire run` is asked now.
     const client = new pg.Client({ connectionString: l.dbUri, connectionTimeoutMillis: 10_000 });
-    try {
-      await client.connect();
-    } catch {
+    client.on("error", () => {});
+    const reached = await client.connect().then(() => true, () => false);
+    if (reached) {
+      try {
+        assert.equal(await lockHeldOn(client), false, "a session still holds the worker lock");
+      } finally {
+        await client.end().catch(() => {});
+      }
       return;
     }
-    try {
-      const held = await client.query(
-        `select 1 from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1 and granted
-           and database = (select oid from pg_database where datname = current_database())`, [WORKER_LOCK_KEY]);
-      assert.equal(held.rowCount, 0, "a session still holds the worker lock");
-    } finally {
-      await client.end();
-    }
+    // One that went with it is checked by the last answer it gave while `aspire stop` ran. No answer is a failure:
+    // Postgres frees every lock as it goes, so a database that can't be reached proves nothing.
+    assert.ok(l.lockSeen, "`aspire run` was never stopped, so the worker lock was never watched");
+    const last = l.lockSeen.at(-1);
+    assert.ok(last, `the worker lock couldn't be checked: ${l.lockWatchFailed ?? "the factory's database gave no answer while `aspire stop` ran"}`);
+    assert.equal(last.held, false,
+      `a session still held the worker lock when the factory's database last answered, ${Math.round(((l.stoppedAt ?? last.at) - last.at) / 1000)} seconds before \`aspire stop\` returned`);
     return;
   }
   const free = await within(10_000, async () => (await workerLockHolders()).length === 0);

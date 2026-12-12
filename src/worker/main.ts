@@ -163,6 +163,8 @@ export const WORKER_LOCK_KEY = 7401;
 export const LOCK_RETRY_MS = 15_000;
 /** How often the holder checks its lock connection with a query, so a connection that died silently is caught too. */
 export const LOCK_CHECK_MS = 5_000;
+/** How long a worker that failed waits for the job under way before it exits anyway (PBI 377). */
+export const FAIL_WAIT_MS = 5_000;
 
 /**
  * How a worker heard that its lock connection closed (PBI 571): an error on the connection, a query on it that failed
@@ -355,10 +357,12 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     stopJobs = undefined;
     await lock?.close();
   };
-  // PBI 377: a worker that failed, as one that lost its lock does, exits once its lock connection has closed. It doesn't
-  // wait for a job under way: one stuck on a database that stopped answering would hold the exit back until the database
-  // answered again, and the worker resource starts no new worker until then. Such a job claims nothing once the lock
-  // connection has closed, and isn't run again; halt() still waits for it, behind the exit.
+  // PBI 377: a worker that failed, as one that lost its lock does, exits once its lock connection has closed and the job
+  // under way has ended, or FAIL_WAIT_MS after, whichever comes first. The wait lets a tick that claimed an item record
+  // the cell it launched, so the kill switch can find it. The limit keeps a job stuck on a database that stopped
+  // answering from holding the exit back until the database answers again, as the worker resource starts no new worker
+  // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
+  // the real clock: a fake clock fires no timer while a tick it fired is stuck.
   const fail = (e: Error) => {
     if (state === "stopped") return;
     state = "stopped";
@@ -366,8 +370,17 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     clock.clearTimeout(retry);
     clock.clearTimeout(check);
     stopJobs?.abandon();
-    void halt().catch(() => {});
-    void (lock?.close() ?? Promise.resolve()).then(() => settle.reject(e), () => settle.reject(e));
+    const closed = (lock?.close() ?? Promise.resolve()).catch(() => {});
+    const halted = halt().catch(() => {});
+    let limit: NodeJS.Timeout | undefined;
+    const capped = new Promise<void>((resolve) => {
+      limit = setTimeout(resolve, FAIL_WAIT_MS);
+      limit.unref();
+    });
+    void closed.then(() => Promise.race([halted, capped])).then(() => {
+      clearTimeout(limit);
+      settle.reject(e);
+    });
   };
   const lost = (why: string, by: LockNews) => fail(state === "holding"
     ? new LostLock(`the worker lost the worker lock: its lock connection closed (${why}), so it stops ticking and exits`, by)

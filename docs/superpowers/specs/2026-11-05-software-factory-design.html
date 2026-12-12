@@ -3717,9 +3717,11 @@ Feature: Export invoices to CSV
 
     A worker still starting then is stopped once it's up.
 
-    A worker that loses the lock exits once its lock connection has closed, without waiting for a job still under way,
+    A worker that loses the lock exits once its lock connection has closed and the job under way has ended, or 5 seconds after, whichever comes first,
 
-    so a tick stuck on a database that stopped answering doesn't hold back its exit, nor the next start.
+    so a tick that claimed an item records the cell it launched, where the kill switch finds it,
+
+    and a tick stuck on a database that stopped answering doesn't hold back its exit, nor the next start.
 
     Each exit, each wait and each start is a line in the worker's console in the Aspire dashboard.
 

@@ -94,8 +94,8 @@ Feature: Under aspire run, a worker that exits after losing the worker lock is s
       Given the owner has started the factory with `aspire run`
       And the dashboard shows the worker as running
       When the worker's lock connection is ended by Postgres
-      Then the dashboard shows the worker's exit with a non-zero code
-      And within 30 seconds the dashboard shows the worker as running again
+      Then the worker's log in the dashboard records the worker's exit with a non-zero code
+      And within 30 seconds the worker's log in the dashboard records that the worker was started again, and the dashboard shows the worker resource as running
       And the worker's log records that it took the worker lock
 
   Rule: A worker that keeps exiting waits longer before each new start, up to 5 minutes
@@ -197,7 +197,7 @@ Feature: Under aspire run, a worker that exits after losing the worker lock is s
     Scenario: Under the real aspire run, stopping the factory leaves no worker running and starts none
       Given the owner has started the factory with `aspire run`
       When the worker's lock connection is ended by Postgres
-      Then within 30 seconds the dashboard shows the worker as running again
+      Then within 30 seconds the worker's log in the dashboard records that the worker was started again, and the dashboard shows the worker resource as running
       When the owner stops `aspire run`
       Then no worker process is left running on the machine
       And the worker lock is free

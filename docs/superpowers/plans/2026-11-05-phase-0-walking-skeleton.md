@@ -5605,9 +5605,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A worker still starting as `aspire run` ends is stopped once it's up,
   and logged as exiting cleanly.
   It logs each exit, wait and start.
-  A worker that lost the lock rejects `Worker.done` once its lock connection has closed.
-  It doesn't wait for a job still under way:
-  a tick stuck on a database that stopped answering would hold the exit back until the database answered.
+  A worker that lost the lock rejects `Worker.done` once its lock connection has closed
+  and the job under way has ended, or `FAIL_WAIT_MS` (5 seconds) after, whichever comes first.
+  The wait lets a tick that claimed an item record its cell's `execution_name`, which the kill switch reads.
+  The limit, on the real clock, keeps a tick stuck on a database that stopped answering from holding the exit back until the database answered.
   That job isn't run again,
   and it claims nothing without the lock connection.
   `src/worker/restart.test.ts` covers the waits, the reset and the clean exits.

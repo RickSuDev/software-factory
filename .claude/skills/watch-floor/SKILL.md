@@ -31,7 +31,7 @@ Done when the first digest line arrives.
 | `#N NeedsInput` under waiting, or `rule approval: #N` | Report it with the question or the rule change from the item's Run detail. The owner answers. |
 | An item newly in the `failed:` part | Report it to the owner with why it failed and the last lines of its Run detail. The owner decides whether to re-queue it. |
 | `restart needed for <sha>` under banners | Restart the factory (below), unless a `--restart` you started is still running. |
-| Any other banner, `usage pause until`, or `next up` holds items while no `in flight` item is `InProgress` | Report what holds the factory. Drain, Pause, the kill switch, the usage pause and a Prepare restart the owner set are the owner's controls. |
+| Any other banner, `usage pause until`, or `next up` holds items while no `in flight` item is `InProgress` | Report what holds the factory, leaving out the `restart pending` banner while a `--restart` you started runs. Drain, Pause, the kill switch and the usage pause are the owner's controls. |
 | One item `InProgress` in the same stage for over an hour | Check its cell: `docker ps --filter ancestor=factory-cell:local`, then `docker exec <cell> ps -eo etime,args`. A long BDD run is normal; report only a cell with no live work. |
 
 A `FeatureChangeRequest` item shows on no part of the Floor yet. When an `InProgress` item leaves `in flight`, run `aspire logs cell-api --search "FeatureChangeRequest"`. A line `item N: InProgress -> FeatureChangeRequest (feature_change_requested)` means its stage asked to change a locked feature file. Report it with the request the factory posted as a comment on issue #N.
@@ -50,7 +50,18 @@ It signs in through Keycloak as above and posts the approval to the BFF's `/bff/
 node .claude/skills/watch-floor/watch-floor.mjs --restart
 ```
 
-It posts Prepare restart, so each cell ends its claim at its next stage boundary and the digest shows `restart pending, <n> running`. Once no cell runs it fast-forwards the main checkout to `origin/main`, restarts `api`, `cell-api`, `bff` and `worker` through Aspire (`migrate` and `spa-build` first when `main` changed `db/migrations/` or `web/`), and waits for the worker to run `main`. Done when it prints `done: the factory runs <sha>`. Any `STOP:` line ends it and goes to the owner as written: a change to `package.json`, `package-lock.json` or `aspire-apphost/` needs an npm install or an AppHost restart by hand, and a STOP after the drain leaves Prepare restart on, so the factory claims nothing until the owner acts.
+It checks the change from the commit the services run to `origin/main` first, then posts Prepare restart, or adopts one already in force. Each cell ends its claim at its next stage boundary, and the digest shows `restart pending, <n> running`. Once no cell runs, the script:
+
+1. Fast-forwards the main checkout to the `origin/main` it checked.
+2. Restarts `migrate` and `spa-build` and waits for a clean exit, when `main` changed `db/migrations/` or `web/`.
+3. Restarts `api`, `cell-api`, `bff` and `worker` through Aspire.
+4. Waits for the worker to run that commit.
+
+Done when it prints `done: the factory runs <sha>`. Any `STOP:` line ends it and goes to the owner as written. A STOP before the drain posts nothing:
+- `package.json`, `package-lock.json`, `web/package.json`, `web/package-lock.json` or `aspire-apphost/` changed, which needs an npm install or an AppHost restart by hand.
+- The main checkout has local commits, or uncommitted or untracked changes to a file `main` changes.
+
+A STOP after the drain says what it already did and leaves Prepare restart on, so the factory claims nothing until the owner acts. Resume or a worker restart that clears Prepare restart mid-drain also stops it, before any service restarts.
 
 **Reading a lost claim.** A `lease_expired` transition has three sources, told apart by the process that logs it:
 

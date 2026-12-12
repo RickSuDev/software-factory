@@ -155,8 +155,9 @@ export const BY_HAND = /^(package(-lock)?\.json|web\/package(-lock)?\.json|aspir
 
 /**
  * Answers the Floor's "restart needed" prompt: posts Prepare restart, waits until no cell runs, fast-forwards the main
- * checkout to origin/main, restarts the services through Aspire, and waits until the worker runs main. Stops, saying why,
- * before posting anything when main changes a file in BY_HAND or one the main checkout has uncommitted changes to.
+ * checkout to the origin/main it checked, restarts the services through Aspire, and waits until the worker runs it.
+ * Every check runs before anything is posted, on the change from the commit the services run (cellImage.started) to
+ * origin/main. Any failure ends on a STOP line naming what it already did.
  */
 async function restart() {
   const root = repoRoot();
@@ -164,23 +165,30 @@ async function restart() {
   const sh = (cmd) => execSync(cmd, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   const say = (m) => console.log(new Date().toISOString().slice(11, 19), m);
   const stop = (m, code) => { say(`STOP: ${m}`); process.exit(code); };
+  const lines = (out) => out.split("\n").filter(Boolean);
   let jar = await signIn();
+  // Any failure reads as "no answer this poll": the BFF is often down or 5xx while its own service restarts.
   const floor = async () => {
-    try { return await call(jar, "/bff/v1/floor"); } catch (e) { if (e.status !== 401 && e.status) throw e; jar = await signIn().catch(() => null); return null; }
+    try { return await call(jar ??= await signIn(), "/bff/v1/floor"); } catch (e) { if (e.status === 401 || !e.status) jar = null; return null; }
   };
 
   const first = await call(jar, "/bff/v1/floor");
   if (!first.cellImage?.restart) stop("the Floor shows no \"restart needed\" prompt", 2);
-  sh("git fetch -q origin");
-  const from = sh("git rev-parse HEAD"), to = sh("git rev-parse origin/main");
-  const changed = from === to ? [] : sh(`git diff --name-only ${from} ${to}`).split("\n").filter(Boolean);
+  try { sh("git fetch -q origin"); } catch (e) { stop(`git fetch failed: ${e.message.split("\n")[0]}`, 3); }
+  const head = sh("git rev-parse HEAD"), to = sh("git rev-parse origin/main");
+  let base;
+  try { base = sh(`git rev-parse ${first.cellImage.started ?? head}^{commit}`); } catch { stop(`the services run ${first.cellImage.started}, a commit this checkout lacks`, 3); }
+  // What the deploy changes, from what the services run; --no-renames so a file moved out of a BY_HAND path still lists.
+  const changed = base === to ? [] : lines(sh(`git diff --no-renames --name-only ${base} ${to}`));
   const byHand = changed.filter((p) => BY_HAND.test(p));
   if (byHand.length) stop(`main changes ${byHand.join(", ")}, which needs an npm install or an AppHost restart by hand`, 3);
-  const dirty = new Set(sh("git status --porcelain").split("\n").filter(Boolean).map((l) => l.slice(3)));
-  const clash = changed.filter((p) => dirty.has(p));
-  if (clash.length) stop(`the main checkout has uncommitted changes to ${clash.join(", ")}, which main also changes`, 4);
+  try { sh(`git merge-base --is-ancestor ${head} ${to}`); } catch { stop(`the main checkout's HEAD ${head.slice(0, 7)} has commits origin/main lacks, so it can't fast-forward`, 4); }
+  const pulled = head === to ? [] : lines(sh(`git diff --no-renames --name-only ${head} ${to}`));
+  const dirty = new Set(lines(sh("git status --porcelain -uall --no-renames")).map((l) => l.slice(3)));
+  const clash = pulled.filter((p) => dirty.has(p));
+  if (clash.length) stop(`the main checkout has uncommitted or untracked changes to ${clash.join(", ")}, which main also changes`, 4);
 
-  if (first.restart) say(`Prepare restart already in force, ${first.restart.running} running`);
+  if (first.restart) say(`adopting the Prepare restart already in force, ${first.restart.running} running`);
   else {
     await call(jar, "/bff/v1/overrides", {
       method: "POST", headers: { "content-type": "application/json" },
@@ -191,23 +199,39 @@ async function restart() {
 
   for (let i = 0; ; i++) {
     const f = await floor();
-    const running = f ? (f.restart?.running ?? f.productionLine.filter((r) => r.state === "InProgress").length) : null;
-    if (running === 0) break;
-    if (i >= 240) stop(`${running} cell(s) still running after 120 minutes; Prepare restart is left on`, 5);
+    if (f && !f.restart) stop("Prepare restart was cleared during the drain, by Resume or a worker restart; cells may be claiming again, so nothing was restarted", 5);
+    if (f?.restart.running === 0) break;
+    if (i >= 240) stop(`${f?.restart.running ?? "?"} cell(s) still running after 120 minutes; Prepare restart is left on`, 5);
     await new Promise((r) => setTimeout(r, 30_000));
   }
   say("no cell running");
 
-  if (from !== to) { sh("git pull -q --ff-only origin main"); say(`main checkout now at ${to.slice(0, 7)}`); }
-  const restartResource = (r) => { say(`restarting ${r}`); sh(`aspire resource ${r} restart --apphost "${apphost}"`); };
-  if (changed.some((p) => p.startsWith("db/migrations/"))) restartResource("migrate");
-  if (changed.some((p) => p.startsWith("web/"))) restartResource("spa-build");
-  for (const r of ["api", "cell-api", "bff", "worker"]) restartResource(r);
+  const done = [];
+  const step = (what, fn) => {
+    try { fn(); done.push(what); } catch (e) {
+      stop(`${what} failed (${e.message.split("\n")[0]}); done so far: ${done.join(", ") || "nothing"}; Prepare restart is left on`, 6);
+    }
+  };
+  if (head !== to) step(`fast-forward to ${to.slice(0, 7)}`, () => sh(`git merge -q --ff-only ${to}`));
+  const aspire = (args) => sh(`aspire ${args} --apphost "${apphost}" --non-interactive`);
+  // migrate and spa-build run once and exit; their dependants restart only after a clean exit.
+  const runOnce = (r) => { say(`restarting ${r}`); step(r, () => {
+    const since = Date.now();
+    aspire(`resource ${r} restart`);
+    aspire(`wait ${r} --status down --timeout 600`);
+    const out = aspire(`describe ${r} --format Json`);
+    const res = JSON.parse(out.slice(out.indexOf("{"))).resources.find((x) => x.displayName === r);
+    if (!res || !(Date.parse(res.stopTimestamp) >= since) || res.exitCode !== 0) throw new Error(`${r} ended with exit code ${res?.exitCode ?? "?"}`);
+  }); };
+  if (changed.some((p) => p.startsWith("db/migrations/"))) runOnce("migrate");
+  if (changed.some((p) => p.startsWith("web/"))) runOnce("spa-build");
+  for (const r of ["api", "cell-api", "bff", "worker"]) { say(`restarting ${r}`); step(r, () => aspire(`resource ${r} restart`)); }
 
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 15_000));
-    const f = await floor().catch(() => null);
-    if (f && !f.restart && !f.cellImage?.restart && f.cellImage?.started === to) { say(`done: the factory runs ${to.slice(0, 7)}`); return; }
+    const f = await floor();
+    const started = f?.cellImage?.started;
+    if (f && !f.restart && !f.cellImage.restart && started && to.startsWith(started)) { say(`done: the factory runs ${to.slice(0, 7)}`); return; }
   }
   stop(`10 minutes after the restart the Floor still shows a restart or a worker not on ${to.slice(0, 7)}; read aspire logs worker`, 6);
 }

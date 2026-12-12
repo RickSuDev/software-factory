@@ -2917,6 +2917,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     A claim a restart or a drain ends goes through `endClaimForWrapUp`,
     not `expireLeases`,
     so it leaves the count as it is.
+    A claim whose cell reported an attempt `stopped`, or called `POST release`,
+    and kept the claim under a pause, the kill switch or an operator's stop leaves it too.
+    Both routes set `run.cell_stopped_generation` to the claim's lease generation (migration `032_run_cell_stopped.sql`),
+    and `countDeath` counts nothing while it equals the item's `lease_generation`.
   - **Concurrency.**
     Two concurrent `claimNext` calls with one Queued item return one claim and one null.
     Use `SELECT ... FOR UPDATE SKIP LOCKED`.

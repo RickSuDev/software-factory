@@ -384,13 +384,16 @@ A task that touches one of them follows this section and does not restate it.
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
    the `ready` ones first
    (Queued, or SignOff or NeedsInput with an answer: work to do now),
-   then the PR items waiting on CI at pr-review (`lending`: Queued at pr-review with its claim ended on CI still running, PBI 515),
-   then those waiting on a person (InReview, FeatureChangeRequest, an unanswered question),
+   then the lending PR items (`lending`: Queued at pr-review with its claim ended on CI still running, PBI 515 and PBI 735,
+   or InReview, its PR waiting on a reviewer, PBI 897),
+   then those waiting on a person (FeatureChangeRequest, an unanswered question),
    each in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
-   A slot kept for an InReview item stays empty.
    PBI 735: a slot kept for a PR item waiting on CI at pr-review is lent.
-   One waiting on CI at address keeps its slot empty.
+   PBI 897: so is one kept for an InReview PR item.
+   One waiting on CI at address, or a FeatureChangeRequest PR item, keeps its slot empty.
+   A lender whose slot a borrower holds takes no part in later ticks' sharing while it still waits,
+   so its slot is lent once.
    After the free slots,
    each lent slot takes the next item in claim order through `claimNext`'s `lentBy`,
    which records the lender on the item (`item.lent_by`, migration 031) for that claim's lease generation alone,
@@ -402,11 +405,19 @@ A task that touches one of them follows this section and does not restate it.
    so the Start now claims after it take that item over the limit with no loan,
    and a recalled loan never tells a Start now cell to hand back (PBI 712).
    Once the tick's claims are done,
-   `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now that CI on its PR finished,
+   `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now,
+   since CI on its PR finished or its review sent it back (PBI 897),
    while no slot is free.
    A lease renewal then answers `restarting: true` to that borrower's cell,
    and its release records `reason: "loan_recalled"` on its `lease_expired`.
    The lender, a PR item, takes the slot on the next tick, ahead of every other Queued item save a standing break's bug item.
+   PBI 897: `returnedLoans` in `src/store/loans.ts` reads each recalled loan whose borrower has since left InProgress,
+   and `tick` claims its lender into the slot handed back.
+   For a loan made during a review (`item.lent_during_review`, set by `claimNext` from `lentDuringReview`),
+   it does so even when no slot is free by the count,
+   since a Start now cell over the limit may still fill it.
+   A loan made while CI ran goes back only into a free slot, as under PBI 735.
+   Then `settleReturned` clears the recall, so the slot goes back once only.
    Below `review_capacity` open factory PRs the slots left take other work as usual.
    At or over it,
    nothing but PR work is claimed,
@@ -6559,7 +6570,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The lease answer at review capacity has its tests in `src/control/lease-answer.test.ts`,
     and PBI 711's scenarios cover the rest.
   - **Lent slots (PBI 735).**
-    `src/store/loans.test.ts` covers the loan a claim records and `noOpenPr`.
+    `src/store/loans.test.ts` covers the loan a claim records, `noOpenPr` and the returned loans (PBI 897).
     With `tick`:
     - A PR item waiting on CI lends its slot,
       and once CI finishes with no slot free the tick recalls the loan.
@@ -6570,8 +6581,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       it's claimed over the limit with no loan,
       the lent slot goes to the next item in claim order,
       and CI finishing recalls nothing of it.
+    - An InReview PR item lends its slot once,
+      and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
+    - A borrower handing back a recalled review loan returns its slot to the lender,
+      though a Start now cell over the limit fills the count,
+      and the slot goes back once only (PBI 897).
+      A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
-    and PBI 735's scenarios cover the rest.
+    and the scenarios of PBI 735 and PBI 897 cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,

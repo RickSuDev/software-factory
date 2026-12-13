@@ -3,12 +3,12 @@
 /**
  * The PR work is every item with an open factory PR (`pr`) and every item one of them depends on, in claim order.
  * Each such item that keeps a slot (`keeps`: idle, not held and not blocked) takes one of the `free` slots while any
- * is left, so its slot goes to no other item while its PR waits on a reviewer. When those items outnumber the free
- * slots, the ones with work to do now go first, in claim order, then the PR items waiting on CI, and the ones waiting
- * on a person (InReview, FeatureChangeRequest, an unanswered question) take what's left, so a PR that waits on a
- * reviewer never keeps a slot from one with work to do. `kept` is the items that keep their slot, and the tick claims
- * each that can be claimed.
- * PBI 735: a PR item waiting on CI (`lending`) can't be claimed until CI finishes, so the slot it would keep is lent:
+ * is left. When those items outnumber the free slots, the ones with work to do now go first, in claim order, then the
+ * lending PR items, and the ones waiting on a person (FeatureChangeRequest, an unanswered question) take what's left,
+ * so a PR item that waits never keeps a slot from one with work to do. `kept` is the items that keep their slot, and
+ * the tick claims each that can be claimed.
+ * PBI 735: a PR item waiting on CI (`lending`) can't be claimed until CI finishes, and PBI 897: nor can one InReview
+ * whose PR waits on a reviewer (`lending` too) until the review sends it back, so the slot either would keep is lent:
  * `lent` names those PR items, in claim order, and each lent slot takes the next item in claim order, even at or over
  * `capacity`. Below `capacity` open factory PRs the slots left over (`others`) take other work as usual. At or over it,
  * `others` is 0: only PR work and the lent slots go on.

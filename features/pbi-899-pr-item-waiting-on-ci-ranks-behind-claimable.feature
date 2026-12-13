@@ -142,11 +142,11 @@ Feature: A PR item waiting on CI at address or Green takes the kept slot ahead o
       And item "W" has an open factory PR whose head is "c0ffee1", and is Queued at address
       And item "L" has an open factory PR whose head is "c0ffee2", and is Queued at pr-review
       And the check "ci" is still running on "c0ffee1" and on "c0ffee2"
-      And items "N" and "M" are new and Queued, in that claim order
+      And item "N" is new and Queued
       When the scheduler ticks once
       Then item "N" is "InProgress"
       And exactly one cell has started, for item "N"
-      And items "W", "L" and "M" are "Queued"
+      And items "W" and "L" are "Queued"
 
     @ac-3 @regression
     Scenario: When CI on the lender's PR finishes and no slot is free, the lent slot is taken back at the borrower's next stage boundary

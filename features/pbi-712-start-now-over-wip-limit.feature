@@ -21,6 +21,9 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
   each test starts for itself, so cells and CI both run them. The board, GitHub, CI and the cells are fakes.
   Items have the same priority, no labels other than the factory's own, no dependencies and no open PR, and
   no item waits on a person, unless a scenario says otherwise. The review capacity is 3.
+  Since #897 the slot kept for a PR waiting on a reviewer is lent to the next item in claim order, though at review
+  capacity never to an item whose run resumes at open-pr. So in the scenarios here where the waiting count is at
+  review capacity, the item without Start now resumes at open-pr, and only review capacity holds it back.
 
   Background:
     Given the control plane is running with a fake board
@@ -336,10 +339,10 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
   Rule: The waiting-count brake doesn't hold a Start now item back
 
     @ac-8
-    Scenario Outline: With <waiting> items waiting on a person, a Start now item is claimed and new work without it isn't
+    Scenario Outline: With <waiting> items waiting on a person, a Start now item is claimed and an item about to open a PR without it isn't
       Given current WIP is 2
       And <waiting> items wait on a person: unanswered sign-offs, unanswered questions or PRs in review
-      And item "B" is Queued without Start now, first on the board
+      And item "B" is Queued without Start now, first on the board, its run resuming at open-pr
       And item "S" is Queued and marked Start now
       When the scheduler ticks
       Then a cell starts for item "S"
@@ -369,7 +372,7 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
     Scenario: An item given Start now while the brake is on is claimed on the next tick
       Given current WIP is 2
       And 3 items wait on a person: unanswered sign-offs, unanswered questions or PRs in review
-      And item "S" is Queued
+      And item "S" is Queued, its run resuming at open-pr
       When the scheduler ticks
       Then item "S" is "Queued"
       When the operator presses "Start now" on item "S" with the reason "customer demo on Friday"

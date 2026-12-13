@@ -53,7 +53,7 @@ Feature: Operators change WIP, review capacity and usage reserve live, with vali
     @ac-1 @db
     Scenario: The scheduler stops starting work on its next turn after review capacity goes down, with no restart
       Given "octo" is an operator
-      And two items are waiting on review and another is queued
+      And two items are waiting on review and another is queued to open its PR
       When "octo" changes review capacity to "2" on the Configuration page, giving the reason "Reviews are piling up."
       And the scheduler takes its next turn, with no restart
       Then the queued item is still queued

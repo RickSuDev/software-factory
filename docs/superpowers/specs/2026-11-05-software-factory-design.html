@@ -987,15 +987,15 @@ stateDiagram-v2
 
     Each item with an open factory PR keeps one WIP slot until its PR closes,
 
-    whether a cell works on it right now or not,
-
-    so the slot goes to no other item while the PR waits on a reviewer.
+    whether a cell works on it right now or not.
 
     Once that item can be claimed,
 
     it takes its slot on the next tick.
 
-    While CI on the PR runs at PR review,
+    While CI on the PR runs at PR review (PBI 735),
+
+    or while the item is InReview and its PR waits on a reviewer (PBI 897),
 
     the item can't be claimed,
 
@@ -1003,7 +1003,7 @@ stateDiagram-v2
 
     as a free slot would be,
 
-    even at or over <code>review_capacity</code> (PBI 735).
+    even at or over <code>review_capacity</code>.
 
     At or over it,
 
@@ -1021,13 +1021,25 @@ stateDiagram-v2
 
     and the lent slot goes to the next item in claim order.
 
-    When CI on the lender's PR finishes and no slot is free,
+    When CI on the lender's PR finishes,
+
+    or the review sends the item back to a stage that can be claimed,
+
+    such as address after the reviewer requests changes,
+
+    and no slot is free,
 
     the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
 
     as under a drain,
 
-    and the PR item is claimed on the next tick.
+    and the PR item is claimed on the next tick,
+
+    into the slot handed back.
+
+    A slot lent during a review goes back to its PR item even when a Start now cell over the limit still fills the count (PBI 897).
+
+    A slot lent while CI runs goes back only once fewer items are in flight than current WIP, as under PBI 735.
 
     With more open factory PRs than slots,
 
@@ -5992,7 +6004,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so once the factory is over the cap,
 
-    no item without Start now is claimed until fewer items are in flight than current WIP.</li>
+    no item without Start now is claimed until fewer items are in flight than current WIP,
+
+    save one: a PR item taking back the slot it lent during a review, which a borrower handed back (PBI 897).
+
+    The Start now cell never hands back, so without that the PR item would wait on it.</li>
 
     <li><b>Cold start.</b>
 

@@ -168,6 +168,33 @@ Given(re(`item "([^"]+)" is Queued without Start now, first on the board`), long
   assert.ok(!(await markedStartNow(name, this)), `item "${name}" is marked Start now`);
 });
 
+/** Gives the Queued item a run part-way through, resuming at open-pr, which no lent slot takes at review capacity (#897). */
+async function resumingAtOpenPr(world: object, name: string): Promise<void> {
+  await repo(world);
+  const runId = await run(itemOf(world, name).id, "open-pr");
+  p515(world).runs.set(name, runId);
+  await stages(runId, BEFORE["open-pr"]);
+}
+
+Given(re(`item "([^"]+)" is Queued without Start now, first on the board, its run resuming at open-pr`), long, async function (name: string) {
+  await newItem(this, name, "Queued");
+  await resumingAtOpenPr(this, name);
+  const others = [...p265(this).items.entries()].filter(([n]) => n !== name).sort((a, b) => a[1].rank - b[1].rank).map(([n]) => n);
+  await orderBoard(this, [name, ...others]);
+  assert.ok(!(await markedStartNow(name, this)), `item "${name}" is marked Start now`);
+});
+
+Given(re(`item "([^"]+)" is Queued, its run resuming at open-pr`), long, async function (name: string) {
+  await newItem(this, name, "Queued");
+  await resumingAtOpenPr(this, name);
+  const row = (await pool().query<{ state: string; next_stage: string | null }>(
+    "select i.state, r.next_stage from item i left join run r on r.item_id = i.id and r.ended_at is null where i.id = $1",
+    [itemOf(this, name).id])).rows[0];
+  assert.ok(row, `no item "${name}" was set up`);
+  assert.equal(row.state, "Queued", `item "${name}" isn't Queued`);
+  assert.equal(row.next_stage, "open-pr", `item "${name}"'s run doesn't resume at open-pr`);
+});
+
 Given(re(`item "([^"]+)" is Queued, marked Start now, and has no "bug" label`), long, async function (name: string) {
   await newItem(this, name, "Queued");
   await startNow(this, name);

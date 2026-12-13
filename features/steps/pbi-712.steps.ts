@@ -168,6 +168,27 @@ Given(re(`item "([^"]+)" is Queued without Start now, first on the board`), long
   assert.ok(!(await markedStartNow(name, this)), `item "${name}" is marked Start now`);
 });
 
+/** Gives the Queued item a run part-way through, resuming at open-pr, which no lent slot takes at review capacity (#897). */
+async function resumingAtOpenPr(world: object, name: string): Promise<void> {
+  await repo(world);
+  const runId = await run(itemOf(world, name).id, "open-pr");
+  p515(world).runs.set(name, runId);
+  await stages(runId, BEFORE["open-pr"]);
+}
+
+Given(re(`item "([^"]+)" is Queued without Start now, first on the board, its run resuming at open-pr`), long, async function (name: string) {
+  await newItem(this, name, "Queued");
+  await resumingAtOpenPr(this, name);
+  const others = [...p265(this).items.entries()].filter(([n]) => n !== name).sort((a, b) => a[1].rank - b[1].rank).map(([n]) => n);
+  await orderBoard(this, [name, ...others]);
+  assert.ok(!(await markedStartNow(name, this)), `item "${name}" is marked Start now`);
+});
+
+Given(re(`item "([^"]+)" is Queued, its run resuming at open-pr`), long, async function (name: string) {
+  await newItem(this, name, "Queued");
+  await resumingAtOpenPr(this, name);
+});
+
 Given(re(`item "([^"]+)" is Queued, marked Start now, and has no "bug" label`), long, async function (name: string) {
   await newItem(this, name, "Queued");
   await startNow(this, name);

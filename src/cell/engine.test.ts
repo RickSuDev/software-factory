@@ -1153,6 +1153,29 @@ describe("runCell", () => {
       assert.match(m, new RegExp(`CI[^.]*${head.slice(0, 7)}|${head.slice(0, 7)}[^.]*CI`));
       assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
     });
+
+    // A claim that skipped the merge still holds its older base, so a failing `run:` line is re-run at that base, as
+    // PBI 754 has it, not at the fetched `origin/<base>`. A failure the old base had and main has since fixed asks the
+    // base question instead of being charged to the item.
+    test("a Green claim that resumes a CI wait and skips a clean base merge runs a failing `run:` line at the base the branch holds", async () => {
+      const { h } = waitAt("green");
+      const old = git(h.origin, "rev-parse", "main");
+      const other = join(h.root, "other");
+      git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      writeFileSync(join(other, "fixed.txt"), "the fix\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "main fixed");
+      git(other, "push", "-q", "origin", "main");
+      h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: test -f fixed.txt || { echo 'not ok 1 - parses the config'; exit 1; }`\n");
+      reports(h, true);
+      assert.equal(await h.run(), "waiting");
+      assert.ok(!h.started().includes("merge"));
+      const t = h.transitions().at(-1)!;
+      assert.equal(t.event, "blocked");
+      assert.deepEqual(t.question.baseFailure, { sha: old, tests: ["parses the config"], base: "main" });
+    });
   });
 
   // PBI 550: a Definition of Done that names a CI check moves Green's gate to CI on Green's pushed commit.

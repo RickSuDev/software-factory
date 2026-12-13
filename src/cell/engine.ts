@@ -1505,12 +1505,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // item's branch, and at most once per commit. A base run that throws counts as one that shares no failing test.
   const baseRuns = new Map<string, Promise<{ sha: string; tests: string[] }>>();
   const onBase = (command: string) => {
-    const key = `${baseMerged ? "merged" : "held"}\0${command}`;
+    const key = `${baseMergedIn ? "merged" : "held"}\0${command}`;
     let r = baseRuns.get(key);
     if (!r) {
       // A base run that can't run at all (no origin/<base>, no temp folder, a locked worktree) proves nothing against the
       // base, so the failure stays the item's and is retried as before, instead of ending the cell.
-      r = runOnBase(dir, ctx.base, command, config.commands.setup, exec, !baseMerged)
+      r = runOnBase(dir, ctx.base, command, config.commands.setup, exec, !baseMergedIn)
         .then((b) => ({ sha: b.sha, tests: b.code === 0 ? [] : failingTests(b.out) }))
         .catch((e) => {
           console.error(`running a Definition of Done command on origin/${ctx.base} failed, so its failure stays the item's:`, e);
@@ -2706,8 +2706,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // opens no attempt: the lease is lost or can't be renewed, so it rethrows the fence's reason for finish to act on.
   // Returns whether the merge moved the branch's head. `baseMerged` says whether this claim has merged the base yet.
   // PBI 809: `mergeable` true, GitHub reporting that the PR merges cleanly with its base, fetches the base but leaves
-  // the branch as it is on GitHub, noting the fetched commit in `unmerged` when the branch lacks it.
+  // the branch as it is on GitHub, noting the fetched commit in `unmerged` when the branch lacks it. Such a claim has
+  // dealt with the base, so `baseMerged` is set and Open PR doesn't merge it, but `baseMergedIn` stays false: the branch
+  // still holds its older base, so onBase runs a failing command there (PBI 754), not at the fetched `origin/<base>`.
   let baseMerged = false;
+  let baseMergedIn = false;
   const mergeBase = async (stage: string, mergeable: boolean | null = null): Promise<boolean> => {
     baseMerged = true;
     const before = await git.head();
@@ -2719,6 +2722,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (!held) unmerged = baseAt;
         return [];
       }
+      baseMergedIn = true;
       return git.mergeAt(ctx.base, baseAt);
     })().catch(async (e: unknown) => {
       if (fence.signal.aborted) throw fence.signal.reason ?? e;

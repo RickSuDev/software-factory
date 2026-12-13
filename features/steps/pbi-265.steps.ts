@@ -202,6 +202,16 @@ export async function inState(world: object, name: string, state: string): Promi
 Given(
   re(`item "([^"]+)" is (in NeedsInput with its question answered|in SignOff with its sign-off answered|in NeedsInput with its question unanswered)`),
   async function (name: string, state: string) {
+    // #921 says this of an item a step before set up, after the tick: then it reads the item, and sets up nothing.
+    if (ctx(this).items.has(name) && state === "in NeedsInput with its question unanswered") {
+      const id = itemOf(this, name).id;
+      const r = (await pool().query<{ state: string; open: number }>(
+        `select state, (select count(*)::int from question q where q.item_id = i.id and q.kind = 'needs_input' and q.answer is null and q.closed_at is null) as open
+         from item i where i.id = $1`, [id])).rows[0];
+      assert.equal(r.state, "NeedsInput", `item "${name}" is ${r.state}, not NeedsInput`);
+      assert.ok(r.open > 0, `item "${name}"'s question is answered`);
+      return;
+    }
     await inState(this, name, state);
   },
 );

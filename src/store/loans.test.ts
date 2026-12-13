@@ -86,9 +86,18 @@ describe("slot loans", dbTest, () => {
     await recallLoan(db.pool, b);
     assert.deepEqual(await returnedLoans(db.pool), [], "a borrower still running hasn't returned the slot");
     await withTx(db.pool, (c) => transitionItem(c, b, "lease_expired", { actor: "system", actorId: "unit" }));
-    assert.deepEqual(await returnedLoans(db.pool), [{ borrower: b, lender: p }]);
+    assert.deepEqual(await returnedLoans(db.pool), [{ borrower: b, lender: p, duringReview: false }]);
     await settleReturned(db.pool, [b]);
     assert.deepEqual(await returnedLoans(db.pool), []);
+  });
+
+  test("a returned loan says whether its lender waited on a reviewer when it lent the slot (PBI 897)", async () => {
+    const p = await item("P", "Queued", 1, "address");
+    const b = await item("B", "Queued", 2);
+    await claim({ only: [b], lentBy: p, lentDuringReview: true });
+    await recallLoan(db.pool, b);
+    await withTx(db.pool, (c) => transitionItem(c, b, "lease_expired", { actor: "system", actorId: "unit" }));
+    assert.deepEqual(await returnedLoans(db.pool), [{ borrower: b, lender: p, duringReview: true }]);
   });
 
   test("a handed-back claim whose loan wasn't recalled returns nothing (PBI 897)", async () => {

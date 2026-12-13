@@ -412,9 +412,12 @@ A task that touches one of them follows this section and does not restate it.
    and its release records `reason: "loan_recalled"` on its `lease_expired`.
    The lender, a PR item, takes the slot on the next tick, ahead of every other Queued item save a standing break's bug item.
    PBI 897: `returnedLoans` in `src/store/loans.ts` reads each recalled loan whose borrower has since left InProgress,
-   and `tick` claims its lender into the slot handed back even when no slot is free by the count,
-   since a Start now cell over the limit may still fill it,
-   then `settleReturned` clears the recall, so the slot goes back once only.
+   and `tick` claims its lender into the slot handed back.
+   For a loan made during a review (`item.lent_during_review`, set by `claimNext` from `lentDuringReview`),
+   it does so even when no slot is free by the count,
+   since a Start now cell over the limit may still fill it.
+   A loan made while CI ran goes back only into a free slot, as under PBI 735.
+   Then `settleReturned` clears the recall, so the slot goes back once only.
    Below `review_capacity` open factory PRs the slots left take other work as usual.
    At or over it,
    nothing but PR work is claimed,
@@ -6564,9 +6567,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and CI finishing recalls nothing of it.
     - An InReview PR item lends its slot once,
       and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
-    - A borrower handing back a recalled loan returns its slot to the lender,
+    - A borrower handing back a recalled review loan returns its slot to the lender,
       though a Start now cell over the limit fills the count,
       and the slot goes back once only (PBI 897).
+      A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
     and the scenarios of PBI 735 and PBI 897 cover the rest.
   - **Usage reserve.**

@@ -29,12 +29,13 @@ export async function recallLoan(c: pg.Pool | pg.PoolClient, borrower: string): 
 /**
  * PBI 897: every recalled loan whose borrower has since handed back its claim, so the slot it held is its lender's
  * again, in the order they were taken. Leaving InProgress raised its lease generation by 1 past the claim's, and no
- * claim has come since. The scheduler claims each lender into that slot, even with no slot free by the
- * count (a Start now cell over the limit may fill the count), then settles the loan.
+ * claim has come since. `duringReview` is whether the lender waited on a reviewer when it lent the slot. The scheduler
+ * claims each such lender into that slot, even with no slot free by the count (a Start now cell over the limit may fill
+ * the count). A lender that waited on CI is claimed only into a free slot, as under PBI 735. Then it settles the loan.
  */
-export async function returnedLoans(c: pg.Pool | pg.PoolClient): Promise<{ borrower: string; lender: string }[]> {
-  return (await c.query<{ borrower: string; lender: string }>(
-    `select id as borrower, lent_by as lender from item
+export async function returnedLoans(c: pg.Pool | pg.PoolClient): Promise<{ borrower: string; lender: string; duringReview: boolean }[]> {
+  return (await c.query<{ borrower: string; lender: string; duringReview: boolean }>(
+    `select id as borrower, lent_by as lender, lent_during_review as "duringReview" from item
      where state <> 'InProgress' and lent_by is not null and lent_generation = lease_generation - 1 and loan_recalled
      order by lent_generation, id`,
   )).rows;

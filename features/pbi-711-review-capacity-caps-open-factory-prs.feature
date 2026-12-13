@@ -177,7 +177,7 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
 
     @ac-7
     Scenario: At capacity, one PR merging lets the next tick start an item about to open a PR in the freed slot
-      Given the factory has current WIP 1 and a review capacity of 2
+      Given the factory has current WIP 2 and a review capacity of 2
       And item "P1" has an open factory PR and is InReview, waiting on a reviewer
       And item "P2" has an open factory PR and is InReview, waiting on a reviewer
       And item "A" is Queued with its run part-way through, resuming from "open-pr"
@@ -187,9 +187,8 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       Then no cell has started
       When item "P1"'s PR merges
       And the scheduler ticks once
-      Then item "A" is "InProgress"
-      And exactly one cell has started, for item "A"
-      And item "B" is "Queued"
+      Then items "A" and "B" are "InProgress"
+      And exactly two cells have started, one for each of "A" and "B"
 
     @ac-7
     Scenario: An item that handed back at capacity is claimed again once a PR merges

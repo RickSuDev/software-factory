@@ -1035,9 +1035,11 @@ stateDiagram-v2
 
     and the PR item is claimed on the next tick,
 
-    into the slot handed back,
+    into the slot handed back.
 
-    even when a Start now cell over the limit still fills the count.
+    A slot lent during a review goes back to its PR item even when a Start now cell over the limit still fills the count (PBI 897).
+
+    A slot lent while CI runs goes back only once fewer items are in flight than current WIP, as under PBI 735.
 
     With more open factory PRs than slots,
 
@@ -6002,7 +6004,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so once the factory is over the cap,
 
-    no item without Start now is claimed until fewer items are in flight than current WIP.</li>
+    no item without Start now is claimed until fewer items are in flight than current WIP,
+
+    save one: a PR item taking back the slot it lent during a review, which a borrower handed back (PBI 897).
+
+    The Start now cell never hands back, so without that the PR item would wait on it.</li>
 
     <li><b>Cold start.</b>
 

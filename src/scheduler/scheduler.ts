@@ -765,7 +765,8 @@ async function claimFree(
   counts: { running: number; running_start_now: number; start_now: boolean; broken: boolean }, ci: { skip?: Set<string> },
 ) {
   let free = policy.current_wip - counts.running;
-  // PBI 897: a slot a borrower handed back on a recalled loan is its lender's, even when no slot is free by the count.
+  // PBI 897: a slot a borrower handed back on a recalled review loan is its lender's, even when a Start now cell fills
+  // the count. One handed back on a CI loan goes to its lender only when a slot is free, as under PBI 735.
   const returned = await returnedLoans(d.pool);
   // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot, no slot handed
   // back and no Start now item to claim stops here. It asks the repo host nothing.
@@ -782,16 +783,18 @@ async function claimFree(
   if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result)) === "started") free--;
   const tried = new Set([...skip, ...bugs]);
   // PBI 897: each lender whose borrower handed back its recalled loan is claimed into the slot handed back, ahead of the
-  // kept slots and the rest. A Start now cell over the limit may still fill the count (PBI 712), so the claim doesn't
-  // wait for a free slot then: it's claimed while the count, less the running Start now cells, is under the limit. The
-  // Start now cell is never the one to hand back. A slot a standing break's bug item took is gone, though, and while a
-  // break stands nothing goes over the limit (PBI 712), so then the lender waits for a free slot as under PBI 735.
+  // kept slots and the rest. For a loan lent while the lender waited on a reviewer, a Start now cell over the limit may
+  // still fill the count (PBI 712), so the claim doesn't wait for a free slot then: it's claimed while the count, less
+  // the running Start now cells, is under the limit. The Start now cell is never the one to hand back. A slot a standing
+  // break's bug item took is gone, though, and while a break stands nothing goes over the limit (PBI 712), so then the
+  // lender waits for a free slot as under PBI 735. A loan lent while CI ran works as under PBI 735: its lender is
+  // claimed only into a free slot.
   // Each returned loan is settled on this tick, claimed or not, so its slot goes back once only. A lender that can't be
   // claimed now takes a free slot later.
   if (returned.length > 0) await settleReturned(d.pool, returned.map((r) => r.borrower));
-  for (const { lender } of returned) {
+  for (const { lender, duringReview } of returned) {
     if (tried.has(lender)) continue;
-    if (free <= 0 && (counts.broken || free + counts.running_start_now <= 0)) break;
+    if (free <= 0 && (!duringReview || counts.broken || free + counts.running_start_now <= 0)) continue;
     const outcome = await startOne(d, { only: [lender], skip: tried }, result);
     tried.add(lender);
     if (outcome === "halt") return;
@@ -812,8 +815,9 @@ async function claimFree(
   // open-pr takes one, so no PR opens from a lent slot. No Start now item takes one either: its cell is never told to
   // hand back (PBI 712), so the Start now claims below take it over the limit, with no loan to recall.
   const capped = work.filter((w) => w.pr).length >= policy.review_capacity;
+  const review = new Set(work.filter((w) => w.review).map((w) => w.id));
   for (const lender of share.lent) {
-    const outcome = await startOne(d, { skip: others, lentBy: lender, noOpenPr: capped, noStartNow: true }, result);
+    const outcome = await startOne(d, { skip: others, lentBy: lender, lentDuringReview: review.has(lender), noOpenPr: capped, noStartNow: true }, result);
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
@@ -840,11 +844,13 @@ async function claimFree(
 async function lendingWork(pool: pg.Pool, skip: Set<string>) {
   const work = await prWork(pool);
   const prs = work.filter((w) => w.pr).map((w) => w.id);
-  const waiting = prs.length === 0 ? new Set<string>() : new Set((await pool.query<{ id: string }>(
-    `select i.id from item i where i.id = any($1::uuid[])
+  const rows = prs.length === 0 ? [] : (await pool.query<{ id: string; review: boolean }>(
+    `select i.id, i.state = 'InReview' as review from item i where i.id = any($1::uuid[])
        and (i.state = 'InReview' or (i.id = any($2::uuid[])
          and exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'pr-review')))`,
-    [prs, [...skip]])).rows.map((r) => r.id));
+    [prs, [...skip]])).rows;
+  const waiting = new Set(rows.map((r) => r.id));
+  const review = new Set(rows.filter((r) => r.review).map((r) => r.id));
   // A lender still waiting whose slot is out on loan already has it filled by its borrower, so it neither keeps a slot
   // nor lends one again this tick: its kept slot is lent once, and no other item's kept slot goes to a second loan.
   // Once it can be claimed it keeps a slot as before, so a free slot claims it this tick.
@@ -853,8 +859,8 @@ async function lendingWork(pool: pg.Pool, skip: Set<string>) {
      where state = 'InProgress' and lent_by = any($1::uuid[]) and lent_generation = lease_generation`,
     [work.map((w) => w.id)])).rows.map((r) => r.lender));
   return work.map((w) => lent.has(w.id) && waiting.has(w.id)
-    ? { ...w, keeps: false, lending: false }
-    : { ...w, lending: waiting.has(w.id) });
+    ? { ...w, keeps: false, lending: false, review: false }
+    : { ...w, lending: waiting.has(w.id), review: review.has(w.id) });
 }
 
 /**
@@ -876,7 +882,7 @@ async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefin
 /** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
  * the one PR item a kept slot may take (PBI 711), Start now claims over the limit (PBI 712), and a claim into a lent
  * slot (PBI 735). */
-type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; noOpenPr?: boolean; noStartNow?: boolean };
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing

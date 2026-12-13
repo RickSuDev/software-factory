@@ -5661,6 +5661,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A worker still starting as `aspire run` ends is stopped once it's up,
   and logged as exiting cleanly.
   It logs each exit, wait and start.
+  The dashboard shows the `worker` resource as running throughout,
+  since that resource is the supervisor,
+  so the owner reads each exit and new start in its log.
   A worker that lost the lock rejects `Worker.done` once its lock connection has closed
   and the job under way has ended, or `FAIL_WAIT_MS` (5 seconds) after, whichever comes first.
   The wait lets a tick that claimed an item record its cell's `execution_name`, which the kill switch reads.

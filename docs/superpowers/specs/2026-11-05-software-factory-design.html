@@ -3781,6 +3781,10 @@ Feature: Export invoices to CSV
 
     A worker still starting then is stopped once it's up.
 
+    The dashboard shows the <code>worker</code> resource as running throughout, since that resource is the supervisor.
+
+    The worker's exits, waits and new starts show in that resource's log.
+
     A worker that loses the lock exits once its lock connection has closed and the job under way has ended, or 5 seconds after, whichever comes first,
 
     so a tick that claimed an item records the cell it launched, where the kill switch finds it,

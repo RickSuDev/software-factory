@@ -706,8 +706,6 @@ type Local = {
   pid?: number;
   /** The real time the worker's lock connection was ended at. */
   lostAt?: number;
-  /** Each state `aspire describe` showed for the worker after that, with its exit code. */
-  seen: { at: number; state: string; exitCode: unknown }[];
   stoppedAt?: number;
   /**
    * What the factory's database said of the worker lock while `aspire stop` ran, oldest first, up to the last answer
@@ -720,7 +718,7 @@ type Local = {
 
 function lc(world: object): Local {
   const w = world as { pbi377local?: Local };
-  w.pbi377local ??= { started: false, seen: [] };
+  w.pbi377local ??= { started: false };
   return w.pbi377local;
 }
 
@@ -860,38 +858,43 @@ export async function endLockLocal(world: object): Promise<void> {
   l.lostAt = Date.now();
 }
 
-/** Watches the worker's state in `aspire describe` until `ok` holds of what was seen, or `ms` real milliseconds pass. */
-async function watchState(l: Local, ms: number, ok: () => boolean): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!ok()) {
-    if (Date.now() >= end) return false;
-    const s = workerState();
-    l.seen.push({ at: Date.now(), state: s.state, exitCode: s.exitCode });
-    await sleep(1_000);
-  }
-  return true;
+/** The worker resource's console in the dashboard, as `aspire logs` reads it. */
+const workerLog = () => sh(`aspire logs worker ${APPHOST}`).stdout;
+
+/** Whether `ok` holds of the worker's console log within `ms` real milliseconds, read every 2 seconds. */
+async function logShows(ms: number, ok: (log: string) => boolean): Promise<boolean> {
+  return within(Math.max(ms, 0), async () => {
+    await sleep(2_000);
+    return ok(workerLog());
+  });
 }
 
-const exitedNonZero = (l: Local) => l.seen.some((s) => !/running|starting/i.test(s.state) && s.exitCode !== undefined && Number(s.exitCode) !== 0);
-const runningAgain = (l: Local) => {
-  const i = l.seen.findIndex((s) => !/running/i.test(s.state));
-  return i >= 0 && l.seen.slice(i).some((s) => /running/i.test(s.state));
-};
+const EXIT_LINE = /The worker exited with a non-zero code/;
+const START_LINE = /The worker resource waited [\d.]+ seconds, so it starts the worker again/;
 
-Then("the dashboard shows the worker's exit with a non-zero code", local, async function () {
+Then("the worker's log in the dashboard records the worker's exit with a non-zero code", local, async function () {
   const l = lc(this);
   assert.ok(l.lostAt, "the worker's lock connection was never ended");
-  const ok = await watchState(l, 60_000, () => exitedNonZero(l));
-  assert.ok(ok, `the dashboard never showed the worker's exit with a non-zero code: ${JSON.stringify(l.seen.map((s) => [s.state, s.exitCode]))}`);
+  const ok = await logShows(60_000, (log) => EXIT_LINE.test(log));
+  assert.ok(ok, "the worker's log in the dashboard never recorded the worker's exit with a non-zero code");
 });
 
-Then("within {int} seconds the dashboard shows the worker as running again", local, async function (s: number) {
-  const l = lc(this);
-  assert.ok(l.lostAt, "the worker's lock connection was never ended");
-  // The worker exits within 15 seconds of losing its lock connection, and is started again within `s` of that.
-  const ok = await watchState(l, Math.max(l.lostAt + (s + 15) * 1_000 - Date.now(), 0), () => runningAgain(l));
-  assert.ok(ok, `the dashboard didn't show the worker as running again within ${s} seconds: ${JSON.stringify(l.seen.map((x) => [x.state, x.exitCode]))}`);
-});
+Then(
+  "within {int} seconds the worker's log in the dashboard records that the worker was started again, and the dashboard shows the worker resource as running",
+  local,
+  async function (s: number) {
+    const l = lc(this);
+    assert.ok(l.lostAt, "the worker's lock connection was never ended");
+    // The worker exits within 15 seconds of losing its lock connection, and is started again within `s` of that.
+    const ok = await logShows(l.lostAt + (s + 15) * 1_000 - Date.now(), (log) => {
+      const exit = log.search(EXIT_LINE);
+      return exit >= 0 && START_LINE.test(log.slice(exit));
+    });
+    assert.ok(ok, `the worker's log in the dashboard didn't record that the worker was started again within ${s} seconds of its exit`);
+    const state = workerState().state;
+    assert.match(state, /running/i, `the dashboard shows the worker resource as ${state}`);
+  },
+);
 
 Then("the worker's log records that it took the worker lock", local, async function () {
   const l = lc(this);

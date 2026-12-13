@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -508,6 +508,38 @@ describe("the worker lock", dbTest, () => {
     const one = deps("noegress");
     await assert.rejects(startWorker({ ...one.d, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
     assert.equal((await lockPids("noegress")).length, 0);
+  });
+
+  // runProcess, as src/worker/restart.ts starts it under `aspire run` (PBI 377): the worker process exits with code 0,
+  // giving the lock back, when its supervisor goes away or it gets SIGTERM, so it's not started again.
+  describe("as its own process", () => {
+    const ends: [string, (child: ReturnType<typeof spawn>) => void][] = [
+      ["its supervisor's IPC channel closes", (child) => child.disconnect()],
+      ["it gets SIGTERM", (child) => child.kill("SIGTERM")],
+    ];
+    for (const [what, end] of ends) {
+      test(`exits with code 0 and gives the lock back when ${what}`, async () => {
+        const app = `proc-${what.includes("IPC") ? "ipc" : "term"}`;
+        const child = spawn(process.execPath, ["features/fixtures/pbi-157-worker-process.ts"], {
+          env: { ...process.env, FACTORY_DB_URI: `${db.url}${db.url.includes("?") ? "&" : "?"}application_name=${app}`, SOURCE_ID: crypto.randomUUID() },
+          stdio: ["ignore", "ignore", "pipe", "ipc"],
+        });
+        // Kept to show on failure only: with no board row, each poll logs that its source isn't found.
+        let stderr = "";
+        child.stderr!.on("data", (b: Buffer) => void (stderr += b));
+        const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+        try {
+          await until("the worker process takes the lock", async () => (await lockPids(app)).length === 1, 30_000);
+          end(child);
+          const code = await Promise.race([exited, new Promise<string>((resolve) =>
+            setTimeout(() => resolve("still running 15 s later"), 15_000).unref())]);
+          assert.equal(code, 0, stderr);
+          assert.equal((await lockPids(app)).length, 0, stderr);
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        }
+      });
+    }
   });
 });
 

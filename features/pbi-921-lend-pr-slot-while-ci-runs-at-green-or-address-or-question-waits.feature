@@ -1,25 +1,25 @@
 @pbi-921 @db
 Feature: A PR item waiting on CI at Green or address, or on a person, keeps its WIP slot empty when it's the only PR work
   Under #711 each item with an open factory PR keeps one WIP slot until its PR closes. #735 lends that slot to the
-  next item in claim order while the item is Queued at pr-review and CI on its PR's head runs, and #897 lends it while
-  the item is InReview, waiting on a reviewer. Once the lender can be claimed again and no slot is free, the item in
-  the lent slot is told on its lease renewal to end its claim at its next stage boundary, and the lender is claimed on
-  the next tick.
-  #899 ranks a PR item Queued at address or green while CI on its PR's head runs with the PR items waiting on CI, but
-  its slot is kept, not lent. A PR item in NeedsInput with a question nobody has answered keeps its slot too. Neither
-  can be claimed while it waits, so when it's the only PR work, its slot sits empty and the item next in claim order
-  waits.
+  next item in claim order while the item is Queued at pr-review and CI on its PR's head runs, and #897 lends it
+  while the item is InReview, waiting on a reviewer. Once the lender can be claimed again and no slot is free, the
+  item in the lent slot is told on its lease renewal to end its claim at its next stage boundary, and the lender is
+  claimed on the next tick.
+  #899 ranks a PR item Queued at address or green while CI on its PR's head runs with the PR items waiting on CI,
+  but its slot is kept, not lent. A PR item in NeedsInput with a question nobody has answered keeps its slot too,
+  and so does one in FeatureChangeRequest, waiting on the Product Owner. None of them can be claimed while it waits,
+  so when it's the only PR work, its slot sits empty and the item next in claim order waits.
   With this item, the slot kept for a PR item Queued at green or at address whose claim ended while CI on its PR's
-  head still runs is lent, as at pr-review. So is the slot kept for a PR item in NeedsInput with an unanswered
-  question. A lent slot takes the next item in claim order and follows the limits #735 and #897 set for one: at or
-  over review_capacity it never takes an item whose next stage is open-pr. When CI on the lender's commit finishes,
-  or its question is answered, and no slot is free, the loan is recalled as under #735, and the lender is claimed
-  once the borrower hands back the slot. A PR item that can be claimed still takes a kept slot ahead of the waiting
-  ones, as #899 has it.
-  These scenarios say nothing about a PR item in FeatureChangeRequest, which still keeps its slot.
+  head still runs is lent, as at pr-review. So is the slot kept for a PR item waiting on a person: in NeedsInput
+  with an unanswered question, or in FeatureChangeRequest. A lent slot takes the next item in claim order and
+  follows the limits #735 and #897 set for one: at or over review_capacity it never takes an item whose next stage
+  is open-pr. When CI on the lender's commit finishes, its question is answered, or the Product Owner approves or
+  turns down its feature change request, and no slot is free, the loan is recalled as under #735, and the lender is
+  claimed once the borrower hands back the slot. A PR item that can be claimed still takes a kept slot ahead of the
+  waiting ones, as #899 has it.
   These scenarios replace those of #711, #735, #897 and #899 in which the slot kept for a PR item waiting on CI at
-  address or green, or in NeedsInput with an unanswered question, stays empty so that the item next in claim order
-  stays Queued.
+  address or green, in NeedsInput with an unanswered question, or in FeatureChangeRequest, stays empty so that the
+  item next in claim order stays Queued.
   A "new" item is one whose run has never started. Every scenario needs Postgres, which each test starts for itself,
   so cells and CI both run them. The board, GitHub, CI, the people and the cells are fakes.
 
@@ -207,6 +207,57 @@ Feature: A PR item waiting on CI at Green or address, or on a person, keeps its 
       And the scheduler ticks once
       Then item "Q" is "InProgress"
       And item "B" is "Queued"
+
+  Rule: A PR item in FeatureChangeRequest lends its kept slot to the next item in claim order until the Product Owner decides
+
+    @ac-4
+    Scenario: With the only slot kept for a PR item waiting on its feature change request, the item without a PR is claimed
+      Given the factory has current WIP 1 and a review capacity of 3
+      And item "F" has an open factory PR and is in FeatureChangeRequest, waiting on the Product Owner's decision
+      And item "N" is new and Queued
+      When the scheduler ticks once
+      Then item "N" is "InProgress"
+      And exactly one cell has started, for item "N"
+      And item "N" works in the slot lent by item "F"
+      And item "F" is still in FeatureChangeRequest
+
+    @ac-4
+    Scenario: While the Product Owner hasn't decided, the item in the slot lent by a PR item in FeatureChangeRequest carries on across ticks
+      Given the factory has current WIP 1 and a review capacity of 3
+      And item "F" has an open factory PR and is in FeatureChangeRequest, waiting on the Product Owner's decision
+      And item "N" is new and Queued
+      When the scheduler ticks once
+      And the scheduler ticks once
+      And the cell started for item "N" renews its lease
+      Then item "N" is "InProgress"
+      And item "F" is still in FeatureChangeRequest
+      And that renewal tells the cell to carry on
+      And that renewal doesn't tell the cell to end its claim at the next stage boundary
+
+    @ac-4
+    Scenario Outline: Once the Product Owner <decision> the feature change request and no slot is free, the lent slot is taken back at the borrower's next stage boundary
+      Given the factory has current WIP 1 and a review capacity of 3
+      And item "F" has an open factory PR and is in FeatureChangeRequest, waiting on the Product Owner's decision
+      And item "B" is Queued with its run part-way through, resuming from "green"
+      When the scheduler ticks once
+      Then item "B" is "InProgress"
+      When "pia", the Product Owner, <decision> item "F"'s feature change request
+      And the scheduler ticks once
+      And the cell started for item "B" renews its lease
+      Then that renewal tells the cell to carry on
+      And that renewal tells the cell to end its claim at the next stage boundary
+      And item "B" is "InProgress"
+      And item "F" is "Queued"
+      When green passes and the cell started for item "B" ends its claim at the stage boundary
+      And the scheduler ticks once
+      Then item "F" is "InProgress"
+      And item "B" is "Queued"
+      And item "B"'s run resumes from "self-review"
+
+      Examples:
+        | decision   |
+        | approves   |
+        | turns down |
 
   Rule: When ready PR work and waiting PR work share the slots, the ready item takes a kept slot and the waiting one's slot is lent, so no slot stays empty
 

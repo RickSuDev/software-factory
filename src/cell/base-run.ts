@@ -41,11 +41,14 @@ export function baseQuestion(base: string, sha: string, lines: BaseLine[], pushe
 /**
  * Runs `command` at `origin/<base>` in a temporary worktree, after the repo's setup command when it has one, as a
  * fresh checkout needs, then removes the worktree. The item's checkout, its branch and its files are left as they were.
+ * With `heldOnly` (PBI 754), it runs at the newest base commit the item's branch holds, `git merge-base HEAD
+ * origin/<base>`, for a claim that didn't merge the base: a failure the branch inherited from an older base then shares
+ * its tests with that commit.
  */
 export async function runOnBase(dir: string, base: string, command: string, setup?: string,
-  exec: (command: string, cwd: string) => Promise<ShResult> = sh): Promise<{ sha: string; code: number; out: string }> {
+  exec: (command: string, cwd: string) => Promise<ShResult> = sh, heldOnly = false): Promise<{ sha: string; code: number; out: string }> {
   const git = async (...args: string[]) => (await run("git", args, { cwd: dir, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
-  const sha = await git("rev-parse", `origin/${base}^{commit}`);
+  const sha = heldOnly ? await git("merge-base", "HEAD", `origin/${base}`) : await git("rev-parse", `origin/${base}^{commit}`);
   const parent = await mkdtemp(join(tmpdir(), "factory-base-"));
   const tree = join(parent, "base");
   try {

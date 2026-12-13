@@ -384,13 +384,18 @@ A task that touches one of them follows this section and does not restate it.
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
    the `ready` ones first
    (Queued, or SignOff or NeedsInput with an answer: work to do now),
-   then the PR items waiting on CI at pr-review (`lending`: Queued at pr-review with its claim ended on CI still running, PBI 515),
-   then those waiting on a person (InReview, FeatureChangeRequest, an unanswered question),
+   then the PR items waiting on CI (`waiting`: Queued with its claim ended on CI still running, PBI 515),
+   at pr-review (`lending`, PBI 735), address or green alike (PBI 899),
+   with the InReview ones, their PR waiting on a reviewer (`lending` too, PBI 897),
+   so one waiting on CI at address or green never takes a slot ahead of a PR item whose CI has finished,
+   then those waiting on a person (FeatureChangeRequest, an unanswered question),
    each in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
-   A slot kept for an InReview item stays empty.
    PBI 735: a slot kept for a PR item waiting on CI at pr-review is lent.
-   One waiting on CI at address keeps its slot empty.
+   PBI 897: so is one kept for an InReview PR item.
+   One waiting on CI at address, or a FeatureChangeRequest PR item, keeps its slot empty.
+   A lender whose slot a borrower holds takes no part in later ticks' sharing while it still waits,
+   so its slot is lent once.
    After the free slots,
    each lent slot takes the next item in claim order through `claimNext`'s `lentBy`,
    which records the lender on the item (`item.lent_by`, migration 031) for that claim's lease generation alone,
@@ -402,11 +407,19 @@ A task that touches one of them follows this section and does not restate it.
    so the Start now claims after it take that item over the limit with no loan,
    and a recalled loan never tells a Start now cell to hand back (PBI 712).
    Once the tick's claims are done,
-   `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now that CI on its PR finished,
+   `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now,
+   since CI on its PR finished or its review sent it back (PBI 897),
    while no slot is free.
    A lease renewal then answers `restarting: true` to that borrower's cell,
    and its release records `reason: "loan_recalled"` on its `lease_expired`.
    The lender, a PR item, takes the slot on the next tick, ahead of every other Queued item save a standing break's bug item.
+   PBI 897: `returnedLoans` in `src/store/loans.ts` reads each recalled loan whose borrower has since left InProgress,
+   and `tick` claims its lender into the slot handed back.
+   For a loan made during a review (`item.lent_during_review`, set by `claimNext` from `lentDuringReview`),
+   it does so even when no slot is free by the count,
+   since a Start now cell over the limit may still fill it.
+   A loan made while CI ran goes back only into a free slot, as under PBI 735.
+   Then `settleReturned` clears the recall, so the slot goes back once only.
    Below `review_capacity` open factory PRs the slots left take other work as usual.
    At or over it,
    nothing but PR work is claimed,
@@ -3604,7 +3617,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The item stays in NeedsInput at its `next_stage`,
     and the scheduler claims it as it claims any answered item.
     That claim merges the base,
-    so a conflict that arose while it waited goes through the usual merge attempt.
+    even at red, green or self-review with no PR open,
+    so the fix reaches the branch and a conflict that arose while it waited goes through the usual merge attempt.
+    The answer is `basePassedAnswer` in `src/core/questions.ts`.
+    `/context` marks a decision that answered a question with a `base_failure`, the poller's or a person's,
+    with `decision.baseFailure`, which makes the claim merge the base (PBI 754).
     A second poll finds the question answered and logs nothing.
     A held item is skipped,
     so the first poll after its release answers it.
@@ -6548,7 +6565,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and no timeout moves it.
     The waiting count (Run contract 3) counts every FeatureChangeRequest item.
   - **Review capacity (PBI 711).**
-    `shareSlots` is pure and has its own tests in `src/scheduler/slots.test.ts`.
+    `shareSlots` is pure and has its own tests in `src/scheduler/slots.test.ts`,
+    among them that a PR item waiting on CI at address or green ranks with those lending at pr-review,
+    so a PR item with work to do takes the slot ahead of it whatever their claim order (PBI 899).
     With `tick`:
     - An InReview item with an open PR keeps the only free slot,
       and once its PR merges a Queued item takes it.
@@ -6561,7 +6580,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The lease answer at review capacity has its tests in `src/control/lease-answer.test.ts`,
     and PBI 711's scenarios cover the rest.
   - **Lent slots (PBI 735).**
-    `src/store/loans.test.ts` covers the loan a claim records and `noOpenPr`.
+    `src/store/loans.test.ts` covers the loan a claim records, `noOpenPr` and the returned loans (PBI 897).
     With `tick`:
     - A PR item waiting on CI lends its slot,
       and once CI finishes with no slot free the tick recalls the loan.
@@ -6572,8 +6591,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       it's claimed over the limit with no loan,
       the lent slot goes to the next item in claim order,
       and CI finishing recalls nothing of it.
+    - An InReview PR item lends its slot once,
+      and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
+    - A borrower handing back a recalled review loan returns its slot to the lender,
+      though a Start now cell over the limit fills the count,
+      and the slot goes back once only (PBI 897).
+      A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
-    and PBI 735's scenarios cover the rest.
+    and the scenarios of PBI 735 and PBI 897 cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,
@@ -6790,8 +6815,15 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `close()` stops the uploads,
   and `end` waits for `meter.settled()` before its own uploads,
   so the complete transcript lands last at the same path (PBI 209).
-  Before the first stage of every claim,
+  Before the first stage of a claim that needs the base,
   `runCell` calls `git.fetchBase(ctx.base)` once and merges the commit it returns with `git.mergeAt`.
+  A claim needs it when `ctx.prNumber` is set,
+  when `ctx.nextStage` is open-pr,
+  or when `ctx.decision.baseFailure` says the decision answered a question saying the base fails in the cell.
+  Any other claim makes no merge commit and pushes nothing before its stage runs.
+  If it reaches open-pr,
+  open-pr merges the base the same way before its attempt begins,
+  and runs `commands.setup` again when the merge moved the head (PBI 754).
   On a conflict it runs the coding agent once to resolve it,
   in the `merge` attempt.
   A conflict still left goes to `blocked`,
@@ -7083,7 +7115,9 @@ from spec §6 rows 1 to 7:
     With `ctx.nextStage = "specify"` and `ctx.decision = { kind: "changes", text: "split AC 2" }`,
     the specify prompt contains the note.
   - **Base merge.**
-    Every run fetches the base once with `fetchBase` and merges that commit with `mergeAt` before its first stage.
+    A run that needs the base fetches it once with `fetchBase` and merges that commit with `mergeAt` before its first stage.
+    A run with no PR and no answer to a base-fails question merges nothing until open-pr (PBI 754).
+    Until then, a failed `run:` line's base check runs at `git merge-base HEAD origin/<base>`, the base the branch holds.
     A `conflict` the agent can't clear posts `blocked` naming the paths,
     and no stage runs.
   - **Address.**

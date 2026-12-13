@@ -6,6 +6,7 @@ import { runToken } from "../control/cell-api.ts";
 import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
+import { transitionItem } from "../store/items.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
@@ -298,31 +299,37 @@ describe("scheduler", dbTest, () => {
   });
 
   // PBI 711: each item with an open factory PR keeps one slot until its PR closes. The scenarios cover the rest.
-  test("an InReview item with an open PR keeps the only free slot, and a merged PR keeps none (PBI 711)", async () => {
+  test("an InReview item with an open PR lends the only free slot, and a merged PR neither keeps nor lends one (PBI 711, PBI 897)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
     const reviewed = await item("1", "InReview");
     const runId = await openRun(reviewed, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
     const fresh = await item("2", "Queued");
     await run();
-    assert.equal(started.length, 0);
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [fresh]);
+    assert.equal((await loan(fresh)).lent_by, reviewed, "the claim takes the InReview item's kept slot on loan");
     await db.pool.query("update run set merge_sha = 'm1' where id = $1", [runId]);
     await db.pool.query("update item set state = 'Accepted' where id = $1", [reviewed]);
+    await db.pool.query("update item set state = 'Done' where id = $1", [fresh]);
+    const after = await item("3", "Queued");
     await run();
-    assert.deepEqual(started.map((e) => e.ITEM_ID), [fresh]);
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [fresh, after]);
+    assert.equal((await loan(after)).lent_by, null, "the merged PR's item lends nothing, so the slot is simply free");
   });
 
-  test("a PR item that depends on an item the factory holds lends it its slot, and one that depends on an untracked issue keeps it (PBI 711)", async () => {
+  test("a PR item that depends on an item the factory holds lends it its slot, and one that depends on an untracked issue keeps it, lent while its PR waits on a reviewer (PBI 711, PBI 897)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
     const pr = await item("1", "InReview", "blocked_by = '{2}'");
     await openRun(pr, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
     const dependency = await item("2", "Queued", "board_priority = 5");
-    await item("3", "Queued", "board_priority = 1");
+    const third = await item("3", "Queued", "board_priority = 1");
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [dependency]);
+    assert.equal((await loan(dependency)).lent_by, null, "PR work takes the slot as PR work, not on loan");
     await db.pool.query("update item set state = 'Done' where id = $1", [dependency]);
     await db.pool.query("update item set blocked_by = '{999}' where id = $1", [pr]);
     await run();
-    assert.equal(started.length, 1, "the InReview item keeps the slot its dependency freed");
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [dependency, third]);
+    assert.equal((await loan(third)).lent_by, pr, "the InReview item keeps the slot its dependency freed, and lends it");
   });
 
   test("a Queued PR item takes its kept slot ahead of an item at priority 1 (PBI 711)", async () => {
@@ -382,18 +389,18 @@ describe("scheduler", dbTest, () => {
     assert.equal((await loan(first)).loan_recalled, false);
   });
 
-  test("a lent slot is lent once: on the next tick the InReview item's kept slot stays empty (PBI 735)", async () => {
+  test("a lent slot is lent once: on the next tick the FeatureChangeRequest item's kept slot stays empty (PBI 735)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 2");
     const lender = await prOnCi("1", "c0ffee1");
-    const reviewed = await item("9", "InReview", "backlog_rank = 9");
-    await openRun(reviewed, `next_stage = 'address', pr_number = 9, repo_id = '${repoId}', config_sha = 'x'`);
+    const { runId: waitingRun } = await inFeatureChange("9", 3_600_000);
+    await db.pool.query("update run set pr_number = 9 where id = $1", [waitingRun]);
     const a = await item("2", "Queued", "backlog_rank = 2");
     const b = await item("3", "Queued", "backlog_rank = 3");
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [a]);
     assert.equal((await loan(a)).lent_by, lender);
     await run();
-    assert.deepEqual(started.map((e) => e.ITEM_ID), [a], "the free slot is the InReview item's, and stays empty");
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [a], "the free slot is the FeatureChangeRequest item's, and stays empty");
     assert.equal((await state(b)).state, "Queued");
     repoHost.checks.set(`${REPO}@c0ffee1`, "success");
     await run();
@@ -448,6 +455,109 @@ describe("scheduler", dbTest, () => {
     repoHost.checks.set(`${REPO}@c0ffee1`, "success");
     await run();
     assert.equal((await loan(s)).loan_recalled, false, "a Start now item's cell isn't told to hand back");
+  });
+
+  // PBI 897: a PR item InReview, waiting on a reviewer, lends its kept slot too, and the review sending it back recalls the loan.
+  test("an InReview PR item lends its slot, and once the review sends it back with no slot free the tick recalls the loan (PBI 897)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const lender = await item("1", "InReview", "backlog_rank = 1");
+    await openRun(lender, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const borrower = await item("2", "Queued", "backlog_rank = 2");
+    const next = await item("3", "Queued", "backlog_rank = 3");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [borrower]);
+    assert.deepEqual(await loan(borrower), { lent_by: lender, loan_recalled: false });
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [borrower], "the slot is lent once");
+    assert.equal((await state(next)).state, "Queued");
+    assert.equal((await loan(borrower)).loan_recalled, false, "while the PR waits on a reviewer, the loan stands");
+    await db.pool.query("update item set state = 'Queued' where id = $1", [lender]);
+    await run();
+    assert.equal(started.length, 1);
+    assert.equal((await loan(borrower)).loan_recalled, true);
+  });
+
+  test("a borrower handing back a recalled loan returns its slot to the lender, though a Start now cell over the limit fills the count (PBI 897, PBI 712)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 1, current_wip = 1");
+    const lender = await item("1", "InReview", "backlog_rank = 1");
+    await openRun(lender, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const s = await item("2", "Queued", "backlog_rank = 2");
+    await override("start_now", s);
+    const b = await item("3", "Queued", "backlog_rank = 3");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID).sort(), [s, b].sort());
+    await db.pool.query("update item set state = 'Queued' where id = $1", [lender]);
+    await run();
+    assert.equal((await loan(b)).loan_recalled, true);
+    await withTx(db.pool, (c) => transitionItem(c, b, "lease_expired", { actor: "system", actorId: "test" }));
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID).slice(2), [lender], "the lender takes the slot its borrower handed back");
+    assert.equal((await state(b)).state, "Queued");
+    await db.pool.query("update item set state = 'InReview', lease_owner = null where id = $1", [lender]);
+    await db.pool.query("update item set state = 'Queued' where id = $1", [lender]);
+    await run();
+    assert.equal(started.length, 3, "the returned slot goes back once only");
+  });
+
+  test("a CI lender whose borrower handed back stays within current WIP while a Start now cell fills it (PBI 735, PBI 897)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const lender = await prOnCi("1", "c0ffee1");
+    const s = await item("2", "Queued", "backlog_rank = 2");
+    await override("start_now", s);
+    const b = await item("3", "Queued", "backlog_rank = 3");
+    await run();
+    repoHost.checks.set(`${REPO}@c0ffee1`, "success");
+    await run();
+    assert.equal((await loan(b)).loan_recalled, true);
+    await withTx(db.pool, (c) => transitionItem(c, b, "lease_expired", { actor: "system", actorId: "test" }));
+    await run();
+    const running = (await db.pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress'")).rows[0].n;
+    assert.equal(running, 1, "no item without Start now is claimed until fewer items are in flight than current WIP");
+    assert.equal((await state(lender)).state, "Queued");
+  });
+
+  test("once one of two PRs at capacity merges, the next item takes the freed slot, not a loan (PBI 711, PBI 897)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 2, current_wip = 2");
+    const p1 = await item("1", "InReview", "backlog_rank = 1");
+    const r1 = await openRun(p1, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const p2 = await item("2", "InReview", "backlog_rank = 2");
+    await openRun(p2, `next_stage = 'address', pr_number = 8, repo_id = '${repoId}', config_sha = 'x'`);
+    const a = await item("3", "Queued", "backlog_rank = 3");
+    await openRun(a, "next_stage = 'open-pr'");
+    const b = await item("4", "Queued", "backlog_rank = 4");
+    await openRun(b, "next_stage = 'open-pr'");
+    await run();
+    assert.equal(started.length, 0, "at capacity a lent slot takes no item about to open a PR");
+    await db.pool.query("update run set merge_sha = 'm1' where id = $1", [r1]);
+    await db.pool.query("update item set state = 'Accepted' where id = $1", [p1]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [a, b]);
+    assert.equal((await loan(a)).lent_by, null, "A holds the slot P1's merge freed");
+    assert.equal((await loan(b)).lent_by, p2, "B holds the slot P2 lends");
+  });
+
+  test("a slot handed back that a standing break's bug item takes isn't the lender's too: the lender waits for a free slot (PBI 897, PBI 712, PBI 735)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const lender = await item("1", "InReview", "backlog_rank = 1");
+    await openRun(lender, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const borrower = await item("2", "Queued", "backlog_rank = 2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [borrower]);
+    await db.pool.query("update item set state = 'Queued' where id = $1", [lender]);
+    await run();
+    assert.equal((await loan(borrower)).loan_recalled, true);
+    const bug = await item("3", "Queued", "backlog_rank = 3");
+    await standingBreak(bug, false);
+    await withTx(db.pool, (c) => transitionItem(c, borrower, "lease_expired", { actor: "system", actorId: "test" }));
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID).slice(1), [bug], "the bug item takes the slot handed back, and the lender waits");
+    assert.equal((await state(lender)).state, "Queued");
+    const running = (await db.pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress'")).rows[0].n;
+    assert.equal(running, 1, "no more cells run than current WIP");
+    await db.pool.query("update item set state = 'Done' where id = $1", [bug]);
+    await db.pool.query("update main_break set cleared_at = now()");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID).slice(2), [lender], "once a slot is free, the lender takes it");
   });
 
   test("a merge commit with no checks an hour after the merge fails the item, and a green one makes it Done", async () => {

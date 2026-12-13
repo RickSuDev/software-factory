@@ -362,7 +362,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // the cell it launched, so the kill switch can find it. The limit keeps a job stuck on a database that stopped
   // answering from holding the exit back until the database answers again, as the worker resource starts no new worker
   // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
-  // the real clock: a fake clock fires no timer while a tick it fired is stuck.
+  // the worker's clock, as every other timer of the worker does, so a worker on a fake clock sets no timer on the real
+  // clock (PBI 396). On a fake clock the limit passes only as the clock moves on.
   const fail = (e: Error) => {
     if (state === "stopped") return;
     state = "stopped";
@@ -372,13 +373,12 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     stopJobs?.abandon();
     const closed = (lock?.close() ?? Promise.resolve()).catch(() => {});
     const halted = halt().catch(() => {});
-    let limit: NodeJS.Timeout | undefined;
+    let limit: unknown;
     const capped = new Promise<void>((resolve) => {
-      limit = setTimeout(resolve, FAIL_WAIT_MS);
-      limit.unref();
+      limit = clock.setTimeout(resolve, FAIL_WAIT_MS);
     });
     void closed.then(() => Promise.race([halted, capped])).then(() => {
-      clearTimeout(limit);
+      clock.clearTimeout(limit);
       settle.reject(e);
     });
   };

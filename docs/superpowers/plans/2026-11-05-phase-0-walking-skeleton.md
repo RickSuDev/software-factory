@@ -5625,7 +5625,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A worker that lost the lock rejects `Worker.done` once its lock connection has closed
   and the job under way has ended, or `FAIL_WAIT_MS` (5 seconds) after, whichever comes first.
   The wait lets a tick that claimed an item record its cell's `execution_name`, which the kill switch reads.
-  The limit, on the real clock, keeps a tick stuck on a database that stopped answering from holding the exit back until the database answered.
+  The limit runs on the worker's clock, as its other timers do, so a worker on a fake clock still sets no real timer (PBI 396).
+  It keeps a tick stuck on a database that stopped answering from holding the exit back until the database answered.
   That job isn't run again,
   and it claims nothing without the lock connection.
   `src/worker/restart.test.ts` covers the waits, the reset and the clean exits.

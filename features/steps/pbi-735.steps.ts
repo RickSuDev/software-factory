@@ -70,7 +70,7 @@ Before({ tags: "@pbi-735", ...long }, function ({ pickle }) {
 // ---- claim order ----
 
 /** Gives the named items, in that order, the board places they hold between them; every other item keeps its place. */
-async function inClaimOrder(world: object, order: string[]): Promise<void> {
+export async function inClaimOrder(world: object, order: string[]): Promise<void> {
   const all = [...p265(world).items.entries()].sort((a, b) => a[1].rank - b[1].rank).map(([n]) => n);
   for (const name of order) assert.ok(all.includes(name), `no item "${name}" was set up`);
   const named = new Set(order);

@@ -31,6 +31,7 @@ import { startServer } from "../../src/http/server.ts";
 import { withTx } from "../../src/store/db.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi754 } from "./pbi-754.steps.ts";
 import { ctx as dashCtx, dashboard, escapeRe, get, text } from "./pbi-175.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
@@ -455,6 +456,8 @@ When("{string} opens the Floor", long, async function (login: string) {
 });
 
 When("the owner answers item {int}'s question", long, async function (n: number) {
+  // PBI 754's claim carries the owner's answer in its cell's context.
+  if (pbi754.active(this)) return pbi754.ownerAnswers(this, n);
   const item = db(this).items.get(n);
   assert.ok(item, `no item ${n} was set up`);
   const owner = (await pool().query<{ id: string }>(

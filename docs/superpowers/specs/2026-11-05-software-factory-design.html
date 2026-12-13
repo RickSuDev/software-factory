@@ -846,7 +846,7 @@ stateDiagram-v2
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
-  InProgress --> Failed: retry budget spent
+  InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
@@ -867,7 +867,11 @@ stateDiagram-v2
 
     After 5 missed renewals the lease expires and the item goes back to Queued,
 
-    branch intact.
+    branch intact,
+
+    unless that is the third time in a row its cell's lease ran out at the same stage,
+
+    when the item goes to Failed with a message saying its cell died three times at that stage.
 
     Every attempt of the item's run still marked started is then closed as stopped,
 
@@ -888,6 +892,28 @@ stateDiagram-v2
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
+
+    So a cell that keeps running out of memory at one stage can't send its item round for ever.
+
+    That move to Failed goes through <code>cell_died</code>,
+
+    whose payload names the stage.
+
+    A claim a restart or a drain ended doesn't count toward the three,
+
+    nor does one whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an operator's stop,
+
+    since that cell was alive to report.
+
+    A death at another stage counts from 1 again,
+
+    and so does an attempt that ends passed or failed (PBI 549).
+
+    A requeue from Failed or Abandoned is a fresh start,
+
+    so it sets the open run's count back to 0,
+
+    and an item that went to Failed through <code>cell_died</code> gets three more deaths before it fails again.
 
     After a failed attempt with retries left,
 
@@ -2568,6 +2594,30 @@ stateDiagram-v2
       so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds,
 
       and CI still running on that head ends the claim again.
+
+      A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,
+
+      or can't yet say whether it does (PBI 809).
+
+      When GitHub reports that the PR merges cleanly,
+
+      the claim leaves the branch as it is on GitHub,
+
+      reads CI on the commit it waited on and acts on that result,
+
+      so a busy main can't keep an item pushing base merges and waiting on CI again.
+
+      A claim at address that resumes no wait does the same,
+
+      and builds the addresser's fix on the PR's head.
+
+      A claim that resumes no wait and isn't at address,
+
+      such as a claim at PR review that a restart cut short,
+
+      merges the base as before.
+
+      The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
 
       Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.
 
@@ -6328,7 +6378,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       CI failed on its merge to main (<code>dod_failed</code>),
 
-      or a stage ran out of retries (<code>retries_exhausted</code>).
+      a stage ran out of retries (<code>retries_exhausted</code>),
+
+      or its cell died three times in a row at the stage it names (<code>cell_died</code>, PBI 549).
 
       An item leaves the list once it leaves Failed,
 
@@ -7689,6 +7741,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     the cell merges the base then,
 
     before the PR opens (PBI 754).
+
+    Even then, a claim that resumes a wait on CI, at any stage,
+
+    or a claim at address,
+
+    skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
 
     A conflict the agent can't resolve goes to Needs input.
 

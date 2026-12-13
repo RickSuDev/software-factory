@@ -505,6 +505,43 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(statuses.rows.map((r) => r.status), ["passed"]);
   });
 
+  test("a passed or failed attempt sets the run's count of cell deaths back to 0, and a started or stopped one leaves it", async () => {
+    const cell = await claimed("green");
+    const deaths = async () => (await db.pool.query("select cell_deaths, cell_death_stage from run where id = $1", [cell.runId])).rows[0];
+    const steps: [number, string, number][] = [[1, "started", 2], [1, "stopped", 2], [2, "started", 2], [2, "failed", 0], [3, "started", 2], [3, "passed", 0]];
+    for (const [attempt, status, left] of steps) {
+      await db.pool.query("update run set cell_deaths = 2, cell_death_stage = 'green' where id = $1", [cell.runId]);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt, status })).status, 200);
+      assert.equal((await deaths()).cell_deaths, left, `after a ${status} attempt`);
+    }
+  });
+
+  test("a claim whose cell stopped under a pause and kept its claim counts no cell death when its lease runs out", async () => {
+    let cell = await claimed("green");
+    const states: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await db.pool.query("insert into override (scope, kind, reason) values ('factory', 'pause', 'maintenance')");
+      if (i === 1) {
+        assert.equal((await send(cell.runId, cell.token, "POST", "/release", {})).status, 200);
+      } else {
+        await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: i + 1, status: "started" });
+        assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: i + 1, status: "stopped" })).status, 200);
+      }
+      const later = new Date(at.getTime() + (i + 1) * 3_600_000);
+      await withTx(db.pool, (c) => expireLeases(c, later));
+      await db.pool.query("update override set cleared_at = now()");
+      states.push((await item(cell.itemId)).state);
+      const claim = await withTx(db.pool, (c) => claimNext(c, "cell-a", later));
+      assert.ok(claim);
+      cell = { ...cell, generation: claim.generation, token: runToken(secret, claim.runId, claim.generation) };
+    }
+    assert.deepEqual(states, ["Queued", "Queued", "Queued"]);
+    assert.equal((await db.pool.query("select cell_deaths from run where id = $1", [cell.runId])).rows[0].cell_deaths, 0);
+    // The next claim starts unmarked, so its cell dying silently counts.
+    await withTx(db.pool, (c) => expireLeases(c, new Date(at.getTime() + 5 * 3_600_000)));
+    assert.equal((await db.pool.query("select cell_deaths from run where id = $1", [cell.runId])).rows[0].cell_deaths, 1);
+  });
+
   test("a stopped attempt reported while a restart is being prepared ends the claim and keeps the stage", async () => {
     const cell = await claimed("green");
     await db.pool.query("insert into override (scope, kind, reason) values ('factory', 'restart', 'upgrading Docker')");

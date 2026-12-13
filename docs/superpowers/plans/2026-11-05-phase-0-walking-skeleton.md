@@ -609,6 +609,22 @@ A task that touches one of them follows this section and does not restate it.
    so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
    CI still running on the merged head ends this claim too,
    with `ciPending` naming that commit.
+   Since PBI 809 a claim at address,
+   or a claim at any stage that resumes a `ciWait` on a PR,
+   whether the wait is green's, open-pr's, pr-review's or address's,
+   asks `prState` before the base merge.
+   When it answers `mergeable: true`,
+   the claim fetches the base and doesn't merge it,
+   so the head stays the PR's head on GitHub:
+   a wait's claim reads CI on the waited commit alone,
+   and address builds the addresser's fix on the PR's head and reads CI on it as on any pushed fix.
+   `mergeable: false` or `null`,
+   and a claim that resumes no `ciWait` at a stage other than address,
+   such as a pr-review claim a restart cut short,
+   merge the base as before.
+   The attempt that reads CI in a claim that skipped the merge gets a note naming the commit CI was read on
+   and the base commit it didn't merge,
+   unless the branch already held that commit.
    Open-pr's `ciPending` also carries `pr: { summary, tier, reasons, selfReviewRounds, scenarios }`,
    what the claim that opened the PR wrote its body from,
    `scenarios` holding each scenario's name, its red result or null, and its green result.
@@ -2197,7 +2213,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "cell_died"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2242,6 +2258,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
+  ["InProgress", "cell_died", "Failed"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -2911,6 +2928,28 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Rows that already ended keep what they had.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
+  - **A cell that keeps dying (PBI 549).**
+    Each expiry also counts a death on the item's open run,
+    in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
+    the stage of an attempt still started,
+    or `run.next_stage` when the cell died before it started one.
+    A death at the same stage as the last adds 1,
+    and one at another stage counts from 1.
+    The `CELL_DEATHS_TO_FAIL`th death in a row,
+    the third,
+    moves the item to Failed through `cell_died` instead,
+    with `stageId` and `deaths` in its payload.
+    The cell API's `POST stage` sets the count back to 0 when an attempt ends passed or failed.
+    The scheduler's `requeue` override also sets `cell_deaths` back to 0 and clears `cell_death_stage` on the open run
+    when it takes the item out of Failed or Abandoned,
+    so an item that went to Failed through `cell_died` gets three more deaths before it fails again.
+    A claim a restart or a drain ends goes through `endClaimForWrapUp`,
+    not `expireLeases`,
+    so it leaves the count as it is.
+    A claim whose cell reported an attempt `stopped`, or called `POST release`,
+    and kept the claim under a pause, the kill switch or an operator's stop leaves it too.
+    Both routes set `run.cell_stopped_generation` to the claim's lease generation (migration `032_run_cell_stopped.sql`),
+    and `countDeath` counts nothing while it equals the item's `lease_generation`.
   - **Concurrency.**
     Two concurrent `claimNext` calls with one Queued item return one claim and one null.
     Use `SELECT ... FOR UPDATE SKIP LOCKED`.
@@ -8829,6 +8868,8 @@ from spec §6 rows 1 to 7:
     and why:
     "CI failed on its merge to main" for `dod_failed`,
     "a stage ran out of retries" for `retries_exhausted`,
+    "its cell died three times in a row at the stage green" for `cell_died`,
+    naming the stage from the move's `stageId` (PBI 549),
     each with the event's name,
     or the event's name alone for any other.
     An item that leaves Failed leaves the list on the next load,

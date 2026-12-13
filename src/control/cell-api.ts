@@ -517,9 +517,14 @@ const routes: Record<string, Route> = {
     const item = await deps.backlogFor(run.source_id).getItem(run.external_id);
     const decided = await c.query<Decided>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
-      `select decision, answer, answered_at, base_failure is not null as base_failure from question where item_id = $1 and decision is not null and asked_at >= $2
+      // PBI 754: an answer to a base-fails question merges the base on the first claim after it only. Once a stage of
+      // the run has started since the answer, that claim has merged, and a later claim leaves the branch on its base.
+      `select decision, answer, answered_at,
+              base_failure is not null and not exists (
+                select from stage_run s where s.run_id = $3 and s.started_at > q.answered_at) as base_failure
+       from question q where item_id = $1 and decision is not null and asked_at >= $2
        order by answered_at desc nulls last`,
-      [run.item_id, run.started_at],
+      [run.item_id, run.started_at, run.run_id],
     );
     // PBI 358: an unlock newer than the last decision is what Specify must answer, so it gets the operator's reason in
     // place of the old sign-off's approve, and must change a feature file as it must after /changes.

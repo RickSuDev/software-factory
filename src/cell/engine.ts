@@ -2757,7 +2757,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
     // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or after a
     // wait on a red base, so the fix reaches the branch. `/context` marks a decision that answered a question saying the
-    // base fails in the cell, whether the poller answered it once the base passed or the owner did. Any other claim
+    // base fails in the cell, whether the poller answered it once the base passed or the owner did, on the first claim
+    // after that answer only, so a later claim in the run doesn't merge on it again. Any other claim
     // leaves the branch on the base it has, so a move of the base doesn't push a merge and restart CI on every branch.
     // Such a claim that goes on to Open PR merges the base there, before the PR opens.
     const needsBase = ctx.prNumber !== null || ctx.nextStage === "open-pr" || ctx.decision?.baseFailure === true;

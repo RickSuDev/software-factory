@@ -5,9 +5,9 @@ import { shareSlots } from "./slots.ts";
 // PBI 711: each item with an open factory PR keeps one slot until its PR closes, in claim order, and the open factory
 // PRs at review_capacity leave no slot for any other item.
 describe("shareSlots", () => {
-  const pr = (id: string, keeps = true, ready = true) => ({ id, pr: true, keeps, ready, lending: false });
-  const dependency = (id: string, keeps = true) => ({ id, pr: false, keeps, ready: true, lending: false });
-  const onCi = (id: string) => ({ id, pr: true, keeps: true, ready: true, lending: true });
+  const pr = (id: string, keeps = true, ready = true) => ({ id, pr: true, keeps, ready, lending: false, waiting: false });
+  const dependency = (id: string, keeps = true) => ({ id, pr: false, keeps, ready: true, lending: false, waiting: false });
+  const onCi = (id: string) => ({ id, pr: true, keeps: true, ready: true, lending: true, waiting: true });
 
   test("below review capacity, a PR item keeps one slot and the rest take other work", () => {
     assert.deepEqual(shareSlots(2, [pr("P")], 2), { lent: [], kept: ["P"], others: 1 });
@@ -56,8 +56,8 @@ describe("shareSlots", () => {
 
 // PBI 735: a PR item waiting on CI lends its kept slot to the next item in claim order, below review capacity and at it.
 describe("shareSlots lends the slot of a PR item waiting on CI", () => {
-  const pr = (id: string, keeps = true, ready = true) => ({ id, pr: true, keeps, ready, lending: false });
-  const onCi = (id: string) => ({ id, pr: true, keeps: true, ready: true, lending: true });
+  const pr = (id: string, keeps = true, ready = true) => ({ id, pr: true, keeps, ready, lending: false, waiting: false });
+  const onCi = (id: string) => ({ id, pr: true, keeps: true, ready: true, lending: true, waiting: true });
 
   test("below review capacity, the slot kept for a PR item waiting on CI is lent", () => {
     assert.deepEqual(shareSlots(1, [onCi("P")], 3), { kept: [], others: 0, lent: ["P"] });
@@ -88,5 +88,23 @@ describe("shareSlots lends the slot of a PR item waiting on CI", () => {
 
   test("a running PR item lends nothing, since it holds its own slot", () => {
     assert.deepEqual(shareSlots(1, [{ ...onCi("P"), keeps: false }], 3), { kept: [], others: 1, lent: [] });
+  });
+});
+
+// PBI 899: a PR item waiting on CI at address or green ranks with the ones waiting on CI at pr-review, but lends nothing.
+describe("shareSlots ranks a PR item waiting on CI at address or green with those waiting on CI", () => {
+  const pr = (id: string, keeps = true, ready = true) => ({ id, pr: true, keeps, ready, lending: false, waiting: false });
+  const onCi = (id: string) => ({ id, pr: true, keeps: true, ready: true, lending: true, waiting: true });
+  const held = (id: string) => ({ id, pr: true, keeps: true, ready: true, lending: false, waiting: true });
+
+  test("a PR item with work to do takes the slot ahead of one waiting on CI at address, whatever their claim order", () => {
+    assert.deepEqual(shareSlots(1, [held("W"), pr("D")], 4), { kept: ["D"], others: 0, lent: [] });
+    assert.deepEqual(shareSlots(2, [pr("D1"), held("W"), pr("D2")], 4), { kept: ["D1", "D2"], others: 0, lent: [] });
+  });
+
+  test("one waiting on CI at address ranks with one lending at pr-review, in claim order, ahead of one waiting on a reviewer", () => {
+    assert.deepEqual(shareSlots(1, [onCi("L"), held("W")], 4), { kept: [], others: 0, lent: ["L"] });
+    assert.deepEqual(shareSlots(1, [held("W"), onCi("L")], 4), { kept: ["W"], others: 0, lent: [] });
+    assert.deepEqual(shareSlots(1, [pr("P", true, false), held("W")], 4), { kept: ["W"], others: 0, lent: [] });
   });
 });

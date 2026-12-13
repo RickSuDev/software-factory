@@ -809,6 +809,7 @@ async function claimFree(
 /**
  * PBI 735: the PR work, each item marked `lending` when it's a PR item waiting on CI at pr-review: Queued at pr-review
  * while CI on its PR's head still runs (`skip`). One waiting on CI at another stage, address say, keeps its slot.
+ * PBI 899: each PR item waiting on CI, at any stage, is marked `waiting`, so it ranks behind the ones with work to do now.
  * One still waiting on CI at pr-review whose slot a borrower holds now takes no part in the sharing: its slot is
  * already filled. Once CI on its PR finishes it keeps its slot again, so a free slot claims it, or its loan is recalled.
  */
@@ -825,8 +826,8 @@ async function lendingWork(pool: pg.Pool, skip: Set<string>) {
      where state = 'InProgress' and lent_by = any($1::uuid[]) and lent_generation = lease_generation`,
     [work.map((w) => w.id)])).rows.map((r) => r.lender));
   return work.map((w) => lent.has(w.id) && atReview.has(w.id)
-    ? { ...w, keeps: false, lending: false }
-    : { ...w, lending: atReview.has(w.id) });
+    ? { ...w, keeps: false, lending: false, waiting: true }
+    : { ...w, lending: atReview.has(w.id), waiting: w.pr && skip.has(w.id) });
 }
 
 /**

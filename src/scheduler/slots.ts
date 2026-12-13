@@ -12,12 +12,15 @@
  * `lent` names those PR items, in claim order, and each lent slot takes the next item in claim order, even at or over
  * `capacity`. Below `capacity` open factory PRs the slots left over (`others`) take other work as usual. At or over it,
  * `others` is 0: only PR work and the lent slots go on.
+ * PBI 899: `waiting` is a PR item waiting on CI at any stage, the lending ones among them. One waiting at address or
+ * green can't be claimed until CI finishes either, so it ranks with the lending ones, in claim order among them, after
+ * the ones with work to do now and before the ones waiting on a person. Its slot is kept, not lent.
  */
 export function shareSlots(
-  free: number, work: { id: string; pr: boolean; keeps: boolean; ready: boolean; lending: boolean }[], capacity: number,
+  free: number, work: { id: string; pr: boolean; keeps: boolean; ready: boolean; lending: boolean; waiting: boolean }[], capacity: number,
 ): { kept: string[]; others: number; lent: string[] } {
   if (free <= 0) return { kept: [], others: 0, lent: [] };
-  const rank = (w: { ready: boolean; lending: boolean }) => (w.lending ? 1 : w.ready ? 0 : 2);
+  const rank = (w: { ready: boolean; lending: boolean; waiting: boolean }) => (w.lending || w.waiting ? 1 : w.ready ? 0 : 2);
   // Array.prototype.sort is stable, so claim order holds within each group.
   const taken = work.filter((w) => w.keeps).sort((a, b) => rank(a) - rank(b)).slice(0, free);
   const kept = taken.filter((w) => !w.lending).map((w) => w.id);

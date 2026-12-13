@@ -1079,6 +1079,17 @@ describe("runCell", () => {
       });
     }
 
+    test("an address claim on an answer to a question that blamed the base merges the base, even when the PR merges cleanly", async () => {
+      const h = harness({ nextStage: "address", ctx: { decision: { kind: "answer", text: "I fixed main, go again.", baseFailure: true } } });
+      const head = git(h.origin, "rev-parse", BRANCH);
+      const base = mainMoves(h);
+      reports(h, true);
+      assert.equal(await h.run(), "done");
+      const now = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(now, head);
+      git(h.origin, "merge-base", "--is-ancestor", base, now);
+    });
+
     test("a pr-review claim that resumes no CI wait merges the base, even when the PR merges cleanly", async () => {
       const h = harness({ nextStage: "pr-review" });
       const head = git(h.origin, "rev-parse", BRANCH);

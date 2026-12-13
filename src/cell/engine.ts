@@ -2791,13 +2791,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // a wait's next claim reads CI on the commit it waited on, and address builds the addresser's fix on the PR's head,
     // so a busy main can't keep an item pushing base merges and waiting on CI again. A claim that resumes no wait and
     // isn't at address, such as a pr-review claim a restart cut short, merges the base as before. `ciWait` is set only
-    // when its stage is the one this claim resumes at, and address asked GitHub above.
+    // when its stage is the one this claim resumes at, and address asked GitHub above. A claim on an answer to a question
+    // that blamed the base merges it whatever GitHub says: the owner fixed the base, and a fix on main nearly always
+    // merges cleanly, so skipping it would leave the branch failing on the old base and blame the item for it (PBI 754).
     const needsBase = ctx.prNumber !== null || ctx.nextStage === "open-pr" || ctx.decision?.baseFailure === true;
     if (needsBase) {
       if (ctx.nextStage !== "address" && ctx.prNumber !== null && ciWait) {
         mergeable = (await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, ctx.prNumber!, [])).catch(() => null))?.mergeable ?? null;
       }
-      await mergeBase(ctx.nextStage, mergeable);
+      await mergeBase(ctx.nextStage, ctx.decision?.baseFailure === true ? null : mergeable);
     }
 
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would

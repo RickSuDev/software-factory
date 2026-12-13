@@ -384,8 +384,10 @@ A task that touches one of them follows this section and does not restate it.
    `shareSlots` in `src/scheduler/slots.ts` gives each idle item of the PR work one of the free slots,
    the `ready` ones first
    (Queued, or SignOff or NeedsInput with an answer: work to do now),
-   then the lending PR items (`lending`: Queued at pr-review with its claim ended on CI still running, PBI 515 and PBI 735,
-   or InReview, its PR waiting on a reviewer, PBI 897),
+   then the PR items waiting on CI (`waiting`: Queued with its claim ended on CI still running, PBI 515),
+   at pr-review (`lending`, PBI 735), address or green alike (PBI 899),
+   with the InReview ones, their PR waiting on a reviewer (`lending` too, PBI 897),
+   so one waiting on CI at address or green never takes a slot ahead of a PR item whose CI has finished,
    then those waiting on a person (FeatureChangeRequest, an unanswered question),
    each in that order,
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
@@ -6541,7 +6543,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and no timeout moves it.
     The waiting count (Run contract 3) counts every FeatureChangeRequest item.
   - **Review capacity (PBI 711).**
-    `shareSlots` is pure and has its own tests in `src/scheduler/slots.test.ts`.
+    `shareSlots` is pure and has its own tests in `src/scheduler/slots.test.ts`,
+    among them that a PR item waiting on CI at address or green ranks with those lending at pr-review,
+    so a PR item with work to do takes the slot ahead of it whatever their claim order (PBI 899).
     With `tick`:
     - An InReview item with an open PR keeps the only free slot,
       and once its PR merges a Queued item takes it.

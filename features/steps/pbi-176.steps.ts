@@ -155,7 +155,9 @@ Then("that event gives the reason {string}", function (reason: string) {
 
 // ---- the scheduler ----
 
-Given("two items are waiting on review and another is queued", long, async function () {
+// PBI 897: each one's kept slot is lent while its PR waits on a reviewer, so the queued item's run resumes at open-pr:
+// review capacity, not a full slot, is what keeps it from a lent slot.
+Given("two items are waiting on review and another is queued to open its PR", long, async function () {
   const s = schedulerCtx(this);
   s.backlog = fakeBacklog();
   s.repoHost = fakeRepoHost();
@@ -166,7 +168,8 @@ Given("two items are waiting on review and another is queued", long, async funct
     const id = await newItem(s, name, "InReview");
     await pool().query("insert into run (item_id, next_stage, pr_number, branch) values ($1, 'address', $2, $3)", [id, pr, `factory/pbi-${name}-r1`]);
   }
-  await newItem(s, "queued", "Queued");
+  const queued = await newItem(s, "queued", "Queued");
+  await pool().query("insert into run (item_id, next_stage, branch) values ($1, 'open-pr', 'factory/pbi-queued-r1')", [queued]);
 });
 
 Then("the queued item is still queued", long, async function () {

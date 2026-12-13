@@ -278,6 +278,55 @@ describe("the worker lock", dbTest, () => {
     }
   });
 
+  // PBI 377: a fake clock waits for the work of each timer it fires, so a tick it fired that hangs on a database that
+  // stopped answering would hold the clock, and with it the exit limit on that clock, until the database answered.
+  test("a worker on a fake clock that loses its lock while a tick hangs exits once the clock moves its limit on", async () => {
+    const one = deps("hung-tick-fake");
+    const pool = one.d.pool as unknown as { query: (...a: unknown[]) => unknown; connect: (...a: unknown[]) => unknown };
+    let hang = false;
+    const query = pool.query.bind(pool);
+    const connect = pool.connect.bind(pool);
+    pool.query = (...a: unknown[]) => (hang ? new Promise(() => {}) : query(...a));
+    pool.connect = (...a: unknown[]) => (hang ? new Promise(() => {}) : connect(...a));
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 1_000, pollMs: 600_000, outboxMs: 600_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    const pids = await lockPids("hung-tick-fake");
+    hang = true;
+    // The next tick falls due and hangs, so this move doesn't end while that tick holds the clock.
+    void clock.advance(1_000);
+    await sleep(100);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [pids]);
+    let exited: string | undefined;
+    void w.done.then(() => (exited = "resolved"), () => (exited = "rejected"));
+    const end = Date.now() + 5_000;
+    while (!exited && Date.now() < end) {
+      void clock.advance(250);
+      await sleep(25);
+    }
+    assert.equal(exited ?? "still running", "rejected");
+  });
+
+  // PBI 377: a run every() started at once, not on a timer, holds no fake clock back, and a fake clock that stands still
+  // never passes the exit limit on it, so with a run under way the limit runs on the real clock too.
+  test("a worker on a fake clock that stands still exits within the limit while its first poll hangs", async () => {
+    const one = deps("hung-poll-fake");
+    const board = fakeBacklog();
+    const id = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'hung-poll') returning id")).rows[0].id;
+    let polled = false;
+    const adapter = new Proxy(board.adapter, {
+      get: (t, k, r) => k === "listEligible" ? () => {
+        polled = true;
+        return new Promise(() => {});
+      } : Reflect.get(t, k, r),
+    });
+    const w = await start({ ...one.d, sources: [{ id, adapter }], clock: fakeClock(new Date("2026-01-01T09:00:00Z")) });
+    await until("the poll hangs", () => polled);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("hung-poll-fake")]);
+    const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(FAIL_WAIT_MS + 3_000).then(() => "still running")]);
+    assert.equal(exited, "rejected");
+  });
+
   // PBI 377: a job that ends within FAIL_WAIT_MS, as a tick recording the cell it launched does, ends before the exit.
   test("a worker that loses its lock waits for a job under way that ends in time before it exits", async () => {
     const one = deps("slow-job");

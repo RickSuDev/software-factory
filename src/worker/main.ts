@@ -123,20 +123,26 @@ export async function attempt(what: string, fn: () => Promise<unknown>, log: Pic
  * Runs `fn` now and then `ms` after each run ends, on `clock`, so two runs never overlap. A failure is logged and the
  * next run goes ahead. Each run is counted in `runs`. Returns the call that stops it, which waits for a run under way,
  * with `first`, the first run, which settles once that run ends, and `abandon`, which stops it without waiting for a run
- * under way (PBI 377). A run under way still counts once it ends.
+ * under way (PBI 377), and `busy`, which says whether a run is under way. A run under way still counts once it ends.
  */
-function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void>; abandon(): void } {
+function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void>; abandon(): void; busy(): boolean } {
   let stopped = false;
+  let running = false;
   let timer: unknown;
   let current = Promise.resolve();
-  // Returns the run, so a fake clock waits for it before it fires the next timer.
+  let abandoned!: () => void;
+  const gone = new Promise<void>((resolve) => void (abandoned = resolve));
+  // Returns the run, so a fake clock waits for it before it fires the next timer. Once abandoned, a run stuck on a
+  // database that stopped answering no longer holds the clock, so the clock can still pass a failed worker's exit limit.
   const run = () => {
     current = (async () => {
+      running = true;
       await attempt(what, fn, log);
+      running = false;
       runs.set(what, (runs.get(what) ?? 0) + 1);
       if (!stopped) timer = clock.setTimeout(run, ms);
     })();
-    return current;
+    return Promise.race([current, gone]);
   };
   const first = run();
   return Object.assign(async () => {
@@ -148,7 +154,9 @@ function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown
     abandon() {
       stopped = true;
       clock.clearTimeout(timer);
+      abandoned();
     },
+    busy: () => running,
   });
 }
 
@@ -337,7 +345,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // runProcess and the caller read done. Marked handled here, so a worker nobody watches can't crash its process.
   done.catch(() => {});
   let state: "standby" | "holding" | "stopped" = "standby";
-  let stopJobs: (Stop & { firstTick: Promise<void>; abandon(): void }) | undefined;
+  let stopJobs: (Stop & { firstTick: Promise<void>; abandon(): void; busy(): boolean }) | undefined;
   let retry: unknown;
   let check: unknown;
   let pending = Promise.resolve();
@@ -362,8 +370,11 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // the cell it launched, so the kill switch can find it. The limit keeps a job stuck on a database that stopped
   // answering from holding the exit back until the database answers again, as the worker resource starts no new worker
   // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
-  // the worker's clock, as every other timer of the worker does, so a worker on a fake clock sets no timer on the real
-  // clock (PBI 396). On a fake clock the limit passes only as the clock moves on.
+  // the worker's clock, as every other timer of the worker does. Abandoning the jobs lets a fake clock move on past a
+  // run stuck on the database, as every() says, so the limit still passes as the clock moves on. A fake clock that
+  // stands still never passes it, though, and a run every() started at once, not on a timer, holds no clock back, so
+  // when a run is under way the limit also runs on the real clock. A worker that fails with no run under way has
+  // nothing to wait for and sets no timer on the real clock, as PBI 396 has a worker on a fake clock do.
   const fail = (e: Error) => {
     if (state === "stopped") return;
     state = "stopped";
@@ -372,13 +383,20 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     clock.clearTimeout(check);
     stopJobs?.abandon();
     const closed = (lock?.close() ?? Promise.resolve()).catch(() => {});
+    const busy = stopJobs?.busy() ?? false;
     const halted = halt().catch(() => {});
     let limit: unknown;
+    let real: NodeJS.Timeout | undefined;
     const capped = new Promise<void>((resolve) => {
       limit = clock.setTimeout(resolve, FAIL_WAIT_MS);
+      if (busy && clock !== realClock) {
+        real = setTimeout(resolve, FAIL_WAIT_MS);
+        real.unref();
+      }
     });
     void closed.then(() => Promise.race([halted, capped])).then(() => {
       clock.clearTimeout(limit);
+      clearTimeout(real);
       settle.reject(e);
     });
   };
@@ -489,7 +507,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
 function jobs(
   d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>,
   claimTx: NonNullable<TickDeps["claimTx"]>,
-): Stop & { firstTick: Promise<void>; abandon(): void } {
+): Stop & { firstTick: Promise<void>; abandon(): void; busy(): boolean } {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -524,7 +542,7 @@ function jobs(
   }, runs, log);
   const loops: Stop[] = [schedulerTick];
   /** The jobs run by every(), which abandon() stops without waiting for a run under way. */
-  const timed: { abandon(): void }[] = [schedulerTick];
+  const timed: { abandon(): void; busy(): boolean }[] = [schedulerTick];
   let abandoned = false;
   const timedLoop = (...a: Parameters<typeof every>) => {
     const loop = every(...a);
@@ -602,6 +620,8 @@ function jobs(
       abandoned = true;
       for (const loop of timed) loop.abandon();
     },
+    /** Whether a run of a job run by every() is under way. */
+    busy: () => timed.some((loop) => loop.busy()),
   });
 }
 

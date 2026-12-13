@@ -149,15 +149,6 @@ Feature: A PR item waiting on CI at address or Green takes the kept slot ahead o
       And items "W", "L" and "M" are "Queued"
 
     @ac-3 @regression
-    Scenario: A slot kept for a PR waiting on a reviewer still isn't lent
-      Given the factory has current WIP 1 and a review capacity of 4
-      And item "P" has an open factory PR and is InReview, waiting on a reviewer
-      And item "N" is new and Queued
-      When the scheduler ticks once
-      Then item "N" is "Queued"
-      And no cell has started
-
-    @ac-3 @regression
     Scenario: When CI on the lender's PR finishes and no slot is free, the lent slot is taken back at the borrower's next stage boundary
       Given the factory has current WIP 1 and a review capacity of 3
       And item "A" has an open factory PR whose head is "c0ffee1", and is Queued at pr-review

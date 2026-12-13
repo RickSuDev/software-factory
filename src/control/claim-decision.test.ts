@@ -40,3 +40,18 @@ describe("the decision a claim carries (PBI 500)", () => {
     assert.equal(decisionOf([]), null);
   });
 });
+
+describe("a decision that answered a question saying the base fails (PBI 754)", () => {
+  const based = (answer: string, m: number): Decided => ({ ...row("answer", answer, m), base_failure: true });
+
+  test("the poller's answer or an owner's, to the base question, is marked, so the claim merges the base", () => {
+    assert.deepEqual(decisionOf([based("CI passed on b4se002", 3)]), { kind: "answer", text: "CI passed on b4se002", baseFailure: true });
+    assert.deepEqual(decisionOf([row("answer", "Which file?", 1), based("I fixed main, go again.", 4)]),
+      { kind: "answer", text: "I fixed main, go again.", baseFailure: true });
+  });
+
+  test("an answer to any other question isn't marked, nor is a base answer an older one", () => {
+    assert.deepEqual(decisionOf([row("answer", "config/app.yml wins.", 2)]), { kind: "answer", text: "config/app.yml wins." });
+    assert.deepEqual(decisionOf([based("go", 1), row("answer", "config/app.yml wins.", 2)]), { kind: "answer", text: "config/app.yml wins." });
+  });
+});

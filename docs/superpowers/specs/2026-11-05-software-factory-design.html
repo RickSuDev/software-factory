@@ -2569,6 +2569,30 @@ stateDiagram-v2
 
       and CI still running on that head ends the claim again.
 
+      A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,
+
+      or can't yet say whether it does (PBI 809).
+
+      When GitHub reports that the PR merges cleanly,
+
+      the claim leaves the branch as it is on GitHub,
+
+      reads CI on the commit it waited on and acts on that result,
+
+      so a busy main can't keep an item pushing base merges and waiting on CI again.
+
+      A claim at address that resumes no wait does the same,
+
+      and builds the addresser's fix on the PR's head.
+
+      A claim that resumes no wait and isn't at address,
+
+      such as a claim at PR review that a restart cut short,
+
+      merges the base as before.
+
+      The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
+
       Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.
 
       The claim that hands the PR over writes the body again from them, with the PR review's rounds and the Definition of Done commit it checked,
@@ -7647,6 +7671,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     the cell merges the base then,
 
     before the PR opens (PBI 754).
+
+    Even then, a claim that resumes a wait on CI, at any stage,
+
+    or a claim at address,
+
+    skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
 
     A conflict the agent can't resolve goes to Needs input.
 

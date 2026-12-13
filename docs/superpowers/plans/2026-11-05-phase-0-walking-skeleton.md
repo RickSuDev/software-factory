@@ -609,6 +609,22 @@ A task that touches one of them follows this section and does not restate it.
    so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
    CI still running on the merged head ends this claim too,
    with `ciPending` naming that commit.
+   Since PBI 809 a claim at address,
+   or a claim at any stage that resumes a `ciWait` on a PR,
+   whether the wait is green's, open-pr's, pr-review's or address's,
+   asks `prState` before the base merge.
+   When it answers `mergeable: true`,
+   the claim fetches the base and doesn't merge it,
+   so the head stays the PR's head on GitHub:
+   a wait's claim reads CI on the waited commit alone,
+   and address builds the addresser's fix on the PR's head and reads CI on it as on any pushed fix.
+   `mergeable: false` or `null`,
+   and a claim that resumes no `ciWait` at a stage other than address,
+   such as a pr-review claim a restart cut short,
+   merge the base as before.
+   The attempt that reads CI in a claim that skipped the merge gets a note naming the commit CI was read on
+   and the base commit it didn't merge,
+   unless the branch already held that commit.
    Open-pr's `ciPending` also carries `pr: { summary, tier, reasons, selfReviewRounds, scenarios }`,
    what the claim that opened the PR wrote its body from,
    `scenarios` holding each scenario's name, its red result or null, and its green result.

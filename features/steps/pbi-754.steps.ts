@@ -138,7 +138,9 @@ function claimed(world: object, n: number, stage: string, pr: number | null): It
     async openOrUpdatePr(p: { body: string }) { cell.prBodies.push(p.body); return { number: PR, url: `https://github.com/acme/app/pull/${PR}` }; },
     async requestReviewers() { return []; },
     async openReviewComments() { return []; },
-    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: true, lastChangesRequestedAt: null }; },
+    // GitHub can't yet say whether the PR merges cleanly, so a claim at address merges the base: PBI 809 skips that
+    // merge only when the PR is reported to merge cleanly, which its own scenarios cover.
+    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: null, lastChangesRequestedAt: null }; },
   };
   // The cell API: each stage's first `started` report reads the clone and origin, and once the claimed stage began the
   // lease says a restart is being prepared, so the claim ends at the next stage boundary.

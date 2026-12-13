@@ -32,6 +32,7 @@ import { ctx as pollCtx, setup } from "./pbi-12.steps.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { pbi727 } from "./pbi-727.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
+import { pbi809 } from "./pbi-809.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -115,7 +116,9 @@ function claimed(world: object, stage: string): Ctx {
     async openOrUpdatePr(p: { body: string }) { cell.prBodies.push(p.body); return { number: PR, url: `https://github.com/acme/app/pull/${PR}` }; },
     async requestReviewers() { return []; },
     async openReviewComments() { return []; },
-    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: true, lastChangesRequestedAt: null }; },
+    // The branch conflicts with main's b4se001, so GitHub reports the PR as conflicting with its base, and a claim at
+    // address merges the base (PBI 809).
+    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: false, lastChangesRequestedAt: null }; },
   };
   const m: Ctx = { cell, pusher, fetchLog, labels: new Map([["b4se001", b1]]), moves: "none", agent: "resolves" };
   (world as { pbi331?: Ctx }).pbi331 = m;
@@ -224,6 +227,8 @@ Given("nothing lands on {string} while the merge agent works", function (base: s
 Given("the merge agent resolves the conflict in {string} and commits the merge", function (path: string) {
   // PBI 727's claim at pr-review has a merge agent of its own.
   if (pbi727.active(this)) return pbi727.resolves(this, path);
+  // So has PBI 809's, on its own run.
+  if (pbi809.active(this)) return pbi809.resolves(this, path);
   // PBI 754's claims have merge agents of their own.
   if (pbi754.active(this)) return pbi754.resolves(this, path);
   assert.equal(path, "src/app.ts");

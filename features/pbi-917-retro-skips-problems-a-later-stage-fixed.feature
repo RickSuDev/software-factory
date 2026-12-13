@@ -167,7 +167,7 @@ Feature: The Retro files nothing for a problem in the item's code that a later s
       Then issue 300 in "acme/shop" gets one comment
       And that comment quotes the line "const total = price * qty" from the merged diff
 
-    @ac-2 @regression
+    @ac-2
     Scenario: A retro PBI about the factory's process quotes no part of the item's merged diff
       Given a PBI "Checkout redesign", issue 120 in "acme/shop", whose run has these records:
         | stage   | record                       |

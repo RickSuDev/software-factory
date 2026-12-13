@@ -888,6 +888,8 @@ describe("runCell", () => {
     const h = harness({ nextStage: "open-pr" });
     const head = git(h.origin, "rev-parse", BRANCH);
     h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString() };
+    // GitHub can't yet say whether the PR conflicts with its base, so the claim merges it (PBI 809).
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: null, lastChangesRequestedAt: null });
     const other = join(h.root, "other");
     git(h.root, "clone", "-q", "-b", "main", h.origin, other);
     git(other, "config", "user.email", "o@example.com");

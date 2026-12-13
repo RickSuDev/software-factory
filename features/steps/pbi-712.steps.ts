@@ -187,6 +187,12 @@ Given(re(`item "([^"]+)" is Queued without Start now, first on the board, its ru
 Given(re(`item "([^"]+)" is Queued, its run resuming at open-pr`), long, async function (name: string) {
   await newItem(this, name, "Queued");
   await resumingAtOpenPr(this, name);
+  const row = (await pool().query<{ state: string; next_stage: string | null }>(
+    "select i.state, r.next_stage from item i left join run r on r.item_id = i.id and r.ended_at is null where i.id = $1",
+    [itemOf(this, name).id])).rows[0];
+  assert.ok(row, `no item "${name}" was set up`);
+  assert.equal(row.state, "Queued", `item "${name}" isn't Queued`);
+  assert.equal(row.next_stage, "open-pr", `item "${name}"'s run doesn't resume at open-pr`);
 });
 
 Given(re(`item "([^"]+)" is Queued, marked Start now, and has no "bug" label`), long, async function (name: string) {

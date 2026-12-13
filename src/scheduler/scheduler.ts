@@ -729,10 +729,13 @@ async function startNext(d: TickDeps, result: TickResult) {
     "select current_wip, review_capacity, usage_paused_until from wip_policy limit 1",
   )).rows[0];
   if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
-  const counts = (await d.pool.query<{ running: number; resuming: boolean; start_now: boolean; broken: boolean }>(
+  const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: boolean; broken: boolean }>(
     `select
        exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
+       (select count(*)::int from item i where i.state = 'InProgress' and exists (select from override o where o.scope = 'item'
+         and o.kind = 'start_now' and o.target_id = i.id and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())))
+         as running_start_now,
        exists (select from override o join item i on i.id = o.target_id where o.scope = 'item' and o.kind = 'start_now'
          and o.cleared_at is null and (o.expires_at is null or o.expires_at > now()) and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
@@ -759,7 +762,7 @@ async function startNext(d: TickDeps, result: TickResult) {
 /** The claims into the free slots under the WIP limit, and Start now's over it. `ci.skip` gets the tick's CI read. */
 async function claimFree(
   d: TickDeps, result: TickResult, policy: { current_wip: number; review_capacity: number },
-  counts: { running: number; start_now: boolean; broken: boolean }, ci: { skip?: Set<string> },
+  counts: { running: number; running_start_now: number; start_now: boolean; broken: boolean }, ci: { skip?: Set<string> },
 ) {
   let free = policy.current_wip - counts.running;
   // PBI 897: a slot a borrower handed back on a recalled loan is its lender's, even when no slot is free by the count.
@@ -780,11 +783,15 @@ async function claimFree(
   const tried = new Set([...skip, ...bugs]);
   // PBI 897: each lender whose borrower handed back its recalled loan is claimed into the slot handed back, ahead of the
   // kept slots and the rest. A Start now cell over the limit may still fill the count (PBI 712), so the claim doesn't
-  // wait for a free one, and the Start now cell is never the one to hand back. Each returned loan is settled on this
-  // tick, claimed or not, so its slot goes back once only. A lender that can't be claimed now takes a free slot later.
+  // wait for a free slot then: it's claimed while the count, less the running Start now cells, is under the limit. The
+  // Start now cell is never the one to hand back. A slot a standing break's bug item took is gone, though, and while a
+  // break stands nothing goes over the limit (PBI 712), so then the lender waits for a free slot as under PBI 735.
+  // Each returned loan is settled on this tick, claimed or not, so its slot goes back once only. A lender that can't be
+  // claimed now takes a free slot later.
   if (returned.length > 0) await settleReturned(d.pool, returned.map((r) => r.borrower));
   for (const { lender } of returned) {
     if (tried.has(lender)) continue;
+    if (free <= 0 && (counts.broken || free + counts.running_start_now <= 0)) break;
     const outcome = await startOne(d, { only: [lender], skip: tried }, result);
     tried.add(lender);
     if (outcome === "halt") return;

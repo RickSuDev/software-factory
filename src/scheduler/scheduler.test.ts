@@ -499,6 +499,30 @@ describe("scheduler", dbTest, () => {
     assert.equal(started.length, 3, "the returned slot goes back once only");
   });
 
+  test("a slot handed back that a standing break's bug item takes isn't the lender's too: the lender waits for a free slot (PBI 897, PBI 712, PBI 735)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const lender = await item("1", "InReview", "backlog_rank = 1");
+    await openRun(lender, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const borrower = await item("2", "Queued", "backlog_rank = 2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [borrower]);
+    await db.pool.query("update item set state = 'Queued' where id = $1", [lender]);
+    await run();
+    assert.equal((await loan(borrower)).loan_recalled, true);
+    const bug = await item("3", "Queued", "backlog_rank = 3");
+    await standingBreak(bug, false);
+    await withTx(db.pool, (c) => transitionItem(c, borrower, "lease_expired", { actor: "system", actorId: "test" }));
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID).slice(1), [bug], "the bug item takes the slot handed back, and the lender waits");
+    assert.equal((await state(lender)).state, "Queued");
+    const running = (await db.pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress'")).rows[0].n;
+    assert.equal(running, 1, "no more cells run than current WIP");
+    await db.pool.query("update item set state = 'Done' where id = $1", [bug]);
+    await db.pool.query("update main_break set cleared_at = now()");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID).slice(2), [lender], "once a slot is free, the lender takes it");
+  });
+
   test("a merge commit with no checks an hour after the merge fails the item, and a green one makes it Done", async () => {
     const silent = await item("1", "Accepted");
     await openRun(silent, `merge_sha = 'aaa1111', repo_id = '${repoId}'`);

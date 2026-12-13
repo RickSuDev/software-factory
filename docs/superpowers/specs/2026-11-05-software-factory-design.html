@@ -1337,7 +1337,7 @@ stateDiagram-v2
 
     The claim merges the base,
 
-    as every claim does,
+    as every claim on an item with a PR open does,
 
     and Green's findings are the failed checks of the PR's head as it is now,
 
@@ -4328,6 +4328,12 @@ Feature: Export invoices to CSV
 
     <code>origin/&lt;base&gt;</code>,
 
+    or, on a claim that hasn't merged the base,
+
+    on the newest base commit the branch holds,
+
+    so a failure the branch inherited from an older base isn't charged to the item (PBI 754),
+
     in a worktree of its own,
 
     before it charges the failure to the item.
@@ -4399,7 +4405,7 @@ Feature: Export invoices to CSV
 
     and that claim merges the base,
 
-    as every claim does,
+    as every claim after a wait on a red base does,
 
     so a conflict that arose while it waited is resolved then.
 
@@ -7596,13 +7602,33 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <li><b>Stale branches.</b>
 
-    At every claim,
-
-    before the next stage runs,
+    Before the next stage runs,
 
     the cell merges the base branch into the item's branch,
 
     because other items may have merged while this one waited.
+
+    It does so only when the branch will need the base soon:
+
+    at a claim at Open PR,
+
+    at any claim on an item with a PR open,
+
+    and at a claim that follows a wait on a red base,
+
+    whether the factory or a person answered the question.
+
+    Any other claim leaves the branch on the base it has,
+
+    making no merge commit and pushing nothing,
+
+    so a move of the base doesn't restart CI on every branch.
+
+    If that claim reaches Open PR,
+
+    the cell merges the base then,
+
+    before the PR opens (PBI 754).
 
     A conflict the agent can't resolve goes to Needs input.
 

@@ -3604,7 +3604,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The item stays in NeedsInput at its `next_stage`,
     and the scheduler claims it as it claims any answered item.
     That claim merges the base,
-    so a conflict that arose while it waited goes through the usual merge attempt.
+    even at red, green or self-review with no PR open,
+    so the fix reaches the branch and a conflict that arose while it waited goes through the usual merge attempt.
+    The answer is `basePassedAnswer` in `src/core/questions.ts`.
+    `/context` marks a decision that answered a question with a `base_failure`, the poller's or a person's,
+    with `decision.baseFailure`, which makes the claim merge the base (PBI 754).
     A second poll finds the question answered and logs nothing.
     A held item is skipped,
     so the first poll after its release answers it.
@@ -6768,8 +6772,15 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `close()` stops the uploads,
   and `end` waits for `meter.settled()` before its own uploads,
   so the complete transcript lands last at the same path (PBI 209).
-  Before the first stage of every claim,
+  Before the first stage of a claim that needs the base,
   `runCell` calls `git.fetchBase(ctx.base)` once and merges the commit it returns with `git.mergeAt`.
+  A claim needs it when `ctx.prNumber` is set,
+  when `ctx.nextStage` is open-pr,
+  or when `ctx.decision.baseFailure` says the decision answered a question saying the base fails in the cell.
+  Any other claim makes no merge commit and pushes nothing before its stage runs.
+  If it reaches open-pr,
+  open-pr merges the base the same way before its attempt begins,
+  and runs `commands.setup` again when the merge moved the head (PBI 754).
   On a conflict it runs the coding agent once to resolve it,
   in the `merge` attempt.
   A conflict still left goes to `blocked`,
@@ -7061,7 +7072,9 @@ from spec §6 rows 1 to 7:
     With `ctx.nextStage = "specify"` and `ctx.decision = { kind: "changes", text: "split AC 2" }`,
     the specify prompt contains the note.
   - **Base merge.**
-    Every run fetches the base once with `fetchBase` and merges that commit with `mergeAt` before its first stage.
+    A run that needs the base fetches it once with `fetchBase` and merges that commit with `mergeAt` before its first stage.
+    A run with no PR and no answer to a base-fails question merges nothing until open-pr (PBI 754).
+    Until then, a failed `run:` line's base check runs at `git merge-base HEAD origin/<base>`, the base the branch holds.
     A `conflict` the agent can't clear posts `blocked` naming the paths,
     and no stage runs.
   - **Address.**

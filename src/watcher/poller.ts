@@ -5,7 +5,7 @@ import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type Fac
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
-import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
+import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
@@ -674,7 +674,7 @@ async function requeueAfterBasePassed(pool: pg.Pool, host: RepoHost, sourceId: s
         [w.id, w.question_id],
       );
       if (cur.rowCount === 0) return;
-      const answer = `CI passed on ${green}, a newer commit of the base ${base} than ${w.sha}, where the cell failed. The factory picks the item up again at its stage and merges the base first.`;
+      const answer = basePassedAnswer(green, base, w.sha);
       await c.query("update question set answer = $2, decision = 'answer', answered_at = now() where id = $1", [w.question_id, answer]);
       await appendEvent(c, { ...system, itemId: w.id, kind: REQUEUED_AFTER_BASE_PASSED, payload: { sha: green, base, failedSha: w.sha, questionId: w.question_id } });
     });

@@ -934,6 +934,20 @@ describe("cell API", dbTest, () => {
     assert.equal((await db.pool.query("select 1 from event where kind = 'sop_moved'")).rowCount, 0);
   });
 
+  test("an answer to a base-fails question marks only the first claim after it to merge the base (PBI 754)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query(
+      `insert into question (item_id, kind, body, answer, decision, answered_at, base_failure)
+       values ($1, 'needs_input', 'The base fails in the cell.', 'CI passed on b4se002', 'answer', now() - interval '2 minutes', $2)`,
+      [cell.itemId, JSON.stringify({ sha: "b4se001", tests: ["t"] })],
+    );
+    const decision = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.decision;
+    assert.deepEqual(await decision(), { kind: "answer", text: "CI passed on b4se002", baseFailure: true });
+    // The claim after the answer started a stage, so it merged; a later claim carries the answer without the merge.
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, 'green', 1, 'passed', now() - interval '1 minute')", [cell.runId]);
+    assert.deepEqual(await decision(), { kind: "answer", text: "CI passed on b4se002" });
+  });
+
   test("context hands the next claim each head CI failed on in the run's earlier claims, oldest first, once each (PBI 315)", async () => {
     const cell = await claimed("green");
     const a = { sha: "c0ffee1", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/1", failingTests: ["totals"] }] };

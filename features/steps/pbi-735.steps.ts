@@ -41,8 +41,8 @@ const pool = () => need().pool;
 type Answer = { status: number; body: Record<string, any> };
 
 type Ctx = {
-  /** The last renewal a step made. */
-  renewal?: { cell: string; answer: Answer };
+  /** The last renewal a step made, or why none could be made: the item it was for had no cell started. */
+  renewal?: { cell: string; answer: Answer } | { missing: string };
   /** The cell the last runAsCell ran as, and the item it ran for. */
   ran?: { cell: string; item: string };
 };
@@ -146,7 +146,13 @@ async function startedCell(world: object, name: string): Promise<string> {
 }
 
 When(re(`the cell started for item "([^"]+)" renews its lease`), long, async function (name: string) {
-  const cell = await startedCell(this, name);
+  // With no cell started for the item there's nothing to renew, and the Then that reads the renewal fails on that.
+  const started = await cellFor(this, name);
+  if (!started) {
+    ctx(this).renewal = { missing: `no cell was started for item "${name}", so none renewed its lease` };
+    return;
+  }
+  const cell = started;
   const answer = await renew(this, cell);
   assert.equal(answer.status, 200, `${cell}'s renewal wasn't answered: ${JSON.stringify(answer)}`);
   ctx(this).renewal = { cell, answer };
@@ -155,6 +161,7 @@ When(re(`the cell started for item "([^"]+)" renews its lease`), long, async fun
 function thatRenewal(world: object): { cell: string; answer: Answer } {
   const r = ctx(world).renewal;
   assert.ok(r, "no cell renewed its lease");
+  assert.ok(!("missing" in r), "missing" in r ? r.missing : "");
   return r;
 }
 

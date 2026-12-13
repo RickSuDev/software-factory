@@ -72,7 +72,7 @@ describe("shareSlots lends the slot of a PR item waiting on CI", () => {
     assert.deepEqual(shareSlots(2, [onCi("P1"), onCi("P2")], 2), { kept: [], others: 0, lent: ["P1", "P2"] });
   });
 
-  test("a slot kept for a PR item waiting on a reviewer isn't lent", () => {
+  test("a slot kept for a PR item that isn't lending, one in FeatureChangeRequest say, isn't lent", () => {
     assert.deepEqual(shareSlots(2, [onCi("P1"), pr("P2", true, false)], 4), { kept: ["P2"], others: 0, lent: ["P1"] });
     assert.deepEqual(shareSlots(2, [onCi("P1"), pr("P2", true, false)], 2), { kept: ["P2"], others: 0, lent: ["P1"] });
   });

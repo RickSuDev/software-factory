@@ -14,6 +14,7 @@ import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { backgroundRunResult, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
+import { ADDRESS_DONE } from "./address-end.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const FEATURE = "features/pbi-482.feature";
@@ -133,6 +134,8 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
       const judged = [...a.prompt.matchAll(/^\{"index":(\d+),"criterion":".*"\}$/gm)].map((m) => JSON.stringify({ index: Number(m[1]), status: "passed", reason: "ok" }));
       let text = a.agent === "factory-self-reviewer" ? `${judged.join("\n")}\nAPPROVED` : a.agent === "factory-pr-reviewer" ? "APPROVED"
         : judged.length ? judged.join("\n") : "@ac-1\n@ac-2";
+      // The addresser ends with the address stage's completion result, as a finished one does (PBI 545).
+      if (a.agent === "factory-pr-addresser" && !judged.length) text = `Addressed.\n${ADDRESS_DONE}`;
       // The shadow risk classifier's two passes at open-pr (Task 16).
       if (a.mode === "judge" && a.prompt.includes('{"tier":')) text = JSON.stringify({ tier: "Low", reason: "a fake Low" });
       if (a.mode === "judge" && a.prompt.includes('{"needsPerson":')) text = JSON.stringify({ needsPerson: false, reason: "a fake no" });
@@ -1601,7 +1604,7 @@ describe("runCell", () => {
       script: (a, stage) => {
         if (stage !== "address" || a.mode === "judge" || a.agent === "factory-self-reviewer") return undefined;
         writeFileSync(join(a.cwd, "app.txt"), "fix\n");
-        return { text: "x".repeat(800) };
+        return { text: `${"x".repeat(800)}\n${ADDRESS_DONE}` };
       } });
     h.deps.api.ciChecks = async () => [{ name: "lint", conclusion: "success", url: "https://ci/2" }];
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");

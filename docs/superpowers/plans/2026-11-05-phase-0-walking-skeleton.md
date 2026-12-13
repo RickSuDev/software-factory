@@ -1186,6 +1186,13 @@ A task that touches one of them follows this section and does not restate it.
       A run whose `ctx.fixesBreak` is true reads no CI on the base (PBI 564),
       so its CI failure goes back to Green as its own,
       counted against Green's retries.
+      Since #545 address passes an attempt only when the addresser's call succeeded
+      and the last line of its last message is `ADDRESS DONE` (`addressEnd` in `src/cell/address-end.ts`).
+      Any other end fails the attempt before its push,
+      with a finding that gives the agent's last message and its denied tool calls.
+      `foldMessages` reads `permission_denials` into `deniedTools` and the last assistant text into `lastMessage`,
+      and `ask` gathers the denials of each call it makes, leaving out the background test runs the cell took.
+      The attempt's report carries `finished`, `deniedTools` and, when it failed, `failureReason`.
       Address takes its head before the addresser's call.
       When CI fails on a fix the addresser committed,
       address retries with the findings,

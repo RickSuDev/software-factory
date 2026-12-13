@@ -3,9 +3,31 @@
 // attempt: one that stops after a tool was denied, runs out of turns, ends with no completion result, or stops to wait
 // for instructions. The failed attempt's record gives the agent's last message as its reason and lists each tool call
 // that was denied.
+import type { AgentResult, DeniedCall } from "../agent/run.ts";
+
+export type { DeniedCall };
 
 /** The address stage's completion result: the last line of the PR addresser's last message once it has finished. */
 export const ADDRESS_DONE = "ADDRESS DONE";
 
-/** One tool call the agent was denied, as the SDK's result message lists it in `permission_denials`. */
-export type DeniedCall = { tool: string; input: Record<string, unknown> };
+/** How the address attempt's agent ended, as its record gives it. `failureReason` is set only when it didn't finish. */
+export type AddressEnd = { finished: boolean; deniedTools: DeniedCall[]; failureReason?: string };
+
+/** Whether a message's last non-blank line is the completion result. */
+export const endsDone = (text: string) => text.trimEnd().split("\n").at(-1)?.trim() === ADDRESS_DONE;
+
+/** How the PR addresser's call ended. A call that failed, as one out of turns does, never finished. */
+export function addressEnd(r: Pick<AgentResult, "ok" | "text" | "lastMessage" | "deniedTools">): AddressEnd {
+  const deniedTools = r.deniedTools ?? [];
+  if (r.ok && endsDone(r.text)) return { finished: true, deniedTools };
+  const last = (r.lastMessage ?? (r.ok ? r.text : "")).trim();
+  return { finished: false, deniedTools, failureReason: last || "The agent's last message was empty." };
+}
+
+/** The finding an attempt whose agent didn't finish fails with, for the next attempt's brief and the item's question. */
+export function addressUnfinished(e: AddressEnd): string {
+  const denied = e.deniedTools.length
+    ? ` Its denied tool calls: ${e.deniedTools.map((d) => `${d.tool} ${JSON.stringify(d.input)}`).join("; ")}.`
+    : "";
+  return `The PR addresser ended without the address stage's completion result, \`${ADDRESS_DONE}\` on the last line of its last message, so it didn't finish. Its last message: ${JSON.stringify(e.failureReason ?? "")}.${denied}`;
+}

@@ -28,6 +28,7 @@ import { handleWebhook } from "./watcher/webhook.ts";
 import { pollOnce } from "./watcher/poller.ts";
 import { withTx } from "./store/db.ts";
 import { workOutbox } from "./worker/outbox.ts";
+import { ADDRESS_DONE } from "./cell/address-end.ts";
 
 const exec = promisify(execFile);
 const SECRET = "cell-secret";
@@ -190,7 +191,11 @@ export async function startFactory(pool: pg.Pool) {
       built.add(ext);
       writeRun();
       writeFileSync(join(a.cwd, `item-${ext}.txt`), "built\n");
-    } else if (cell.stage === "address") writeFileSync(join(a.cwd, `item-${ext}.txt`), "built, review addressed\n");
+    } else if (cell.stage === "address") {
+      writeFileSync(join(a.cwd, `item-${ext}.txt`), "built, review addressed\n");
+      // PBI 545: the addresser ends with the address stage's completion result, as a finished one does.
+      if (a.agent === "factory-pr-addresser") text = `Addressed.\n${ADDRESS_DONE}`;
+    }
     else if (cell.stage === "open-pr") text = `## Problem\n\nBuilds item ${ext}.`; // PBI 216: the PR body starts with it
     return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };
   };

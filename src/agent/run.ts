@@ -16,7 +16,14 @@ export type AgentResult = {
   transcript: string;
   /** The session the call ran in, which a later call can resume (PBI 190). */
   sessionId?: string;
+  /** PBI 545: each tool call the agent was denied, as the result message lists them in `permission_denials`. */
+  deniedTools?: DeniedCall[];
+  /** PBI 545: the agent's last text message, which a call that ran out of turns has besides its error. */
+  lastMessage?: string;
 };
+
+/** PBI 545: one tool call the agent was denied, by its tool and the input it gave. */
+export type DeniedCall = { tool: string; input: Record<string, unknown> };
 
 export type AgentArgs = {
   prompt: string; model: string; cwd: string; agent?: string;
@@ -297,8 +304,12 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         r.costUsd = models.reduce((s, u) => s + u.costUSD, 0);
         r.tokensIn = models.reduce((s, u) => s + u.inputTokens + u.cacheReadInputTokens + u.cacheCreationInputTokens, 0);
         r.tokensOut = models.reduce((s, u) => s + u.outputTokens, 0);
+        r.deniedTools = (m.permission_denials ?? []).map((d) => ({ tool: d.tool_name, input: d.tool_input }));
         gotResult = true;
       } else if (m.type === "assistant" && !gotResult) {
+        // PBI 545: the agent's last text, so an attempt that didn't finish can give it as its reason.
+        const text = (m.message?.content ?? []).flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
+        if (text) r.lastMessage = text;
         // PBI 437: a call aborted before its result still counts the tokens its messages report. One response comes as
         // a message per content block, each with the same id and usage, so each id counts once.
         const u = m.message?.usage;

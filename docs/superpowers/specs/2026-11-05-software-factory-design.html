@@ -4713,6 +4713,22 @@ Feature: Export invoices to CSV
 
     so the self-review and address stages run the factory's reviewer and addresser whatever the checkout holds (PBI 96).</li>
 
+    <li><b>An address attempt passes only when its addresser finishes.</b>
+
+    The addresser ends its last message with the line <code>ADDRESS DONE</code> once it has worked every comment and committed.
+
+    An attempt whose addresser ends any other way fails and retries:
+
+    one that stops after a tool was denied, runs out of turns, ends with no completion result, or stops to wait for instructions.
+
+    Its commits stay in the checkout unpushed, so the next attempt carries on from them.
+
+    Every address attempt's report says whether the addresser finished and lists each tool call it was denied, from the result message's <code>permission_denials</code>.
+
+    A background test run the cell took over for the agent isn't one of them, so an agent that reads its test run's output, printed, in a result file or in a log file in the work tree, or handed back by the cell, has none listed.
+
+    A failed attempt's report gives the addresser's last message as its failure reason (#545).</li>
+
     <li><b>The PR reviewer only comments.</b>
 
     Stage 8's reviewer is <code>factory-pr-reviewer</code>,

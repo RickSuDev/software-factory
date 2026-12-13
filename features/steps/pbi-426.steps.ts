@@ -53,6 +53,9 @@ Given("a person has reopened child {string} and closed it as completed", async f
   const c = ctx144(this);
   await c.fake.reopen(child(c, title));
   await personCloses(this, title, "completed");
+  const standing = await c.fake.adapter.readIssue!(child(c, title), null);
+  assert.ok(standing.closed, `child "${title}" isn't closed`);
+  assert.equal(standing.closedAs, "completed", `child "${title}" was closed as ${standing.closedAs}`);
 });
 
 Given("child {string} is open on GitHub", async function (title: string) {

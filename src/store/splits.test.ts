@@ -127,6 +127,21 @@ describe("a Split parent's filed children (PBI 227)", dbTest, () => {
     ]);
   });
 
+  test("a child in state Done is never read, so a nested split child the factory closed as Partially Done keeps its final stage (PBI 426, PBI 451)", async () => {
+    const s = await source();
+    await item(s, "41", "Done");
+    const nested = await item(s, "42", "Done");
+    await db.pool.query("update item set final_stage = 'Partially Done' where id = $1", [nested]);
+    await item(s, "43", "Done");
+    const read: string[] = [];
+    const got = await closedChildren(db.pool, s, kids, async (ch) => {
+      read.push(ch.externalId);
+      return "completed";
+    });
+    assert.deepEqual(read, []);
+    assert.deepEqual(got?.map((k) => [k.final, k.byHand ?? false]), [["Done", false], ["Partially Done", false], ["Done", false]]);
+  });
+
   test("a child closed as not planned, or open, while the factory doesn't hold it Done, keeps the parent open (PBI 426)", async () => {
     const s = await source();
     await item(s, "41", "Done");

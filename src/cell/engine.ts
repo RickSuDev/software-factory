@@ -2235,6 +2235,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await push();
     if (gateChecks.length) {
       const pushed = await git.head();
+      // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
+      keptNote(pushed);
       ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
       ciReadAt = pushed;
       if (ci.status === "failure") {

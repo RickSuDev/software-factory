@@ -1140,6 +1140,19 @@ describe("runCell", () => {
         });
       }
     }
+
+    test("an open-pr claim that resumes a CI wait under a `ci:` line names the commit CI was read on and the unmerged base", async () => {
+      const { h, head } = waitAt("open-pr");
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const base = mainMoves(h);
+      reports(h, true);
+      assert.equal(await h.run(), "done");
+      assert.equal(git(h.origin, "rev-parse", BRANCH), head, "nothing was pushed");
+      assert.ok(!h.started().includes("merge"));
+      const m = messages(h, "open-pr").join("\n");
+      assert.match(m, new RegExp(`CI[^.]*${head.slice(0, 7)}|${head.slice(0, 7)}[^.]*CI`));
+      assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+    });
   });
 
   // PBI 550: a Definition of Done that names a CI check moves Green's gate to CI on Green's pushed commit.

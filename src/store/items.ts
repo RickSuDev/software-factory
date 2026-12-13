@@ -457,10 +457,11 @@ export async function nextUp(
 /**
  * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, Start
  * now claims over the WIP limit (PBI 712), and, for a slot lent at review capacity, no item whose run resumes at
- * open-pr (`noOpenPr`, PBI 735), and, for any lent slot, no Start now item (`noStartNow`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records.
+ * open-pr (`noOpenPr`, PBI 735), and, for any lent slot, no Start now item (`noStartNow`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records, and
+ * `lentDuringReview` whether that PR item waits on a reviewer, not on CI (PBI 897).
  */
 export type ClaimFilter = {
-  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string;
+  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string; lentDuringReview?: boolean;
 };
 
 const claimParams = (o: ClaimFilter) =>
@@ -550,8 +551,9 @@ export async function claimNext(
   await transitionItem(c, itemId, "claimed", system(owner));
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
-       lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false where id = $1 returning lease_generation`,
-    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null],
+       lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false, lent_during_review = $5
+     where id = $1 returning lease_generation`,
+    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null, opts.lentBy !== undefined && (opts.lentDuringReview ?? false)],
   );
   // PBI 735: a lender claimed back into a slot no longer needs the loan it recalled, so its borrower carries on.
   await c.query(

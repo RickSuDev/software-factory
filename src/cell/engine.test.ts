@@ -3843,3 +3843,122 @@ describe("Open PR's Definition of Done on CI (PBI 807)", () => {
     assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
   });
 });
+
+// PBI 754: a claim that begins at Self-review with no PR open leaves the base unmerged at the claim, and merges it at
+// Open PR, before the PR opens.
+describe("the base merge at open-pr on a claim that began with no PR open (PBI 754)", () => {
+  // Moves origin's main on with a commit that doesn't touch the branch's files, and returns its sha.
+  const moveMain = (h: ReturnType<typeof harness>) => {
+    const seed = join(h.root, "seed");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "main.txt"), "main moved\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "main moves");
+    git(seed, "push", "-q", "origin", "main");
+    git(seed, "checkout", "-q", BRANCH);
+    return git(seed, "rev-parse", "main");
+  };
+  const holds = (dir: string, sha: string) => {
+    try { execFileSync("git", ["merge-base", "--is-ancestor", sha, "HEAD"], { cwd: dir, stdio: "ignore" }); return true; } catch { return false; }
+  };
+
+  test("the base is merged after self-review and before the open-pr attempt begins, and the PR opens on the merged head", async () => {
+    let atSelfReview: boolean | null = null;
+    const h = harness({ nextStage: "self-review", ctx: { prNumber: null }, script: (a, stage) => {
+      if (stage === "self-review" && atSelfReview === null) atSelfReview = holds(a.cwd, mainAt);
+    } });
+    const mainAt = moveMain(h);
+    let atOpenPr: boolean | null = null;
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      if (b.stageId === "open-pr" && b.status === "started" && atOpenPr === null) atOpenPr = holds(h.dir, mainAt);
+      return stage(b);
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(atSelfReview, false, "the claim merged the base before self-review");
+    assert.equal(atOpenPr, true, "the open-pr attempt began before the base merge");
+    assert.ok(holds(h.dir, mainAt), "the PR opened on a head without the base");
+    assert.ok(git(h.origin, "rev-parse", BRANCH) === git(h.dir, "rev-parse", "HEAD"), "the merged head wasn't pushed");
+    assert.ok(git(h.dir, "log", "--merges", "--format=%P").split(/\s+/).includes(mainAt), "no merge commit has the base's head as a parent");
+    assert.ok(!h.started().includes("merge"), "a clean merge ran the merge agent");
+  });
+
+  test("a conflict at open-pr the agent can't clear runs the merge attempt and blocks before any PR opens", async () => {
+    const h = harness({ nextStage: "self-review", ctx: { prNumber: null }, conflict: true });
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.started(), ["self-review", "merge"]);
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /app\.txt/);
+    assert.ok(!h.routes().includes("/repo/openOrUpdatePr"), "a PR opened");
+    assert.ok(!h.routes().includes("/pr"), "a PR was reported");
+  });
+
+  test("a fetch failure at open-pr ends an open-pr attempt with its message, after self-review passed", async () => {
+    const h = harness({ nextStage: "self-review", ctx: { prNumber: null } });
+    const boom = new Error("git fetch failed on a network or GitHub error after 5 tries: HTTP 503");
+    h.deps.git = { ...h.deps.git, fetchBase: async () => { throw boom; } };
+    await assert.rejects(h.run(), (e) => e === boom);
+    const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
+    assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["self-review started", "self-review passed", "open-pr started", "open-pr failed"]);
+    assert.equal(stages.at(-1).message, boom.message);
+    assert.ok(!h.routes().includes("/repo/openOrUpdatePr"), "a PR opened");
+  });
+
+  // Main gains fixed.txt after the branch last merged it, and the clone sees main as it is now. The Definition of Done
+  // line fails without fixed.txt, as a test the old base broke and the new one fixes.
+  const fixMain = (h: ReturnType<typeof harness>) => {
+    const old = git(h.dir, "rev-parse", "origin/main");
+    const seed = join(h.root, "seed");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "fixed.txt"), "the fix\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "main fixed");
+    git(seed, "push", "-q", "origin", "main");
+    git(seed, "checkout", "-q", BRANCH);
+    git(h.dir, "fetch", "-q", "origin");
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: test -f fixed.txt || { echo 'not ok 1 - parses the config'; exit 1; }`\n");
+    return { old, fixed: git(seed, "rev-parse", "main") };
+  };
+
+  test("an owner's answer to the question saying the base fails merges the base at a green claim with no PR open", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null, decision: { kind: "answer", text: "I fixed main, go again.", baseFailure: true } } });
+    const { fixed } = fixMain(h);
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.started().filter((s) => s === "green"), ["green"]);
+    assert.ok(holds(h.dir, fixed), "the claim didn't merge the fixed base");
+  });
+
+  test("an answer to any other question leaves the base unmerged at a green claim with no PR open", async () => {
+    let atGreen: boolean | null = null;
+    const h = harness({ nextStage: "green", ctx: { prNumber: null, decision: { kind: "answer", text: "config/app.yml wins." } }, script: (a, stage) => {
+      if (stage === "green" && atGreen === null) atGreen = holds(a.cwd, mainAt);
+    } });
+    const mainAt = moveMain(h);
+    await h.run();
+    assert.equal(atGreen, false, "the claim merged the base");
+  });
+
+  test("a failure the branch inherits from the base it holds asks the base question at that commit, not charged to the item", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null, decision: null } });
+    const { old, fixed } = fixMain(h);
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.started().filter((s) => s === "green"), ["green"]);
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /base fails in the cell/);
+    assert.deepEqual(t.question.baseFailure, { sha: old, tests: ["parses the config"], base: "main" });
+    assert.ok(!holds(h.dir, fixed), "the claim merged the base");
+  });
+
+  for (const moved of [true, false]) {
+    test(`commands.setup runs again at open-pr ${moved ? "when the merge moved the head" : "only at the claim when the base hasn't moved"}`, async () => {
+      const h = harness({ nextStage: "self-review", ctx: { prNumber: null } });
+      if (moved) moveMain(h);
+      const log = fwd(join(h.root, "setup-runs"));
+      h.deps.config.commands.setup = `echo ran >> "${log}"`;
+      assert.equal(await h.run(), "done");
+      assert.equal(readFileSync(log, "utf8").trim().split("\n").length, moved ? 2 : 1);
+    });
+  }
+});

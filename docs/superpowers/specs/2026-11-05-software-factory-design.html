@@ -1013,15 +1013,15 @@ stateDiagram-v2
 
     Each item with an open factory PR keeps one WIP slot until its PR closes,
 
-    whether a cell works on it right now or not,
-
-    so the slot goes to no other item while the PR waits on a reviewer.
+    whether a cell works on it right now or not.
 
     Once that item can be claimed,
 
     it takes its slot on the next tick.
 
-    While CI on the PR runs at PR review,
+    While CI on the PR runs at PR review (PBI 735),
+
+    or while the item is InReview and its PR waits on a reviewer (PBI 897),
 
     the item can't be claimed,
 
@@ -1029,7 +1029,7 @@ stateDiagram-v2
 
     as a free slot would be,
 
-    even at or over <code>review_capacity</code> (PBI 735).
+    even at or over <code>review_capacity</code>.
 
     At or over it,
 
@@ -1047,13 +1047,25 @@ stateDiagram-v2
 
     and the lent slot goes to the next item in claim order.
 
-    When CI on the lender's PR finishes and no slot is free,
+    When CI on the lender's PR finishes,
+
+    or the review sends the item back to a stage that can be claimed,
+
+    such as address after the reviewer requests changes,
+
+    and no slot is free,
 
     the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
 
     as under a drain,
 
-    and the PR item is claimed on the next tick.
+    and the PR item is claimed on the next tick,
+
+    into the slot handed back.
+
+    A slot lent during a review goes back to its PR item even when a Start now cell over the limit still fills the count (PBI 897).
+
+    A slot lent while CI runs goes back only once fewer items are in flight than current WIP, as under PBI 735.
 
     With more open factory PRs than slots,
 
@@ -1363,7 +1375,7 @@ stateDiagram-v2
 
     The claim merges the base,
 
-    as every claim does,
+    as every claim on an item with a PR open does,
 
     and Green's findings are the failed checks of the PR's head as it is now,
 
@@ -4354,6 +4366,12 @@ Feature: Export invoices to CSV
 
     <code>origin/&lt;base&gt;</code>,
 
+    or, on a claim that hasn't merged the base,
+
+    on the newest base commit the branch holds,
+
+    so a failure the branch inherited from an older base isn't charged to the item (PBI 754),
+
     in a worktree of its own,
 
     before it charges the failure to the item.
@@ -4425,7 +4443,7 @@ Feature: Export invoices to CSV
 
     and that claim merges the base,
 
-    as every claim does,
+    as every claim after a wait on a red base does,
 
     so a conflict that arose while it waited is resolved then.
 
@@ -6012,7 +6030,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so once the factory is over the cap,
 
-    no item without Start now is claimed until fewer items are in flight than current WIP.</li>
+    no item without Start now is claimed until fewer items are in flight than current WIP,
+
+    save one: a PR item taking back the slot it lent during a review, which a borrower handed back (PBI 897).
+
+    The Start now cell never hands back, so without that the PR item would wait on it.</li>
 
     <li><b>Cold start.</b>
 
@@ -7624,13 +7646,33 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <li><b>Stale branches.</b>
 
-    At every claim,
-
-    before the next stage runs,
+    Before the next stage runs,
 
     the cell merges the base branch into the item's branch,
 
     because other items may have merged while this one waited.
+
+    It does so only when the branch will need the base soon:
+
+    at a claim at Open PR,
+
+    at any claim on an item with a PR open,
+
+    and at a claim that follows a wait on a red base,
+
+    whether the factory or a person answered the question.
+
+    Any other claim leaves the branch on the base it has,
+
+    making no merge commit and pushing nothing,
+
+    so a move of the base doesn't restart CI on every branch.
+
+    If that claim reaches Open PR,
+
+    the cell merges the base then,
+
+    before the PR opens (PBI 754).
 
     A conflict the agent can't resolve goes to Needs input.
 

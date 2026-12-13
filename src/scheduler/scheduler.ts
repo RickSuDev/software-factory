@@ -840,6 +840,7 @@ async function claimFree(
  * while CI on its PR's head still runs (`skip`). One waiting on CI at another stage, address say, keeps its slot.
  * PBI 897: a PR item InReview, its PR waiting on a reviewer, is marked `lending` too, since it can't be claimed until
  * the review sends it back. A FeatureChangeRequest one, waiting on the Product Owner, still keeps its slot.
+ * PBI 899: each PR item waiting on CI, at any stage, is marked `waiting`, so it ranks behind the ones with work to do now.
  * A lender still waiting whose slot a borrower holds now takes no part in the sharing: its slot is already filled.
  * Once it can be claimed (CI finished, or the review sent it back) it keeps its slot again, so a free slot claims it,
  * or its loan is recalled.
@@ -852,7 +853,7 @@ async function lendingWork(pool: pg.Pool, skip: Set<string>) {
        and (i.state = 'InReview' or (i.id = any($2::uuid[])
          and exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'pr-review')))`,
     [prs, [...skip]])).rows;
-  const waiting = new Set(rows.map((r) => r.id));
+  const lenders = new Set(rows.map((r) => r.id));
   const review = new Set(rows.filter((r) => r.review).map((r) => r.id));
   // A lender still waiting whose slot is out on loan already has it filled by its borrower, so it neither keeps a slot
   // nor lends one again this tick: its kept slot is lent once, and no other item's kept slot goes to a second loan.
@@ -861,9 +862,9 @@ async function lendingWork(pool: pg.Pool, skip: Set<string>) {
     `select distinct lent_by as lender from item
      where state = 'InProgress' and lent_by = any($1::uuid[]) and lent_generation = lease_generation`,
     [work.map((w) => w.id)])).rows.map((r) => r.lender));
-  return work.map((w) => lent.has(w.id) && waiting.has(w.id)
-    ? { ...w, keeps: false, lending: false, review: false }
-    : { ...w, lending: waiting.has(w.id), review: review.has(w.id) });
+  return work.map((w) => lent.has(w.id) && lenders.has(w.id)
+    ? { ...w, keeps: false, lending: false, review: false, waiting: w.pr && skip.has(w.id) }
+    : { ...w, lending: lenders.has(w.id), review: review.has(w.id), waiting: w.pr && skip.has(w.id) });
 }
 
 /**

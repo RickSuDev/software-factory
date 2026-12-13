@@ -108,6 +108,11 @@ export type RetroFilingDeps = {
   covering: (improvement: RetroImprovement, candidates: RetroIssue[]) => Promise<number[]>;
   /** The factory's default policies, read from `main` in the worker. Without them, the policy directory's. */
   defaults?: DefaultPolicies;
+  /**
+   * PBI 917: the merged diff of the item whose id is given, as a unified diff of what its PR put on `main`, or null when
+   * it has none. A retro PBI or comment about the item's feature files or code quotes the part of it the problem is about.
+   */
+  mergedDiff?: (itemId: string) => Promise<string | null>;
 };
 
 /** How long one writer or coverage call may run before it is stopped and counts as failed. */

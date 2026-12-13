@@ -50,6 +50,8 @@ export type RetroRecord = { stage: string; record: string; detail?: string };
  */
 export type RetroImprovement = {
   text: string; kind: "mistake" | "inefficiency"; stage: string; record: string; about: "process" | "code";
+  /** PBI 917: for a code problem, the path of the item's feature file or code file it is about, as the merged diff names it. */
+  part?: string;
 };
 
 /** A recorded Retro: its two sections. */

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { withTx } from "./db.ts";
 import { claimNext, transitionItem } from "./items.ts";
-import { loanOf, openLoans, recallLoan } from "./loans.ts";
+import { loanOf, openLoans, recallLoan, returnedLoans, settleReturned } from "./loans.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 describe("slot loans", dbTest, () => {
@@ -76,5 +76,26 @@ describe("slot loans", dbTest, () => {
     await recallLoan(db.pool, b);
     await claim({ only: [p] });
     assert.deepEqual(await loanOf(db.pool, b), { lender: p, recalled: false });
+  });
+
+  test("a recalled loan whose borrower handed back its claim is returned until it's settled (PBI 897)", async () => {
+    const p = await item("P", "Queued", 1, "address");
+    const b = await item("B", "Queued", 2);
+    await claim({ only: [b], lentBy: p });
+    assert.deepEqual(await returnedLoans(db.pool), [], "a loan not recalled isn't returned");
+    await recallLoan(db.pool, b);
+    assert.deepEqual(await returnedLoans(db.pool), [], "a borrower still running hasn't returned the slot");
+    await withTx(db.pool, (c) => transitionItem(c, b, "lease_expired", { actor: "system", actorId: "unit" }));
+    assert.deepEqual(await returnedLoans(db.pool), [{ borrower: b, lender: p }]);
+    await settleReturned(db.pool, [b]);
+    assert.deepEqual(await returnedLoans(db.pool), []);
+  });
+
+  test("a handed-back claim whose loan wasn't recalled returns nothing (PBI 897)", async () => {
+    const p = await item("P", "Queued", 1, "address");
+    const b = await item("B", "Queued", 2);
+    await claim({ only: [b], lentBy: p });
+    await withTx(db.pool, (c) => transitionItem(c, b, "lease_expired", { actor: "system", actorId: "unit" }));
+    assert.deepEqual(await returnedLoans(db.pool), []);
   });
 });

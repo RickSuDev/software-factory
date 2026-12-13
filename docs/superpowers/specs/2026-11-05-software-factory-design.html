@@ -987,15 +987,15 @@ stateDiagram-v2
 
     Each item with an open factory PR keeps one WIP slot until its PR closes,
 
-    whether a cell works on it right now or not,
-
-    so the slot goes to no other item while the PR waits on a reviewer.
+    whether a cell works on it right now or not.
 
     Once that item can be claimed,
 
     it takes its slot on the next tick.
 
-    While CI on the PR runs at PR review,
+    While CI on the PR runs at PR review (PBI 735),
+
+    or while the item is InReview and its PR waits on a reviewer (PBI 897),
 
     the item can't be claimed,
 
@@ -1003,7 +1003,7 @@ stateDiagram-v2
 
     as a free slot would be,
 
-    even at or over <code>review_capacity</code> (PBI 735).
+    even at or over <code>review_capacity</code>.
 
     At or over it,
 
@@ -1021,13 +1021,23 @@ stateDiagram-v2
 
     and the lent slot goes to the next item in claim order.
 
-    When CI on the lender's PR finishes and no slot is free,
+    When CI on the lender's PR finishes,
+
+    or the review sends the item back to a stage that can be claimed,
+
+    such as address after the reviewer requests changes,
+
+    and no slot is free,
 
     the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
 
     as under a drain,
 
-    and the PR item is claimed on the next tick.
+    and the PR item is claimed on the next tick,
+
+    into the slot handed back,
+
+    even when a Start now cell over the limit still fills the count.
 
     With more open factory PRs than slots,
 

@@ -386,7 +386,7 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
   /**
    * PBI 711: the open factory PRs are at review_capacity and the cell's item isn't PR work, an item with an open
    * factory PR or one such an item depends on, nor a standing break's bug item. It ends the cell's claim at the next
-   * stage boundary, as a drain does. PBI 735: an item in a slot lent by a PR item waiting on CI is exempt until its next
+   * stage boundary, as a drain does. PBI 735: an item in a slot lent by a PR item waiting on CI or a reviewer is exempt until its next
    * stage would be open-pr, and one whose loan the scheduler recalled hands back below review_capacity too.
    */
   reviewCapped?: boolean };

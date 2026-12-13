@@ -187,13 +187,14 @@ type Call = { c: pg.PoolClient; run: Run; body: Record<string, unknown>; query: 
 type Route = (deps: CellApiDeps, call: Call) => Promise<unknown>;
 
 /** A decided question of the run, as GET /context reads it. */
-export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null };
+export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null; base_failure?: boolean };
 
 /**
  * The decision a claim carries. `answer` comes only with `changes` or `unlocked`: the Product Owner's newest answer to a
- * question asked since that request.
+ * question asked since that request. `baseFailure` (PBI 754) is true when the decision answered a question saying the
+ * base fails in the cell, whoever answered it, so the claim merges the base and the fix reaches the branch.
  */
-export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null;
+export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string; baseFailure?: true } | null;
 
 /**
  * The decision a claim carries, from the run's decided questions and its newest unlock. PBI 358: an unlock newer than
@@ -219,7 +220,7 @@ export function decisionOf(decided: Decided[], unlock?: { reason: string; create
     return { kind: request.kind, text: request.text, ...(answer ? { answer: answer.answer ?? "" } : {}) };
   }
   const last = rows[0];
-  return last ? { kind: last.decision, text: last.answer ?? "" } : null;
+  return last ? { kind: last.decision, text: last.answer ?? "", ...(last.base_failure ? { baseFailure: true as const } : {}) } : null;
 }
 
 function same(a: string, b: string): boolean {
@@ -514,9 +515,9 @@ const routes: Record<string, Route> = {
   "GET context": async (deps, { c, run }) => {
     const repo = repoOf(run);
     const item = await deps.backlogFor(run.source_id).getItem(run.external_id);
-    const decided = await c.query<{ decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null }>(
+    const decided = await c.query<Decided>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
-      `select decision, answer, answered_at from question where item_id = $1 and decision is not null and asked_at >= $2
+      `select decision, answer, answered_at, base_failure is not null as base_failure from question where item_id = $1 and decision is not null and asked_at >= $2
        order by answered_at desc nulls last`,
       [run.item_id, run.started_at],
     );

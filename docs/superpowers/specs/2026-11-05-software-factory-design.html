@@ -4328,6 +4328,12 @@ Feature: Export invoices to CSV
 
     <code>origin/&lt;base&gt;</code>,
 
+    or, on a claim that hasn't merged the base,
+
+    on the newest base commit the branch holds,
+
+    so a failure the branch inherited from an older base isn't charged to the item (PBI 754),
+
     in a worktree of its own,
 
     before it charges the failure to the item.
@@ -4399,9 +4405,9 @@ Feature: Export invoices to CSV
 
     and that claim merges the base,
 
-    even at Red, Green or Self-review with no PR open,
+    as every claim after a wait on a red base does,
 
-    so the fix reaches the branch and a conflict that arose while it waited is resolved then.
+    so a conflict that arose while it waited is resolved then.
 
     An item on Hold is re-queued only once it's released,
 
@@ -7608,11 +7614,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     at any claim on an item with a PR open,
 
-    at a claim before Red,
+    and at a claim that follows a wait on a red base,
 
-    and at the claim after the poller re-queued an item that waited on a red base.
+    whether the factory or a person answered the question.
 
-    A claim at Red, Green or Self-review on an item with no PR open leaves the branch as it is,
+    Any other claim leaves the branch on the base it has,
 
     making no merge commit and pushing nothing,
 

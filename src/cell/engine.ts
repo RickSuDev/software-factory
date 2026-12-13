@@ -14,7 +14,7 @@ import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGat
 import { DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
 import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
-import { CI_BACK_TO_GREEN, isBasePassedAnswer } from "../core/questions.ts";
+import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, type Sop, type SopStage, type StageId } from "../config/sop.ts";
@@ -35,8 +35,9 @@ export type CellContext = {
   /**
    * `unlocked` (PBI 358): an operator unlocked the signed-off scenarios since the last decision, for the reason in text.
    * `answer` (PBI 500), with `changes` or `unlocked` only: the Product Owner's newest answer to a question asked since.
+   * `baseFailure` (PBI 754): the decision answered a question saying the base fails in the cell, so the claim merges the base.
    */
-  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null; lockSha: string | null;
+  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string; baseFailure?: boolean } | null; lockSha: string | null;
   lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   /**
@@ -1495,22 +1496,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return findings;
   };
 
-  // PBI 215: each command's run on the base commit, kept for the cell, since `origin/<base>` stays where the claim's
-  // merge fetched it. A command runs there only after it failed on the item's branch, and at most once. A base run that
-  // throws counts as one that shares no failing test.
+  // PBI 215: each command's run on the base commit, kept for the cell. Once this claim has merged the base, that commit
+  // is `origin/<base>`, which stays where the merge fetched it. PBI 754: before then, the branch may sit on an older
+  // base than `origin/<base>`, so the command runs at the newest base commit the branch holds. A failure the branch
+  // inherited from that base then asks the base question instead of being charged to the item, and once CI passes on a
+  // newer base commit the poller re-queues the item and that claim merges the base. Runs are kept per command and per
+  // commit, since a merge at Open PR moves the base the branch holds. A command runs there only after it failed on the
+  // item's branch, and at most once per commit. A base run that throws counts as one that shares no failing test.
   const baseRuns = new Map<string, Promise<{ sha: string; tests: string[] }>>();
   const onBase = (command: string) => {
-    let r = baseRuns.get(command);
+    const key = `${baseMerged ? "merged" : "held"}\0${command}`;
+    let r = baseRuns.get(key);
     if (!r) {
       // A base run that can't run at all (no origin/<base>, no temp folder, a locked worktree) proves nothing against the
       // base, so the failure stays the item's and is retried as before, instead of ending the cell.
-      r = runOnBase(dir, ctx.base, command, config.commands.setup, exec)
+      r = runOnBase(dir, ctx.base, command, config.commands.setup, exec, !baseMerged)
         .then((b) => ({ sha: b.sha, tests: b.code === 0 ? [] : failingTests(b.out) }))
         .catch((e) => {
           console.error(`running a Definition of Done command on origin/${ctx.base} failed, so its failure stays the item's:`, e);
           return { sha: "", tests: [] as string[] };
         });
-      baseRuns.set(command, r);
+      baseRuns.set(key, r);
     }
     return r;
   };
@@ -2749,13 +2755,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       else failedHeads.delete(head);
     }
 
-    // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or when
-    // the item waited on a red base and the poller answered once the base passed, so the fix reaches the branch. A
-    // claim at Red, Green or Self-review on an item with no PR open leaves the branch as it is, so a move of the base
-    // doesn't push a merge and restart CI on every branch. Such a claim that goes on to Open PR merges the base there,
-    // before the PR opens. The stages before Red keep the merge at the claim, as before.
-    const unmergedStages: readonly string[] = ["red", "green", "self-review"];
-    const needsBase = ctx.prNumber !== null || !unmergedStages.includes(ctx.nextStage) || isBasePassedAnswer(ctx.decision?.text);
+    // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or after a
+    // wait on a red base, so the fix reaches the branch. `/context` marks a decision that answered a question saying the
+    // base fails in the cell, whether the poller answered it once the base passed or the owner did. Any other claim
+    // leaves the branch on the base it has, so a move of the base doesn't push a merge and restart CI on every branch.
+    // Such a claim that goes on to Open PR merges the base there, before the PR opens.
+    const needsBase = ctx.prNumber !== null || ctx.nextStage === "open-pr" || ctx.decision?.baseFailure === true;
     if (needsBase) await mergeBase(ctx.nextStage);
 
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would

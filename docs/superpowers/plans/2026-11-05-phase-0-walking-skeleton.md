@@ -3606,8 +3606,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     That claim merges the base,
     even at red, green or self-review with no PR open,
     so the fix reaches the branch and a conflict that arose while it waited goes through the usual merge attempt.
-    The answer is `basePassedAnswer` in `src/core/questions.ts`,
-    which the cell recognises with `isBasePassedAnswer` (PBI 754).
+    The answer is `basePassedAnswer` in `src/core/questions.ts`.
+    `/context` marks a decision that answered a question with a `base_failure`, the poller's or a person's,
+    with `decision.baseFailure`, which makes the claim merge the base (PBI 754).
     A second poll finds the question answered and logs nothing.
     A held item is skipped,
     so the first poll after its release answers it.
@@ -6774,8 +6775,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Before the first stage of a claim that needs the base,
   `runCell` calls `git.fetchBase(ctx.base)` once and merges the commit it returns with `git.mergeAt`.
   A claim needs it when `ctx.prNumber` is set,
-  when `ctx.nextStage` is anything but red, green or self-review,
-  or when `ctx.decision.text` is PBI 260's answer after the base passed (`isBasePassedAnswer` in `src/core/questions.ts`).
+  when `ctx.nextStage` is open-pr,
+  or when `ctx.decision.baseFailure` says the decision answered a question saying the base fails in the cell.
   Any other claim makes no merge commit and pushes nothing before its stage runs.
   If it reaches open-pr,
   open-pr merges the base the same way before its attempt begins,
@@ -7072,7 +7073,8 @@ from spec §6 rows 1 to 7:
     the specify prompt contains the note.
   - **Base merge.**
     A run that needs the base fetches it once with `fetchBase` and merges that commit with `mergeAt` before its first stage.
-    A run at red, green or self-review with no PR and no answer after the base passed merges nothing until open-pr (PBI 754).
+    A run with no PR and no answer to a base-fails question merges nothing until open-pr (PBI 754).
+    Until then, a failed `run:` line's base check runs at `git merge-base HEAD origin/<base>`, the base the branch holds.
     A `conflict` the agent can't clear posts `blocked` naming the paths,
     and no stage runs.
   - **Address.**

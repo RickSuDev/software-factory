@@ -288,6 +288,8 @@ function requeue(it: Item): void {
   it.cell.decision = {
     kind: "answer",
     text: `CI passed on ${green}, a newer commit of the base main than ${failed}, where the cell failed. The factory picks the item up again at its stage and merges the base first.`,
+    // The cell API's context marks a decision that answered a question saying the base fails in the cell.
+    baseFailure: true,
   };
 }
 

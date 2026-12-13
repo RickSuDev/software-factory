@@ -36,17 +36,7 @@ export function olderCiFailedQuestion(body: string, askedAt: Date): boolean {
  */
 export const CI_BACK_TO_GREEN = "Address failed only on CI. Since #292 a CI failure goes back to Green, so the factory sends the item back to Green to fix the CI failure on the PR's head, merging the base first.";
 
-const BASE_PASSED_TAIL = ", where the cell failed. The factory picks the item up again at its stage and merges the base first.";
-
-/**
- * PBI 260's answer to a question saying the base fails in the cell, once CI passes on a newer commit of the base. The
- * cell reads it back as its decision: a claim that carries it merges the base, so the fix reaches the branch (PBI 754).
- */
+/** PBI 260's answer to a question saying the base fails in the cell, once CI passes on a newer commit of the base. */
 export function basePassedAnswer(green: string, base: string, failed: string): string {
-  return `CI passed on ${green}, a newer commit of the base ${base} than ${failed}${BASE_PASSED_TAIL}`;
-}
-
-/** Whether a decision's text is PBI 260's answer after the base passed. */
-export function isBasePassedAnswer(text: string | null | undefined): boolean {
-  return typeof text === "string" && text.startsWith("CI passed on ") && text.endsWith(BASE_PASSED_TAIL);
+  return `CI passed on ${green}, a newer commit of the base ${base} than ${failed}, where the cell failed. The factory picks the item up again at its stage and merges the base first.`;
 }

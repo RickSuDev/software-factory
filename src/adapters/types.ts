@@ -43,8 +43,10 @@ export interface BacklogAdapter {
   /**
    * The open, opted-in items changed since `cursor`. A backlog that reads its whole board to list them hands back every
    * item that read found as `board` (PBI 470), so a poll looks each item up there and never reads the board again.
+   * `since` lists the open, opted-in items of that same read changed since an earlier cursor, so a poll lists the
+   * changes short reads missed without reading the board again (PBI 578).
    */
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>;
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[]; since?: (cursor: string | null) => FactoryItem[] }>;
   getItem(externalId: string): Promise<FactoryItem | null>;
   /**
    * The item's own issue, read directly rather than found on the board: whether it's closed and the labels it carries

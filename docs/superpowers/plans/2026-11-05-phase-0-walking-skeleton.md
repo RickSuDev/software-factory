@@ -2804,6 +2804,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `backlog_source.board_count`,
     added by `029_board_count.sql`,
     holds how many items Task 8's last board read held (PBI 520).
+    `backlog_source.full_count` and `backlog_source.short_cursor`,
+    added by `033_short_read_cursor.sql`,
+    hold the count of the last read in full and the cursor from before the first short read since it (PBI 578).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -3012,7 +3015,7 @@ export type FactoryWebhookEvent =
   | { kind: "ignored" };
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[]; since?: (cursor: string | null) => FactoryItem[] }>; // board: every item the read found (PBI 470); since: that read's opted-in items changed since an earlier cursor (PBI 578)
   getItem(externalId: string): Promise<FactoryItem | null>;
   readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate" }>; // the issue itself, read directly (PBI 520), and how it was closed (PBI 426)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
@@ -3457,6 +3460,16 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Every read's count is kept in `board_count`,
     a short one's included,
     so a board that really shrank is held to its new count by the next poll.
+    A short read, and each read after it that holds fewer than 90% of `full_count`,
+    the count of the last read in full,
+    keeps the cursor from before the first of them in `short_cursor`,
+    since a later read as short as the last moves the cursor past the changes on the pages they left out.
+    The first read that holds 90% or more of `full_count` again also lists the opted-in items the read's `since` finds changed since `short_cursor`,
+    older than the cursor though they are,
+    and once the poll has listed them it clears `short_cursor` and sets `full_count` to that read's count (PBI 578).
+    A board that really shrank never reads in full again,
+    so each of its polls lists from its cursor alone,
+    as does a read within 10% of the last read's count.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
   - reads `prState` for every InReview item,

@@ -586,6 +586,16 @@ flowchart LR
 
       so a board that really shrank is read in full by the next poll and held to that count.
 
+      A short read can leave out a page whose changes the cursor then moves past, on a later read just as short,
+
+      so the source keeps the cursor from before the first short read and the count of the last read in full.
+
+      Once a read holds 90% or more of that count, the board reads in full again, and the poll also lists each opted-in item changed since the cursor kept from before the short reads, even one whose change is older than the cursor it reads from (PBI 578).
+
+      A board that really shrank never reads in full again, so each of its polls lists only the items changed since its cursor and never the whole board again.
+
+      A read within 10% of the last read's count lists from its cursor.
+
       Each backlog system gets its own adapter,
 
       described below.

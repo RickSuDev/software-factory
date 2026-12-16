@@ -27,7 +27,7 @@ export type Ctx = {
   root: string; origin: string; dir: string; fixtures: string;
   /** What the fake risk classifier answers at open-pr (PBI 16): a tier, or anything else as unreadable text. */
   riskAnswer: string;
-  criteria: number; nextStage: string; decision: { kind: string; text: string } | null;
+  criteria: number; nextStage: string; decision: { kind: string; text: string; baseFailure?: boolean } | null;
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; startHead: string;
   scenarios: Scenario[]; skipCriterion: number | null; greenAtRed: boolean; editLockAtRed: boolean;
   dod: string; dodJudged: Map<string, string>;

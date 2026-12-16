@@ -249,10 +249,14 @@ const PR_ORDER = orderBy(false);
 // $3 is `only` (PBI 711): null, or the only items that may be claimed, as the scheduler claims a PR item into its kept slot.
 // $4 is `startNowOnly` (PBI 712): only an item marked Start now is claimable, for a cell over the WIP limit. Start now
 // never gets an item past a hold, a blocker, CI it waits on or a red main.
+// $5 is `noOpenPr` (PBI 735): no item whose run resumes at open-pr, for a slot lent at review capacity.
+// $6 is `noStartNow` (PBI 735): no item marked Start now, for a lent slot, since a Start now item's cell is never told to
+// hand back (PBI 712) and so can't be in a slot whose loan may be recalled.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
        and ($3::uuid[] is null or i.id = any($3::uuid[]))
-       and (not $4 or ${START_NOW})
+       and (not $4 or ${START_NOW}) and (not $6 or not ${START_NOW})
+       and (not $5 or not exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'open-pr'))
        and (i.state = 'Queued' or ${ANSWERED})
      ${ORDER}`;
 
@@ -446,18 +450,22 @@ function decMid(a: string, b: string): string {
 export async function nextUp(
   c: pg.Pool | pg.PoolClient, limit: number, opts: ClaimFilter = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $5`,
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $7`,
     [...claimParams(opts), limit])).rows;
 }
 
 /**
- * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, and
- * Start now claims over the WIP limit (PBI 712).
+ * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, Start
+ * now claims over the WIP limit (PBI 712), and, for a slot lent at review capacity, no item whose run resumes at
+ * open-pr (`noOpenPr`, PBI 735), and, for any lent slot, no Start now item (`noStartNow`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records, and
+ * `lentDuringReview` whether that PR item waits on a reviewer, not on CI (PBI 897).
  */
-export type ClaimFilter = { bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean };
+export type ClaimFilter = {
+  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string; lentDuringReview?: boolean;
+};
 
 const claimParams = (o: ClaimFilter) =>
-  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false];
+  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false, o.noOpenPr ?? false, o.noStartNow ?? false];
 
 /**
  * PBI 711: an item with an open factory PR. Its open run records the PR the factory opened for it, which hasn't merged,
@@ -529,7 +537,10 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
  * With `only`, only those items can be claimed (PBI 711). With `bugOnly`, only the bug item of a standing break is
- * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712).
+ * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712). With `noOpenPr`, no item
+ * whose run resumes at open-pr is claimed, and `lentBy` records the PR item whose slot the claim takes on loan, for
+ * this claim's lease generation alone (PBI 735). Claiming a lender withdraws the recall of a loan it made, since the
+ * lender holds a slot again and no longer needs that one back.
  */
 export async function claimNext(
   c: pg.PoolClient, owner: string, now: Date, opts: ClaimFilter = {},
@@ -539,8 +550,15 @@ export async function claimNext(
   const itemId = pick.rows[0].id;
   await transitionItem(c, itemId, "claimed", system(owner));
   const lease = await c.query<{ lease_generation: number }>(
-    "update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3 where id = $1 returning lease_generation",
-    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS)],
+    `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
+       lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false, lent_during_review = $5
+     where id = $1 returning lease_generation`,
+    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null, opts.lentBy !== undefined && (opts.lentDuringReview ?? false)],
+  );
+  // PBI 735: a lender claimed back into a slot no longer needs the loan it recalled, so its borrower carries on.
+  await c.query(
+    "update item set loan_recalled = false where lent_by = $1 and loan_recalled and state = 'InProgress' and lent_generation = lease_generation",
+    [itemId],
   );
   const open = await c.query<{ id: string; next_stage: string | null }>(
     "select id, next_stage from run where item_id = $1 and ended_at is null order by started_at desc limit 1",
@@ -588,9 +606,20 @@ export async function closeStartedAttempts(c: pg.PoolClient, itemId: string, now
   );
 }
 
+/** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
+export const CELL_DEATHS_TO_FAIL = 3;
+
 /**
  * Sends every InProgress item whose lease ran out before `now` back to Queued through lease_expired, closing its run's
  * started attempts as stopped (PBI 239). run.next_stage is left alone.
+ *
+ * PBI 549: a lease that runs out means the item's cell died, so the open run counts its deaths in a row at the stage
+ * it died at: the stage of an attempt still started, or the run's next stage when its cell died before it started one.
+ * A death at another stage counts from 1 again, and so does a passed or failed attempt, which the cell API resets. A
+ * claim a restart or a drain ended goes through endClaimForWrapUp, not here, so it leaves the count as it is. So does
+ * a claim whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an
+ * operator's stop: the run's cell_stopped_generation names that claim, and its cell didn't die. The
+ * CELL_DEATHS_TO_FAIL'th death in a row sends the item to Failed through cell_died, whose payload names the stage.
  */
 export async function expireLeases(c: pg.PoolClient, now: Date): Promise<string[]> {
   const r = await c.query<{ id: string }>(
@@ -598,10 +627,32 @@ export async function expireLeases(c: pg.PoolClient, now: Date): Promise<string[
     [now],
   );
   for (const { id } of r.rows) {
+    const died = await countDeath(c, id);
     await closeStartedAttempts(c, id, now);
-    await transitionItem(c, id, "lease_expired", system("lease-expiry"));
+    if (died && died.deaths >= CELL_DEATHS_TO_FAIL) {
+      await transitionItem(c, id, "cell_died", system("lease-expiry"), { stageId: died.stage, deaths: died.deaths });
+    } else {
+      await transitionItem(c, id, "lease_expired", system("lease-expiry"));
+    }
   }
   return r.rows.map((row) => row.id);
+}
+
+/** Counts a death of the item's cell on its open run (PBI 549), and returns the stage and the deaths in a row there. A claim marked as stopped counts none. */
+async function countDeath(c: pg.PoolClient, itemId: string): Promise<{ stage: string; deaths: number } | null> {
+  const r = await c.query<{ stage: string; deaths: number }>(
+    `update run r set cell_death_stage = d.stage,
+       cell_deaths = case when r.cell_death_stage is not distinct from d.stage then r.cell_deaths + 1 else 1 end
+     from (select o.id, o.cell_stopped_generation, coalesce(
+             (select s.stage_id from stage_run s where s.run_id = o.id and s.status = 'started' order by s.started_at desc, s.attempt desc limit 1),
+             o.next_stage) as stage
+           from run o where o.item_id = $1 and o.ended_at is null order by o.started_at desc limit 1) d
+     where r.id = d.id and d.stage is not null
+       and d.cell_stopped_generation is distinct from (select lease_generation from item where id = $1)
+     returning r.cell_death_stage as stage, r.cell_deaths as deaths`,
+    [itemId],
+  );
+  return r.rows[0] ?? null;
 }
 
 /**

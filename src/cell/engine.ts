@@ -36,8 +36,9 @@ export type CellContext = {
   /**
    * `unlocked` (PBI 358): an operator unlocked the signed-off scenarios since the last decision, for the reason in text.
    * `answer` (PBI 500), with `changes` or `unlocked` only: the Product Owner's newest answer to a question asked since.
+   * `baseFailure` (PBI 754): the decision answered a question saying the base fails in the cell, so the claim merges the base.
    */
-  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null; lockSha: string | null;
+  decision: { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string; baseFailure?: boolean } | null; lockSha: string | null;
   lockedFiles: string[]; prNumber: number | null; repo: string; base: string; branch: string;
   configSha: string; sopVersion: string; dodVerdicts: Verdict[]; dodCheckedSha: string | null;
   /**
@@ -402,6 +403,19 @@ export function backgroundRunResult(command: string, r: ShResult, minutes: numbe
     tail ? `The last lines of its output:\n\n${fenced(tail)}`
       : "It printed nothing to the cell, so its output went wherever the command sent it. If the command wrote it to a file, read that file for the output and for any exit line the command wrote there.",
     "The run is over, so carry on with your stage from here."].join("\n\n");
+}
+
+/**
+ * PBI 517: what an agent the cell interrupted because its test runs ended hears first in its next message. To the agent
+ * the interrupt reads as a person stopping it ("[Request interrupted by user]"), so the note says who sent it and why,
+ * that no one asked it to stop, and that it carries on with its stage. An interrupt during a tool call also hands the
+ * agent the CLI's tool result telling it the user doesn't want that action and to wait for the user, so the note names
+ * that text too, as the cell's. It names no command, since the results that
+ * follow it do, and it is the same however the call was interrupted, between tool calls or in the middle of one.
+ */
+export function interruptedNote(runs: number): string {
+  const which = runs > 1 ? "results of the test runs you started in the background, which have" : "result of the test run you started in the background, which has";
+  return `The cell interrupted your call to hand over the ${which} ended. That interrupt came from the cell: the "[Request interrupted by user]" you saw, and, if it landed during a tool call, the tool result that says the user doesn't want to take that action and to wait for the user. No one asked you to stop: carry on with your stage from where you were, with the ${runs > 1 ? "results" : "result"} below.`;
 }
 
 const stoppedAt = (what: string, command: string, minutes: number) =>
@@ -1311,7 +1325,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       denied.push(...(r.deniedTools ?? []).filter((x) => !(x.tool === "Bash" && backgroundTestRun(x.input) !== null)));
       if (!runs.length) return { ...r, deniedTools: denied };
-      const results = (await Promise.all(runs)).join("\n\n");
+      // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
+      // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
+      const interrupted = interrupt.signal.aborted && !r.ok;
+      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...await Promise.all(runs)].join("\n\n");
       // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
       settle(r);
       session = r.sessionId ?? session;
@@ -1504,22 +1521,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return findings;
   };
 
-  // PBI 215: each command's run on the base commit, kept for the cell, since `origin/<base>` stays where the claim's
-  // merge fetched it. A command runs there only after it failed on the item's branch, and at most once. A base run that
-  // throws counts as one that shares no failing test.
+  // PBI 215: each command's run on the base commit, kept for the cell. Once this claim has merged the base, that commit
+  // is `origin/<base>`, which stays where the merge fetched it. PBI 754: before then, the branch may sit on an older
+  // base than `origin/<base>`, so the command runs at the newest base commit the branch holds. A failure the branch
+  // inherited from that base then asks the base question instead of being charged to the item, and once CI passes on a
+  // newer base commit the poller re-queues the item and that claim merges the base. Runs are kept per command and per
+  // commit, since a merge at Open PR moves the base the branch holds. A command runs there only after it failed on the
+  // item's branch, and at most once per commit. A base run that throws counts as one that shares no failing test.
   const baseRuns = new Map<string, Promise<{ sha: string; tests: string[] }>>();
   const onBase = (command: string) => {
-    let r = baseRuns.get(command);
+    const key = `${baseMergedIn ? "merged" : "held"}\0${command}`;
+    let r = baseRuns.get(key);
     if (!r) {
       // A base run that can't run at all (no origin/<base>, no temp folder, a locked worktree) proves nothing against the
       // base, so the failure stays the item's and is retried as before, instead of ending the cell.
-      r = runOnBase(dir, ctx.base, command, config.commands.setup, exec)
+      r = runOnBase(dir, ctx.base, command, config.commands.setup, exec, !baseMergedIn)
         .then((b) => ({ sha: b.sha, tests: b.code === 0 ? [] : failingTests(b.out) }))
         .catch((e) => {
           console.error(`running a Definition of Done command on origin/${ctx.base} failed, so its failure stays the item's:`, e);
           return { sha: "", tests: [] as string[] };
         });
-      baseRuns.set(command, r);
+      baseRuns.set(key, r);
     }
     return r;
   };
@@ -2156,6 +2178,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]) }
     : undefined;
 
+  // PBI 809: the base commit this claim fetched and didn't merge, because GitHub reported that the PR merges cleanly
+  // with its base. The attempt that reads CI says so, naming the commit CI was read on.
+  let unmerged: string | null = null;
+  const keptNote = (sha: string) => {
+    if (!unmerged || !current) return;
+    current.notes = [...(current.notes ?? []), `GitHub reports that PR #${ctx.prNumber} merges cleanly with \`${ctx.base}\`, so this claim left the branch as it is on GitHub and didn't merge \`origin/${ctx.base}\` at ${unmerged} into it. CI was read on ${sha}.`];
+  };
+
   // PBI 515: the wait an earlier claim ended on, while CI on the commit its stage pushed was still running. The stage it
   // names takes it once, and goes on from that CI read without its agent running again.
   let ciWait = ctx.ciWait && ctx.ciWait.stageId === ctx.nextStage ? ctx.ciWait : null;
@@ -2170,6 +2200,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // and CI is read on it. So the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
   // CI still running on the merged head ends this claim too, and the next one waits on that commit.
   const ciAfterWait = async (w: { sha: string; since: string }): Promise<{ sha: string; ci: CheckAnswer }> => {
+    keptNote(w.sha);
     const ci = await readCi(w.sha, w.since);
     const head = await git.head();
     if (ci.status !== "success" || head === w.sha) return { sha: w.sha, ci };
@@ -2195,6 +2226,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (carry?.stageId === "green") return carry.findings;
     // Open-pr's own carry, from an earlier claim that ended at its attempt boundary (PBI 393), seeds its tries and findings.
     const from = carriedOver("open-pr");
+    // PBI 754: a claim that began at Red, Green or Self-review with no PR open left the base unmerged. The PR is about to
+    // open, so the base is merged now, as a claim at Open PR merges it, and setup runs again when the merge moved the head,
+    // since the merge can change a lockfile.
+    if (!baseMerged && await mergeBase("open-pr") && config.commands.setup) {
+      const r = await exec(config.commands.setup);
+      if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
+    }
     let attempt = await begin("open-pr");
     // A person may have merged the run's PR while the item was InProgress, during address for example. Opening a new
     // PR for the merged branch would only fail, claim after claim, so the attempt fails here and says why.
@@ -2235,6 +2273,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await push();
     if (gateChecks.length) {
       const pushed = await git.head();
+      // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
+      keptNote(pushed);
       ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
       ciReadAt = pushed;
       if (ci.status === "failure") {
@@ -2610,6 +2650,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // address doesn't run the addresser again, so it has none to post. No thread is resolved as fixed, since CI
         // hasn't passed on the fix: the stopped report hands the fixed threads to the next claim, each with its comment
         // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
+        keptNote(head);
         const ci = await readCi(head).catch(async (e: unknown) => {
           if (e instanceof CiRunning) {
             await answerThreads(replies, new Set());
@@ -2689,49 +2730,37 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
   };
 
-  // ---- the run ----
-
-  try {
-    // A person may have merged the PR while the item waited in NeedsInput. There is nothing left to address, so the
-    // attempt fails and says why, as open-pr's does, and the poller or the webhook moves the item to Accepted (PBI 194).
-    // It's asked before the base merge: a squash- or rebase-merged branch lacks the commit that landed on the base, so
-    // merging the base could conflict and run a merge agent, or block, on a PR that has already merged.
-    if (ctx.nextStage === "address" && ctx.prNumber !== null) {
-      const state = await d.repoHost.prState(ctx.repo, ctx.prNumber, []);
-      if (state.merged) {
-        await begin("address");
-        throw new AlreadyMerged(`PR #${ctx.prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory has nothing to address on it.`);
-      }
-    }
-
-    // PBI 317: a claim at green on the factory's answer to an older "Address failed" question naming only CI failures
-    // fixes CI on the PR's head as it is now, the branch as the cell cloned it, before the base merge moves it. Its
-    // failed checks are Green's findings, as #292's are for a new failure. A head whose CI names no failed check leaves
-    // Green with none, and isn't marked as one CI failed on.
-    let ciOnHead: CiFailure | null = null;
-    if (ctx.nextStage === "green" && ctx.prNumber !== null && ctx.decision?.text === CI_BACK_TO_GREEN && api.ciChecks) {
-      const head = await git.head();
-      const f = await ciFailed(head);
-      // A head CI passed, reran green or still runs on has no failure, so open-pr reads CI on it as on any head.
-      if (f.checks.length) ciOnHead = f;
-      else failedHeads.delete(head);
-    }
-
-    // Every claim starts by merging the base. A conflict gets one agent pass, then blocks with its paths. The pass is
-    // an attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
-    // the check after the pass merges the same commit again, so a base that moved while the agent worked doesn't block
-    // the item on a conflict the agent was never asked to resolve. Those newer commits reach the branch through the PR
-    // conflicting with its base, which sends the item back to Queued (PBI 331).
-    // A merge that fails, not on a conflict, such as a fetch still failing on the network after its retries, ends an
-    // attempt of the stage the run resumes at, so the attempt's message says why (PBI 259). A fenced cell opens no
-    // attempt: the lease is lost or can't be renewed, so it rethrows the fence's reason for finish to act on.
+  // Merges the base into the branch. A conflict gets one agent pass, then blocks with its paths. The pass is an
+  // attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
+  // the check after the pass merges the same commit again, so a base that moved while the agent worked doesn't block
+  // the item on a conflict the agent was never asked to resolve. Those newer commits reach the branch through the PR
+  // conflicting with its base, which sends the item back to Queued (PBI 331).
+  // A merge that fails, not on a conflict, such as a fetch still failing on the network after its retries, ends an
+  // attempt of `stage`, the stage the merge comes before, so the attempt's message says why (PBI 259). A fenced cell
+  // opens no attempt: the lease is lost or can't be renewed, so it rethrows the fence's reason for finish to act on.
+  // Returns whether the merge moved the branch's head. `baseMerged` says whether this claim has merged the base yet.
+  // PBI 809: `mergeable` true, GitHub reporting that the PR merges cleanly with its base, fetches the base but leaves
+  // the branch as it is on GitHub, noting the fetched commit in `unmerged` when the branch lacks it. Such a claim has
+  // dealt with the base, so `baseMerged` is set and Open PR doesn't merge it, but `baseMergedIn` stays false: the branch
+  // still holds its older base, so onBase runs a failing command there (PBI 754), not at the fetched `origin/<base>`.
+  let baseMerged = false;
+  let baseMergedIn = false;
+  const mergeBase = async (stage: string, mergeable: boolean | null = null): Promise<boolean> => {
+    baseMerged = true;
+    const before = await git.head();
     let baseAt = "";
     const conflict = await (async () => {
       baseAt = await git.fetchBase(ctx.base, { signal: fence.signal });
+      if (mergeable === true) {
+        const held = await run("git", ["merge-base", "--is-ancestor", baseAt, "HEAD"], { cwd: dir }).then(() => true, () => false);
+        if (!held) unmerged = baseAt;
+        return [];
+      }
+      baseMergedIn = true;
       return git.mergeAt(ctx.base, baseAt);
     })().catch(async (e: unknown) => {
       if (fence.signal.aborted) throw fence.signal.reason ?? e;
-      if ((STAGE_IDS as readonly string[]).includes(ctx.nextStage)) await begin(ctx.nextStage as StageId);
+      if ((STAGE_IDS as readonly string[]).includes(stage)) await begin(stage as StageId);
       throw e;
     });
     if (conflict.length) {
@@ -2751,6 +2780,60 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
       await end("passed");
+    }
+    return (await git.head()) !== before;
+  };
+
+  // ---- the run ----
+
+  try {
+    // A person may have merged the PR while the item waited in NeedsInput. There is nothing left to address, so the
+    // attempt fails and says why, as open-pr's does, and the poller or the webhook moves the item to Accepted (PBI 194).
+    // It's asked before the base merge: a squash- or rebase-merged branch lacks the commit that landed on the base, so
+    // merging the base could conflict and run a merge agent, or block, on a PR that has already merged.
+    let mergeable: boolean | null = null;
+    if (ctx.nextStage === "address" && ctx.prNumber !== null) {
+      const state = await d.repoHost.prState(ctx.repo, ctx.prNumber, []);
+      mergeable = state.mergeable;
+      if (state.merged) {
+        await begin("address");
+        throw new AlreadyMerged(`PR #${ctx.prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory has nothing to address on it.`);
+      }
+    }
+
+    // PBI 317: a claim at green on the factory's answer to an older "Address failed" question naming only CI failures
+    // fixes CI on the PR's head as it is now, the branch as the cell cloned it, before the base merge moves it. Its
+    // failed checks are Green's findings, as #292's are for a new failure. A head whose CI names no failed check leaves
+    // Green with none, and isn't marked as one CI failed on.
+    let ciOnHead: CiFailure | null = null;
+    if (ctx.nextStage === "green" && ctx.prNumber !== null && ctx.decision?.text === CI_BACK_TO_GREEN && api.ciChecks) {
+      const head = await git.head();
+      const f = await ciFailed(head);
+      // A head CI passed, reran green or still runs on has no failure, so open-pr reads CI on it as on any head.
+      if (f.checks.length) ciOnHead = f;
+      else failedHeads.delete(head);
+    }
+
+    // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or after a
+    // wait on a red base, so the fix reaches the branch. `/context` marks a decision that answered a question saying the
+    // base fails in the cell, whether the poller answered it once the base passed or the owner did, on the first claim
+    // after that answer only, so a later claim in the run doesn't merge on it again. Any other claim
+    // leaves the branch on the base it has, so a move of the base doesn't push a merge and restart CI on every branch.
+    // Such a claim that goes on to Open PR merges the base there, before the PR opens.
+    // PBI 809: a claim at address, or one that resumes a CI wait at any stage, merges the base only when GitHub reports
+    // that the PR conflicts with it, or can't yet say. When the PR merges cleanly, the branch stays as it is on GitHub:
+    // a wait's next claim reads CI on the commit it waited on, and address builds the addresser's fix on the PR's head,
+    // so a busy main can't keep an item pushing base merges and waiting on CI again. A claim that resumes no wait and
+    // isn't at address, such as a pr-review claim a restart cut short, merges the base as before. `ciWait` is set only
+    // when its stage is the one this claim resumes at, and address asked GitHub above. A claim on an answer to a question
+    // that blamed the base merges it whatever GitHub says: the owner fixed the base, and a fix on main nearly always
+    // merges cleanly, so skipping it would leave the branch failing on the old base and blame the item for it (PBI 754).
+    const needsBase = ctx.prNumber !== null || ctx.nextStage === "open-pr" || ctx.decision?.baseFailure === true;
+    if (needsBase) {
+      if (ctx.nextStage !== "address" && ctx.prNumber !== null && ciWait) {
+        mergeable = (await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, ctx.prNumber!, [])).catch(() => null))?.mergeable ?? null;
+      }
+      await mergeBase(ctx.nextStage, ctx.decision?.baseFailure === true ? null : mergeable);
     }
 
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would

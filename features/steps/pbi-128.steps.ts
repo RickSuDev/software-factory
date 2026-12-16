@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { fakeRepoHost } from "../../src/adapters/fake.ts";
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import type { LineComment } from "../../src/adapters/types.ts";
-import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { commitWork, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 
 const REPO = "acme/app";
 const BRANCH = "factory/pbi-482-r1";
@@ -264,7 +264,10 @@ function install(world: object): Ctx {
     const r = await base(a);
     // Each Green attempt leaves a commit of its own, so a fix after failed CI has a new head. A later claim's attempts
     // number on from the earlier claims' (PBI 515), so its Green's fix is a new head too.
-    if (run.stage === "green" && a.mode !== "judge") writeFileSync(join(a.cwd, "green.txt"), `attempt ${greenStarts(run, run.earlierCalls)}\n`);
+    if (run.stage === "green" && a.mode !== "judge") {
+      writeFileSync(join(a.cwd, "green.txt"), `attempt ${greenStarts(run, run.earlierCalls)}\n`);
+      commitWork(a.cwd, "green: attempt");
+    }
     return r;
   };
   return c;

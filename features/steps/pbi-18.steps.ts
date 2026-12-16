@@ -80,6 +80,16 @@ function ctx(world: object): Ctx {
 }
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+/**
+ * Commits what a scripted Green agent wrote, as a real Green's agent does: Green passes only with a clean working tree
+ * (PBI 535). `paths` limits the commit to those files, so a change a scenario scripts beside them stays uncommitted;
+ * with none, everything is committed. Nothing is committed when the files already match HEAD.
+ */
+export function commitWork(cwd: string, msg: string, ...paths: string[]): void {
+  git(cwd, "add", ...(paths.length ? ["--", ...paths] : ["-A"]));
+  if (git(cwd, "diff", "--cached", "--name-only")) git(cwd, "commit", "-q", "-m", msg);
+}
 const fwd = (p: string) => p.replace(/\\/g, "/");
 
 // A Cucumber Messages report with one Action and one Outcome step per scenario, in the shape classify reads.
@@ -261,6 +271,7 @@ function agent(c: Ctx) {
     } else if (c.stage === "green") {
       writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, () => "green"));
       writeFileSync(join(a.cwd, "app.txt"), "bar\n");
+      commitWork(a.cwd, "green: implementation", "app.txt");
     } else if (c.stage === "open-pr") {
       // Open-pr's summary starts with "## Problem", as the PR body must (PBI 216).
       text = "## Problem\n\nItem 482 asked for it.";

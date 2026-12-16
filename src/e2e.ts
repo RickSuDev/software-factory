@@ -191,6 +191,9 @@ export async function startFactory(pool: pg.Pool) {
       built.add(ext);
       writeRun();
       writeFileSync(join(a.cwd, `item-${ext}.txt`), "built\n");
+      // Green passes only with a clean working tree (PBI 535), so its agent commits its work.
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "commit", "-q", "-m", `green: item ${ext}`);
     } else if (cell.stage === "address") {
       writeFileSync(join(a.cwd, `item-${ext}.txt`), "built, review addressed\n");
       // PBI 545: the addresser ends with the address stage's completion result, as a finished one does.

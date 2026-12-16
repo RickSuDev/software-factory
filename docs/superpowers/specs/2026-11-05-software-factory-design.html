@@ -1847,9 +1847,11 @@ stateDiagram-v2
 
     for the PR of the item's latest run that merged.
 
-    A quote is cut at 60 lines,
+    A quote is cut at 60 lines and 8,000 characters, and each line in it at 300 characters,
 
-    a file the diff doesn't change is named as such,
+    with a note saying how many lines were cut short and how many more aren't shown.
+
+    A file the diff doesn't change is named as such,
 
     and an item with no merged PR, or a process problem, quotes nothing.
 

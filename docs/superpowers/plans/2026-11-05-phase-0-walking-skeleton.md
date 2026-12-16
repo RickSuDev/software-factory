@@ -9295,7 +9295,8 @@ A later stage can change what an earlier one made, so the Retro is asked only fo
   `main` builds it from `mergedPullOf`, the PR of the item's latest run with a `merge_sha`, in the run's repo or else the item's, and `githubPullDiff`, which reads the PR in GitHub's diff format and gives null for a 404, 406 or 422.
   A diff that can't be read for another reason fails that improvement, so it is tried again.
 - `diffPart` finds that file's hunks, and `retroPbiBody` and `retroComment` quote them under the occurrence in a fenced `diff` block, longer than any run of backticks inside it.
-  A quote is cut at `QUOTE_MAX_LINES` (60) lines and says how many more there are.
+  A quote is cut at `QUOTE_MAX_LINES` (60) lines and `QUOTE_MAX_CHARS` (8,000) characters, and each line in it at `QUOTE_MAX_LINE_CHARS` (300) characters.
+  A note under it says how many lines were cut short and how many more aren't shown.
   A part the diff doesn't change is named as such, and a process problem, or an item with no merged PR, quotes nothing.
 - Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature`.
 

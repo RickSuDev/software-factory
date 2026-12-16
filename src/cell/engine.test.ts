@@ -888,6 +888,8 @@ describe("runCell", () => {
     const h = harness({ nextStage: "open-pr" });
     const head = git(h.origin, "rev-parse", BRANCH);
     h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString() };
+    // GitHub can't yet say whether the PR conflicts with its base, so the claim merges it (PBI 809).
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: null, lastChangesRequestedAt: null });
     const other = join(h.root, "other");
     git(h.root, "clone", "-q", "-b", "main", h.origin, other);
     git(other, "config", "user.email", "o@example.com");
@@ -907,6 +909,8 @@ describe("runCell", () => {
   test("a merged head pushed after a wait whose CI still runs ends the claim again, waiting on that head (PBI 515)", async () => {
     const h = harness({ nextStage: "pr-review", ctx: { ciWait: { stageId: "pr-review", sha: "f1x0001", since: new Date().toISOString() } } });
     h.deps.api.checks = async (sha) => ({ status: sha === "f1x0001" ? "success" : "pending", failedChecks: [] });
+    // GitHub can't yet say whether the PR conflicts with its base, so the claim merges it (PBI 809).
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: null, lastChangesRequestedAt: null });
     assert.equal(await h.run(), "stopped");
     assert.equal(stopReport(h, "pr-review").ciPending.sha, git(h.origin, "rev-parse", BRANCH));
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer"), []);
@@ -1019,6 +1023,170 @@ describe("runCell", () => {
     const greenAt = h.calls.findIndex((c) => c.route === "/stage" && c.body.stageId === "green");
     assert.deepEqual(h.agentCalls.slice(0, h.agentCalls.findIndex((a) => a.stage === "green")).filter((a) => a.agent === "factory-pr-reviewer" || a.agent === "factory-pr-addresser"), []);
     assert.ok(h.calls.findIndex((c) => c.route === "/checks" && c.body.sha === "f1x0001") < greenAt);
+  });
+
+  // PBI 809: a claim at address, or one that resumes a CI wait at any stage, merges the base only when GitHub reports the
+  // PR conflicts with it or can't yet say.
+  describe("a claim that merges the base only when the PR conflicts with it (PBI 809)", () => {
+    /** main gains a commit that doesn't conflict with the branch; returns its sha. */
+    const mainMoves = (h: ReturnType<typeof harness>) => {
+      const other = join(h.root, "other");
+      git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      writeFileSync(join(other, "fix.txt"), "fix\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "main moves");
+      git(other, "push", "-q", "origin", "main");
+      return git(other, "rev-parse", "HEAD");
+    };
+    const reports = (h: ReturnType<typeof harness>, mergeable: boolean | null) => {
+      h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable, lastChangesRequestedAt: null });
+    };
+    const messages = (h: ReturnType<typeof harness>, stage: string) =>
+      h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stage && c.body.status !== "started").map((c) => String(c.body.message ?? ""));
+
+    for (const stage of ["address", "pr-review"]) {
+      test(`${stage === "address" ? "an" : "a"} ${stage} claim that resumes a CI wait on a PR that merges cleanly reads CI on the waited commit, merges no base and says so`, async () => {
+        const h = harness({ nextStage: stage });
+        const head = git(h.origin, "rev-parse", BRANCH);
+        h.deps.ctx.ciWait = { stageId: stage, sha: head, since: new Date().toISOString() };
+        const base = mainMoves(h);
+        reports(h, true);
+        assert.equal(await h.run(), "done");
+        assert.equal(git(h.origin, "rev-parse", BRANCH), head, "nothing was pushed");
+        assert.ok(!h.started().includes("merge"));
+        assert.deepEqual([...new Set(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha))], [head]);
+        const reviewed = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body.commitSha);
+        assert.ok(reviewed.length > 0 && reviewed.every((s) => s === head), "the review is at the waited commit");
+        const m = messages(h, stage).join("\n");
+        assert.match(m, new RegExp(`CI[^.]*${head.slice(0, 7)}|${head.slice(0, 7)}[^.]*CI`));
+        assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+      });
+    }
+
+    for (const mergeable of [false, null]) {
+      test(`an address claim that resumes a CI wait merges the base when GitHub reports mergeable ${mergeable}`, async () => {
+        const h = harness({ nextStage: "address" });
+        const head = git(h.origin, "rev-parse", BRANCH);
+        h.deps.ctx.ciWait = { stageId: "address", sha: head, since: new Date().toISOString() };
+        const base = mainMoves(h);
+        reports(h, mergeable);
+        assert.equal(await h.run(), "done");
+        const now = git(h.origin, "rev-parse", BRANCH);
+        assert.notEqual(now, head);
+        git(h.origin, "merge-base", "--is-ancestor", base, now);
+      });
+    }
+
+    test("an address claim on an answer to a question that blamed the base merges the base, even when the PR merges cleanly", async () => {
+      const h = harness({ nextStage: "address", ctx: { decision: { kind: "answer", text: "I fixed main, go again.", baseFailure: true } } });
+      const head = git(h.origin, "rev-parse", BRANCH);
+      const base = mainMoves(h);
+      reports(h, true);
+      assert.equal(await h.run(), "done");
+      const now = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(now, head);
+      git(h.origin, "merge-base", "--is-ancestor", base, now);
+    });
+
+    test("a pr-review claim that resumes no CI wait merges the base, even when the PR merges cleanly", async () => {
+      const h = harness({ nextStage: "pr-review" });
+      const head = git(h.origin, "rev-parse", BRANCH);
+      const base = mainMoves(h);
+      reports(h, true);
+      assert.equal(await h.run(), "done");
+      const now = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(now, head);
+      git(h.origin, "merge-base", "--is-ancestor", base, now);
+    });
+
+    test("an address claim that resumes no CI wait builds the addresser's fix on the PR's head, and names it and the unmerged base", async () => {
+      const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] }, script: (a, stage) => {
+        if (stage !== "address" || a.agent !== "factory-pr-addresser") return;
+        writeFileSync(join(a.cwd, "app.txt"), "renamed\n");
+        git(a.cwd, "commit", "-q", "-am", "rename foo");
+      } });
+      const head = git(h.origin, "rev-parse", BRANCH);
+      const base = mainMoves(h);
+      reports(h, true);
+      assert.equal(await h.run(), "done");
+      const fix = git(h.origin, "rev-parse", BRANCH);
+      assert.equal(git(h.origin, "rev-parse", `${fix}^@`), head, "the fix's only parent is the PR's head");
+      assert.ok(!h.started().includes("merge"));
+      const m = messages(h, "address").join("\n");
+      assert.match(m, new RegExp(`CI[^.]*${fix.slice(0, 7)}|${fix.slice(0, 7)}[^.]*CI`));
+      assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+    });
+
+    // Green and open-pr resume CI waits too, so a busy main can't keep them pushing base merges and waiting again.
+    const waitAt = (stage: "green" | "open-pr") => {
+      const h = harness({ nextStage: stage });
+      if (stage === "green") h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: stage, sha: head, since: new Date().toISOString() };
+      return { h, head };
+    };
+    for (const stage of ["green", "open-pr"] as const) {
+      test(`${stage === "green" ? "a Green" : "an open-pr"} claim that resumes a CI wait on a PR that merges cleanly reads CI on the waited commit and merges no base`, async () => {
+        const { h, head } = waitAt(stage);
+        const base = mainMoves(h);
+        reports(h, true);
+        assert.equal(await h.run(), "done");
+        assert.equal(git(h.origin, "rev-parse", BRANCH), head, "nothing was pushed");
+        assert.ok(!h.started().includes("merge"));
+        assert.deepEqual([...new Set(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha))], [head]);
+        assert.match(messages(h, stage).join("\n"), new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+      });
+
+      for (const mergeable of [false, null]) {
+        test(`${stage === "green" ? "a Green" : "an open-pr"} claim that resumes a CI wait merges the base when GitHub reports mergeable ${mergeable}`, async () => {
+          const { h, head } = waitAt(stage);
+          const base = mainMoves(h);
+          reports(h, mergeable);
+          assert.equal(await h.run(), "done");
+          const now = git(h.origin, "rev-parse", BRANCH);
+          assert.notEqual(now, head);
+          git(h.origin, "merge-base", "--is-ancestor", base, now);
+        });
+      }
+    }
+
+    test("an open-pr claim that resumes a CI wait under a `ci:` line names the commit CI was read on and the unmerged base", async () => {
+      const { h, head } = waitAt("open-pr");
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const base = mainMoves(h);
+      reports(h, true);
+      assert.equal(await h.run(), "done");
+      assert.equal(git(h.origin, "rev-parse", BRANCH), head, "nothing was pushed");
+      assert.ok(!h.started().includes("merge"));
+      const m = messages(h, "open-pr").join("\n");
+      assert.match(m, new RegExp(`CI[^.]*${head.slice(0, 7)}|${head.slice(0, 7)}[^.]*CI`));
+      assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+    });
+
+    // A claim that skipped the merge still holds its older base, so a failing `run:` line is re-run at that base, as
+    // PBI 754 has it, not at the fetched `origin/<base>`. A failure the old base had and main has since fixed asks the
+    // base question instead of being charged to the item.
+    test("a Green claim that resumes a CI wait and skips a clean base merge runs a failing `run:` line at the base the branch holds", async () => {
+      const { h } = waitAt("green");
+      const old = git(h.origin, "rev-parse", "main");
+      const other = join(h.root, "other");
+      git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      writeFileSync(join(other, "fixed.txt"), "the fix\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "main fixed");
+      git(other, "push", "-q", "origin", "main");
+      h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: test -f fixed.txt || { echo 'not ok 1 - parses the config'; exit 1; }`\n");
+      reports(h, true);
+      assert.equal(await h.run(), "waiting");
+      assert.ok(!h.started().includes("merge"));
+      const t = h.transitions().at(-1)!;
+      assert.equal(t.event, "blocked");
+      assert.deepEqual(t.question.baseFailure, { sha: old, tests: ["parses the config"], base: "main" });
+    });
   });
 
   // PBI 550: a Definition of Done that names a CI check moves Green's gate to CI on Green's pushed commit.
@@ -1874,7 +2042,9 @@ describe("runCell", () => {
         git(a.cwd, "commit", "-q", "--no-edit");
       }
     } });
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: false, lastChangesRequestedAt: null });
     assert.equal(await h.run(), "done");
+    assert.ok(h.started().includes("merge"), "the conflict got its merge pass");
     assert.equal(h.transitions().at(-1).event, "pr_opened");
   });
 
@@ -3868,4 +4038,123 @@ describe("Open PR's Definition of Done on CI (PBI 807)", () => {
     assert.equal(await h.run(), "waiting");
     assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
   });
+});
+
+// PBI 754: a claim that begins at Self-review with no PR open leaves the base unmerged at the claim, and merges it at
+// Open PR, before the PR opens.
+describe("the base merge at open-pr on a claim that began with no PR open (PBI 754)", () => {
+  // Moves origin's main on with a commit that doesn't touch the branch's files, and returns its sha.
+  const moveMain = (h: ReturnType<typeof harness>) => {
+    const seed = join(h.root, "seed");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "main.txt"), "main moved\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "main moves");
+    git(seed, "push", "-q", "origin", "main");
+    git(seed, "checkout", "-q", BRANCH);
+    return git(seed, "rev-parse", "main");
+  };
+  const holds = (dir: string, sha: string) => {
+    try { execFileSync("git", ["merge-base", "--is-ancestor", sha, "HEAD"], { cwd: dir, stdio: "ignore" }); return true; } catch { return false; }
+  };
+
+  test("the base is merged after self-review and before the open-pr attempt begins, and the PR opens on the merged head", async () => {
+    let atSelfReview: boolean | null = null;
+    const h = harness({ nextStage: "self-review", ctx: { prNumber: null }, script: (a, stage) => {
+      if (stage === "self-review" && atSelfReview === null) atSelfReview = holds(a.cwd, mainAt);
+    } });
+    const mainAt = moveMain(h);
+    let atOpenPr: boolean | null = null;
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      if (b.stageId === "open-pr" && b.status === "started" && atOpenPr === null) atOpenPr = holds(h.dir, mainAt);
+      return stage(b);
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(atSelfReview, false, "the claim merged the base before self-review");
+    assert.equal(atOpenPr, true, "the open-pr attempt began before the base merge");
+    assert.ok(holds(h.dir, mainAt), "the PR opened on a head without the base");
+    assert.ok(git(h.origin, "rev-parse", BRANCH) === git(h.dir, "rev-parse", "HEAD"), "the merged head wasn't pushed");
+    assert.ok(git(h.dir, "log", "--merges", "--format=%P").split(/\s+/).includes(mainAt), "no merge commit has the base's head as a parent");
+    assert.ok(!h.started().includes("merge"), "a clean merge ran the merge agent");
+  });
+
+  test("a conflict at open-pr the agent can't clear runs the merge attempt and blocks before any PR opens", async () => {
+    const h = harness({ nextStage: "self-review", ctx: { prNumber: null }, conflict: true });
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.started(), ["self-review", "merge"]);
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /app\.txt/);
+    assert.ok(!h.routes().includes("/repo/openOrUpdatePr"), "a PR opened");
+    assert.ok(!h.routes().includes("/pr"), "a PR was reported");
+  });
+
+  test("a fetch failure at open-pr ends an open-pr attempt with its message, after self-review passed", async () => {
+    const h = harness({ nextStage: "self-review", ctx: { prNumber: null } });
+    const boom = new Error("git fetch failed on a network or GitHub error after 5 tries: HTTP 503");
+    h.deps.git = { ...h.deps.git, fetchBase: async () => { throw boom; } };
+    await assert.rejects(h.run(), (e) => e === boom);
+    const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
+    assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["self-review started", "self-review passed", "open-pr started", "open-pr failed"]);
+    assert.equal(stages.at(-1).message, boom.message);
+    assert.ok(!h.routes().includes("/repo/openOrUpdatePr"), "a PR opened");
+  });
+
+  // Main gains fixed.txt after the branch last merged it, and the clone sees main as it is now. The Definition of Done
+  // line fails without fixed.txt, as a test the old base broke and the new one fixes.
+  const fixMain = (h: ReturnType<typeof harness>) => {
+    const old = git(h.dir, "rev-parse", "origin/main");
+    const seed = join(h.root, "seed");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "fixed.txt"), "the fix\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "main fixed");
+    git(seed, "push", "-q", "origin", "main");
+    git(seed, "checkout", "-q", BRANCH);
+    git(h.dir, "fetch", "-q", "origin");
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: test -f fixed.txt || { echo 'not ok 1 - parses the config'; exit 1; }`\n");
+    return { old, fixed: git(seed, "rev-parse", "main") };
+  };
+
+  test("an owner's answer to the question saying the base fails merges the base at a green claim with no PR open", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null, decision: { kind: "answer", text: "I fixed main, go again.", baseFailure: true } } });
+    const { fixed } = fixMain(h);
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.started().filter((s) => s === "green"), ["green"]);
+    assert.ok(holds(h.dir, fixed), "the claim didn't merge the fixed base");
+  });
+
+  test("an answer to any other question leaves the base unmerged at a green claim with no PR open", async () => {
+    let atGreen: boolean | null = null;
+    const h = harness({ nextStage: "green", ctx: { prNumber: null, decision: { kind: "answer", text: "config/app.yml wins." } }, script: (a, stage) => {
+      if (stage === "green" && atGreen === null) atGreen = holds(a.cwd, mainAt);
+    } });
+    const mainAt = moveMain(h);
+    await h.run();
+    assert.equal(atGreen, false, "the claim merged the base");
+  });
+
+  test("a failure the branch inherits from the base it holds asks the base question at that commit, not charged to the item", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null, decision: null } });
+    const { old, fixed } = fixMain(h);
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.started().filter((s) => s === "green"), ["green"]);
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /base fails in the cell/);
+    assert.deepEqual(t.question.baseFailure, { sha: old, tests: ["parses the config"], base: "main" });
+    assert.ok(!holds(h.dir, fixed), "the claim merged the base");
+  });
+
+  for (const moved of [true, false]) {
+    test(`commands.setup runs again at open-pr ${moved ? "when the merge moved the head" : "only at the claim when the base hasn't moved"}`, async () => {
+      const h = harness({ nextStage: "self-review", ctx: { prNumber: null } });
+      if (moved) moveMain(h);
+      const log = fwd(join(h.root, "setup-runs"));
+      h.deps.config.commands.setup = `echo ran >> "${log}"`;
+      assert.equal(await h.run(), "done");
+      assert.equal(readFileSync(log, "utf8").trim().split("\n").length, moved ? 2 : 1);
+    });
+  }
 });

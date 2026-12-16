@@ -457,10 +457,11 @@ export async function nextUp(
 /**
  * Which items a claim may pick: main-red bug-only claims, the items it passes over, the only ones it may pick, Start
  * now claims over the WIP limit (PBI 712), and, for a slot lent at review capacity, no item whose run resumes at
- * open-pr (`noOpenPr`, PBI 735), and, for any lent slot, no Start now item (`noStartNow`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records.
+ * open-pr (`noOpenPr`, PBI 735), and, for any lent slot, no Start now item (`noStartNow`, PBI 735). `lentBy` is the PR item whose slot the claim takes on loan, which claimNext records, and
+ * `lentDuringReview` whether that PR item waits on a reviewer, not on CI (PBI 897).
  */
 export type ClaimFilter = {
-  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string;
+  bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string; lentDuringReview?: boolean;
 };
 
 const claimParams = (o: ClaimFilter) =>
@@ -550,8 +551,9 @@ export async function claimNext(
   await transitionItem(c, itemId, "claimed", system(owner));
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
-       lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false where id = $1 returning lease_generation`,
-    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null],
+       lent_by = $4, lent_generation = lease_generation + 1, loan_recalled = false, lent_during_review = $5
+     where id = $1 returning lease_generation`,
+    [itemId, owner, new Date(now.getTime() + LEASE_EXPIRY_MS), opts.lentBy ?? null, opts.lentBy !== undefined && (opts.lentDuringReview ?? false)],
   );
   // PBI 735: a lender claimed back into a slot no longer needs the loan it recalled, so its borrower carries on.
   await c.query(
@@ -604,9 +606,20 @@ export async function closeStartedAttempts(c: pg.PoolClient, itemId: string, now
   );
 }
 
+/** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
+export const CELL_DEATHS_TO_FAIL = 3;
+
 /**
  * Sends every InProgress item whose lease ran out before `now` back to Queued through lease_expired, closing its run's
  * started attempts as stopped (PBI 239). run.next_stage is left alone.
+ *
+ * PBI 549: a lease that runs out means the item's cell died, so the open run counts its deaths in a row at the stage
+ * it died at: the stage of an attempt still started, or the run's next stage when its cell died before it started one.
+ * A death at another stage counts from 1 again, and so does a passed or failed attempt, which the cell API resets. A
+ * claim a restart or a drain ended goes through endClaimForWrapUp, not here, so it leaves the count as it is. So does
+ * a claim whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an
+ * operator's stop: the run's cell_stopped_generation names that claim, and its cell didn't die. The
+ * CELL_DEATHS_TO_FAIL'th death in a row sends the item to Failed through cell_died, whose payload names the stage.
  */
 export async function expireLeases(c: pg.PoolClient, now: Date): Promise<string[]> {
   const r = await c.query<{ id: string }>(
@@ -614,10 +627,32 @@ export async function expireLeases(c: pg.PoolClient, now: Date): Promise<string[
     [now],
   );
   for (const { id } of r.rows) {
+    const died = await countDeath(c, id);
     await closeStartedAttempts(c, id, now);
-    await transitionItem(c, id, "lease_expired", system("lease-expiry"));
+    if (died && died.deaths >= CELL_DEATHS_TO_FAIL) {
+      await transitionItem(c, id, "cell_died", system("lease-expiry"), { stageId: died.stage, deaths: died.deaths });
+    } else {
+      await transitionItem(c, id, "lease_expired", system("lease-expiry"));
+    }
   }
   return r.rows.map((row) => row.id);
+}
+
+/** Counts a death of the item's cell on its open run (PBI 549), and returns the stage and the deaths in a row there. A claim marked as stopped counts none. */
+async function countDeath(c: pg.PoolClient, itemId: string): Promise<{ stage: string; deaths: number } | null> {
+  const r = await c.query<{ stage: string; deaths: number }>(
+    `update run r set cell_death_stage = d.stage,
+       cell_deaths = case when r.cell_death_stage is not distinct from d.stage then r.cell_deaths + 1 else 1 end
+     from (select o.id, o.cell_stopped_generation, coalesce(
+             (select s.stage_id from stage_run s where s.run_id = o.id and s.status = 'started' order by s.started_at desc, s.attempt desc limit 1),
+             o.next_stage) as stage
+           from run o where o.item_id = $1 and o.ended_at is null order by o.started_at desc limit 1) d
+     where r.id = d.id and d.stage is not null
+       and d.cell_stopped_generation is distinct from (select lease_generation from item where id = $1)
+     returning r.cell_death_stage as stage, r.cell_deaths as deaths`,
+    [itemId],
+  );
+  return r.rows[0] ?? null;
 }
 
 /**

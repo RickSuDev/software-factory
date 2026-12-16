@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { RULES_LINE } from "../gate/readiness.ts";
 import { loadPolicy, parseAnswers, parseCriteria, parseJudgement, PolicyError, readinessSha, type Policy, type ReadinessLogic, type ReadinessTexts } from "./policy.ts";
 
 const repoFiles = (files: Record<string, string>) => async (path: string) => files[path] ?? null;
@@ -198,5 +199,18 @@ describe("readinessSha", () => {
 
   test("text moved between the judge's prompt and the version changes the hash", () => {
     assert.notEqual(readinessSha(texts, { judgePrompt: "p1", version: 1, splitPrompt: "s" }), readinessSha(texts, { judgePrompt: "p", version: 11, splitPrompt: "s" }));
+  });
+});
+
+// PBI 604: this repo's own Definition of Ready keeps one rules line, and it says a change leaving every stage table row true changes no rule.
+describe("this repo's .factory/dor.md", () => {
+  const own = readFileSync(join(import.meta.dirname, "..", "..", ".factory", "dor.md"), "utf8");
+
+  test("its one line about the factory's own rules says a change leaving every stage table row true changes no rule", async () => {
+    const p = await loadPolicy(repoFiles({ ".factory/dor.md": own }), "dor");
+    const lines = p?.criteria.map((c) => c.text).filter((t) => RULES_LINE.test(t)) ?? [];
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0]!.includes("what a stage in the §6 stage table does"));
+    assert.ok(lines[0]!.includes("A change that leaves the words of every row of the stage table true changes no rule"));
   });
 });

@@ -4199,6 +4199,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The engine passing the rules line (PBI 414) is an engine rule too,
     so `READINESS_VERSION` is 5,
     and each raise re-checks every NotReady item under the new rules.
+    This repo's `.factory/dor.md` rules line ends by saying that a change leaving the words of every row of the §6 stage table true changes no rule (PBI 604).
+    It's policy text, not engine logic,
+    so `READINESS_VERSION` stays as it is,
+    and the new text changes the readiness sha, which re-checks the repo's NotReady items.
   - **Oversized items (PBI 143).**
     The judge's last line is `{"flags":[...],"oversized":true|false}`.
     The gate reads `oversized` from the last flags line,

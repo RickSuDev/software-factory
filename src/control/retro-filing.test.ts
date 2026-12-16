@@ -8,7 +8,7 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, diffPart, mergedPullOf, fileDueRetros, holdsPlaceholder, PLACEHOLDER, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, coveringPrompt, diffPart, mergedPullOf, fileDueRetros, holdsPlaceholder, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -139,6 +139,17 @@ describe("where a retro PBI goes and what it says", () => {
     assert.ok(body.includes("````diff\n"), body.slice(0, 300));
     assert.ok(!body.includes("+line 499"));
     assert.ok(body.includes("lines more"));
+  });
+
+  test("a quote's lines and its whole are cut in characters, saying how much isn't shown (PBI 917)", () => {
+    const minified = ["+++ b/a.js", "@@ -0,0 +1 @@", `+${"x".repeat(300_000)}`].join("\n");
+    const one = retroComment({ imp: { ...imp, part: "a.js" }, source, marker: "m", diff: minified });
+    assert.ok(one.length < QUOTE_MAX_CHARS + 2000, String(one.length));
+    assert.ok(one.includes(`1 line is cut at ${QUOTE_MAX_LINE_CHARS} characters.`), one.slice(-300));
+    const wide = ["+++ b/a.json", "@@ -0,0 +1,59 @@", ...Array.from({ length: 59 }, () => `+${"y".repeat(5000)}`)].join("\n");
+    const many = retroComment({ imp: { ...imp, part: "a.json" }, source, marker: "m", diff: wide });
+    assert.ok(many.length < QUOTE_MAX_CHARS + 2000, String(many.length));
+    assert.ok(many.includes("lines more of it aren't shown."), many.slice(-300));
   });
 
   test("the coverage check names each candidate, and keeps its answer to them", () => {

@@ -158,6 +158,10 @@ export function repoFor(about: RetroAbout, factoryRepo: string, itemRepo: string
 
 /** PBI 917: the most lines of the merged diff one retro PBI or comment quotes. */
 export const QUOTE_MAX_LINES = 60;
+/** PBI 917: the most characters of one quoted line, so a minified or generated line can't fill a retro PBI. */
+export const QUOTE_MAX_LINE_CHARS = 300;
+/** PBI 917: the most characters of the quoted lines in all, well under GitHub's 65,536-character body limit. */
+export const QUOTE_MAX_CHARS = 8000;
 
 /**
  * PBI 917: the hunks of `path`'s section in the unified diff `diff`, from its first "@@" line, or null when the diff
@@ -197,13 +201,26 @@ function mergedQuote(imp: RetroImprovement, diff: string | null | undefined): st
   if (imp.about !== "code" || !imp.part || !diff) return [];
   const part = diffPart(diff, imp.part);
   if (!part) return ["", `The merged diff doesn't change \`${imp.part}\`.`];
-  const shown = part.slice(0, QUOTE_MAX_LINES);
+  const shown: string[] = [];
+  let total = 0;
+  let cut = 0;
+  for (const line of part.slice(0, QUOTE_MAX_LINES)) {
+    const kept = line.length > QUOTE_MAX_LINE_CHARS ? line.slice(0, QUOTE_MAX_LINE_CHARS) : line;
+    if (total + kept.length + 1 > QUOTE_MAX_CHARS) break;
+    if (kept !== line) cut++;
+    shown.push(kept);
+    total += kept.length + 1;
+  }
   const ticks = Math.max(0, ...shown.map((l) => Math.max(0, ...(l.match(/`+/g) ?? []).map((m) => m.length))));
   const fence = "`".repeat(Math.max(3, ticks + 1));
   const more = part.length - shown.length;
+  const notes = [
+    ...(cut > 0 ? [`${cut} ${cut === 1 ? "line is" : "lines are"} cut at ${QUOTE_MAX_LINE_CHARS} characters.`] : []),
+    ...(more > 0 ? [`${more} lines more of it aren't shown.`] : []),
+  ];
   return [
     "", `The part of the merged diff it is about, in \`${imp.part}\`:`, "", `${fence}diff`, ...shown, fence,
-    ...(more > 0 ? ["", `${more} lines more of it aren't shown.`] : []),
+    ...(notes.length ? ["", notes.join(" ")] : []),
   ];
 }
 

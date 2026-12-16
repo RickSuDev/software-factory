@@ -183,11 +183,16 @@ export async function startFactory(pool: pg.Pool) {
       writeFileSync(join(a.cwd, "features", `pbi-${ext}.feature`), [`@pbi-${ext}`, `Feature: Item ${ext}`, "",
         ...mine.flatMap((s) => [`  ${s.tags[1]}`, `  Scenario: ${s.name}`, "    When the thing runs", "    Then it works", ""])].join("\n"));
       writeFileSync(join(fixtures, "parse.ndjson"), report(scenarios, () => false));
+      // PBI 367: Specify dry-runs bdd.run to check it selects the new scenarios, as a real runner's would.
+      writeRun();
     } else if (cell.stage === "red") writeRun();
     else if (cell.stage === "green") {
       built.add(ext);
       writeRun();
       writeFileSync(join(a.cwd, `item-${ext}.txt`), "built\n");
+      // Green passes only with a clean working tree (PBI 535), so its agent commits its work.
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "commit", "-q", "-m", `green: item ${ext}`);
     } else if (cell.stage === "address") writeFileSync(join(a.cwd, `item-${ext}.txt`), "built, review addressed\n");
     else if (cell.stage === "open-pr") text = `## Problem\n\nBuilds item ${ext}.`; // PBI 216: the PR body starts with it
     return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };

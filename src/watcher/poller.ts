@@ -1,11 +1,11 @@
 // The poller (plan Task 8): one pass over a backlog source and the PRs of the items it holds.
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type FactoryItem, type RepoHost } from "../adapters/types.ts";
+import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
-import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
+import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
@@ -142,6 +142,29 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
   if (final !== "Not Done") await adapter.close(parent.external_id);
   if (final === "Not Done") await move(pool, parent.id, "children_not_done");
   else await move(pool, parent.id, "children_done", undefined, final === "Done" ? undefined : { final });
+}
+
+/**
+ * How a Split parent's child's issue was closed, read from the issue in the repo its URL names, or else the parent's
+ * (PBI 426). Null when it's open, when the backlog can't say, or when GitHub answers 404 or 410 Gone, as it does for a
+ * deleted issue: the child then counts as the factory holds it, so an issue GitHub no longer shows doesn't hold back a
+ * parent whose children the factory closed.
+ * Any other failed read throws, so the parent stays Split and the next poll reads again, rather than one 502 closing it
+ * for good as though a child finished by hand were Not Done. Without readIssue, nothing is read.
+ */
+function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((child: ChildIssue) => Promise<CloseReason | null>) | undefined {
+  if (!adapter.readIssue) return undefined;
+  return async (child) => {
+    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/.exec(child.url)?.[1] ?? parentRepo;
+    try {
+      const issue = await adapter.readIssue!(child.externalId, repo);
+      return issue.closed ? issue.closedAs ?? null : null;
+    } catch (e) {
+      if (![404, 410].includes((e as { status?: number })?.status ?? 0)) throw e;
+      console.error(`poller: split child ${child.externalId}'s issue isn't found, counting it as the factory holds it:`, e);
+      return null;
+    }
+  };
 }
 
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
@@ -590,11 +613,13 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    Done is left open on the board for the Product Owner, who closed its children, to close.
   //    A Split parent with no "Split into" kept, one split before PBI 227 or moved to Split without filing, gets the
   //    children found here kept for it, so Floor and Run detail show it too (PBI 227). Once kept, they're read first.
+//    A child whose issue a person closed as completed counts as Done, closed by hand, whatever state the factory holds
+//    it in (PBI 426): each child not Done in the factory has its issue read, in its own repo, until one is still open.
   await each(await items(pool, sourceId, ["Split"]), (row) => `closing split parent ${row.external_id}`, async (row) => {
     const kept = (await splitChildren(pool, [row.id])).get(row.id)?.map(({ externalId, title, url }) => ({ externalId, title, url }));
     const filed = kept ?? (await filedChildren(pool, row.id)) ?? (await recoveredChildren(row));
     if (filed && !kept) await keepSplitChildren(pool, row.id, filed);
-    const closed = filed && (await closedChildren(pool, sourceId, filed));
+    const closed = filed && (await closedChildren(pool, sourceId, filed, childClosedAs(adapter, row.repo)));
     if (!closed) return;
     await closeSplitParent(pool, adapter, row, closed);
   });
@@ -674,7 +699,7 @@ async function requeueAfterBasePassed(pool: pg.Pool, host: RepoHost, sourceId: s
         [w.id, w.question_id],
       );
       if (cur.rowCount === 0) return;
-      const answer = `CI passed on ${green}, a newer commit of the base ${base} than ${w.sha}, where the cell failed. The factory picks the item up again at its stage and merges the base first.`;
+      const answer = basePassedAnswer(green, base, w.sha);
       await c.query("update question set answer = $2, decision = 'answer', answered_at = now() where id = $1", [w.question_id, answer]);
       await appendEvent(c, { ...system, itemId: w.id, kind: REQUEUED_AFTER_BASE_PASSED, payload: { sha: green, base, failedSha: w.sha, questionId: w.question_id } });
     });

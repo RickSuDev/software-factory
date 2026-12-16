@@ -17,6 +17,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
 import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, transitionItem } from "../store/items.ts";
+import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -186,13 +187,14 @@ type Call = { c: pg.PoolClient; run: Run; body: Record<string, unknown>; query: 
 type Route = (deps: CellApiDeps, call: Call) => Promise<unknown>;
 
 /** A decided question of the run, as GET /context reads it. */
-export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null };
+export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null; base_failure?: boolean };
 
 /**
  * The decision a claim carries. `answer` comes only with `changes` or `unlocked`: the Product Owner's newest answer to a
- * question asked since that request.
+ * question asked since that request. `baseFailure` (PBI 754) is true when the decision answered a question saying the
+ * base fails in the cell, whoever answered it, so the claim merges the base and the fix reaches the branch.
  */
-export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null;
+export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string; baseFailure?: true } | null;
 
 /**
  * The decision a claim carries, from the run's decided questions and its newest unlock. PBI 358: an unlock newer than
@@ -218,7 +220,7 @@ export function decisionOf(decided: Decided[], unlock?: { reason: string; create
     return { kind: request.kind, text: request.text, ...(answer ? { answer: answer.answer ?? "" } : {}) };
   }
   const last = rows[0];
-  return last ? { kind: last.decision, text: last.answer ?? "" } : null;
+  return last ? { kind: last.decision, text: last.answer ?? "", ...(last.base_failure ? { baseFailure: true as const } : {}) } : null;
 }
 
 function same(a: string, b: string): boolean {
@@ -385,7 +387,8 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
   /**
    * PBI 711: the open factory PRs are at review_capacity and the cell's item isn't PR work, an item with an open
    * factory PR or one such an item depends on, nor a standing break's bug item. It ends the cell's claim at the next
-   * stage boundary, as a drain does.
+   * stage boundary, as a drain does. PBI 735: an item in a slot lent by a PR item waiting on CI or a reviewer is exempt until its next
+   * stage would be open-pr, and one whose loan the scheduler recalled hands back below review_capacity too.
    */
   reviewCapped?: boolean };
 
@@ -409,6 +412,15 @@ const leaseReply = (a: { stop: boolean; restarting: boolean; mainRed: boolean })
   ({ ok: true, stop: a.stop, ...(a.restarting ? { restarting: true } : {}), ...(a.mainRed ? { mainRed: true } : {}) });
 
 /**
+ * PBI 549: marks the run's current claim as one whose cell stopped and said so. expireLeases counts no cell death when
+ * that claim's lease runs out, as it does under a pause or the kill switch. The mark names the lease generation, so the
+ * next claim starts unmarked.
+ */
+async function markCellStopped(c: pg.PoolClient, run: Run): Promise<void> {
+  await c.query("update run set cell_stopped_generation = $2 where id = $1", [run.run_id, run.generation]);
+}
+
+/**
  * Ends the claim of a cell that stopped under a restart being prepared (PBI 140), or that ended at a stage boundary
  * under a restart being prepared (PBI 301) or a drain (PBI 379): the item goes back to Queued at its run's next stage.
  * `boundary` is the latter: a stopped cell's claim ends only for a restart, since the stop came from a pause, the kill
@@ -428,13 +440,30 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
   // stopped at Open PR, address or PR review and pushed its work in progress. An operator's stop on its run keeps the claim, as above.
   const red = !stop_run && (await redFor(c, run.item_id));
   // PBI 711: at review capacity, a cell whose item has no open factory PR ends its claim at a stage boundary too.
-  const capped = boundary && !restart && !drain && !red && (await reviewCappedFor(c, run.item_id));
-  if (!restart && !(boundary && drain) && !red && !capped) return false;
+  // PBI 735: so does one whose lent slot the scheduler took back.
+  const back = boundary && !restart && !drain && !red ? await handBackFor(c, run.item_id) : null;
+  if (!restart && !(boundary && drain) && !red && !back) return false;
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : "review_capacity", ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : back, ...(drain ? { drain: true } : {}) });
   return true;
+}
+
+/**
+ * Why the item's cell hands back its claim at its next stage boundary, if it does. PBI 735: `loan_recalled` when the
+ * slot it holds on loan was taken back for its lender. PBI 711: `review_capacity` when reviewCappedFor holds, save for
+ * an item in a slot lent by a PR item that's still idle, which carries on until its next stage would be open-pr.
+ */
+async function handBackFor(c: pg.PoolClient, itemId: string): Promise<"loan_recalled" | "review_capacity" | null> {
+  const loan = await loanOf(c, itemId);
+  if (loan?.recalled) return "loan_recalled";
+  const work = await prWork(c);
+  if (!(await reviewCappedFor(c, itemId, work))) return null;
+  if (!loan || !work.some((w) => w.id === loan.lender && w.pr && w.keeps)) return "review_capacity";
+  const next = (await c.query<{ next_stage: string | null }>(
+    "select next_stage from run where item_id = $1 and ended_at is null order by started_at desc limit 1", [itemId])).rows[0]?.next_stage;
+  return next === "open-pr" ? "review_capacity" : null;
 }
 
 /**
@@ -442,8 +471,8 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
  * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
  * brake (PBI 562), nor an item marked Start now, which is claimed past review_capacity (PBI 712).
  */
-async function reviewCappedFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
-  const work = await prWork(c);
+async function reviewCappedFor(c: pg.PoolClient, itemId: string, work?: Awaited<ReturnType<typeof prWork>>): Promise<boolean> {
+  work ??= await prWork(c);
   if (work.some((w) => w.id === itemId)) return false;
   return (await c.query<{ capped: boolean }>(
     `select $2::int >= (select review_capacity from wip_policy limit 1)
@@ -480,7 +509,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
   const mainRed = await redFor(c, run.item_id);
   const atCiStage = mainRed && (await c.query(
     "select 1 from stage_run where run_id = $1 and stage_id in ('open-pr', 'address', 'pr-review') and status = 'started' limit 1", [run.run_id])).rowCount === 1;
-  const reviewCapped = await reviewCappedFor(c, run.item_id);
+  const reviewCapped = (await handBackFor(c, run.item_id)) !== null;
   return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage, reviewCapped };
 }
 
@@ -495,11 +524,16 @@ const routes: Record<string, Route> = {
   "GET context": async (deps, { c, run }) => {
     const repo = repoOf(run);
     const item = await deps.backlogFor(run.source_id).getItem(run.external_id);
-    const decided = await c.query<{ decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null }>(
+    const decided = await c.query<Decided>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
-      `select decision, answer, answered_at from question where item_id = $1 and decision is not null and asked_at >= $2
+      // PBI 754: an answer to a base-fails question merges the base on the first claim after it only. Once a stage of
+      // the run has started since the answer, that claim has merged, and a later claim leaves the branch on its base.
+      `select decision, answer, answered_at,
+              base_failure is not null and not exists (
+                select from stage_run s where s.run_id = $3 and s.started_at > q.answered_at) as base_failure
+       from question q where item_id = $1 and decision is not null and asked_at >= $2
        order by answered_at desc nulls last`,
-      [run.item_id, run.started_at],
+      [run.item_id, run.started_at, run.run_id],
     );
     // PBI 358: an unlock newer than the last decision is what Specify must answer, so it gets the operator's reason in
     // place of the old sign-off's approve, and must change a feature file as it must after /changes.
@@ -799,6 +833,10 @@ const routes: Record<string, Route> = {
         values,
       );
     }
+    // PBI 549: an attempt that ends passed or failed shows the cell lived to report it, so its deaths in a row start again.
+    if (status === "passed" || status === "failed") {
+      await c.query("update run set cell_deaths = 0, cell_death_stage = null where id = $1", [run.run_id]);
+    }
     // PBI 152: a passed self-review's scenario notes stay with the run, so an open-pr in a later claim still has them.
     if (status === "passed" && stageId === "self-review") {
       const notes = Array.isArray(body.scenarioNotes) ? body.scenarioNotes.filter((n): n is string => typeof n === "string") : [];
@@ -822,6 +860,9 @@ const routes: Record<string, Route> = {
     // through lease_expired, so the next claim would find no wait and run the stage's agent again on a pushed commit.
     const supersededBy = status === "stopped" && body.supersededBy !== undefined ? str(body.supersededBy, "supersededBy") : null;
     if (status === "stopped") {
+      // PBI 549: a cell that reported its attempt stopped was alive to report it, so this claim's lease running out,
+      // should a pause, the kill switch or an operator's stop keep the claim, isn't a cell death.
+      await markCellStopped(c, run);
       const ciStop = (supersededBy !== null || ciPending !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
       if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);
@@ -860,6 +901,7 @@ const routes: Record<string, Route> = {
   // A cell also releases when a pause, the kill switch or an operator's stop caught it between stages. The route can't
   // tell that from a boundary, so a drain ends the claim only while none of those is set: their handling keeps it.
   "POST release": async (deps, { c, run, now }) => {
+    await markCellStopped(c, run);
     await endClaimForWrapUp(c, run, now, !leaseAnswer(await overridesOver(deps, c, run, now)).stop);
     return { ok: true };
   },

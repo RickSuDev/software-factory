@@ -2087,17 +2087,15 @@ stateDiagram-v2
 
       the feature files still match the lock,
 
-      and no <code>dod.md</code> line failed.
+      no <code>dod.md</code> line failed,
 
-      Green passes only when its working tree is clean once its agent ends (PBI 535).
+      and the item's working tree is clean when the attempt ends (PBI 535).
 
-      A modified, deleted or staged tracked file, or an untracked file git doesn't ignore, fails the attempt before its gate runs,
+      A modified, staged, deleted or untracked file that git doesn't ignore fails the attempt, and its finding lists every uncommitted path.
 
-      and the failure reason lists every uncommitted path.
+      The engine leaves those changes in the worktree as they are, neither committed nor stashed.
 
-      The engine neither commits nor stashes those changes, so they stay in the worktree for the next attempt.
-
-      Files git ignores, such as build output, don't count.
+      A file the engine's own commands left uncommitted before Green's agent began, such as <code>bdd.run</code>'s report, counts only when the agent changed it.
 
       When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
 

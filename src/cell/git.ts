@@ -165,7 +165,8 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       for (let i = 0; i < fields.length; i++) {
         const f = fields[i]!;
         paths.push(f.slice(3));
-        if (f[0] === "R" || f[0] === "C") paths.push(fields[++i]!);
+        // Either column can hold the rename: the worktree column does when the new path is intent-to-add (git add -N).
+        if ("RC".includes(f[0]!) || "RC".includes(f[1]!)) paths.push(fields[++i]!);
       }
       return [...new Set(paths)];
     },

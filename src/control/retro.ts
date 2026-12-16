@@ -30,7 +30,10 @@
 // merged result still has, leaving out any a later record shows fixed, and to still list a process problem, such as a
 // stage that cost a retry, though the code was fixed. Each feature change request is one of the records, listed in time
 // among the stage attempts. A code problem names its `part`, the path of the feature file or code file it is about, so
-// its retro PBI can quote that part of the merged diff (src/control/retro-filing.ts).
+// its retro PBI can quote that part of the merged diff (src/control/retro-filing.ts), and may name the new-file `lines`
+// of it, such as "138-146", so the quote shows those lines and not the file's first ones. Each feature change request's
+// record says what the owner decided on it, approved or turned down and when, or that it still waits, since only an
+// approved one changed the feature files that merged.
 //
 // PBI 710: only an item that ran a stage gets a Retro. One whose runs hold readiness checks and no stage attempt, no
 // stage_run row, has nothing to look back on: it still closes at its final stage, but no Retro is queued for it. A Retro
@@ -60,6 +63,8 @@ export type RetroImprovement = {
   text: string; kind: "mistake" | "inefficiency"; stage: string; record: string; about: "process" | "code";
   /** PBI 917: for a code problem, the path of the item's feature file or code file it is about, as the merged diff names it. */
   part?: string;
+  /** PBI 917: for a code problem with a part, the new-file lines of that part it is about, so its quote can show them. */
+  lines?: { from: number; to: number };
 };
 
 /** A recorded Retro: its two sections. */
@@ -276,8 +281,8 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * - Each CI failure an attempt was sent back to fix, under that attempt's stage, with its commit and failed checks.
  * - Each question with its answer, under the stage that asked it, or NeedsInput or SignOff when no attempt did.
  * - Each commit whose failed checks were re-run, under CI, with the checks and when.
- * - (PBI 917) Each feature change request, under "Feature change", with when it was made and each file's reason, before
- *   and after. It is listed among the stage attempts by its time, after the attempts that started before it.
+ * - (PBI 917) Each feature change request, under "Feature change", with when it was made, each file's reason, before
+ *   and after, and the owner's decision on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
  * A record is named by its run when the item has had more than one.
  * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, each base
  * merge, and the stage transcripts themselves.
@@ -302,12 +307,22 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string): 
   )).rows;
   const runs = new Set(rows.map((r) => r.run_number)).size;
   const prefix = (n: number | null) => (runs > 1 && n !== null ? `Run ${n} ` : "");
-  const changes = (await c.query<{ at: Date; payload: { featureChange?: FeatureChangeFile[] } }>(
+  const asked = (await c.query<{ at: Date; payload: { featureChange?: FeatureChangeFile[] } }>(
     `select at, payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'feature_change_requested'
      order by at, id`, [itemId],
-  )).rows.map((e, i): { at: Date; record: RetroRecord } => ({
-    at: e.at, record: { stage: "Feature change", record: `Feature change request ${i + 1}`, detail: featureChangeText(e.at, e.payload.featureChange ?? []) },
-  }));
+  )).rows;
+  const decided = (await c.query<{ at: Date; payload: { kind?: string; text?: string } }>(
+    `select at, payload from event where item_id = $1 and kind = 'decision' and payload->>'about' = 'feature_change' order by at, id`, [itemId],
+  )).rows;
+  const changes = asked.map((e, i): { at: Date; record: RetroRecord } => {
+    // The owner's answer is the first feature change decision after the request and before the next one.
+    const next = asked[i + 1]?.at.getTime() ?? Infinity;
+    const answer = decided.find((d) => d.at.getTime() >= e.at.getTime() && d.at.getTime() < next);
+    return {
+      at: e.at,
+      record: { stage: "Feature change", record: `Feature change request ${i + 1}`, detail: `${featureChangeText(e.at, e.payload.featureChange ?? [])} ${decisionText(answer)}` },
+    };
+  });
   /** Lists each feature change request made before `until`, or every one left when it's null. */
   const changesBefore = (until: Date | null) => {
     while (changes.length && (until === null || changes[0].at.getTime() < until.getTime())) out.push(changes.shift()!.record);
@@ -374,6 +389,15 @@ function featureChangeText(at: Date, files: FeatureChangeFile[]): string {
   return `requested at ${iso(at)} to change ${files.length === 1 ? "a locked feature file" : `${files.length} locked feature files`}. ${each.join(" ")}`;
 }
 
+/** PBI 917: what the owner decided on a feature change request, since only an approved one changed the feature files. */
+function decisionText(d: { at: Date; payload: { kind?: string; text?: string } } | undefined): string {
+  if (!d) return "The owner hasn't decided on it, so the locked feature files stayed as they were.";
+  const said = d.payload.text?.trim() ? `: ${clip(d.payload.text, 300)}` : ".";
+  return d.payload.kind === "approve"
+    ? `The owner approved it at ${iso(d.at)}, so the feature files were changed as it asked${said}`
+    : `The owner turned it down at ${iso(d.at)}, so the locked feature files stayed as they were${said}`;
+}
+
 function ciFailureText(f: CiFailure): string {
   const checks = (f.checks ?? []).map((k) => `${k.name ?? "?"}${k.failingTests?.length ? ` (${k.failingTests.join(", ")})` : ""}`);
   return clip(`CI failed on ${f.sha?.slice(0, 7) ?? "an unknown commit"}: ${checks.join("; ") || "no check named"}`);
@@ -396,6 +420,7 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     `Each item under "${CAN_BE_IMPROVED}" says whether it is a mistake or an inefficiency (its kind), which stage it was in, and the record that shows it, named exactly as above.`,
     `Each also says what it is about: "process" when the problem lies in how the software factory works (its stages, prompts, policies or checks), or "code" when it lies in the item's own repo and code.`,
     `A code problem also gives its "part": the path of the feature file or code file it is about, as the item's merged diff names it.`,
+    `It also gives its "lines" when it can: the line or lines of that file, as merged, the problem is about, such as "138-146" or "140".`,
     "",
     "A later stage can change what an earlier one made, as when a feature change rewrites a scenario Specify wrote, or an address round changes code a review flagged.",
     "For the item's feature files and code, list only problems the run's merged result still has.",
@@ -403,12 +428,22 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "Still list a problem in the factory's process, such as a stage that cost a retry, even when a later record shows the item's code fixed.",
     "",
     "Reply with one JSON object and nothing else, in this shape:",
-    `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "code", "part": "src/..."}]}`,
-    `The kind is "mistake" or "inefficiency", and the about is "process" or "code". A process problem has no part. Both keys are required, and a section with nothing in it holds an empty list.`,
+    `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "code", "part": "src/...", "lines": "12-18"}]}`,
+    `The kind is "mistake" or "inefficiency", and the about is "process" or "code". A process problem has no part and no lines. Both keys are required, and a section with nothing in it holds an empty list.`,
   ].join("\n");
 }
 
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+
+/** PBI 917: the line range a Retro gives a code problem, "138-146", "140" or 140, or null when it isn't one. */
+export function lineRange(v: unknown): { from: number; to: number } | null {
+  const m = typeof v === "number" ? /^(\d+)$/.exec(String(v)) : typeof v === "string" ? /^\s*(\d+)\s*(?:[-–]\s*(\d+)\s*)?$/.exec(v) : null;
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = m[2] === undefined ? a : Number(m[2]);
+  if (a < 1 || b < 1) return null;
+  return { from: Math.min(a, b), to: Math.max(a, b) };
+}
 
 /**
  * The Retro in the agent's reply, or null when the reply isn't one. An improvement must cite one of `records` by its
@@ -438,13 +473,15 @@ export function parseRetro(text: string, records: RetroRecord[]): Retro | null {
   const canBeImproved: RetroImprovement[] = [];
   for (const e of better) {
     if (typeof e !== "object" || e === null) return null;
-    const { text: t, kind, stage, record, about: rawAbout, part } = e as Record<string, unknown>;
+    const { text: t, kind, stage, record, about: rawAbout, part, lines } = e as Record<string, unknown>;
     if (!nonEmpty(t) || (kind !== "mistake" && kind !== "inefficiency") || !nonEmpty(stage) || !nonEmpty(record)) return null;
     const about = typeof rawAbout === "string" ? rawAbout.trim() : rawAbout;
     if (about !== "process" && about !== "code") return null;
     if (!known.has(record.trim())) return null;
     // PBI 917: the part a code problem is about. A missing or blank one, or a process problem's, is left off.
-    const at = about === "code" && nonEmpty(part) ? { part: part.trim() } : {};
+    // Its lines, kept only beside a part, and left off when they don't read as a line or a range.
+    const range = lineRange(lines);
+    const at = about === "code" && nonEmpty(part) ? { part: part.trim(), ...(range ? { lines: range } : {}) } : {};
     canBeImproved.push({ text: t.trim(), kind, stage: stage.trim(), record: record.trim(), about, ...at });
   }
   return { wentWell, canBeImproved };

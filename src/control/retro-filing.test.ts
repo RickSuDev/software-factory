@@ -8,7 +8,7 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, diffPart, mergedPullOf, fileDueRetros, holdsPlaceholder, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
@@ -139,6 +139,27 @@ describe("where a retro PBI goes and what it says", () => {
     assert.ok(body.includes("````diff\n"), body.slice(0, 300));
     assert.ok(!body.includes("+line 499"));
     assert.ok(body.includes("lines more"));
+  });
+
+  test("a quote reaches the lines a problem names past line 60 of a new file, with context, and quotes from the top when they're outside the diff (PBI 917)", () => {
+    const lines = Array.from({ length: 249 }, (_, i) => (i + 1 === 140 ? "+    Then the kept slot holds M" : `+  line ${i + 1}`));
+    const added = ["diff --git a/features/x.feature b/features/x.feature", "new file mode 100644", "--- /dev/null", "+++ b/features/x.feature", "@@ -0,0 +1,249 @@", ...lines].join("\n");
+    const code = { ...imp, part: "features/x.feature" };
+    const body = retroComment({ imp: { ...code, lines: { from: 140, to: 140 } }, source, marker: "m", diff: added });
+    assert.ok(body.includes("Then the kept slot holds M"), body);
+    assert.ok(body.includes("`features/x.feature`, around line 140 as merged:"), body);
+    assert.ok(body.includes("@@ -0,0 +1,249 @@\n+  line 137\n"), body);
+    assert.ok(body.includes("+  line 143\n```"), body);
+    assert.ok(!body.includes("+  line 136\n") && !body.includes("+  line 144\n") && !body.includes("+  line 1\n"), body);
+    const outside = retroComment({ imp: { ...code, lines: { from: 900, to: 910 } }, source, marker: "m", diff: added });
+    assert.ok(outside.includes("+  line 1\n") && !outside.includes("around line"), outside);
+  });
+
+  test("focusPart counts new-file lines from each hunk's header, a removed line at the line it stood before (PBI 917)", () => {
+    const part = ["@@ -1,3 +1,3 @@", " a", "-b", "+B", " c", "@@ -20,2 +20,3 @@", " t", "+u", " v"];
+    assert.deepEqual(focusPart(part, 2, 2)?.slice(0, 4), ["@@ -1,3 +1,3 @@", " a", "-b", "+B"]);
+    assert.deepEqual(focusPart(part, 21, 21), ["@@ -20,2 +20,3 @@", " t", "+u", " v"]);
+    assert.equal(focusPart(part, 10, 12), null);
   });
 
   test("a quote's lines and its whole are cut in characters, saying how much isn't shown (PBI 917)", () => {

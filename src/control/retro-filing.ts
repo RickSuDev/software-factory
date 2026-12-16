@@ -192,6 +192,48 @@ export function diffPart(diff: string, path: string): string[] | null {
   return null;
 }
 
+/** PBI 917: the lines of context a focused quote keeps on each side of the lines a problem is about. */
+export const QUOTE_CONTEXT = 3;
+
+/**
+ * PBI 917: the hunk lines of a file's diff part (from diffPart) whose new-file line numbers fall in `from`..`to`, with
+ * QUOTE_CONTEXT lines around them, each hunk's kept lines under its "@@" header. A removed line counts at the new-file
+ * line it stood before. Null when no line of the part falls in the range, so the caller quotes from the top.
+ */
+export function focusPart(part: string[], from: number, to: number): string[] | null {
+  const lo = from - QUOTE_CONTEXT;
+  const hi = to + QUOTE_CONTEXT;
+  const out: string[] = [];
+  let header: string | null = null;
+  let n = 0;
+  let any = false;
+  let gap = false;
+  for (const line of part) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (h) {
+      header = line;
+      n = Number(h[1]);
+      gap = false;
+      continue;
+    }
+    if (header === null) continue;
+    const at = n;
+    if (!line.startsWith("-") && !line.startsWith("\\")) n++;
+    if (at < lo || at > hi) {
+      if (out.length) gap = true;
+      continue;
+    }
+    if (header !== "") {
+      out.push(header);
+      header = "";
+    } else if (gap) out.push("…");
+    gap = false;
+    out.push(line);
+    any = any || (at >= from && at <= to);
+  }
+  return any ? out : null;
+}
+
 /**
  * PBI 917: the lines of a retro PBI or comment that quote the part of the item's merged diff a code problem is about,
  * so a reader can see the problem on `main`. None for a process problem, one that names no part, or an item whose
@@ -199,8 +241,14 @@ export function diffPart(diff: string, path: string): string[] | null {
  */
 function mergedQuote(imp: RetroImprovement, diff: string | null | undefined): string[] {
   if (imp.about !== "code" || !imp.part || !diff) return [];
-  const part = diffPart(diff, imp.part);
-  if (!part) return ["", `The merged diff doesn't change \`${imp.part}\`.`];
+  const whole = diffPart(diff, imp.part);
+  if (!whole) return ["", `The merged diff doesn't change \`${imp.part}\`.`];
+  // The lines the Retro named, when it named any the diff holds, and the file's hunks from the top when not.
+  const focused = imp.lines ? focusPart(whole, imp.lines.from, imp.lines.to) : null;
+  const part = focused ?? whole;
+  const where = focused && imp.lines
+    ? `, around ${imp.lines.from === imp.lines.to ? `line ${imp.lines.from}` : `lines ${imp.lines.from} to ${imp.lines.to}`} as merged`
+    : "";
   const shown: string[] = [];
   let total = 0;
   let cut = 0;
@@ -219,7 +267,7 @@ function mergedQuote(imp: RetroImprovement, diff: string | null | undefined): st
     ...(more > 0 ? [`${more} lines more of it aren't shown.`] : []),
   ];
   return [
-    "", `The part of the merged diff it is about, in \`${imp.part}\`:`, "", `${fence}diff`, ...shown, fence,
+    "", `The part of the merged diff it is about, in \`${imp.part}\`${where}:`, "", `${fence}diff`, ...shown, fence,
     ...(notes.length ? ["", notes.join(" ")] : []),
   ];
 }

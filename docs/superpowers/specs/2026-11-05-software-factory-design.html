@@ -826,7 +826,7 @@ stateDiagram-v2
   Abandoned --> Eligible: label back or re-queued, after a withdrawal from Eligible or NotReady
   NotReady --> Split: split filed, last child filed and label off
   Abandoned --> Split: split filed before PBI 225, every child among its sub-issues
-  Split --> Done: every filed child Done
+  Split --> Done: every filed child Done, or closed as completed
   Eligible --> Queued: ready
   Queued --> Eligible: its rules section no longer reads as the owner approved it, as from InProgress, SignOff, NeedsInput and InReview
   Queued --> InProgress: WIP slot + claim
@@ -5061,7 +5061,7 @@ Feature: Export invoices to CSV
 
     so the parent itself never runs (PBI 225).
 
-    Once every child the factory filed for the parent is Done,
+    Once every child the factory filed for the parent is Done, or its issue is closed as completed,
 
     the next poll moves the parent from Split to Done through <code>children_done</code>.
 

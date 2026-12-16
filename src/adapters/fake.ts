@@ -57,7 +57,8 @@ export function fakeBacklog(): ContractTarget & {
       },
       async readIssue(id) {
         const item = items.get(id);
-        if (!item) throw new Error(`no issue ${id}`);
+        // A missing issue throws with status 404, as Octokit's error does for GitHub's answer.
+        if (!item) throw Object.assign(new Error(`no issue ${id}`), { status: 404 });
         const reason = item.closed ? closedAs.get(id) : undefined;
         return { closed: item.closed, labels: [...item.labels], ...(reason ? { closedAs: reason } : {}) };
       },

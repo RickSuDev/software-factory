@@ -146,9 +146,10 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
 
 /**
  * How a Split parent's child's issue was closed, read from the issue in the repo its URL names, or else the parent's
- * (PBI 426). Null when it's open or the backlog can't say, a failed read included: the child then counts as the factory
- * holds it, so an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed. Without
- * readIssue, nothing is read.
+ * (PBI 426). Null when it's open, when the backlog can't say, or when GitHub answers 404: the child then counts as the
+ * factory holds it, so an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed.
+ * Any other failed read throws, so the parent stays Split and the next poll reads again, rather than one 502 closing it
+ * for good as though a child finished by hand were Not Done. Without readIssue, nothing is read.
  */
 function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((child: ChildIssue) => Promise<CloseReason | null>) | undefined {
   if (!adapter.readIssue) return undefined;
@@ -158,7 +159,8 @@ function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((ch
       const issue = await adapter.readIssue!(child.externalId, repo);
       return issue.closed ? issue.closedAs ?? null : null;
     } catch (e) {
-      console.error(`poller: reading split child ${child.externalId}'s issue failed, counting it as the factory holds it:`, e);
+      if ((e as { status?: number })?.status !== 404) throw e;
+      console.error(`poller: split child ${child.externalId}'s issue isn't found, counting it as the factory holds it:`, e);
       return null;
     }
   };

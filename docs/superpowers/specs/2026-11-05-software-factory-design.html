@@ -3757,6 +3757,8 @@ Feature: Export invoices to CSV
 
     as it does when it loses the worker lock (PBI 377).
 
+    Published, the worker resource runs <code>src/worker/main.ts</code> itself, so a lost lock still exits its container with code 1 and the platform starts it again (PBI 157).
+
     Before PBI 377 nothing started it again, so one database timeout long enough to end the lock connection stopped the factory.
 
     The first wait before a new start is 5 seconds.

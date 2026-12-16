@@ -15,8 +15,9 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them. The board,
   GitHub and the cells are fakes. The factory has one free WIP slot and a review capacity of 3 unless a scenario
   says otherwise, and an item has no dependencies unless a scenario gives it some. Since PBI 711 an item with an
-  open PR keeps a WIP slot until its PR closes, unless it depends on an open item, which then takes the slot, so a
-  scenario that needs a slot beside an InReview item says the factory has 2.
+  open PR keeps a WIP slot until its PR closes, unless it depends on an open item, which then takes the slot. Since
+  #897 the slot kept for an InReview item, its PR waiting on a reviewer, is lent to the next item in claim order, so a
+  scenario with an InReview item and one slot claims one item, by claim order.
 
   Background:
     Given the control plane is running with a fake board
@@ -312,7 +313,7 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
 
     @ac-6
     Scenario: An item leaves the final-stage group when the final-stage item no longer depends on it
-      Given the factory has 2 WIP slots
+      Given the factory has 1 WIP slot
       And item "A" has an open PR and is InReview, with priority 1
       And item "A" depends on item "D" on the board
       And items "D" and "X" are Queued, in that board order, with priorities 5 and 3
@@ -353,7 +354,7 @@ Feature: Final-stage items and the items they depend on are claimed first, then 
 
     @ac-6
     Scenario: An item that still has one final-stage dependent stays in the group when another drops it
-      Given the factory has 2 WIP slots
+      Given the factory has 1 WIP slot
       And item "A" has an open PR and is InReview, with priority 1
       And item "B" has an open PR and is InReview, with priority 2
       And items "A" and "B" each depend on item "D" on the board

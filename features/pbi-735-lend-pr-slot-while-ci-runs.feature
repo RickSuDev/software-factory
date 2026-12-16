@@ -13,11 +13,14 @@ Feature: A slot kept for a PR is lent to other work while CI on the PR runs, and
   end its claim at its next stage boundary, as under a drain (PBI 379). Once it does, the PR item is claimed on the
   next tick. A PR item that can be claimed comes before every other Queued item when a slot frees, unless a standing
   break on main has a bug item waiting, which comes first (PBI 562).
-  A slot kept for a PR item waiting on a reviewer isn't lent. At or over review_capacity, an item in a slot not kept
-  for a PR still ends its claim at its next stage boundary, as under #711.
+  At or over review_capacity, an item in a slot not kept for a PR still ends its claim at its next stage boundary, as
+  under #711.
   These scenarios replace the scenarios of #711 in which a slot kept for a PR item stays empty while CI on its PR
   runs: the first two scenarios of its rule for a claim that ended on running CI, the first tick of its outline under
   that rule, and its scenario in which the PR item first in claim order keeps its slot while CI on its PR runs.
+  #897 lends a slot kept for a PR item waiting on a reviewer as well. Its scenarios replaced the one here in which
+  only the PR waiting on CI lent its slot, and the scenario here whose PRs wait on reviewers has its Queued item resume
+  at open-pr, which no lent slot takes at review capacity.
   A "new" item is one whose run has never started. Every scenario needs Postgres, which each test starts for itself,
   so cells and CI both run them. The board, GitHub, CI and the cells are fakes.
 
@@ -50,18 +53,6 @@ Feature: A slot kept for a PR is lent to other work while CI on the PR runs, and
       When the scheduler ticks once
       Then items "R" and "N1" are "InProgress"
       And item "N2" is "Queued"
-
-    @ac-1
-    Scenario: A slot kept for a PR waiting on a reviewer isn't lent, so only the PR waiting on CI lends its slot
-      Given the factory has current WIP 2 and a review capacity of 4
-      And item "P1" has an open factory PR whose head is "c0ffee1", and is Queued at pr-review
-      And the check "ci" is still running on "c0ffee1"
-      And item "P2" has an open factory PR and is InReview, waiting on a reviewer
-      And items "A" and "B" are new and Queued, in that claim order
-      When the scheduler ticks once
-      Then item "A" is "InProgress"
-      And exactly one cell has started, for item "A"
-      And item "B" is "Queued"
 
     @ac-2
     Scenario: The slot freed by a claim that ended on running CI goes to the next item in claim order
@@ -254,7 +245,7 @@ Feature: A slot kept for a PR is lent to other work while CI on the PR runs, and
       And item "P1" has an open factory PR and is InReview, waiting on a reviewer
       And item "P2" has an open factory PR and is InReview, waiting on a reviewer
       And item "A" is running in cell "cell-a" with a live lease
-      And item "C" is new and Queued
+      And item "C" is Queued with its run part-way through, resuming from "open-pr"
       When the scheduler ticks once
       And cell "cell-a" renews its lease
       Then cell "cell-a"'s renewal tells it to carry on

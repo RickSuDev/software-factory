@@ -197,7 +197,7 @@ async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, 
 }
 
 /** The dor.md line about the factory's own rules, as the repo words it: the one that names "the factory's rules". */
-const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
+export const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
 
 const names = (places: string[]) => (places.length <= 1 ? places.join("") : `${places.slice(0, -1).join(", ")} and ${places.at(-1)}`);
 const named = (key: string) => (key.startsWith("§") ? `spec section ${key}` : key);

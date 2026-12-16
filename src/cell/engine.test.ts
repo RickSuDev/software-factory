@@ -3712,6 +3712,8 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.match(one, /^The cell interrupted your call to hand over the result of the test run you started in the background/);
     assert.match(one, /No one asked you to stop/);
     assert.match(one, /carry on with your stage/);
+    assert.match(one, /\[Request interrupted by user\]/);
+    assert.match(one, /the tool result that says the user doesn't want to take that action and to wait for the user/);
     assert.ok(!one.includes("\n"), "the note is one paragraph");
     assert.match(interruptedNote(2), /the results of the test runs you started in the background, which have ended/);
   });

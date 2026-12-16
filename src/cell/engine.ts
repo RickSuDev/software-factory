@@ -407,12 +407,14 @@ export function backgroundRunResult(command: string, r: ShResult, minutes: numbe
 /**
  * PBI 517: what an agent the cell interrupted because its test runs ended hears first in its next message. To the agent
  * the interrupt reads as a person stopping it ("[Request interrupted by user]"), so the note says who sent it and why,
- * that no one asked it to stop, and that it carries on with its stage. It names no command, since the results that
+ * that no one asked it to stop, and that it carries on with its stage. An interrupt during a tool call also hands the
+ * agent the CLI's tool result telling it the user doesn't want that action and to wait for the user, so the note names
+ * that text too, as the cell's. It names no command, since the results that
  * follow it do, and it is the same however the call was interrupted, between tool calls or in the middle of one.
  */
 export function interruptedNote(runs: number): string {
   const which = runs > 1 ? "results of the test runs you started in the background, which have" : "result of the test run you started in the background, which has";
-  return `The cell interrupted your call to hand over the ${which} ended. That interrupt, shown to you as "[Request interrupted by user]", came from the cell. No one asked you to stop: carry on with your stage from where you were, with the ${runs > 1 ? "results" : "result"} below.`;
+  return `The cell interrupted your call to hand over the ${which} ended. That interrupt came from the cell: the "[Request interrupted by user]" you saw, and, if it landed during a tool call, the tool result that says the user doesn't want to take that action and to wait for the user. No one asked you to stop: carry on with your stage from where you were, with the ${runs > 1 ? "results" : "result"} below.`;
 }
 
 const stoppedAt = (what: string, command: string, minutes: number) =>

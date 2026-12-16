@@ -1674,6 +1674,32 @@ describe("runCell", () => {
     assert.deepEqual(green, ["started", "passed"]);
   });
 
+  test("files the engine itself leaves in the checkout, bdd.run's report and the gate's output, don't fail Green when git doesn't ignore them (PBI 535)", async () => {
+    const h = harness({ nextStage: "red", script: greenLeaves(() => {}) });
+    git(h.dir, "rm", "-q", ".gitignore");
+    git(h.dir, "commit", "-q", "-m", "nothing ignored");
+    git(h.dir, "push", "-q", "origin", BRANCH);
+    // The test command writes its output each run and fails the first, so Green's second attempt begins with the
+    // report and that output both left uncommitted by the engine's own commands.
+    const once = join(h.root, "failed-once");
+    h.deps.config.commands.test = `echo out > test-output.txt; if [ -f "${fwd(once)}" ]; then exit 0; fi; touch "${fwd(once)}"; exit 1`;
+    assert.equal(await h.run(), "done");
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(green.map((g) => g.status), ["failed", "passed"]);
+    assert.doesNotMatch(green[0].message ?? "", /uncommitted/);
+  });
+
+  test("a path an earlier Green attempt left uncommitted fails the retry that leaves it as it was (PBI 535)", async () => {
+    let calls = 0;
+    const h = harness({ nextStage: "green", script: greenLeaves((cwd) => {
+      if (calls++ === 0) writeFileSync(join(cwd, "left.txt"), "left\n");
+    }) });
+    await h.run();
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").map((c) => c.body);
+    assert.ok(ends.length > 1, "green was retried");
+    for (const e of ends) assert.match(e.message, /uncommitted changes[\s\S]*left\.txt/);
+  });
+
   // PBI 215: the base commit, origin/main, lacks the branch's features/ folder, so a command can tell the two apart.
   test("a Definition of Done line that fails the same tests on the base commit blocks green once, with the base's question", async () => {
     const h = harness({ nextStage: "green" });

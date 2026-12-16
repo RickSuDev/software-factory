@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { withTx } from "./db.ts";
-import { claimNext, closeStartedAttempts, expireLeases, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease } from "./items.ts";
+import { claimNext, closeStartedAttempts, expireLeases, ITEM_WITHDRAWN, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease, transitionItem } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const t0 = new Date("2026-11-06T10:00:00Z");
@@ -196,5 +196,26 @@ describe("leases", dbTest, () => {
     for (const r of [ended, elsewhere]) await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'started')", [r]);
     await withTx(db.pool, (c) => closeStartedAttempts(c, id, t0));
     assert.deepEqual((await db.pool.query("select status from stage_run order by run_id")).rows.map((r) => r.status), ["started", "started"]);
+  });
+
+  test("withdrawing an InProgress item closes its run's started attempts as stopped, saying it was withdrawn (PBI 574)", async () => {
+    const id = await item("InProgress", "lease_owner = 'cell-a', lease_expires = now() + interval '1 hour'");
+    const run = (await db.pool.query<{ id: string }>("insert into run (item_id, next_stage) values ($1, 'pr-review') returning id", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at, message) values
+       ($1, 'green', 1, 'passed', '2026-11-06T08:00:00Z', '2026-11-06T08:05:00Z', 'All pass'),
+       ($1, 'address', 1, 'started', '2026-11-06T09:00:00Z', null, null),
+       ($1, 'pr-review', 1, 'started', '2026-11-06T09:30:00Z', null, null)`,
+      [run],
+    );
+    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", { actor: "system", actorId: "poller" }, {}, { at: t0 }));
+    const rows = (await db.pool.query("select stage_id, status, ended_at, message from stage_run where run_id = $1 order by started_at", [run])).rows;
+    assert.deepEqual(rows.map((r) => [r.stage_id, r.status, r.ended_at.toISOString(), r.message]), [
+      ["green", "passed", "2026-11-06T08:05:00.000Z", "All pass"],
+      ["address", "stopped", t0.toISOString(), ITEM_WITHDRAWN],
+      ["pr-review", "stopped", t0.toISOString(), ITEM_WITHDRAWN],
+    ]);
+    assert.notEqual(ITEM_WITHDRAWN, LEASE_RAN_OUT);
+    assert.match(ITEM_WITHDRAWN, /\bwithdrawn\b/i);
   });
 });

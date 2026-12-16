@@ -41,6 +41,8 @@ export async function transitionItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, to]);
   }
+  // A withdrawal fences the InProgress item's cell, so its attempts still started are stopped with it (PBI 574).
+  if (from === "InProgress" && event === "withdrawn") await closeStartedAttempts(c, itemId, opts.at ?? null, ITEM_WITHDRAWN);
   // A merge answers whatever the item waited on, so its open question closes unanswered and nobody is asked any more (PBI 194).
   if (from === "NeedsInput" && to === "Accepted") {
     await c.query("update question set closed_at = now() where item_id = $1 and answer is null and closed_at is null", [itemId]);
@@ -596,15 +598,20 @@ export const LEASE_RAN_OUT = "The cell's lease ran out before it reported this a
  * Closes every attempt of the item's open run that is still started: it gets the status stopped, ends at `now` and
  * carries LEASE_RAN_OUT (PBI 239). The factory calls it whenever an InProgress item goes back to Queued because its
  * lease ran out or a cell wrapping up for a restart ended its claim, so no attempt is left started for a cell that's gone. Like any
- * stopped attempt, it uses up none of the stage's retries.
+ * stopped attempt, it uses up none of the stage's retries. PBI 574: transitionItem calls it with ITEM_WITHDRAWN when an
+ * InProgress item is withdrawn to Abandoned, so a later claim never finds an attempt of the gone cell still started. A
+ * null `now` ends the attempts at the database's clock, as an event with no `at` is timed.
  */
-export async function closeStartedAttempts(c: pg.PoolClient, itemId: string, now: Date): Promise<void> {
+export async function closeStartedAttempts(c: pg.PoolClient, itemId: string, now: Date | null, message: string = LEASE_RAN_OUT): Promise<void> {
   await c.query(
-    `update stage_run s set status = 'stopped', ended_at = $2, message = $3
+    `update stage_run s set status = 'stopped', ended_at = coalesce($2, clock_timestamp()), message = $3
      from run r where r.id = s.run_id and r.item_id = $1 and r.ended_at is null and s.status = 'started'`,
-    [itemId, now, LEASE_RAN_OUT],
+    [itemId, now, message],
   );
 }
+
+/** The message on an attempt that was still started when its InProgress item was withdrawn to Abandoned (PBI 574). */
+export const ITEM_WITHDRAWN = "The item was withdrawn while this attempt ran, so the factory stopped it.";
 
 /** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
 export const CELL_DEATHS_TO_FAIL = 3;

@@ -893,6 +893,16 @@ stateDiagram-v2
 
     such an attempt uses up none of the stage's retries (PBI 239).
 
+    Withdrawing an InProgress item to Abandoned,
+
+    when a person closes its issue,
+
+    closes its run's started attempts the same way,
+
+    each with a message saying the item was withdrawn while the attempt ran,
+
+    so a later claim never finds one still started beside its own (PBI 574).
+
     So a cell that keeps running out of memory at one stage can't send its item round for ever.
 
     That move to Failed goes through <code>cell_died</code>,
@@ -7698,7 +7708,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).</li>
+    unless the claim it ended was a restart's (PBI 239).
+
+    Nor is one a withdrawal closed (PBI 574).</li>
 
     <li><b>Stale branches.</b>
 

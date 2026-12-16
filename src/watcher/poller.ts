@@ -146,9 +146,9 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
 
 /**
  * How a Split parent's child's issue was closed, read from the issue in the repo its URL names, or else the parent's
- * (PBI 426). Null when it's open, when the backlog can't say, or when GitHub answers 404 or 410 Gone, as it does for a
- * deleted issue: the child then counts as the factory holds it, so an issue GitHub no longer shows doesn't hold back a
- * parent whose children the factory closed.
+ * (PBI 426). Null when it's open, when the backlog can't say, or when the issue was deleted, which readIssue answers as
+ * closed with no reason (PBI 579), or GitHub answers 404 or 410 Gone: the child then counts as the factory holds it, so
+ * an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed.
  * Any other failed read throws, so the parent stays Split and the next poll reads again, rather than one 502 closing it
  * for good as though a child finished by hand were Not Done. Without readIssue, nothing is read.
  */
@@ -345,7 +345,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
 
   // An item the factory holds that the board read left out may only be missing from that read, so its own issue is read
   // to tell whether it's withdrawn: closed, or without the opt-in label, the two grounds spec §5 names (PBI 520). A
-  // failed read throws, so the item stays put and the next poll looks again.
+  // deleted issue reads as closed (PBI 579). A failed read throws, so the item stays put and the next poll looks again.
   const leftOut = (ext: string): boolean => onBoard !== undefined && !onBoard.has(ext);
   const withdrawnIssue = async (row: Row): Promise<boolean> => {
     const repo = row.repo ?? repoFromUrl(row.run_repo_url);

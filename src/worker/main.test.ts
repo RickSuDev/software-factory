@@ -518,7 +518,9 @@ describe("the worker lock", dbTest, () => {
       ["it gets SIGTERM", (child) => child.kill("SIGTERM")],
     ];
     for (const [what, end] of ends) {
-      test(`exits with code 0 and gives the lock back when ${what}`, async () => {
+      // Windows has no SIGTERM a process can catch: child.kill("SIGTERM") ends it outright, with no exit code.
+      const skip = process.platform === "win32" && what.includes("SIGTERM") ? "Windows can't deliver a SIGTERM the process catches" : false;
+      test(`exits with code 0 and gives the lock back when ${what}`, { skip }, async () => {
         const app = `proc-${what.includes("IPC") ? "ipc" : "term"}`;
         const child = spawn(process.execPath, ["features/fixtures/pbi-157-worker-process.ts"], {
           env: { ...process.env, FACTORY_DB_URI: `${db.url}${db.url.includes("?") ? "&" : "?"}application_name=${app}`, SOURCE_ID: crypto.randomUUID() },

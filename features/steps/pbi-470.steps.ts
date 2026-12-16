@@ -19,6 +19,7 @@ import { githubBacklog, type FieldMap } from "../../src/adapters/github/backlog.
 import type { BacklogAdapter } from "../../src/adapters/types.ts";
 import { boardPriority, carriesBug } from "../../src/watcher/poller.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { pbi578, runOnceMore } from "./pbi-578.steps.ts";
 import { baseFiles, ctx as pollCtx, poll, polled, setup, type Ctx as PollCtx } from "./pbi-12.steps.ts";
 
 export const PAGE = 100;
@@ -507,6 +508,8 @@ When("a person removes the {string} label from issue {string} on the board while
 });
 
 When("the poller runs once more", long, async function () {
+  // PBI 578's polls over first-page-only reads, which may fail.
+  if (pbi578(this)) return runOnceMore(this);
   const b = await board(this);
   b.earlierError = b.c.error;
   b.c.error = undefined;

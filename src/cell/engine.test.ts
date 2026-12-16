@@ -540,6 +540,11 @@ describe("runCell", () => {
       assert.equal(stages.at(-1).message, boom.message);
       assert.equal(stages.at(-1).endsClaim, true);
       assert.deepEqual(h.transitions(), []);
+      // The report that ends the claim goes last: the cell API turns down an upload once the item has left InProgress.
+      const green = h.calls.filter((c) => (c.route === "/stage" || c.route === "/upload-url") && c.body.stageId === "green");
+      const ending = green.findIndex((c) => c.route === "/stage" && c.body.endsClaim);
+      assert.ok(green.slice(0, ending).some((c) => c.route === "/upload-url"), "no upload came before the report that ends the claim");
+      assert.equal(ending, green.length - 1, "an upload came after the report that ends the claim");
     });
   }
 

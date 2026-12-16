@@ -1240,28 +1240,30 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // because a stopped report during a restart ends the claim and raises the generation, so an upload after it gets 409.
   // Its row exists already, from the attempt's `started` report.
   // `endsClaim` marks a failed report after which the cell exits, so the cell API ends the claim with it (PBI 634).
+  // That report ends the claim as a stopped one does, so its uploads go first and best effort too, for the same reason.
   const end = async (status: "passed" | "failed" | "stopped", endsClaim = false) => {
+    const uploadsFirst = status === "stopped" || (status === "failed" && endsClaim);
     const c = current;
     if (!c) return;
     current = null;
     const m = meter.close()!;
     // PBI 209: an upload of the transcript so far that's still going lands before the complete one, never after it.
     await meter.settled();
-    // A stopped attempt's uploads are best effort: a failed blob PUT must not keep the stopped report from going out,
-    // or the item stays InProgress until its lease runs out. A lost lease still ends the run, since nothing more may be sent.
+    // Uploads before a report that ends the claim are best effort: a failed blob PUT must not keep that report from going
+    // out, or the item stays InProgress until its lease runs out. A lost lease still ends the run, since nothing more may be sent.
     const upload = async (kind: "transcript" | "report", body: string) => {
       const sent = api.upload({ kind, stageId: c.stageId, attempt: c.attempt, body });
-      if (status !== "stopped") return sent;
+      if (!uploadsFirst) return sent;
       await sent.catch((e) => {
         if (e instanceof LeaseLost) throw e;
-        console.error(`stopped attempt ${c.stageId}-${c.attempt}: ${kind} upload failed, reporting stopped anyway:`, e);
+        console.error(`${status} attempt ${c.stageId}-${c.attempt}: ${kind} upload failed, reporting ${status} anyway:`, e);
       });
     };
     const uploads = async () => {
       if (m.transcript) await upload("transcript", m.transcript);
       if (c.report !== null) await upload("report", c.report);
     };
-    if (status === "stopped") await uploads();
+    if (uploadsFirst) await uploads();
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
       costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: [...(c.notes ?? []), c.message].filter(Boolean).join("\n\n") }),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
@@ -1278,7 +1280,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await api.stage(report).catch((e: unknown) => {
       throw e instanceof Refused ? new ReportRefused(report, e.why) : e;
     });
-    if (status !== "stopped") await uploads();
+    if (!uploadsFirst) await uploads();
   };
 
   // `resume` carries on an earlier call's session, as the PR review's restate does (PBI 190).

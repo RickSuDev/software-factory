@@ -1,6 +1,7 @@
 // The cell engine (spec §6 rows 1 to 8, plan Task 14): runs one item through the SOP from the stage its run's resume
 // pointer names, and reports every stage, verdict and state move to the control plane through the cell API.
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1965,6 +1966,41 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [];
   };
 
+  // PBI 535: Green passes only with a clean working tree. What its agent left uncommitted, a modified, deleted, staged
+  // or untracked path git doesn't ignore, fails the attempt with one finding that lists every such path, before the
+  // gate runs. The engine commits, stages and stashes none of it, so the next attempt's agent finds it where it was and
+  // the push carries only the commits the agent made. A locked feature file is left to keepLock, which restores it.
+  // Only what the agent left counts: `before` is what the engine itself left in the checkout when the agent began, such
+  // as bdd.run's report from Red or from the last attempt's gate, or a file the gate's or the DoD check's commands
+  // wrote. A path there the agent didn't touch is the engine's, not the agent's. A path an earlier attempt's finding
+  // named stays the agent's, so a retry that leaves it as it was fails again.
+  const blamed = new Set<string>();
+  const contentOf = async (p: string) => {
+    try {
+      return createHash("sha256").update(await readFile(join(dir, p))).digest("hex");
+    } catch {
+      return null;
+    }
+  };
+  const treeSnapshot = async (): Promise<Map<string, string | null>> => {
+    const snap = new Map<string, string | null>();
+    for (const p of await git.uncommitted()) if (!blamed.has(p)) snap.set(p, await contentOf(p));
+    return snap;
+  };
+  const uncommitted = async (before: Map<string, string | null>): Promise<string[]> => {
+    const paths: string[] = [];
+    for (const p of await git.uncommitted()) {
+      if (ctx.lockedFiles.includes(p)) continue;
+      if (before.has(p) && before.get(p) === (await contentOf(p))) continue;
+      paths.push(p);
+    }
+    if (!paths.length) return [];
+    for (const p of paths) blamed.add(p);
+    const finding = `the working tree has uncommitted changes, and Green passes only when it's clean: commit or remove ${paths.map((p) => `\`${p}\``).join(", ")}`;
+    if (current) current.message = current.message ? `${current.message}\n\n${finding}` : finding;
+    return [finding];
+  };
+
   // Green's attempts are counted across the run, so open-pr sending the item back to green spends the same budget.
   let greenTries = 0;
   const green = async (carried: string[]) => {
@@ -1990,7 +2026,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const waited = wait;
       wait = null;
       if (!waited) {
+        const tree = await treeSnapshot();
         const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, resumed("green"), retryNote(briefed)));
+        const left = await uncommitted(tree);
+        if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
         if (undone.length) return undone;
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());

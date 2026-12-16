@@ -20,7 +20,7 @@ import { BeforeStep, Given, Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { commitWork, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { prepare } from "./pbi-215.steps.ts";
 import { addRule, ctx as ci292, install as install292, keyOf } from "./pbi-292.steps.ts";
@@ -122,7 +122,10 @@ Given("Green's fix makes a new commit every time", function () {
   run.agent = async (a, base) => {
     const r = prev ? await prev(a, base) : await base(a);
     const judge = a.mode === "judge" || String(a.prompt).startsWith("# Definition of Done");
-    if (run.stage === "green" && !judge) writeFileSync(join(a.cwd, "app.txt"), `fix ${++n}\n`);
+    if (run.stage === "green" && !judge) {
+      writeFileSync(join(a.cwd, "app.txt"), `fix ${++n}\n`);
+      commitWork(a.cwd, `green: fix ${n}`);
+    }
     return r;
   };
 });

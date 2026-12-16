@@ -826,7 +826,7 @@ stateDiagram-v2
   Abandoned --> Eligible: label back or re-queued, after a withdrawal from Eligible or NotReady
   NotReady --> Split: split filed, last child filed and label off
   Abandoned --> Split: split filed before PBI 225, every child among its sub-issues
-  Split --> Done: every filed child Done
+  Split --> Done: every filed child Done, or closed as completed
   Eligible --> Queued: ready
   Queued --> Eligible: its rules section no longer reads as the owner approved it, as from InProgress, SignOff, NeedsInput and InReview
   Queued --> InProgress: WIP slot + claim
@@ -846,7 +846,7 @@ stateDiagram-v2
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
-  InProgress --> Failed: retry budget spent
+  InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
@@ -867,7 +867,11 @@ stateDiagram-v2
 
     After 5 missed renewals the lease expires and the item goes back to Queued,
 
-    branch intact.
+    branch intact,
+
+    unless that is the third time in a row its cell's lease ran out at the same stage,
+
+    when the item goes to Failed with a message saying its cell died three times at that stage.
 
     Every attempt of the item's run still marked started is then closed as stopped,
 
@@ -888,6 +892,28 @@ stateDiagram-v2
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
+
+    So a cell that keeps running out of memory at one stage can't send its item round for ever.
+
+    That move to Failed goes through <code>cell_died</code>,
+
+    whose payload names the stage.
+
+    A claim a restart or a drain ended doesn't count toward the three,
+
+    nor does one whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an operator's stop,
+
+    since that cell was alive to report.
+
+    A death at another stage counts from 1 again,
+
+    and so does an attempt that ends passed or failed (PBI 549).
+
+    A requeue from Failed or Abandoned is a fresh start,
+
+    so it sets the open run's count back to 0,
+
+    and an item that went to Failed through <code>cell_died</code> gets three more deaths before it fails again.
 
     After a failed attempt with retries left,
 
@@ -1483,7 +1509,9 @@ stateDiagram-v2
 
     Its one way out is to Done,
 
-    once every child the factory filed for it is Done (PBI 226).
+    once every child the factory filed for it is Done (PBI 226),
+
+    or has its issue closed as completed (PBI 426).
 
     A parent split before PBI 225 lost its label once its split was filed and was withdrawn to Abandoned.
 
@@ -5075,7 +5103,7 @@ Feature: Export invoices to CSV
 
     so the parent itself never runs (PBI 225).
 
-    Once every child the factory filed for the parent is Done,
+    Once every child the factory filed for the parent is Done, or its issue is closed as completed,
 
     the next poll moves the parent from Split to Done through <code>children_done</code>.
 
@@ -5091,11 +5119,39 @@ Feature: Export invoices to CSV
 
     A child that's Failed or withdrawn before it was Queued,
 
-    one that hasn't entered the factory,
+    and one that hasn't entered the factory,
 
-    and one a person closed before the factory took it up all keep the parent Split,
+    keep the parent Split,
 
-    open and without that comment.
+    open and without that comment,
+
+    while the child's issue is open.
+
+    A child whose issue a person closed as completed counts as Done,
+
+    whatever state the factory holds it in,
+
+    one it never held included (PBI 426).
+
+    The poller reads the issue of each child the factory doesn't hold in Done to tell.
+
+    The comment lists such a child as closed by hand,
+
+    with no PR link.
+
+    A child whose issue was closed as not planned or as a duplicate counts only as the factory holds it,
+
+    so one the factory never held keeps the parent Split.
+
+    A child whose issue GitHub no longer shows,
+
+    answering 404 or 410 Gone,
+
+    counts as the factory holds it too.
+
+    Any other failed read of a child's issue leaves the parent Split,
+
+    and the next poll reads it again.
 
     A child that closed as Not Done counts as closed (PBI 451):
 
@@ -6352,7 +6408,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       CI failed on its merge to main (<code>dod_failed</code>),
 
-      or a stage ran out of retries (<code>retries_exhausted</code>).
+      a stage ran out of retries (<code>retries_exhausted</code>),
+
+      or its cell died three times in a row at the stage it names (<code>cell_died</code>, PBI 549).
 
       An item leaves the list once it leaves Failed,
 

@@ -467,6 +467,48 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
   });
 
+  test("a failed read of a child closed as completed by hand keeps the parent at Split until a read works (PBI 426)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await closedChild("101", "Done", 61);
+    await closedChild("102", "Not Done");
+    await fake.seed({ externalId: "102", labels: [], repo: REPO });
+    await fake.closeAs("102", "completed");
+    const readIssue = fake.adapter.readIssue!.bind(fake.adapter);
+    let fail = true;
+    fake.adapter.readIssue = async (id, repo) => {
+      if (fail && id === "102") throw new Error("HTTP 502 Bad Gateway");
+      return readIssue(id, repo);
+    };
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+    assert.deepEqual((await fake.comments(ext)).filter((b) => b.startsWith(SPLIT_CLOSED_HEADING) || b.startsWith(SPLIT_DONE_HEADING)), []);
+    fail = false;
+    await pollSplit();
+    const parent = await row(ext);
+    assert.equal(parent.state, "Done");
+    assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Done");
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
+  });
+
+  for (const status of [404, 410]) {
+    test(`a Not Done child whose issue GitHub answers ${status} counts as the factory holds it, so the parent closes as Partially Done (PBI 426)`, async () => {
+      const { ext, pollSplit } = await splitting();
+      await pollSplit();
+      await closedChild("101", "Done", 61);
+      await closedChild("102", "Not Done");
+      const readIssue = fake.adapter.readIssue!.bind(fake.adapter);
+      fake.adapter.readIssue = async (id, repo) => {
+        if (id === "102") throw Object.assign(new Error("gone"), { status });
+        return readIssue(id, repo);
+      };
+      await pollSplit();
+      const parent = await row(ext);
+      assert.equal(parent.state, "Done");
+      assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Partially Done");
+    });
+  }
+
   test("a Split parent whose children all closed as Not Done moves to Abandoned as Not Done and stays open on the board (PBI 451)", async () => {
     const { ext, pollSplit, moves } = await splitting();
     await pollSplit();

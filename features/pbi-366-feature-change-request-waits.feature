@@ -17,7 +17,8 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
   need Postgres, which each test starts for itself, so cells and CI both run them.
   PBI 711 changed what review capacity counts: open factory PRs, so an item in FeatureChangeRequest counts toward it
   only while its PR is open. Its scenarios replaced the ones here in which such an item with no PR filled review
-  capacity on its own, and an answered sign-off or a priority-1 item got past the brake it held on.
+  capacity on its own, and an answered sign-off or a priority-1 item got past the brake it held on. Under #897 an item
+  in review lends its kept slot to the next queued item while its PR waits on a reviewer.
 
   Rule: An item in FeatureChangeRequest holds no WIP slot
 
@@ -34,15 +35,15 @@ Feature: A FeatureChangeRequest item waits without a WIP slot, gets reminders, i
   Rule: An item in FeatureChangeRequest counts as waiting, and with no open PR it neither keeps a slot nor fills review capacity
 
     @ac-1 @db
-    Scenario: An item in review keeps the only slot, so no queued item starts, while the items in FeatureChangeRequest and SignOff only count as waiting
+    Scenario: An item in review lends the only slot to the queued item, while the items in FeatureChangeRequest and SignOff only count as waiting
       Given a factory with WIP 1 and a review capacity of 3
       And item "482" moved to FeatureChangeRequest 1 hour ago
       And item "S" waits for an unanswered sign-off
       And item "R" is in review
       And item "B" is queued
       When the scheduler ticks
-      Then no cell starts
-      And item "B" is "Queued"
+      Then exactly one cell starts
+      And item "B" is "InProgress"
       And Floor shows "3 waiting."
 
     @ac-1 @db

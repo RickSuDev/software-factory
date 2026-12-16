@@ -1,4 +1,6 @@
-// Step definitions for features/pbi-711-review-capacity-caps-open-factory-prs.feature.
+// Step definitions for features/pbi-711-review-capacity-caps-open-factory-prs.feature. Its hooks also run for #735's,
+// #897's and #899's scenarios, which build on this harness (features/steps/pbi-735.steps.ts, features/steps/pbi-897.steps.ts,
+// features/steps/pbi-899.steps.ts).
 //
 // Every scenario runs PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host, as PBI
 // 265's, PBI 320's and PBI 515's scheduler scenarios do, and reuses their items, priorities, board order, final-stage
@@ -17,7 +19,8 @@
 //   run whose next stage is S, having passed every stage before S.
 // - An item "InReview, waiting on a reviewer" has an open factory PR and its run resumes at address. "Queued to address
 //   requested changes" is the same, Queued. "Running at address in cell X" is InProgress with its lease held by X.
-// - "Queued at pr-review" with a PR head is PBI 515's: the item's stage ended its claim while CI on its head still ran.
+// - "Queued at pr-review" (or at address or green, #899) with a PR head is PBI 515's: the item's stage ended its claim
+//   while CI on its head still ran. What CI on the head then does is the step after's.
 // - PBI 562's "cell ...'s renewal tells it to carry on" is reused.
 // - A renewal that tells a cell to end its claim at the next stage boundary is the one a drain gives (PBI 379):
 //   `stop: false` with `restarting: true`. A cell that ends its claim at the stage boundary calls the cell API's release.
@@ -69,7 +72,7 @@ function nameOf(world: object, id: string): string {
   return Object.entries(p17(world).items).find(([, v]) => v === id)?.[0] ?? id;
 }
 
-Before({ tags: "@pbi-711", ...long }, async function () {
+Before({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -82,7 +85,7 @@ Before({ tags: "@pbi-711", ...long }, async function () {
   };
 });
 
-After({ tags: "@pbi-711", ...long }, async function () {
+After({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899", ...long }, async function () {
   // PBI 379's "green passes and cell ... ends its claim at the stage boundary" runs PBI 301's cell engine.
   mock.timers.reset();
   for (const root of p301(this).roots) rmSync(root, { recursive: true, force: true });
@@ -138,12 +141,6 @@ Given(re(`items ${LIST} each have an open factory PR and are Queued to address r
   for (const name of names(list)) await finalStage(this, name, "Queued to address requested changes");
 });
 
-// The items come first, in claim order. The steps after say where each one's run is, and open its PR there.
-Given(re(`items ${LIST} each have an open factory PR, in that claim order`), long, async function (list: string) {
-  await repo(this);
-  for (const name of names(list)) await newItem(this, name, "Queued");
-});
-
 /** Gives an item already set up, Queued with no run, its open run at `stage` and its open factory PR. */
 async function prRunAt(world: object, name: string, stage: string, passed: string[]) {
   const id = itemOf(world, name).id;
@@ -169,16 +166,11 @@ async function endedOnCi(world: object, name: string, stage: string, sha: string
   }));
 }
 
-Given(re(`item "([^"]+)"'s PR head is "([^"]+)", and item "([^"]+)" is Queued at (pr-review)`), long, async function (name: string, sha: string, again: string, stage: string) {
-  assert.equal(again, name, "the step names two items");
-  await endedOnCi(this, name, stage, sha);
-});
-
 Given(re(`items ${LIST} are Queued to address requested changes`), long, async function (list: string) {
   for (const name of names(list)) await prRunAt(this, name, "address", SO_FAR);
 });
 
-Given(re(`item "([^"]+)" has an open factory PR whose head is "([^"]+)", and is Queued at (pr-review)`), long, async function (name: string, sha: string, stage: string) {
+Given(re(`item "([^"]+)" has an open factory PR whose head is "([^"]+)", and is Queued at (pr-review|address|green)`), long, async function (name: string, sha: string, stage: string) {
   await repo(this);
   await newItem(this, name, "Queued");
   await endedOnCi(this, name, stage, sha);

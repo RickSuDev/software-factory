@@ -146,8 +146,9 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
 
 /**
  * How a Split parent's child's issue was closed, read from the issue in the repo its URL names, or else the parent's
- * (PBI 426). Null when it's open, when the backlog can't say, or when GitHub answers 404: the child then counts as the
- * factory holds it, so an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed.
+ * (PBI 426). Null when it's open, when the backlog can't say, or when GitHub answers 404 or 410 Gone, as it does for a
+ * deleted issue: the child then counts as the factory holds it, so an issue GitHub no longer shows doesn't hold back a
+ * parent whose children the factory closed.
  * Any other failed read throws, so the parent stays Split and the next poll reads again, rather than one 502 closing it
  * for good as though a child finished by hand were Not Done. Without readIssue, nothing is read.
  */
@@ -159,7 +160,7 @@ function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((ch
       const issue = await adapter.readIssue!(child.externalId, repo);
       return issue.closed ? issue.closedAs ?? null : null;
     } catch (e) {
-      if ((e as { status?: number })?.status !== 404) throw e;
+      if (![404, 410].includes((e as { status?: number })?.status ?? 0)) throw e;
       console.error(`poller: split child ${child.externalId}'s issue isn't found, counting it as the factory holds it:`, e);
       return null;
     }

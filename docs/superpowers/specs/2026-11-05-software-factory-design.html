@@ -5101,6 +5101,16 @@ Feature: Export invoices to CSV
 
     so one the factory never held keeps the parent Split.
 
+    A child whose issue GitHub no longer shows,
+
+    answering 404 or 410 Gone,
+
+    counts as the factory holds it too.
+
+    Any other failed read of a child's issue leaves the parent Split,
+
+    and the next poll reads it again.
+
     A child that closed as Not Done counts as closed (PBI 451):
 
     once every child has closed,

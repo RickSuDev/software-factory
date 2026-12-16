@@ -491,6 +491,24 @@ describe("pollOnce", dbTest, () => {
     assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
   });
 
+  for (const status of [404, 410]) {
+    test(`a Not Done child whose issue GitHub answers ${status} counts as the factory holds it, so the parent closes as Partially Done (PBI 426)`, async () => {
+      const { ext, pollSplit } = await splitting();
+      await pollSplit();
+      await closedChild("101", "Done", 61);
+      await closedChild("102", "Not Done");
+      const readIssue = fake.adapter.readIssue!.bind(fake.adapter);
+      fake.adapter.readIssue = async (id, repo) => {
+        if (id === "102") throw Object.assign(new Error("gone"), { status });
+        return readIssue(id, repo);
+      };
+      await pollSplit();
+      const parent = await row(ext);
+      assert.equal(parent.state, "Done");
+      assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Partially Done");
+    });
+  }
+
   test("a Split parent whose children all closed as Not Done moves to Abandoned as Not Done and stays open on the board (PBI 451)", async () => {
     const { ext, pollSplit, moves } = await splitting();
     await pollSplit();

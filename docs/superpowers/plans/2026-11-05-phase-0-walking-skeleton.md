@@ -3831,8 +3831,16 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A child closed as not planned or as a duplicate,
     or whose issue is open,
     counts only as the factory holds it.
-    So does one whose issue can't be read,
+    So does one whose issue GitHub answers with 404,
+    or with 410 Gone as it does for a deleted issue,
     so an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed.
+    Any other failed read,
+    such as a 502,
+    throws:
+    the parent stays Split,
+    with no comment,
+    and the next poll reads the issue again,
+    so one failed read can't close a parent as though a child finished by hand were Not Done.
     A parent whose `split_filed` event recorded no children,
     as one split before PBI 226 did,
     has them found by `filedFromMarkers` in `src/gate/file-split.ts`:

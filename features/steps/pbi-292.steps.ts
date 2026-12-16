@@ -198,6 +198,8 @@ export function install(world: object) {
   if (!c.replyToPerson && c.noCommitFrom === null) return;
   const prev = run.agent;
   run.agent = async (a, base) => {
+    // The head before the call, so a Green that makes no commit can undo the commit PBI 18's agent makes (PBI 535).
+    const before = git(a.cwd, "rev-parse", "HEAD");
     const r = prev ? await prev(a, base) : await base(a);
     if (c.replyToPerson && a.agent === ADDRESSER && run.stage === "address") {
       const file = /reply file is `([^`]+)`/.exec(a.prompt)?.[1];
@@ -206,7 +208,7 @@ export function install(world: object) {
     }
     const judge = a.mode === "judge" || String(a.prompt).startsWith("# Definition of Done");
     if (c.noCommitFrom !== null && run.stage === "green" && !judge && greenStarts(run) >= c.noCommitFrom) {
-      git(a.cwd, "checkout", "-q", "--", ".");
+      git(a.cwd, "reset", "-q", "--hard", before);
       git(a.cwd, "clean", "-fdq");
     }
     return r;

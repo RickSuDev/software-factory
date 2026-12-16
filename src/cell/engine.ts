@@ -1,6 +1,7 @@
 // The cell engine (spec §6 rows 1 to 8, plan Task 14): runs one item through the SOP from the stage its run's resume
 // pointer names, and reports every stage, verdict and state move to the control plane through the cell API.
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -402,6 +403,19 @@ export function backgroundRunResult(command: string, r: ShResult, minutes: numbe
     tail ? `The last lines of its output:\n\n${fenced(tail)}`
       : "It printed nothing to the cell, so its output went wherever the command sent it. If the command wrote it to a file, read that file for the output and for any exit line the command wrote there.",
     "The run is over, so carry on with your stage from here."].join("\n\n");
+}
+
+/**
+ * PBI 517: what an agent the cell interrupted because its test runs ended hears first in its next message. To the agent
+ * the interrupt reads as a person stopping it ("[Request interrupted by user]"), so the note says who sent it and why,
+ * that no one asked it to stop, and that it carries on with its stage. An interrupt during a tool call also hands the
+ * agent the CLI's tool result telling it the user doesn't want that action and to wait for the user, so the note names
+ * that text too, as the cell's. It names no command, since the results that
+ * follow it do, and it is the same however the call was interrupted, between tool calls or in the middle of one.
+ */
+export function interruptedNote(runs: number): string {
+  const which = runs > 1 ? "results of the test runs you started in the background, which have" : "result of the test run you started in the background, which has";
+  return `The cell interrupted your call to hand over the ${which} ended. That interrupt came from the cell: the "[Request interrupted by user]" you saw, and, if it landed during a tool call, the tool result that says the user doesn't want to take that action and to wait for the user. No one asked you to stop: carry on with your stage from where you were, with the ${runs > 1 ? "results" : "result"} below.`;
 }
 
 const stoppedAt = (what: string, command: string, minutes: number) =>
@@ -1303,7 +1317,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw e;
       }
       if (!runs.length) return r;
-      const results = (await Promise.all(runs)).join("\n\n");
+      // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
+      // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
+      const interrupted = interrupt.signal.aborted && !r.ok;
+      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...await Promise.all(runs)].join("\n\n");
       // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
       settle(r);
       session = r.sessionId ?? session;
@@ -1949,6 +1966,41 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [];
   };
 
+  // PBI 535: Green passes only with a clean working tree. What its agent left uncommitted, a modified, deleted, staged
+  // or untracked path git doesn't ignore, fails the attempt with one finding that lists every such path, before the
+  // gate runs. The engine commits, stages and stashes none of it, so the next attempt's agent finds it where it was and
+  // the push carries only the commits the agent made. A locked feature file is left to keepLock, which restores it.
+  // Only what the agent left counts: `before` is what the engine itself left in the checkout when the agent began, such
+  // as bdd.run's report from Red or from the last attempt's gate, or a file the gate's or the DoD check's commands
+  // wrote. A path there the agent didn't touch is the engine's, not the agent's. A path an earlier attempt's finding
+  // named stays the agent's, so a retry that leaves it as it was fails again.
+  const blamed = new Set<string>();
+  const contentOf = async (p: string) => {
+    try {
+      return createHash("sha256").update(await readFile(join(dir, p))).digest("hex");
+    } catch {
+      return null;
+    }
+  };
+  const treeSnapshot = async (): Promise<Map<string, string | null>> => {
+    const snap = new Map<string, string | null>();
+    for (const p of await git.uncommitted()) if (!blamed.has(p)) snap.set(p, await contentOf(p));
+    return snap;
+  };
+  const uncommitted = async (before: Map<string, string | null>): Promise<string[]> => {
+    const paths: string[] = [];
+    for (const p of await git.uncommitted()) {
+      if (ctx.lockedFiles.includes(p)) continue;
+      if (before.has(p) && before.get(p) === (await contentOf(p))) continue;
+      paths.push(p);
+    }
+    if (!paths.length) return [];
+    for (const p of paths) blamed.add(p);
+    const finding = `the working tree has uncommitted changes, and Green passes only when it's clean: commit or remove ${paths.map((p) => `\`${p}\``).join(", ")}`;
+    if (current) current.message = current.message ? `${current.message}\n\n${finding}` : finding;
+    return [finding];
+  };
+
   // Green's attempts are counted across the run, so open-pr sending the item back to green spends the same budget.
   let greenTries = 0;
   const green = async (carried: string[]) => {
@@ -1974,7 +2026,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const waited = wait;
       wait = null;
       if (!waited) {
+        const tree = await treeSnapshot();
         const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, resumed("green"), retryNote(briefed)));
+        const left = await uncommitted(tree);
+        if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
         if (undone.length) return undone;
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());

@@ -57,6 +57,8 @@ export type Board = {
    * back the ones the read holds, which GitHub then pages through as though they were the whole board.
    */
   reads: ((all: Issue[]) => Issue[])[];
+  /** PBI 583: how GitHub answers every board read once `reads` runs out. Unset, such a read holds the whole board. */
+  always?: (all: Issue[]) => Issue[];
   /** PBI 520: the issues the board read that's under way holds, once a step shaped it. Unset, it's the whole board. */
   serving?: Issue[];
   /** PBI 520: issues a person took off the board, which GitHub still answers a read of. */
@@ -100,7 +102,7 @@ Before({ tags: "@pbi-470 and @db", ...long }, async function () {
   if (d) await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-BeforeStep({ tags: "@pbi-470 or @pbi-520" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-470 or @pbi-520 or @pbi-583" }, function ({ pickleStep }) {
   const b = standIn(this);
   if (b) b.stepType = pickleStep.type;
   (this as { pbi470StepType?: string }).pbi470StepType = pickleStep.type;
@@ -129,7 +131,7 @@ function client(b: Board) {
     b.asks.set(n, (b.asks.get(n) ?? 0) + 1);
     // A read starts at its first page. A read a step shaped holds only the issues it chose (PBI 520).
     if (n === 1) {
-      const shape = b.reads.shift();
+      const shape = b.reads.shift() ?? b.always;
       b.serving = shape ? shape(b.issues) : undefined;
     }
     const all = b.serving ?? b.issues;

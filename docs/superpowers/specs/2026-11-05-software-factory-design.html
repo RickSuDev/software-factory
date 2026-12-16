@@ -826,7 +826,7 @@ stateDiagram-v2
   Abandoned --> Eligible: label back or re-queued, after a withdrawal from Eligible or NotReady
   NotReady --> Split: split filed, last child filed and label off
   Abandoned --> Split: split filed before PBI 225, every child among its sub-issues
-  Split --> Done: every filed child Done
+  Split --> Done: every filed child Done, or closed as completed
   Eligible --> Queued: ready
   Queued --> Eligible: its rules section no longer reads as the owner approved it, as from InProgress, SignOff, NeedsInput and InReview
   Queued --> InProgress: WIP slot + claim
@@ -1509,7 +1509,9 @@ stateDiagram-v2
 
     Its one way out is to Done,
 
-    once every child the factory filed for it is Done (PBI 226).
+    once every child the factory filed for it is Done (PBI 226),
+
+    or has its issue closed as completed (PBI 426).
 
     A parent split before PBI 225 lost its label once its split was filed and was withdrawn to Abandoned.
 
@@ -5069,7 +5071,7 @@ Feature: Export invoices to CSV
 
     so the parent itself never runs (PBI 225).
 
-    Once every child the factory filed for the parent is Done,
+    Once every child the factory filed for the parent is Done, or its issue is closed as completed,
 
     the next poll moves the parent from Split to Done through <code>children_done</code>.
 
@@ -5085,11 +5087,39 @@ Feature: Export invoices to CSV
 
     A child that's Failed or withdrawn before it was Queued,
 
-    one that hasn't entered the factory,
+    and one that hasn't entered the factory,
 
-    and one a person closed before the factory took it up all keep the parent Split,
+    keep the parent Split,
 
-    open and without that comment.
+    open and without that comment,
+
+    while the child's issue is open.
+
+    A child whose issue a person closed as completed counts as Done,
+
+    whatever state the factory holds it in,
+
+    one it never held included (PBI 426).
+
+    The poller reads the issue of each child the factory doesn't hold in Done to tell.
+
+    The comment lists such a child as closed by hand,
+
+    with no PR link.
+
+    A child whose issue was closed as not planned or as a duplicate counts only as the factory holds it,
+
+    so one the factory never held keeps the parent Split.
+
+    A child whose issue GitHub no longer shows,
+
+    answering 404 or 410 Gone,
+
+    counts as the factory holds it too.
+
+    Any other failed read of a child's issue leaves the parent Split,
+
+    and the next poll reads it again.
 
     A child that closed as Not Done counts as closed (PBI 451):
 

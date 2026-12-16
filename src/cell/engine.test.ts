@@ -25,6 +25,13 @@ afterEach(() => {
 });
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+// What a real Green's agent does with its work (PBI 535): writes it and commits everything, since Green passes only with a
+// clean working tree.
+function commitWork(cwd: string, path: string, text: string) {
+  writeFileSync(join(cwd, path), text);
+  git(cwd, "add", "-A");
+  git(cwd, "commit", "-q", "-m", `work on ${path}`);
+}
 const fwd = (p: string) => p.replace(/\\/g, "/");
 
 function report(names: string[], verdict: "red" | "green"): string {
@@ -481,7 +488,7 @@ describe("runCell", () => {
 
   test("a change under .factory/ opens its PR at Medium, whatever the classifier says", async () => {
     const h = harness({ script: async (_a, stage) => {
-      if (stage === "green") { mkdirSync(join(h.dir, ".factory"), { recursive: true }); writeFileSync(join(h.dir, ".factory", "config.yml"), "x: 1\n"); }
+      if (stage === "green") { mkdirSync(join(h.dir, ".factory"), { recursive: true }); commitWork(h.dir, ".factory/config.yml", "x: 1\n"); }
       return {};
     } });
     assert.equal(await h.run(), "done");
@@ -1614,6 +1621,85 @@ describe("runCell", () => {
     assert.deepEqual(h.started().filter((s) => s === "green"), ["green"]);
   });
 
+  // PBI 535: Green's agent commits its work, then leaves `leave` in the working tree on every call.
+  const greenLeaves = (leave: (cwd: string) => void) => (a: AgentArgs, stage: string) => {
+    if (stage !== "green" || a.prompt.startsWith("# Definition of Done") || a.mode === "judge" || a.agent) return;
+    if (!existsSync(join(a.cwd, "impl.txt"))) {
+      writeFileSync(join(a.cwd, "impl.txt"), "impl\n");
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "commit", "-q", "-m", "green: impl");
+    }
+    leave(a.cwd);
+  };
+
+  test("a Green that leaves uncommitted changes fails each attempt, names every path, and the engine leaves them as they are (PBI 535)", async () => {
+    let head = "";
+    const h = harness({ nextStage: "green", script: greenLeaves((cwd) => {
+      writeFileSync(join(cwd, "impl.txt"), "edited\n");
+      writeFileSync(join(cwd, "staged.txt"), "staged\n");
+      git(cwd, "add", "staged.txt");
+      mkdirSync(join(cwd, "notes"), { recursive: true });
+      writeFileSync(join(cwd, "notes", "todo.md"), "todo\n");
+      mkdirSync(join(cwd, "reports"), { recursive: true });
+      writeFileSync(join(cwd, "reports", "ignored.txt"), "built\n");
+      head = git(cwd, "rev-parse", "HEAD");
+    }) });
+    await h.run();
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").map((c) => c.body);
+    assert.ok(ends.length > 1, "green was retried");
+    for (const e of ends) {
+      assert.equal(e.status, "failed");
+      assert.match(e.message, /working tree has uncommitted changes/);
+      for (const p of ["impl.txt", "staged.txt", "notes/todo.md"]) assert.ok(e.message.includes(p), `the reason names ${p}: ${e.message}`);
+      assert.ok(!e.message.includes("reports/ignored.txt"), "the reason names no ignored path");
+    }
+    assert.ok(!h.started().includes("self-review"));
+    assert.ok(!h.started().includes("open-pr"));
+    // The retry's brief names the paths, so the agent can commit them.
+    assert.ok(h.agentCalls.filter((a) => a.stage === "green").at(-1)!.prompt.includes("notes/todo.md"));
+    assert.equal(git(h.dir, "rev-parse", "HEAD"), head, "the engine committed nothing");
+    assert.equal(git(h.dir, "stash", "list"), "");
+    assert.equal(readFileSync(join(h.dir, "impl.txt"), "utf8"), "edited\n");
+    assert.equal(git(h.dir, "diff", "--cached", "--name-only"), "staged.txt");
+    assert.equal(git(h.dir, "ls-files", "--others", "--exclude-standard"), "notes/todo.md");
+  });
+
+  test("a Green that commits all its work and leaves only ignored files passes (PBI 535)", async () => {
+    const h = harness({ nextStage: "green", script: greenLeaves((cwd) => {
+      mkdirSync(join(cwd, "reports"), { recursive: true });
+      writeFileSync(join(cwd, "reports", "ignored.txt"), "built\n");
+    }) });
+    assert.equal(await h.run(), "done");
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").map((c) => c.body.status);
+    assert.deepEqual(green, ["started", "passed"]);
+  });
+
+  test("files the engine itself leaves in the checkout, bdd.run's report and the gate's output, don't fail Green when git doesn't ignore them (PBI 535)", async () => {
+    const h = harness({ nextStage: "red", script: greenLeaves(() => {}) });
+    git(h.dir, "rm", "-q", ".gitignore");
+    git(h.dir, "commit", "-q", "-m", "nothing ignored");
+    git(h.dir, "push", "-q", "origin", BRANCH);
+    // The test command writes its output each run and fails the first, so Green's second attempt begins with the
+    // report and that output both left uncommitted by the engine's own commands.
+    const once = join(h.root, "failed-once");
+    h.deps.config.commands.test = `echo out > test-output.txt; if [ -f "${fwd(once)}" ]; then exit 0; fi; touch "${fwd(once)}"; exit 1`;
+    assert.equal(await h.run(), "done");
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(green.map((g) => g.status), ["failed", "passed"]);
+    assert.doesNotMatch(green[0].message ?? "", /uncommitted/);
+  });
+
+  test("a path an earlier Green attempt left uncommitted fails the retry that leaves it as it was (PBI 535)", async () => {
+    let calls = 0;
+    const h = harness({ nextStage: "green", script: greenLeaves((cwd) => {
+      if (calls++ === 0) writeFileSync(join(cwd, "left.txt"), "left\n");
+    }) });
+    await h.run();
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").map((c) => c.body);
+    assert.ok(ends.length > 1, "green was retried");
+    for (const e of ends) assert.match(e.message, /uncommitted changes[\s\S]*left\.txt/);
+  });
+
   // PBI 215: the base commit, origin/main, lacks the branch's features/ folder, so a command can tell the two apart.
   test("a Definition of Done line that fails the same tests on the base commit blocks green once, with the base's question", async () => {
     const h = harness({ nextStage: "green" });
@@ -1638,7 +1724,7 @@ describe("runCell", () => {
     const marks = mkdtempSync(join(tmpdir(), "engine-lease-"));
     roots.push(marks);
     const ran = join(marks, "ran.txt");
-    const h = harness({ nextStage: "green", script: (a, stage) => { if (stage === "green") writeFileSync(join(a.cwd, "app.txt"), "half done\n"); },
+    const h = harness({ nextStage: "green", script: (a, stage) => { if (stage === "green") commitWork(a.cwd, "app.txt", "half done\n"); },
       lease: async () => {
       if (existsSync(ran)) throw new LeaseLost("fenced");
       return { stop: false };
@@ -1652,7 +1738,7 @@ describe("runCell", () => {
   });
 
   test("a base failure whose push fails doesn't say the work is pushed", async () => {
-    const h = harness({ nextStage: "green", script: (a, stage) => { if (stage === "green") writeFileSync(join(a.cwd, "app.txt"), "half done\n"); } });
+    const h = harness({ nextStage: "green", script: (a, stage) => { if (stage === "green") commitWork(a.cwd, "app.txt", "half done\n"); } });
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: echo 'not ok 1 - parses the config'; exit 1`\n");
     // The origin refuses every push, so the push before the block fails.
     writeFileSync(join(h.origin, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -1874,7 +1960,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "green", script: (a, stage) => {
       if (stage === "green" && a.prompt.includes("## The locked feature files")) {
         appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
-        writeFileSync(join(a.cwd, "app.txt"), "held\n");
+        commitWork(a.cwd, "app.txt", "held\n");
         return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held` };
       }
     } });
@@ -2097,7 +2183,7 @@ describe("runCell", () => {
     let checks = 0;
     let greens = 0;
     // Green's second pass changes the commit CI failed on, so CI has something new to judge (PBI 292).
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) writeFileSync(join(a.cwd, "app.txt"), "fixed for CI\n"); } });
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] }));
     assert.equal(await h.run(), "done");
     const of = (id: string) => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === id && c.body.status === "started").map((c) => c.body.attempt);
@@ -2110,7 +2196,7 @@ describe("runCell", () => {
     let checks = 0;
     let greens = 0;
     // Green's second pass changes the commit CI failed on, so CI has something new to judge (PBI 292).
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) writeFileSync(join(a.cwd, "app.txt"), "fixed for CI\n"); } });
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     const unit = { name: "unit", url: "https://ci/unit", log: "line 1\nAssertionError: expected 3 to equal 4" };
     const lint = { name: "lint", url: "https://ci/lint", log: null };
     h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [unit, lint] } : { status: "success", failedChecks: [] });
@@ -2197,7 +2283,7 @@ describe("runCell", () => {
     let greens = 0;
     let rerun = false;
     let readsSinceRerun = 0;
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) writeFileSync(join(a.cwd, "app.txt"), "fixed for CI\n"); } });
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     // After the re-run, "unit" fails again at once while "e2e" runs for three more reads, then fails too.
     const e2eDone = () => readsSinceRerun > 3;
     h.deps.api.checks = async () => {
@@ -2249,7 +2335,7 @@ describe("runCell", () => {
     t.mock.method(console, "error", () => {});
     let checks = 0;
     let greens = 0;
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) writeFileSync(join(a.cwd, "app.txt"), "fixed for CI\n"); } });
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: checks === 1 ? "failure" : "success", url: "https://ci/unit" }];
     let asked = 0;
@@ -2264,7 +2350,7 @@ describe("runCell", () => {
   test("CI failing at open-pr with a partial re-run waits only on the checks re-run and charges the refused one as it stands (PBI 233)", async () => {
     let greens = 0;
     let rerun = false;
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) writeFileSync(join(a.cwd, "app.txt"), "fixed for CI\n"); } });
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     h.deps.api.checks = async () => (greens >= 2 ? { status: "success", failedChecks: [] } : { status: "failure", failedChecks: [] });
     h.deps.api.ciChecks = async () => greens >= 2 ? [] : [
       { name: "unit", conclusion: rerun ? "success" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" },
@@ -2288,7 +2374,7 @@ describe("runCell", () => {
   test("CI failing at open-pr with `/ci-checks` unreadable doesn't say no check was named while `/checks` named some (PBI 232)", async () => {
     let checks = 0;
     let greens = 0;
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) writeFileSync(join(a.cwd, "app.txt"), "fixed for CI\n"); } });
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: "boom" }] } : { status: "success", failedChecks: [] });
     h.deps.api.ciChecks = async () => { throw new Error("ci-checks down"); };
     assert.equal(await h.run(), "done");
@@ -2313,7 +2399,7 @@ describe("runCell", () => {
     let checks = 0;
     let greens = 0;
     const h = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "why?" }] },
-      script: (a, stage) => { if (stage === "green" && ++greens === 1) writeFileSync(join(a.cwd, "app.txt"), "fixed for CI\n"); } });
+      script: (a, stage) => { if (stage === "green" && ++greens === 1) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] }));
     await h.run();
     const started = (id: string) => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === id && c.body.status === "started");
@@ -2920,7 +3006,7 @@ describe("runCell", () => {
     const h = harness({
       nextStage: "open-pr",
       lease: async () => ({ stop: false, restarting: on }),
-      script: (a, stage) => { if (stage === "green") { on = true; writeFileSync(join(a.cwd, "app.txt"), `fix ${Math.random()}\n`); } },
+      script: (a, stage) => { if (stage === "green") { on = true; commitWork(a.cwd, "app.txt", `fix ${Math.random()}\n`); } },
     });
     h.deps.api.checks = async () => ({ status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: "boom" }] });
     h.deps.config.commands.test = "echo 'not ok 1 - totals include VAT'; exit 1";
@@ -3532,7 +3618,7 @@ describe("the PR review stage", () => {
         fix = git(a.cwd, "rev-parse", "HEAD");
         return;
       }
-      if (stage === "green" && a.mode === "cell" && !a.prompt.startsWith("# Definition of Done")) writeFileSync(join(a.cwd, "app.txt"), "green again\n");
+      if (stage === "green" && a.mode === "cell" && !a.prompt.startsWith("# Definition of Done")) commitWork(a.cwd, "app.txt", "green again\n");
       return reviewer(answers)(a, stage);
     } });
     h.deps.api.checks = async (sha) => ({ status: sha === fix ? "failure" : "success", failedChecks: [] });

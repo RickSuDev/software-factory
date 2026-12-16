@@ -2081,13 +2081,21 @@ stateDiagram-v2
 
       then refactor.
 
-      Exits when every scenario and the full unit suite pass,
+      Exits only when every scenario and the full unit suite pass,
 
       lint and type check are clean,
 
       the feature files still match the lock,
 
-      and no <code>dod.md</code> line failed.
+      no <code>dod.md</code> line failed,
+
+      and the item's working tree is clean when the attempt ends (PBI 535).
+
+      A modified, staged, deleted or untracked file that git doesn't ignore fails the attempt, and its finding lists every uncommitted path.
+
+      The engine leaves those changes in the worktree as they are, neither committed nor stashed.
+
+      A file the engine's own commands left uncommitted before Green's agent began, such as <code>bdd.run</code>'s report, counts only when the agent changed it.
 
       When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
 

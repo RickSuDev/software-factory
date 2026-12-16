@@ -7,7 +7,8 @@ Feature: Scheduler, launcher and overrides
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them.
   PBI 711 replaced the waiting-count brake: review capacity now counts open factory PRs, and each item with one
   keeps a WIP slot until it closes. Its scenarios replaced the ones here in which an answered item, an item back from
-  requested changes, or a queued item after a timeout started while the brake was on.
+  requested changes, or a queued item after a timeout started while the brake was on. Under #897 the slot kept for an
+  item in review, its PR waiting on a reviewer, is lent to the next queued item, so that item starts.
 
   Background:
     Given a fresh factory database with WIP 1 and a review capacity of 3
@@ -35,13 +36,14 @@ Feature: Scheduler, launcher and overrides
     Then no cell starts
 
   @ac-2
-  Scenario: With three items waiting on a person, no queued item starts
+  Scenario: With three items waiting on a person, the queued item starts in the slot the item in review lends
     Given item "S" waits for an unanswered sign-off
     And item "N" waits for an unanswered question
     And item "R" is in review
     And item "B" is queued
     When the scheduler ticks
-    Then no cell starts
+    Then exactly one cell starts
+    And item "B" is "InProgress"
 
   @ac-3
   Scenario Outline: The kill switch stops every running cell and starts nothing

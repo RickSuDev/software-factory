@@ -26,7 +26,7 @@ export type Ctx = {
   root: string; origin: string; dir: string; fixtures: string;
   /** What the fake risk classifier answers at open-pr (PBI 16): a tier, or anything else as unreadable text. */
   riskAnswer: string;
-  criteria: number; nextStage: string; decision: { kind: string; text: string } | null;
+  criteria: number; nextStage: string; decision: { kind: string; text: string; baseFailure?: boolean } | null;
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; startHead: string;
   scenarios: Scenario[]; skipCriterion: number | null; greenAtRed: boolean; editLockAtRed: boolean;
   dod: string; dodJudged: Map<string, string>;
@@ -252,6 +252,8 @@ function agent(c: Ctx) {
       mkdirSync(join(a.cwd, "features"), { recursive: true });
       writeFileSync(join(a.cwd, FEATURE), featureText(c.scenarios));
       writeFileSync(join(c.fixtures, "parse.ndjson"), report(c.scenarios, () => "red"));
+      // PBI 367: Specify dry-runs bdd.run, which selects every scenario written, as a repo with no tag filter's does.
+      writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, () => "red"));
     } else if (c.stage === "red") {
       writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, (s) => (c.greenAtRed && s === c.scenarios[0] ? "green" : "red")));
       if (c.editLockAtRed) appendFileSync(join(a.cwd, FEATURE), "  # edited at red\n");

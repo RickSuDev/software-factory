@@ -438,7 +438,11 @@ When("the scheduler ticks and a cell claims the item, and starts a pr-review att
 });
 
 Given(/^pr-review allows (\d+) retr(?:y|ies)$/, function (n: string) {
-  ctx(this).prReviewRetries = Number(n);
+  const retries = Number(n);
+  assert.ok(Number.isInteger(retries) && retries >= 0, `"${n}" isn't a number of retries`);
+  const sop = loadSop(SOP_TEXT);
+  assert.ok(sop.stages.some((s) => s.id === "pr-review"), "the SOP the new claim's cell runs with has no pr-review stage");
+  ctx(this).prReviewRetries = retries;
 });
 
 async function reopenRequeueClaim(world: object, mode: "fail" | "pass"): Promise<void> {

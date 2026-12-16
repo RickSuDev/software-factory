@@ -25,6 +25,13 @@
 // usage limit's not counted, is given up: it stays unrecorded, is never due again, and the worker's log says so. A
 // given-up Retro doesn't wait, so the item's next close, after a reopen, queues a new one.
 //
+// PBI 917: a later stage can change what an earlier one made: a feature change rewrites a locked scenario Specify
+// wrote, and an address round fixes code a review flagged. The prompt asks the Retro to list only problems the run's
+// merged result still has, leaving out any a later record shows fixed, and to still list a process problem, such as a
+// stage that cost a retry, though the code was fixed. Each feature change request is one of the records, listed in time
+// among the stage attempts. A code problem names its `part`, the path of the feature file or code file it is about, so
+// its retro PBI can quote that part of the merged diff (src/control/retro-filing.ts).
+//
 // PBI 710: only an item that ran a stage gets a Retro. One whose runs hold readiness checks and no stage attempt, no
 // stage_run row, has nothing to look back on: it still closes at its final stage, but no Retro is queued for it. A Retro
 // queued for such an item before this rule is settled by the next sweep with no agent call: recorded as done with no
@@ -35,6 +42,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { withTx } from "../store/db.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
 import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
+import type { FeatureChangeFile } from "../core/feature-change.ts";
 
 export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.ts";
 
@@ -251,6 +259,9 @@ export async function retroWaiting(c: pg.Pool | pg.PoolClient, itemId: string): 
   return r ?? null;
 }
 
+/** PBI 917: the stages whose attempts end with review findings, listed as a round's findings of their own. */
+const REVIEW_STAGES = new Set(["self-review", "pr-review"]);
+
 /** Cuts a long text the factory keeps down to `max` characters, so one record can't fill the prompt. */
 const clip = (t: string, max = 600) => (t.length > max ? `${t.slice(0, max)}…` : t);
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
@@ -260,12 +271,16 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * - Each readiness check, under Readiness, with its verdict and when it ran.
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
  *   The transcript itself stays on the cell, so the agent is given what the factory holds of it.
+ * - (PBI 917) Each review round's findings, after its self-review or pr-review attempt, from the message it ended with,
+ *   which is where the factory keeps them. A round is its attempt's number.
  * - Each CI failure an attempt was sent back to fix, under that attempt's stage, with its commit and failed checks.
  * - Each question with its answer, under the stage that asked it, or NeedsInput or SignOff when no attempt did.
  * - Each commit whose failed checks were re-run, under CI, with the checks and when.
+ * - (PBI 917) Each feature change request, under "Feature change", with when it was made and each file's reason, before
+ *   and after. It is listed among the stage attempts by its time, after the attempts that started before it.
  * A record is named by its run when the item has had more than one.
- * Not covered yet, since the factory doesn't keep them apart: each review finding with its verdict (only a review
- * attempt's last message holds them), each base merge, and the stage transcripts themselves.
+ * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, each base
+ * merge, and the stage transcripts themselves.
  */
 export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string): Promise<RetroRecord[]> {
   const out: RetroRecord[] = [];
@@ -287,14 +302,29 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string): 
   )).rows;
   const runs = new Set(rows.map((r) => r.run_number)).size;
   const prefix = (n: number | null) => (runs > 1 && n !== null ? `Run ${n} ` : "");
+  const changes = (await c.query<{ at: Date; payload: { featureChange?: FeatureChangeFile[] } }>(
+    `select at, payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'feature_change_requested'
+     order by at, id`, [itemId],
+  )).rows.map((e, i): { at: Date; record: RetroRecord } => ({
+    at: e.at, record: { stage: "Feature change", record: `Feature change request ${i + 1}`, detail: featureChangeText(e.at, e.payload.featureChange ?? []) },
+  }));
+  /** Lists each feature change request made before `until`, or every one left when it's null. */
+  const changesBefore = (until: Date | null) => {
+    while (changes.length && (until === null || changes[0].at.getTime() < until.getTime())) out.push(changes.shift()!.record);
+  };
   for (const s of rows) {
+    changesBefore(s.started_at);
     const name = `${prefix(s.run_number)}${s.stage_id} attempt ${s.attempt}`;
     const time = `, started ${iso(s.started_at)}${s.ended_at ? `, ended ${iso(s.ended_at)}` : ", not ended"}`;
     const spent = s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`;
     const said = s.message ? `. Its last message: ${clip(s.message)}` : "";
     out.push({ stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${said}` });
+    if (REVIEW_STAGES.has(s.stage_id) && s.message) {
+      out.push({ stage: s.stage_id, record: `${prefix(s.run_number)}${s.stage_id} round ${s.attempt} findings`, detail: clip(s.message) });
+    }
     if (s.ci_failure) out.push({ stage: s.stage_id, record: `${name} CI failure`, detail: ciFailureText(s.ci_failure) });
   }
+  changesBefore(null);
 
   const questions = (await c.query<{
     kind: string; body: string; asked_at: Date; answer: string | null; answered_at: Date | null; closed_at: Date | null;
@@ -339,6 +369,11 @@ function verdictText(v: Verdict | null): string {
   return clip([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
 }
 
+function featureChangeText(at: Date, files: FeatureChangeFile[]): string {
+  const each = files.map((f) => `${f.path}: ${clip(f.reason, 300)} Before: ${clip(f.before, 300)} After: ${clip(f.after, 300)}`);
+  return `requested at ${iso(at)} to change ${files.length === 1 ? "a locked feature file" : `${files.length} locked feature files`}. ${each.join(" ")}`;
+}
+
 function ciFailureText(f: CiFailure): string {
   const checks = (f.checks ?? []).map((k) => `${k.name ?? "?"}${k.failingTests?.length ? ` (${k.failingTests.join(", ")})` : ""}`);
   return clip(`CI failed on ${f.sha?.slice(0, 7) ?? "an unknown commit"}: ${checks.join("; ") || "no check named"}`);
@@ -360,10 +395,16 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     `Look back over the run and write down "${WENT_WELL}" and "${CAN_BE_IMPROVED}".`,
     `Each item under "${CAN_BE_IMPROVED}" says whether it is a mistake or an inefficiency (its kind), which stage it was in, and the record that shows it, named exactly as above.`,
     `Each also says what it is about: "process" when the problem lies in how the software factory works (its stages, prompts, policies or checks), or "code" when it lies in the item's own repo and code.`,
+    `A code problem also gives its "part": the path of the feature file or code file it is about, as the item's merged diff names it.`,
+    "",
+    "A later stage can change what an earlier one made, as when a feature change rewrites a scenario Specify wrote, or an address round changes code a review flagged.",
+    "For the item's feature files and code, list only problems the run's merged result still has.",
+    "Leave out any such problem a later record shows fixed, since its retro PBI would ask for work main doesn't need.",
+    "Still list a problem in the factory's process, such as a stage that cost a retry, even when a later record shows the item's code fixed.",
     "",
     "Reply with one JSON object and nothing else, in this shape:",
-    `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "process"}]}`,
-    `The kind is "mistake" or "inefficiency", and the about is "process" or "code". Both keys are required, and a section with nothing in it holds an empty list.`,
+    `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "code", "part": "src/..."}]}`,
+    `The kind is "mistake" or "inefficiency", and the about is "process" or "code". A process problem has no part. Both keys are required, and a section with nothing in it holds an empty list.`,
   ].join("\n");
 }
 
@@ -397,12 +438,14 @@ export function parseRetro(text: string, records: RetroRecord[]): Retro | null {
   const canBeImproved: RetroImprovement[] = [];
   for (const e of better) {
     if (typeof e !== "object" || e === null) return null;
-    const { text: t, kind, stage, record, about: rawAbout } = e as Record<string, unknown>;
+    const { text: t, kind, stage, record, about: rawAbout, part } = e as Record<string, unknown>;
     if (!nonEmpty(t) || (kind !== "mistake" && kind !== "inefficiency") || !nonEmpty(stage) || !nonEmpty(record)) return null;
     const about = typeof rawAbout === "string" ? rawAbout.trim() : rawAbout;
     if (about !== "process" && about !== "code") return null;
     if (!known.has(record.trim())) return null;
-    canBeImproved.push({ text: t.trim(), kind, stage: stage.trim(), record: record.trim(), about });
+    // PBI 917: the part a code problem is about. A missing or blank one, or a process problem's, is left off.
+    const at = about === "code" && nonEmpty(part) ? { part: part.trim() } : {};
+    canBeImproved.push({ text: t.trim(), kind, stage: stage.trim(), record: record.trim(), about, ...at });
   }
   return { wentWell, canBeImproved };
 }

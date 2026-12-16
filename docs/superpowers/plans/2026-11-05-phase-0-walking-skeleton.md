@@ -9179,7 +9179,8 @@ from spec §6 rows 1 to 7:
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
-  Not covered yet, since the factory doesn't keep them apart: review findings with their verdicts, base merges and the full transcripts.
+  Since PBI 917 it also gives each review round's findings and each feature change request.
+  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, base merges and the full transcripts.
   The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
   It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.
@@ -9224,6 +9225,22 @@ from spec §6 rows 1 to 7:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature` and `features/pbi-752-retro-writer-gets-current-rules.feature`.
+
+**The Retro skips problems a later stage fixed (PBI 917).**
+A later stage can change what an earlier one made, so the Retro is asked only for problems the merged result still has, and a code problem's retro PBI quotes the merged diff.
+- `stageRecords` lists each self-review or pr-review attempt's message as `<stage> round <attempt> findings`, right after its transcript.
+  It lists each `feature_change_requested` transition as `Feature change request <n>` under the stage "Feature change", with each file's path, reason, before and after.
+  Each request goes among the stage attempts by its time, after every attempt that started before it.
+- `retroPrompt` asks the Retro to list only problems in the item's feature files and code that the run's merged result still has, and to leave out any a later record shows fixed.
+  It asks it to still list a process problem, such as a stage that cost a retry, even when a later record shows the item's code fixed.
+  A code problem gives a `part`, the path it is about as the merged diff names it, and `parseRetro` keeps a non-blank one on a code problem only.
+- `RetroFilingDeps.mergedDiff` gives the item's merged diff, read once per Retro and only when a code problem names a part.
+  `main` builds it from `mergedPullOf`, the PR of the item's latest run with a `merge_sha`, in the run's repo or else the item's, and `githubPullDiff`, which reads the PR in GitHub's diff format and gives null for a 404, 406 or 422.
+  A diff that can't be read for another reason fails that improvement, so it is tried again.
+- `diffPart` finds that file's hunks, and `retroPbiBody` and `retroComment` quote them under the occurrence in a fenced `diff` block, longer than any run of backticks inside it.
+  A quote is cut at `QUOTE_MAX_LINES` (60) lines and says how many more there are.
+  A part the diff doesn't change is named as such, and a process problem, or an item with no merged PR, quotes nothing.
+- Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature`.
 
 **The item page's Retro section (PBI 453).**
 `retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.

@@ -78,8 +78,8 @@ export function addCheck(world: object, sha: string, check: Rule): void {
   rules.set(key, [...(rules.get(key) ?? []), check]);
 }
 
-/** Asserts that `sha:<sha>` now holds `check` as its latest check of that name, and that the commit is named for PBI 292. */
-function assertHolds(world: object, sha: string, check: Rule): void {
+/** Asserts that `sha:<sha>` now holds `check` as its latest check of that name, and that the commit is named for PBI 292. Exported for PBI 618's steps. */
+export function assertHolds(world: object, sha: string, check: Rule): void {
   const c = pbi292(world);
   assert.deepEqual(c.roles.get(sha), { kind: "sha", sha }, `"${sha}" isn't named as a commit`);
   const rules = (c.rules as unknown as Map<string, Rule[]>).get(`sha:${sha}`) ?? [];

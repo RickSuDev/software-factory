@@ -27,7 +27,7 @@ import assert from "node:assert/strict";
 import { withTx } from "../../src/store/db.ts";
 import { appendEvent } from "../../src/store/events.ts";
 import { ctx as pbi12, polled, setup, stateOf } from "./pbi-12.steps.ts";
-import { addCheck, changeEvents, findings, holdWithPr } from "./pbi-235.steps.ts";
+import { addCheck, assertHolds, changeEvents, findings, holdWithPr } from "./pbi-235.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
@@ -145,14 +145,17 @@ Given("the head of {string} is {string}", function (branch: string, sha: string)
 });
 
 Given("CI failed the check {string} on {string} at {string}, failing the test {string}", async function (check: string, sha: string, url: string, test: string) {
-  addCheck(this, sha, { name: check, conclusion: "failure", url, failingTests: [test] });
+  const rule = { name: check, conclusion: "failure" as const, url, failingTests: [test] };
+  addCheck(this, sha, rule);
+  assertHolds(this, sha, rule);
   // CI failing on the break's merge commit is what the break records as its failed checks.
   const m = mine(this);
   if (m.breakId && m.breakSha === sha) {
-    await pool().query(
-      "update main_break set failed_checks = failed_checks || $2::jsonb where id = $1",
+    const r = await pool().query(
+      "update main_break set failed_checks = failed_checks || $2::jsonb where id = $1 and cleared_at is null",
       [m.breakId, JSON.stringify([{ name: check, url, tests: [test] }])],
     );
+    assert.equal(r.rowCount, 1, `the break charged to "${sha}" doesn't stand`);
   }
 });
 

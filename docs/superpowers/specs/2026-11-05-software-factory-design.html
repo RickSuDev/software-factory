@@ -2091,13 +2091,21 @@ stateDiagram-v2
 
       then refactor.
 
-      Exits when every scenario and the full unit suite pass,
+      Exits only when every scenario and the full unit suite pass,
 
       lint and type check are clean,
 
       the feature files still match the lock,
 
-      and no <code>dod.md</code> line failed.
+      no <code>dod.md</code> line failed,
+
+      and the item's working tree is clean when the attempt ends (PBI 535).
+
+      A modified, staged, deleted or untracked file that git doesn't ignore fails the attempt, and its finding lists every uncommitted path.
+
+      The engine leaves those changes in the worktree as they are, neither committed nor stashed.
+
+      A file the engine's own commands left uncommitted before Green's agent began, such as <code>bdd.run</code>'s report, counts only when the agent changed it.
 
       When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
 
@@ -5765,6 +5773,14 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
     so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.
+
+    An agent the cell interrupts for this hears first, in its next message, that the cell interrupted it to hand over the run's result,
+
+    that no person asked it to stop, and that it carries on with its stage,
+
+    whether the interrupt landed between tool calls or during one.
+
+    A call that ended on its own gets the result with no such note (PBI 517).
 
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 

@@ -577,8 +577,9 @@ Then(/^the last (push|fetch) came at least (\d+) minutes after the first$/, func
 
 Then("the run's branch holds the cell's commit", function () {
   const r = cell(this);
-  const log = execFileSync("git", ["log", "--format=%s", BRANCH], { cwd: r.origin, encoding: "utf8" });
-  assert.match(log, /^green\(@pbi-482\): implementation$/m, "the run's branch on the origin lacks green's commit");
+  // Green's agent commits its work, app.txt (PBI 535), and the cell pushes it.
+  const app = execFileSync("git", ["show", `${BRANCH}:app.txt`], { cwd: r.origin, encoding: "utf8" });
+  assert.equal(app, "bar\n", "the run's branch on the origin lacks green's commit");
 });
 
 Then("the base was merged into the run's branch", function () {

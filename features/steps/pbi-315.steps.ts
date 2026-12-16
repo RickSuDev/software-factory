@@ -102,10 +102,12 @@ function prepare(world: object) {
   run.agent = async (a, base) => {
     const judge = a.mode === "judge" || String(a.prompt).startsWith("# Definition of Done");
     if (run.stage === "green" && !judge && o.startedOn === null) o.startedOn = git(a.cwd, "rev-parse", "HEAD");
+    // The head before the call, so a Green that makes no commit can undo the commit PBI 18's agent makes (PBI 535).
+    const before = git(a.cwd, "rev-parse", "HEAD");
     const r = prev ? await prev(a, base) : await base(a);
     const skip = o.claim === 2 ? o.noCommit.next : o.noCommit.first;
     if (run.stage === "green" && !judge && skip.has(greenStarts(run))) {
-      git(a.cwd, "checkout", "-q", "--", ".");
+      git(a.cwd, "reset", "-q", "--hard", before);
       git(a.cwd, "clean", "-fdq");
     }
     return r;

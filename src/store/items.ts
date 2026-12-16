@@ -125,7 +125,7 @@ const QUEUE_RANK = `(case when ${LATEST_MOVE} is null then i.backlog_rank
        else (${LATEST_MOVE}->>'rank')::numeric end)`;
 const QUEUE_TIE = `coalesce((${LATEST_MOVE}->>'tie')::numeric, ${ID_NUM})`;
 // A SignOff or NeedsInput item whose question was answered, and that has no newer open one.
-const ANSWERED = `(i.state in ('SignOff', 'NeedsInput')
+export const ANSWERED = `(i.state in ('SignOff', 'NeedsInput')
            and exists (select from question q where q.item_id = i.id and q.answer is not null)
            and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null))`;
 // The decision on an item's last answered question: approve, changes or answer (PBI 329).

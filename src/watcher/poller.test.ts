@@ -1023,6 +1023,29 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await row(closed.ext)).state, "Abandoned");
   });
 
+  test("a Queued item at address or pr-review whose PR merged moves to Accepted with its merge commit, and one whose PR closed is withdrawn (PBI 596)", async () => {
+    const atAddress = await held("Queued", { pr: true });
+    const atReview = await held("Queued", { pr: true });
+    const closed = await held("Queued", { pr: true });
+    const open = await held("Queued", { pr: true });
+    const atOpenPr = await held("Queued", { pr: true });
+    await db.pool.query("update run set next_stage = 'address' where id = any($1::uuid[])", [[atAddress.run, closed.run, open.run]]);
+    await db.pool.query("update run set next_stage = 'pr-review' where id = $1", [atReview.run]);
+    Object.assign(host.prs.find((p) => p.number === atAddress.pr)!, { open: false, merged: true, mergeSha: "m5" });
+    Object.assign(host.prs.find((p) => p.number === atReview.pr)!, { open: false, merged: true, mergeSha: "m6" });
+    Object.assign(host.prs.find((p) => p.number === closed.pr)!, { open: false });
+    // A run that resumes at open-pr is left alone: the scheduler passes over only address and pr-review.
+    Object.assign(host.prs.find((p) => p.number === atOpenPr.pr)!, { open: false });
+    await poll();
+    assert.equal((await row(atAddress.ext)).state, "Accepted");
+    assert.equal((await db.pool.query("select merge_sha from run where id = $1", [atAddress.run])).rows[0].merge_sha, "m5");
+    assert.equal((await row(atReview.ext)).state, "Accepted");
+    assert.equal((await db.pool.query("select merge_sha from run where id = $1", [atReview.run])).rows[0].merge_sha, "m6");
+    assert.equal((await row(closed.ext)).state, "Abandoned");
+    assert.equal((await row(open.ext)).state, "Queued");
+    assert.equal((await row(atOpenPr.ext)).state, "Queued");
+  });
+
   test("a FeatureChangeRequest item that left the backlog is withdrawn, and one whose criteria changed is queued again (PBI 364)", async () => {
     const gone = await held("FeatureChangeRequest");
     await fake.seed({ externalId: gone.ext, labels: [], repo: REPO });

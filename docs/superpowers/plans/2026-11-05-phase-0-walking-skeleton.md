@@ -2232,6 +2232,8 @@ Azure comes in Task 19.
     `feature_change_decided` moves a FeatureChangeRequest item to Queued once the Product Owner approves or turns down its request,
     and the run resumes at the stage that asked,
     or for pr-review at the open-pr or address stage it ran under (PBI 365).
+    `merged` moves a Queued item to Accepted too,
+    since a person may merge the PR while the item waits Queued at address or pr-review (PBI 596).
   - `function next(from: ItemState, event: ItemEvent): ItemState | null`,
     which returns null for an edge the diagram doesn't draw.
   - `function overrideTo(from: ItemState, to: ItemState): ItemState`,
@@ -2252,6 +2254,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "scenarios_written", "SignOff"], ["InProgress", "blocked", "NeedsInput"],
   ["InProgress", "pr_opened", "InReview"], ["InReview", "changes_requested", "Queued"],
   ["InReview", "merged", "Accepted"], ["InProgress", "merged", "Accepted"], ["NeedsInput", "merged", "Accepted"],
+  ["Queued", "merged", "Accepted"],
   ["InReview", "approvals_met", "Accepted"], ["Accepted", "dod_verified", "Done"],
   ["Accepted", "dod_failed", "Failed"], ["InProgress", "retries_exhausted", "Failed"],
   ["NeedsInput", "timed_out", "Abandoned"], ["SignOff", "timed_out", "Abandoned"],
@@ -3617,12 +3620,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so the dashboard stops asking for an answer (PBI 194).
     A FeatureChangeRequest item whose open run has a `pr_number` does the same,
     since a person may merge its PR while it waits on the owner (PBI 364).
-    The PRs of all four states are read before withdrawal,
+    A Queued item whose open run resumes at `address` or `pr-review` with a `pr_number` does the same,
+    since the scheduler passes it over once its PR merged (PBI 596).
+    Its PR is read only to accept or withdraw it:
+    an open PR leaves it Queued for the scheduler, with no review, conflict or CI read.
+    The PRs of all five states are read before withdrawal,
     so a merge that closed the board item still counts as a merge.
   - **Closed PR.**
     An InReview,
     InProgress,
-    NeedsInput or FeatureChangeRequest item whose PR reports `open: false` and `merged: false` moves to Abandoned through `withdrawn`,
+    NeedsInput or FeatureChangeRequest item,
+    or a Queued one at `address` or `pr-review` (PBI 596),
+    whose PR reports `open: false` and `merged: false` moves to Abandoned through `withdrawn`,
     as the `pr_closed` webhook does in Task 17.
     Without this,
     Phase 0a,
@@ -5415,6 +5424,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A read that fails leaves only the items on its commit claimable.
     Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
+    The claim also skips a Queued or answered item whose open run resumes at `address` or `pr-review`,
+    with a `pr_number` and no `merge_sha`,
+    when `prState` on that PR answers `merged: true`,
+    or `open: false` without a merge (PBI 596).
+    It starts no cell for that item and records no attempt,
+    and the item keeps no slot for PR work,
+    so the next item in claim order takes the slot.
+    The poller then moves a merged one to Accepted and withdraws a closed one.
+    `onEndedPrs` in `src/store/pr-ended.ts` reads each such PR once per tick,
+    all at once, alongside `waitingOnCi`.
+    A read that fails holds back none of its items, so they're claimed as before.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
     so it sends this instead before it exits (PBI 140).
@@ -9111,8 +9131,9 @@ from spec §6 rows 1 to 7:
   close or review from the PR's state.
   - `pr_merged` moves InReview,
     InProgress during address,
-    NeedsInput (PBI 194)
-    or FeatureChangeRequest (PBI 364) to Accepted through `merged`,
+    NeedsInput (PBI 194),
+    FeatureChangeRequest (PBI 364)
+    or Queued at `address` or `pr-review` (PBI 596) to Accepted through `merged`,
     and stores `run.merge_sha`.
     When the cached check status of `merge_sha` reaches `success`,
     through `checks_completed` matched on `merge_sha` or the poll in Task 13,

@@ -106,6 +106,45 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, waiting]);
   });
 
+  // PBI 596: an item Queued at address or pr-review whose PR a person merged or closed meanwhile.
+  const atPr = async (externalId: string, stage: string, rank: number) => {
+    const id = await item(externalId, "Queued", `backlog_rank = ${rank}`);
+    const pr = (await repoHost.openOrUpdatePr({ repo: REPO, branch: `factory/pbi-${externalId}-r1`, base: "main", title: "t", body: "" })).number;
+    await openRun(id, `next_stage = '${stage}', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${pr}`);
+    return { id, pr: repoHost.prs.find((p) => p.number === pr)! };
+  };
+  const attempts = async (id: string) =>
+    (await db.pool.query<{ n: number }>("select count(*)::int as n from stage_run s join run r on r.id = s.run_id where r.item_id = $1", [id])).rows[0].n;
+
+  for (const stage of ["address", "pr-review"]) {
+    test(`an item at ${stage} whose PR merged or closed is passed over for the next in line, with no attempt recorded (PBI 596)`, async () => {
+      await db.pool.query("update wip_policy set current_wip = 3");
+      const merged = await atPr("1", stage, 1);
+      Object.assign(merged.pr, { open: false, merged: true, mergeSha: "m3rge01" });
+      const closed = await atPr("2", stage, 2);
+      Object.assign(closed.pr, { open: false, merged: false });
+      const open = await atPr("3", stage, 3);
+      const behind = await item("4", "Queued", "backlog_rank = 4");
+      await run();
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [open.id, behind]);
+      for (const { id } of [merged, closed]) {
+        assert.equal((await state(id)).state, "Queued");
+        assert.equal(await attempts(id), 0);
+      }
+    });
+  }
+
+  test("an item at address whose PR state can't be read is claimed as before (PBI 596)", async () => {
+    const unread = await atPr("1", "address", 1);
+    const read = repoHost.prState.bind(repoHost);
+    repoHost.prState = async (repo, n, ...rest) => {
+      if (n === unread.pr.number) throw new Error("GitHub answered 502");
+      return read(repo, n, ...rest);
+    };
+    await run();
+    assert.deepEqual(started.map((e) => [e.ITEM_ID, e.RESUME_FROM]), [[unread.id, "address"]]);
+  });
+
   test("an item whose CI failed while another check still runs is passed over until that check finishes (PBI 515)", async () => {
     const waiting = await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 5 * 60_000));
     repoHost.checks.set(`${REPO}@c0ffee1`, "failure");

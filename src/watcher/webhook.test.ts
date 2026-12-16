@@ -131,6 +131,20 @@ describe("handleWebhook", dbTest, () => {
       assert.deepEqual(logged, [{ repo: "o/r", prNumber: pr, mergeSha: "abc1234", approvers: ["Reviewer"], waitingIn: "NeedsInput", question: "Address failed" }]);
     });
 
+    test("a merge moves an item Queued at address or pr-review to Accepted, and one Queued at another stage stays put (PBI 596)", async () => {
+      const atAddress = await inReview(null, "Queued");
+      const atReview = await inReview(null, "Queued");
+      const atGreen = await inReview(null, "Queued");
+      await db.pool.query("update run set next_stage = 'address' where item_id = $1", [atAddress.item]);
+      await db.pool.query("update run set next_stage = 'pr-review' where item_id = $1", [atReview.item]);
+      await db.pool.query("update run set next_stage = 'green' where item_id = $1", [atGreen.item]);
+      for (const { pr } of [atAddress, atReview, atGreen]) await send({ kind: "pr_merged", prNumber: pr, repo: "o/r", mergeSha: `m${pr}` });
+      assert.equal(await state(atAddress.item), "Accepted");
+      assert.equal((await db.pool.query("select merge_sha from run where item_id = $1", [atAddress.item])).rows[0].merge_sha, `m${atAddress.pr}`);
+      assert.equal(await state(atReview.item), "Accepted");
+      assert.equal(await state(atGreen.item), "Queued");
+    });
+
     test("a person closing the PR unmerged withdraws the item", async () => {
       const { item, pr } = await inReview(null);
       await send({ kind: "pr_closed", prNumber: pr, repo: "o/r", by: "dev" });

@@ -69,6 +69,8 @@ type Row = {
   id: string; external_id: string; state: ItemState; held: boolean; criteria_hash: string | null;
   readiness_policy_sha: string | null; readiness_item_hash: string | null;
   run_id: string | null; branch: string | null; pr_number: number | null; reviews_seen_at: Date | null; run_repo_url: string | null;
+  /** The stage the open run resumes at, or null without one. */
+  next_stage: string | null;
   /** The issue's repo as the item stores it, `owner/name`. */
   repo: string | null;
 };
@@ -170,7 +172,7 @@ function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((ch
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
   const r = await pool.query<Row>(
     `select i.id, i.external_id, i.state, i.held, i.criteria_hash, i.readiness_policy_sha, i.readiness_item_hash, i.repo,
-            r.id as run_id, r.branch, r.pr_number, r.reviews_seen_at, rp.url as run_repo_url
+            r.id as run_id, r.branch, r.pr_number, r.reviews_seen_at, r.next_stage, rp.url as run_repo_url
      from item i
      left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      left join repo rp on rp.id = r.repo_id
@@ -400,9 +402,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    address on a review, a conflict or CI failing on its PR's head (PBI 235), and only reviews by allowlisted users
   //    count (Run contract 10). A NeedsInput item that waits on "no trusted review text to address" goes back too, once
   //    the factory answers it (PBI 305). An item waiting in FeatureChangeRequest has its PR's merge or close noticed too
-  //    (PBI 364).
+  //    (PBI 364). So does a Queued item's whose run resumes at address or pr-review, which the scheduler passes over
+  //    once its PR merged or closed (PBI 596): it goes to Accepted or is withdrawn, and nothing else is read for it.
   const trusted = (await pool.query<{ github_login: string }>(`select github_login from "user" where github_login is not null`)).rows.map((u) => u.github_login);
-  await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
+  const reviewed = (await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued"]))
+    .filter((row) => row.state !== "Queued" || row.next_stage === "address" || row.next_stage === "pr-review");
+  await each(reviewed, (row) => `reading the PR of item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     const repo = fi?.repo ?? repoFromUrl(row.run_repo_url);
     if (!repo || !row.pr_number) return;
@@ -418,6 +423,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       });
     } else if (!pr.open) {
       await move(pool, row.id, "withdrawn");
+    } else if (row.state === "Queued") {
+      // PBI 596: an open PR leaves a Queued item for the scheduler to claim.
     } else if (row.state === "NeedsInput" && !row.held && ((await requeueForAddress(pool, row, pr)) || (await requeueForGreen(pool, row)))) {
       // The factory answered the item's "no trusted review text to address" question, and the scheduler claims it
       // again at address (PBI 305). Or it answered an older "Address failed" question naming only CI failures, and the

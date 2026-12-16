@@ -87,22 +87,23 @@ const github = { actor: "system", actorId: "github" } as const;
 
 /**
  * Plan Task 17: what a merge, a close or a review does to the item whose open run holds the PR. A merge moves InReview,
- * InProgress during address, or NeedsInput (PBI 194) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
+ * InProgress during address, NeedsInput (PBI 194), or Queued at address or pr-review (PBI 596) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
  * Failed. A close without a merge withdraws the item. A changes-requested review with a summary from an allowlisted
  * login, newer than `run.reviews_seen_at`, sends an InReview item back to address (Run contract 10). An item another path moved
  * first is left alone.
  */
 async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent): Promise<void> {
   if (e.kind !== "pr_merged" && e.kind !== "pr_closed" && !(e.kind === "review" && e.state === "changes_requested")) return;
-  const row = (await pool.query<{ item_id: string; state: string; run_id: string; reviews_seen_at: Date | null; trusted_bot: string | null }>(
-    `select i.id as item_id, i.state, r.id as run_id, r.reviews_seen_at, repo.trusted_bot from run r join item i on i.id = r.item_id join repo on repo.id = r.repo_id
+  const row = (await pool.query<{ item_id: string; state: string; run_id: string; next_stage: string; reviews_seen_at: Date | null; trusted_bot: string | null }>(
+    `select i.id as item_id, i.state, r.id as run_id, r.next_stage, r.reviews_seen_at, repo.trusted_bot from run r join item i on i.id = r.item_id join repo on repo.id = r.repo_id
      where r.ended_at is null and r.pr_number = $1 and lower(repo.url) = lower($2)`,
     [e.prNumber, `https://github.com/${e.repo}`],
   )).rows[0];
   if (!row) return;
   try {
     if (e.kind === "pr_merged") {
-      if (row.state !== "InReview" && row.state !== "InProgress" && row.state !== "NeedsInput" && row.state !== "FeatureChangeRequest") return;
+      if (row.state !== "InReview" && row.state !== "InProgress" && row.state !== "NeedsInput" && row.state !== "FeatureChangeRequest"
+        && !(row.state === "Queued" && (row.next_stage === "address" || row.next_stage === "pr-review"))) return;
       await withTx(pool, async (c) => {
         await transitionItem(c, row.item_id, "merged", github);
         await c.query("update run set merge_sha = $2 where id = $1", [row.run_id, e.mergeSha]);

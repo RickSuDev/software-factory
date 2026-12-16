@@ -70,6 +70,9 @@ test("override goes anywhere", () => assert.equal(overrideTo("Done", "Queued"), 
 test("rechecked moves only a Failed item", () => {
   for (const s of ["Accepted", "Abandoned", "Done", "Queued"] as ItemState[]) assert.equal(next(s, "rechecked"), null);
 });
+test("a merge moves a Queued item to Accepted, so one passed over for its merged PR is accepted (PBI 596)", () => {
+  assert.equal(next("Queued", "merged"), "Accepted");
+});
 test("requeued_merged moves only a Failed item (PBI 440)", () => {
   for (const s of ["Abandoned", "Accepted", "Done", "Queued", "InReview"] as ItemState[]) assert.equal(next(s, "requeued_merged"), null);
 });

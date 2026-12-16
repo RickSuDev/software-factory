@@ -37,6 +37,9 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
   // A person may merge the PR while the item waits on a question asked after the PR opened (PBI 194).
   ["NeedsInput", "merged", "Accepted"],
+  // A person may merge the PR while the item waits Queued at address or pr-review. The scheduler passes it over, and
+  // the poller accepts it (PBI 596).
+  ["Queued", "merged", "Accepted"],
   ["InReview", "approvals_met", "Accepted"], // Phase 1. In Phase 0 a merge is `merged`, a person's or the factory's (PBI 181).
   ["Accepted", "dod_verified", "Done"],
   ["Accepted", "dod_failed", "Failed"],

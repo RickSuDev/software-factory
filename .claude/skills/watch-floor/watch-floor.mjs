@@ -3,10 +3,11 @@
 // /bff/v1/floor and /bff/v1/configuration. It signs in again when the BFF answers 401, as after a restart.
 // Run from the repo root: node .claude/skills/watch-floor/watch-floor.mjs                  (watch)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --approve <item> (approve a sign-off)
+//                         node .claude/skills/watch-floor/watch-floor.mjs --restart        (drain, pull main, restart)
 //                         node .claude/skills/watch-floor/watch-floor.mjs --selftest       (check the digest)
 // FLOOR_URL names the BFF, http://localhost:7400 unless set. FLOOR_USER and FLOOR_PASSWORD name who signs in, the
 // realm's test owner in aspire-apphost/keycloak/factory-realm.json unless set.
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -149,6 +150,102 @@ async function approve(item) {
   console.log(`approved: ${out.outcome}; item ${run.item?.state ?? "?"}${run.run?.next_stage ? `, resumes at ${run.run.next_stage}` : ""}`);
 }
 
+/** Files whose change needs more than a service restart: an npm install or an AppHost restart, which stay the owner's. */
+export const BY_HAND = /^(package(-lock)?\.json|web\/package(-lock)?\.json|aspire-apphost\/)/;
+
+/**
+ * Answers the Floor's "restart needed" prompt: posts Prepare restart, waits until no cell runs, fast-forwards the main
+ * checkout to the origin/main it checked, restarts the services through Aspire, and waits until the worker runs it.
+ * Every check runs before anything is posted, on the change from the commit the services run (cellImage.started) to
+ * origin/main. Any failure ends on a STOP line naming what it already did.
+ */
+async function restart() {
+  const root = repoRoot();
+  const apphost = join(root, "aspire-apphost");
+  // execFileSync, not a shell: cmd.exe would strip the ^ in rev^{commit}.
+  const run = (file, args) => execFileSync(file, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const git = (...args) => run("git", args);
+  const aspire = (...args) => run("aspire", [...args, "--apphost", apphost, "--non-interactive"]);
+  const say = (m) => console.log(new Date().toISOString().slice(11, 19), m);
+  const stop = (m, code) => { say(`STOP: ${m}`); process.exit(code); };
+  const lines = (out) => out.split("\n").filter(Boolean);
+  let jar = await signIn();
+  // Any failure reads as "no answer this poll": the BFF is often down or 5xx while its own service restarts.
+  const floor = async () => {
+    try { return await call(jar ??= await signIn(), "/bff/v1/floor"); } catch (e) { if (e.status === 401 || !e.status) jar = null; return null; }
+  };
+
+  const first = await call(jar, "/bff/v1/floor");
+  if (!first.cellImage?.restart) stop("the Floor shows no \"restart needed\" prompt", 2);
+  try { git("fetch", "-q", "origin"); } catch (e) { stop(`git fetch failed: ${e.message.split("\n")[0]}`, 3); }
+  const head = git("rev-parse", "HEAD"), to = git("rev-parse", "origin/main");
+  let base;
+  try { base = git("rev-parse", `${first.cellImage.started ?? head}^{commit}`); } catch { stop(`the services run ${first.cellImage.started}, a commit this checkout lacks`, 3); }
+  // What the deploy changes, from what the services run; --no-renames so a file moved out of a BY_HAND path still lists.
+  const changed = base === to ? [] : lines(git("diff", "--no-renames", "--name-only", base, to));
+  const byHand = changed.filter((p) => BY_HAND.test(p));
+  if (byHand.length) stop(`main changes ${byHand.join(", ")}, which needs an npm install or an AppHost restart by hand`, 3);
+  try { git("merge-base", "--is-ancestor", head, to); } catch { stop(`the main checkout's HEAD ${head.slice(0, 7)} has commits origin/main lacks, so it can't fast-forward`, 4); }
+  const pulled = head === to ? [] : lines(git("diff", "--no-renames", "--name-only", head, to));
+  const dirty = new Set(lines(git("status", "--porcelain", "-uall", "--no-renames")).map((l) => l.slice(3)));
+  const clash = pulled.filter((p) => dirty.has(p));
+  if (clash.length) stop(`the main checkout has uncommitted or untracked changes to ${clash.join(", ")}, which main also changes`, 4);
+
+  if (first.restart) say(`adopting the Prepare restart already in force, ${first.restart.running} running`);
+  else {
+    await call(jar, "/bff/v1/overrides", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "restart", reason: `Restart for main at ${to.slice(0, 7)}, which the Floor asked for (watch-floor).` }),
+    });
+    say(`posted Prepare restart for ${to.slice(0, 7)}`);
+  }
+
+  for (let i = 0; ; i++) {
+    const f = await floor();
+    if (f && !f.restart) stop("Prepare restart was cleared during the drain, by Resume or a worker restart; cells may be claiming again, so nothing was restarted", 5);
+    if (f?.restart.running === 0) break;
+    if (i >= 240) stop(`${f?.restart.running ?? "?"} cell(s) still running after 120 minutes; Prepare restart is left on`, 5);
+    await new Promise((r) => setTimeout(r, 30_000));
+  }
+  say("no cell running");
+
+  const done = [];
+  const step = (what, fn) => {
+    try { fn(); done.push(what); } catch (e) {
+      stop(`${what} failed (${e.message.split("\n")[0]}); done so far: ${done.join(", ") || "nothing"}; Prepare restart is left on`, 6);
+    }
+  };
+  if (head !== to) step(`fast-forward to ${to.slice(0, 7)}`, () => git("merge", "-q", "--ff-only", to));
+  // migrate and spa-build run once and exit, so a Finished one offers start, not restart. Their dependants restart only
+  // after the new run has stopped with exit code 0.
+  const describe = (r) => { const out = aspire("describe", r, "--format", "Json"); return JSON.parse(out.slice(out.indexOf("{"))).resources.find((x) => x.displayName === r); };
+  const runOnce = async (r) => {
+    say(`running ${r}`);
+    const since = Date.now();
+    step(r, () => aspire("resource", r, describe(r)?.commands?.restart?.state === "Enabled" ? "restart" : "start"));
+    for (let t = 0; t < 120; t++) {
+      await new Promise((ok) => setTimeout(ok, 5_000));
+      let res; try { res = describe(r); } catch { continue; }
+      if (res && Date.parse(res.stopTimestamp) >= since) {
+        if (res.exitCode === 0) return;
+        stop(`${r} ended with exit code ${res.exitCode}; done so far: ${done.join(", ")}; Prepare restart is left on`, 6);
+      }
+    }
+    stop(`${r} didn't finish within 10 minutes; done so far: ${done.join(", ")}; Prepare restart is left on`, 6);
+  };
+  if (changed.some((p) => p.startsWith("db/migrations/"))) await runOnce("migrate");
+  if (changed.some((p) => p.startsWith("web/"))) await runOnce("spa-build");
+  for (const r of ["api", "cell-api", "bff", "worker"]) { say(`restarting ${r}`); step(r, () => aspire("resource", r, "restart")); }
+
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 15_000));
+    const f = await floor();
+    const started = f?.cellImage?.started;
+    if (f && !f.restart && !f.cellImage.restart && started && to.startsWith(started)) { say(`done: the factory runs ${to.slice(0, 7)}`); return; }
+  }
+  stop(`10 minutes after the restart the Floor still shows a restart or a worker not on ${to.slice(0, 7)}; read aspire logs worker`, 6);
+}
+
 function selftest() {
   const now = Date.parse("2026-11-26T12:00:00Z");
   const check = (name, got, want) => { if (got !== want) { console.error(`selftest failed: ${name}\n got: ${got}\nwant: ${want}`); process.exit(1); } };
@@ -191,6 +288,8 @@ function selftest() {
   check("empty Failed list", digest({ ...empty, failed: [] }, pause(null), now), "waiting: none | in flight: none | next up: none");
   check("past pause", digest(empty, pause("2026-11-26T01:00:00Z"), now), "waiting: none | in flight: none | next up: none");
   check("no pause", digest(empty, pause(null), now), "waiting: none | in flight: none | next up: none");
+  const byHand = ["package.json", "package-lock.json", "web/package.json", "web/package-lock.json", "aspire-apphost/apphost.mts", "src/worker/main.ts", "web/src/api.ts", "db/migrations/0042.sql", "docs/package.json"];
+  check("by hand", byHand.filter((p) => BY_HAND.test(p)).join(" "), "package.json package-lock.json web/package.json web/package-lock.json aspire-apphost/apphost.mts");
   console.log("selftest passed");
 }
 
@@ -198,5 +297,6 @@ function selftest() {
 if (import.meta.main) {
   if (process.argv.includes("--selftest")) selftest();
   else if (process.argv.includes("--approve")) await approve(process.argv[process.argv.indexOf("--approve") + 1]);
+  else if (process.argv.includes("--restart")) await restart();
   else await watch();
 }

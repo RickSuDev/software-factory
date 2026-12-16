@@ -1,4 +1,4 @@
-# PBI 545's replay of #435's address attempt 2
+# #545's replay of #435's address attempt 2
 
 `address-attempt-2.jsonl` holds the SDK messages of address attempt 2 of #435, one JSON message per line, as the
 Agent SDK streams them and `foldMessages` reads them. The original upload isn't kept in the repo, so this file

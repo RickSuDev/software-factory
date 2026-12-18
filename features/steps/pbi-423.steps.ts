@@ -53,6 +53,7 @@ import { ctx as ctx260 } from "./pbi-260.steps.ts";
 import { ctx as ci292, install as install292, keyOf, namesWord, settled, shaOf } from "./pbi-292.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -351,6 +352,8 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
 }
 
 When("the next claim's cell runs from open-pr", LONG, async function () {
+  // PBI 928's claim runs on PBI 807's harness, with main gaining a commit just before it.
+  if (pbi928.active(this)) return pbi928.runFromOpenPr(this);
   if (pbi807.active(this)) return pbi807.runFromOpenPr(this);
   await runNextClaim(this, "open-pr");
 });
@@ -370,6 +373,7 @@ export function nextClaim(world: object): Claim {
 }
 
 Then("in the next claim the factory read CI on {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.readCi(this, label);
   const calls = nextClaim(this).calls;
   const sha = shaOf(this, label);
   const reads = calls.filter((x) => x.route === "/checks" && x.body.sha === sha).length;

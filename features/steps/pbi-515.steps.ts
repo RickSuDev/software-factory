@@ -50,6 +50,7 @@ import { addRule, checksAt, ctx as ci292, install as install292, keyOf, settled,
 import { install as install423, nextClaim, pushWhileWaiting, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi550 } from "./pbi-550.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -301,6 +302,7 @@ Given("the PR addresser's fix is the commit {string}", function (label: string) 
 });
 
 Given("CI has since passed on {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.ciPassed(this, label);
   const m = mine(this);
   const r = m.running.get(label);
   assert.ok(r, `no check was running on "${label}"`);
@@ -310,6 +312,7 @@ Given("CI has since passed on {string}", function (label: string) {
 });
 
 Given("CI has since reported the check {string} failed on {string} at {string}, failing the test {string}", function (check: string, label: string, url: string, test: string) {
+  if (pbi928.active(this)) return pbi928.ciFailed(this, check, label, url);
   const r = mine(this).running.get(label);
   assert.ok(r, `no check was running on "${label}"`);
   const role = ci292(this).roles.get(label)!;
@@ -509,6 +512,7 @@ Then("in the next claim the PR reviewer ran {int} times before Green", function 
 });
 
 Then("in the next claim the PR reviewer reviewed {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.reviewerReviewed(this, label);
   const sha = shaOf(this, label);
   const reviews = since(this, "reviewerCalls");
   assert.ok(reviews.length > 0, "the PR reviewer didn't run in the next claim");

@@ -606,6 +606,16 @@ A task that touches one of them follows this section and does not restate it.
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
+   Address's `ciPending` also names `seen`,
+   each line thread its attempt read and left open, with the thread's trusted comment count then,
+   plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).
+   A thread the attempt resolved is left out, so one open again was reopened by someone.
+   Once CI passes, a trusted thread open now that isn't in `seen`,
+   or that holds more trusted comments than `seen` gives it,
+   has a comment no addresser read,
+   so address runs the PR addresser again with only those threads in its brief,
+   and resolves the threads the earlier claim fixed along with its answers.
+   A `ciWait` without `seen` passes as before.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.
    A pass holds for that commit alone:
@@ -2976,7 +2986,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   numbered one above the item's last run.
   A claim of an item with an open run reuses it,
   and when that run's `next_stage` is `address`,
-  it sets `run.reviews_seen_at` to the claim's time (Run contract 10).
+  it sets `run.reviews_seen_at` to the claim's time (Run contract 10),
+  unless the item's last transition is `ci_pending` from address,
+  where it leaves the mark the claim that began the address run set (#808).
+  `reviewsSeenAtClaim` works the mark out.
   `renewLease` also needs the item to be InProgress.
   `releaseLease` clears `lease_owner` and `lease_expires` for the current generation and leaves the generation alone.
   It skips an InProgress item,
@@ -5400,12 +5413,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `GET /context` offers no `resume` for such an attempt either,
     but `ciWait: { stageId, sha, since }`,
     with address's `fixed` too when its report named one,
+    and its `seen`, each thread the attempt read and left open with the thread's trusted comment count then, its reply counted (#808),
     and open-pr's `pr` when its report carried one.
     `ciPendingOf` takes a `since` later than the control plane's `now` as `now`,
     so a cell with a skewed clock can't hold the item past the 60 minutes,
     and keeps an earlier `since` as given,
     since a wait carried over from an earlier claim began before this attempt.
-    It keeps at most 100 `fixed` threads,
+    It keeps at most 100 `fixed` threads and 100 `seen` ones,
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,
     each string to 500 characters.

@@ -638,17 +638,24 @@ describe("cell API", dbTest, () => {
     assert.equal(s.retry_carry, null);
   });
 
-  test("address's ciPending names the threads its addresser fixed, and the next claim's wait hands them back (PBI 515)", async () => {
+  test("address's ciPending names the threads its addresser fixed and those it left open, and the next claim's wait hands them back (PBI 515, #808)", async () => {
     const cell = await claimed("address");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
     const since = "2026-11-06T09:55:00.000Z";
     const fixed = { PRRT_kwDOabc: 2 };
-    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, fixed }, message: "CI on f1x0001 is still running" })).status, 200);
-    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    const seen = { PRRT_kwDOabc: 2, PRRT_kwDOdef: 1 };
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, fixed, seen }, message: "CI on f1x0001 is still running" })).status, 200);
+    // As the claim that began the address run marked them.
+    const marked = new Date(at.getTime() - 60_000);
+    await db.pool.query("update run set reviews_seen_at = $2 where id = $1", [cell.runId, marked]);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", new Date(at.getTime() + 60_000)));
     assert.ok(next);
     const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
-    assert.deepEqual(ctx.ciWait, { stageId: "address", sha: "f1x0001", since, fixed });
+    assert.deepEqual(ctx.ciWait, { stageId: "address", sha: "f1x0001", since, fixed, seen });
+    // The claim that resumes address from its own wait leaves the reviews seen where the claim that began it marked them.
+    const now = (await db.pool.query<{ reviews_seen_at: Date | null }>("select reviews_seen_at from run where id = $1", [cell.runId])).rows[0].reviews_seen_at;
+    assert.equal(now?.toISOString(), marked.toISOString());
   });
 
   test("open-pr's ciPending carries what the PR body was written from, and the next claim's wait hands it back (PBI 515)", async () => {
@@ -672,6 +679,7 @@ describe("cell API", dbTest, () => {
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "not a sha", since: "2026-12-06T09:00:00Z" } })).status, 400);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", fixed: ["t2"] } })).status, 400);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", fixed: { "t 2": 1 } } })).status, 400);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", seen: { t2: -1 } } })).status, 400);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", pr: { summary: "s", tier: "Huge", reasons: [], selfReviewRounds: 0, scenarios: [] } } })).status, 400);
     assert.equal((await item(cell.itemId)).state, "InProgress");
   });

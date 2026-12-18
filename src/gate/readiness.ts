@@ -17,6 +17,8 @@ export type GateContext = {
   dor: Policy | null;
   dodExists: boolean;
   configValid: boolean;
+  /** PBI 853: why .factory/config.yml is invalid, as the ConfigError's message names the setting, when it is. */
+  configError?: string;
   repoKnown: boolean;
   /** `spent` hears what the call cost, whether it answers or throws (PBI 132). */
   judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void) => Promise<string>;

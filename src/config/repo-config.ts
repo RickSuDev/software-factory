@@ -19,6 +19,11 @@ export type RepoConfig = {
    * DEFAULT_COMMAND_TIMEOUT_MINUTES when the key is missing.
    */
   commandTimeoutMinutes?: number;
+  /**
+   * PBI 853: `ci_pending_minutes`, how many minutes the factory waits on CI still running on a commit a stage pushed
+   * before it asks the pending-CI question.
+   */
+  ciPendingMinutes?: number;
 };
 
 /** `failed_recheck_hours` when the key is missing (PBI 369). */

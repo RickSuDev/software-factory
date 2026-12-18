@@ -2984,6 +2984,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and at once when the attempt has reported nothing for that long, counting from its `started` report.
     A step that runs while an agent call is going reports nothing,
     so a silent agent is still failed for a stall, and a hung command is bounded by the repo's command limit.
+    `ask` tracks the agent call's open tool calls, by `toolCalls`:
+    each `tool_use` id an assistant message opens stays open until a user message's `tool_result` answers it.
+    While any is open, the agent is waiting on a tool, such as a test run of the repo's full suite,
+    and the call reports every `PROGRESS_REPORT_MS` once the attempt has reported nothing for that long,
+    even when the agent made several tool calls at once and some answered first.
+    An agent call with no open tool call that writes nothing, such as a model request that hangs, reports nothing.
     The transcript uploads keep PBI 209's 15-second spacing.
     `settled()` waits for a report in flight,
     so it lands before the attempt's closing report.
@@ -2996,7 +3002,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and a `retry_carry` of the stage's tries spent.
     With tries left under the SOP's `retries`, the item goes to Queued through `stalled`;
     with none, a stage whose `on_fail` is `needs_input` asks a question and goes to NeedsInput through `blocked`,
-    and any other goes to Failed through `retries_exhausted`.
+    and any other goes to Failed through `retries_exhausted`, with the stall message as the payload's `question`,
+    so the board's comment on the move says the attempt stalled.
+    An attempt of a step the SOP doesn't list, such as a base `merge`, has one try,
+    and its stall asks a question and goes to NeedsInput through `blocked`,
+    as a merge the engine can't finish does, rather than to Failed.
+    The worker's fenced launcher in `startWorker` passes the docker launcher's `exited` through,
+    so the tick's stall check hears that a cell exited.
     Each of those leaves InProgress, so the lease is cleared and its generation goes up,
     and the stalled cell's next renewal gets `lost`.
     An attempt with no `progress_at` is never checked.

@@ -936,6 +936,10 @@ stateDiagram-v2
     sends that report again once a minute while it runs, since only the command limit bounds it.
 
     A step run during an agent call sends none, so a silent agent is still caught.
+    An agent call waiting on a tool call it made, such as a test run of the repo's full suite,
+    sends that report again once a minute until every tool call it has open has its result,
+    even when the agent made several at once and some answered first.
+    An agent call silent for any other reason, such as a model request that hangs, sends none.
 
     A lease renewal isn't progress.
 

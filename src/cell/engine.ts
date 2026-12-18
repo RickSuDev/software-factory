@@ -682,17 +682,28 @@ export type TranscriptUploads = {
   upload(b: { kind: "transcript"; stageId: string; attempt: number; body: string }): Promise<void>;
 };
 
-/** PBI 739: true when a transcript line is an agent message that calls a tool, so the agent waits on the tool until its next message. */
-export function callsTool(line: string): boolean {
+/**
+ * PBI 739: the tool calls a transcript line opens, the ids of its agent message's `tool_use` blocks, and the ones it
+ * answers, the `tool_use_id`s of its user message's `tool_result` blocks. A line that is neither opens and answers none.
+ */
+export function toolCalls(line: string): { opened: string[]; answered: string[] } {
+  const none = { opened: [], answered: [] };
   let m: unknown;
   try {
     m = JSON.parse(line);
   } catch {
-    return false;
+    return none;
   }
   const msg = m as { type?: unknown; message?: { content?: unknown } } | null;
-  const content = msg?.type === "assistant" ? msg.message?.content : undefined;
-  return Array.isArray(content) && content.some((b: unknown) => (b as { type?: unknown } | null)?.type === "tool_use");
+  const content = msg?.message?.content;
+  if (!Array.isArray(content)) return none;
+  const ids = (type: string, key: "id" | "tool_use_id") => content.flatMap((b: unknown) => {
+    const block = b as { type?: unknown; id?: unknown; tool_use_id?: unknown } | null;
+    return block?.type === type && typeof block[key] === "string" ? [block[key] as string] : [];
+  });
+  if (msg?.type === "assistant") return { opened: ids("tool_use", "id"), answered: [] };
+  if (msg?.type === "user") return { opened: [], answered: ids("tool_result", "tool_use_id") };
+  return none;
 }
 
 /**
@@ -712,9 +723,10 @@ export function callsTool(line: string): boolean {
  * working() runs a step the engine runs itself while an attempt is open, such as a gate command or a wait for CI,
  * and reports progress every PROGRESS_REPORT_MS until the step ends, and at once when the attempt has reported none for
  * that long, counting from its opening, which its `started` report marks. A step that runs while an agent call is going reports nothing, so a silent agent is still caught.
- * An agent call whose last message is a tool call is waiting on that tool, such as a test run that takes minutes, so
- * it reports progress every PROGRESS_REPORT_MS the same way until its next message. A call silent for any other
- * reason, such as a model request that hangs, reports nothing.
+ * An agent call with a tool call it has made and had no result for yet is waiting on that tool, such as a test run
+ * that takes minutes, so it reports progress every PROGRESS_REPORT_MS the same way until every such tool has answered,
+ * even when the agent made several at once and others answered first. A call silent for any other reason, such as a
+ * model request that hangs, reports nothing.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports): {
   open(stageId: string, attempt: number): void;
@@ -785,16 +797,18 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       const calls = running;
       const lines: string[] = [];
       calls.add(lines);
-      // True while the call's last message is a tool call, so the agent is waiting on the tool rather than gone silent.
-      let onTool = false;
+      // The ids of the call's tool calls with no result yet: while any is open, the agent is waiting on a tool rather than gone silent.
+      const pending = new Set<string>();
       const beat = () => {
-        if (onTool && open === stage && due()) report(stage);
+        if (pending.size > 0 && open === stage && due()) report(stage);
       };
       const t = progress ? setInterval(beat, PROGRESS_REPORT_MS) : undefined;
       t?.unref?.();
       const r = await agent({ ...a, onMessage: (l) => {
         lines.push(l);
-        onTool = callsTool(l);
+        const tools = toolCalls(l);
+        for (const id of tools.opened) pending.add(id);
+        for (const id of tools.answered) pending.delete(id);
         if (open === stage) {
           fresh = true;
           report(stage);

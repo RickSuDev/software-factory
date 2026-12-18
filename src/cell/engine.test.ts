@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, callsTool, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, toolCalls, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -515,12 +515,38 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     meter.close();
   });
 
-  test("callsTool is true only for an agent message holding a tool call (PBI 739)", () => {
-    assert.equal(callsTool(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }, { type: "tool_use", id: "t", name: "Bash", input: {} }] } })), true);
-    assert.equal(callsTool(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } })), false);
-    assert.equal(callsTool(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" }] } })), false);
-    assert.equal(callsTool("not json"), false);
-    assert.equal(callsTool("null"), false);
+  test("an agent call keeps reporting progress while any of its parallel tool calls has no result, after another answers (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    const use = (id: string, command: string) => ({ type: "tool_use", id, name: "Bash", input: { command } });
+    const result = (id: string) => JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+    meter.open("green", 3);
+    const call = meter.ask(args);
+    // One message per content block, as the SDK sends them: the suite run and a quick status check, made at once.
+    calls[0].say(JSON.stringify({ type: "assistant", message: { id: "m1", content: [use("suite", "npm test")] } }));
+    calls[0].say(JSON.stringify({ type: "assistant", message: { id: "m1", content: [use("status", "git status")] } }));
+    calls[0].say(result("status"));
+    assert.equal(reported.length, 1, "the first message reports at once");
+    for (let i = 0; i < 30; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "the suite, still running after the quick call answered, reports every PROGRESS_REPORT_MS");
+    await turn();
+    calls[0].say(result("suite"));
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "once every tool call has answered, a call silent after that reports nothing");
+    calls[0].finish("");
+    await call;
+    meter.close();
+  });
+
+  test("toolCalls reads the tool calls a line opens and the ones it answers (PBI 739)", () => {
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }, { type: "tool_use", id: "t", name: "Bash", input: {} }, { type: "tool_use", id: "u", name: "Read", input: {} }] } })), { opened: ["t", "u"], answered: [] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } })), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" }] } })), { opened: [], answered: ["t"] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "user", message: { content: "a prompt" } })), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls("not json"), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls("null"), { opened: [], answered: [] });
   });
 
   test("settled waits for an upload in flight when the stage closes", async () => {

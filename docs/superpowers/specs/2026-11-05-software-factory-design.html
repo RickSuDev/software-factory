@@ -2663,7 +2663,7 @@ stateDiagram-v2
 
       Address doesn't pass on that CI read while a trusted person's comment left since the attempt that pushed is unanswered (#808).
 
-      The stopped report names each open thread its attempt read and didn't reply to, with the thread's comment count,
+      The stopped report names each open thread its attempt read and left open, with the thread's comment count,
 
       so the next claim finds a thread open now that isn't among them, or that gained a comment since,
 
@@ -2998,6 +2998,14 @@ stateDiagram-v2
       stays unresolved too,
 
       because address never read that comment and the poller sends the item back for it.
+
+      A claim that resumes address only to finish a CI read does not mark reviews and comments as seen:
+
+      the mark stays where the claim that began the address run set it,
+
+      so a trusted comment left while CI ran counts as seen only once this claim's address answers it, by resolving its thread,
+
+      and an item that reaches InReview with it still unanswered goes back to address on the next poll (#808).
 
       An address run with no trusted review text and no merge conflict asks nothing:
 

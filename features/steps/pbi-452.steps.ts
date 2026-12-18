@@ -67,6 +67,8 @@ type Ctx = {
   seq: number;
   /** PBI 752: the writer's reply to a request, when a scenario scripts one in place of the fixed reply. */
   write?: (prompt: string, repo: string) => string;
+  /** PBI 917: the item's merged diff, when a scenario gives it one. */
+  mergedDiff?: RetroFilingDeps["mergedDiff"];
 };
 
 export function ctx(world: object): Ctx {
@@ -152,7 +154,7 @@ function deps(world: object): RetroFilingDeps {
     pool: need().pool, now: () => now(world), factoryRepo: c.factoryRepo, optInLabel: c.optInLabel,
     // One board maps both repos and picks work up by the factory's opt-in label, as the factory's own board does.
     boardFor: async () => ({ optInLabel: c.optInLabel, add: async () => {} }),
-    tracker: tracker(world), writer: writer(world), model: "claude-opus-5-5",
+    tracker: tracker(world), writer: writer(world), model: "claude-opus-5-5", mergedDiff: c.mergedDiff,
     covering: async (imp: RetroImprovement, candidates: RetroIssue[]) =>
       candidates.filter((i) => c.covers.get(`${i.repo}#${i.number}`)?.has(imp.text)).map((i) => i.number),
   };
@@ -163,7 +165,7 @@ onSweep.push(async (world) => {
   if ((world as { pbi452?: Ctx }).pbi452) await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917" }, function () {
   ctx(this);
 });
 

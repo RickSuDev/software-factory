@@ -30,8 +30,8 @@ import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
-import { agentCovering, fileDueRetros, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
-import { githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
+import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import { takeoverWatch } from "./takeover.ts";
 import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
@@ -590,6 +590,11 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
       factoryRepo, optInLabel: "factory", model: sop.models.coding, writer: (a) => runAgent(a),
       tracker: githubRetroTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
       covering: agentCovering(runAgent, sop.models.coding, pool),
+      // PBI 917: a code problem's retro PBI quotes the part of the item's merged PR diff it is about.
+      mergedDiff: async (itemId) => {
+        const pr = await mergedPullOf(pool, itemId);
+        return pr ? githubPullDiff(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>)(pr.repo, pr.number) : null;
+      },
     }
     : undefined;
   return startWorker({

@@ -20,8 +20,7 @@ Feature: Two of #582's lock-takeover scenarios pass every time in CI, so a merge
 
   Rule: CI runs #582's scenario for a takeover after the old holder's lock check 20 times in a row, and every run passes
 
-    # Passes at Red outside CI: the flake doesn't come on demand, and the scenario passed 60 of 60 runs in a cell.
-    @ac-1 @db @regression
+    @ac-1 @db
     Scenario: The takeover-after-lock-check scenario passes on each of 20 runs back to back in CI
       When the owner runs bdd:repeat 20 times on "The new holder's first tick claims an item the old holder's tick had passed its lock check for"
       Then the script exits with code 0

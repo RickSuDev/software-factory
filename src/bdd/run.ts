@@ -27,6 +27,11 @@ import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
 const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
 
 export const SETTING = "BDD_WORKERS";
+/**
+ * The idle window setting (#649), in seconds: once no worker has produced output and no scenario has finished for that
+ * long, the run is to be stopped. Not read yet.
+ */
+export const IDLE_SETTING = "BDD_IDLE_SECONDS";
 /** More than one, so an unset count still runs in parallel, and few enough for a cell's or CI's two to four cores. */
 export const DEFAULT_WORKERS = 4;
 export const REFUSAL = `the worker count must be a whole number above zero. Set ${SETTING} to one, such as 4, or leave it unset for ${DEFAULT_WORKERS}.`;

@@ -389,11 +389,14 @@ A task that touches one of them follows this section and does not restate it.
    with the InReview ones, their PR waiting on a reviewer (`lending` too, PBI 897),
    so one waiting on CI at address or green never takes a slot ahead of a PR item whose CI has finished,
    then those waiting on a person (FeatureChangeRequest, an unanswered question),
-   each in that order,
+   each in that order (#921: a PR item waiting on a person is `lending` too, so it ranks with those waiting on CI),
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
    PBI 735: a slot kept for a PR item waiting on CI at pr-review is lent.
    PBI 897: so is one kept for an InReview PR item.
-   One waiting on CI at address, or a FeatureChangeRequest PR item, keeps its slot empty.
+   #921: so is one kept for a PR item waiting on CI at address or green,
+   for one in NeedsInput with its question unanswered,
+   and for one in FeatureChangeRequest.
+   `lendsSlot` in `src/scheduler/slots.ts` holds the rule.
    A lender whose slot a borrower holds takes no part in later ticks' sharing while it still waits,
    so its slot is lent once.
    After the free slots,
@@ -409,6 +412,7 @@ A task that touches one of them follows this section and does not restate it.
    Once the tick's claims are done,
    `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now,
    since CI on its PR finished or its review sent it back (PBI 897),
+   or its question was answered or the Product Owner decided its feature change request (#921),
    while no slot is free.
    A lease renewal then answers `restarting: true` to that borrower's cell,
    and its release records `reason: "loan_recalled"` on its `lease_expired`.
@@ -599,6 +603,16 @@ A task that touches one of them follows this section and does not restate it.
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
+   Address's `ciPending` also names `seen`,
+   each line thread its attempt read and left open, with the thread's trusted comment count then,
+   plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).
+   A thread the attempt resolved is left out, so one open again was reopened by someone.
+   Once CI passes, a trusted thread open now that isn't in `seen`,
+   or that holds more trusted comments than `seen` gives it,
+   has a comment no addresser read,
+   so address runs the PR addresser again with only those threads in its brief,
+   and resolves the threads the earlier claim fixed along with its answers.
+   A `ciWait` without `seen` passes as before.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.
    A pass holds for that commit alone:
@@ -2963,7 +2977,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   numbered one above the item's last run.
   A claim of an item with an open run reuses it,
   and when that run's `next_stage` is `address`,
-  it sets `run.reviews_seen_at` to the claim's time (Run contract 10).
+  it sets `run.reviews_seen_at` to the claim's time (Run contract 10),
+  unless the item's last transition is `ci_pending` from address,
+  where it leaves the mark the claim that began the address run set (#808).
+  `reviewsSeenAtClaim` works the mark out.
   `renewLease` also needs the item to be InProgress.
   `releaseLease` clears `lease_owner` and `lease_expires` for the current generation and leaves the generation alone.
   It skips an InProgress item,
@@ -5410,12 +5427,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `GET /context` offers no `resume` for such an attempt either,
     but `ciWait: { stageId, sha, since }`,
     with address's `fixed` too when its report named one,
+    and its `seen`, each thread the attempt read and left open with the thread's trusted comment count then, its reply counted (#808),
     and open-pr's `pr` when its report carried one.
     `ciPendingOf` takes a `since` later than the control plane's `now` as `now`,
     so a cell with a skewed clock can't hold the item past the 60 minutes,
     and keeps an earlier `since` as given,
     since a wait carried over from an earlier claim began before this attempt.
-    It keeps at most 100 `fixed` threads,
+    It keeps at most 100 `fixed` threads and 100 `seen` ones,
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,
     each string to 500 characters.
@@ -6663,6 +6681,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       it's claimed over the limit with no loan,
       the lent slot goes to the next item in claim order,
       and CI finishing recalls nothing of it.
+    - #921: `lendsSlot` has its own tests in `src/scheduler/slots.test.ts`:
+      a Queued PR item lends its slot while CI runs at pr-review, address or green,
+      and so does one InReview, in NeedsInput with its question unanswered, or in FeatureChangeRequest.
     - An InReview PR item lends its slot once,
       and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
     - A borrower handing back a recalled review loan returns its slot to the lender,
@@ -6670,7 +6691,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and the slot goes back once only (PBI 897).
       A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
-    and the scenarios of PBI 735 and PBI 897 cover the rest.
+    and the scenarios of PBI 735, PBI 897 and #921 cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,
@@ -9263,7 +9284,8 @@ from spec §6 rows 1 to 7:
 - Migration 026 backfills `final_stage` Done for items already Done.
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
-  Not covered yet, since the factory doesn't keep them apart: review findings with their verdicts, base merges and the full transcripts.
+  Since PBI 917 it also gives each review round's findings and each feature change request.
+  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, base merges and the full transcripts.
   The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
   It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.
@@ -9308,6 +9330,26 @@ from spec §6 rows 1 to 7:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
 - Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature` and `features/pbi-752-retro-writer-gets-current-rules.feature`.
+
+**The Retro skips problems a later stage fixed (PBI 917).**
+A later stage can change what an earlier one made, so the Retro is asked only for problems the merged result still has, and a code problem's retro PBI quotes the merged diff.
+- `stageRecords` lists each self-review or pr-review attempt's message as `<stage> round <attempt> findings`, right after its transcript.
+  It lists each `feature_change_requested` transition as `Feature change request <n>` under the stage "Feature change", with each file's path, reason, before and after.
+  Its detail ends with the owner's answer, the first `decision` event with `about: "feature_change"` after it and before the next request: approved or turned down at its time, with the owner's text, or not decided yet.
+  Each request goes among the stage attempts by its time, after every attempt that started before it.
+- `retroPrompt` asks the Retro to list only problems in the item's feature files and code that the run's merged result still has, and to leave out any a later record shows fixed.
+  It asks it to still list a process problem, such as a stage that cost a retry, even when a later record shows the item's code fixed.
+  A code problem gives a `part`, the path it is about as the merged diff names it, and `parseRetro` keeps a non-blank one on a code problem only.
+  It may also give `lines`, the new-file line or range of that part, such as `"138-146"` or `140`, which `lineRange` reads as `{ from, to }` and `parseRetro` keeps beside a part only.
+- `RetroFilingDeps.mergedDiff` gives the item's merged diff, read once per Retro and only when a code problem names a part.
+  `main` builds it from `mergedPullOf`, the PR of the item's latest run with a `merge_sha`, in the run's repo or else the item's, and `githubPullDiff`, which reads the PR in GitHub's diff format and gives null for a 404, 406 or 422.
+  A diff that can't be read for another reason fails that improvement, so it is tried again.
+- `diffPart` finds that file's hunks, and when the improvement has `lines`, `focusPart` keeps only the hunk lines whose new-file numbers, counted from each `@@` header, fall in that range with `QUOTE_CONTEXT` (3) lines around it; a range outside the diff quotes from the top.
+  Then `retroPbiBody` and `retroComment` quote them under the occurrence in a fenced `diff` block, longer than any run of backticks inside it.
+  A quote is cut at `QUOTE_MAX_LINES` (60) lines and `QUOTE_MAX_CHARS` (8,000) characters, and each line in it at `QUOTE_MAX_LINE_CHARS` (300) characters.
+  A note under it says how many lines were cut short and how many more aren't shown.
+  A part the diff doesn't change is named as such, and a process problem, or an item with no merged PR, quotes nothing.
+- Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature`.
 
 **The item page's Retro section (PBI 453).**
 `retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.

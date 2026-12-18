@@ -63,14 +63,15 @@ Done when it prints `done: the factory runs <sha>`. Any `STOP:` line ends it and
 
 A STOP after the drain says what it already did and leaves Prepare restart on, so the factory claims nothing until the owner acts. Resume or a worker restart that clears Prepare restart mid-drain also stops it, before any service restarts.
 
-**Topping up the bug priorities.** The factory claims bugs first, in the order of the Priority field on the board, Software Factory Project (number 4), so the bugs at Priority 1 and 2 are the ones it fixes next. Top them up when the watch starts, when a reviewer reports that its PR merged, and each time you re-arm the watch, which catches a bug someone closed by hand. List the open bugs with their priority:
+**Topping up the bug priorities.** The factory claims bugs first, in the order of the Priority field on the board, Software Factory Project (number 4), so the bugs at Priority 1 and 2 are the ones it fixes next. Top them up when the watch starts and each time you re-arm it. A merged bug's issue closes only at Done, after CI on main passes, so the re-arm after that is when its gap shows. List the open bugs with their priority, keeping their bodies for step 1:
 
 ```
-open=$(gh issue list -R ricksu978/software-factory --label bug --state open -L 1000 --json number --jq '[.[].number]')
-gh project item-list 4 --owner ricksu978 --format json -L 2000 | jq -r --argjson open "$open" '.items[] | select(.content.type == "Issue" and (.content.number as $n | $open | index($n))) | "\(.priority // "none") #\(.content.number)"' | tr -d '\r'
+bugs="${TMPDIR:-/tmp}/watch-floor-bugs.json"
+gh issue list -R ricksu978/software-factory --label bug --state open -L 1000 --json number,title,body > "$bugs"
+gh project item-list 4 --owner ricksu978 --format json -L 2000 | jq -r --slurpfile b "$bugs" '.items[] | select(.content.type == "Issue" and (.content.number as $n | [$b[0][].number] | index($n))) | "\(.priority // "none") #\(.content.number)"' | tr -d '\r'
 ```
 
-Each line gives a bug's priority and its number. The listing reads all 600 or so board items, a large share of the 5,000 GraphQL points an hour that every `gh` call on this account shares, reviewers included. Run it once per top-up. On `API rate limit exceeded`, `gh api graphql -f query='{rateLimit{remaining resetAt}}'` says when the quota resets: wait until then, since each retry spends more of it. A bug that closes drops out of the list, which is how a closed Priority 1 or 2 bug leaves a gap. While fewer than five lines read `1`, or fewer than five read `2`, move one bug up at a time:
+Each line gives a bug's priority and its number. The listing reads all 600 or so board items, a large share of the 5,000 GraphQL points an hour that every `gh` call on this account shares, reviewers included. Run it once per top-up, and after each move update the list you hold, since you know what you set. On `API rate limit exceeded`, `gh api graphql -f query='{rateLimit{remaining resetAt}}'` says when the quota resets, and still answers with a handful of points left: wait until then, since each retry spends more. Read it from GraphQL, not `gh api rate_limit`: on 2026-12-18 that REST figure showed 4,998 GraphQL points left while GraphQL refused calls and reported 29. A bug that closes drops out of the list, which is how a closed Priority 1 or 2 bug leaves a gap. While fewer than five lines read `1`, or fewer than five read `2`, move one bug up at a time:
 
 1. **Pick.** Read the last 7 days of failed and stopped attempts from the factory's database, which runs in Aspire's `pg` container:
 
@@ -80,11 +81,11 @@ Each line gives a bug's priority and its number. The listing reads all 600 or so
    docker exec -e PGPASSWORD="$pw" "$pg" psql -h localhost -U postgres -d factory -tA -c "select count(*), left(regexp_replace(regexp_replace(coalesce(nullif(message, ''), '<empty>'), '[0-9a-f]{7,40}', '<sha>', 'g'), '\s+', ' ', 'g'), 120) from stage_run where started_at > now() - interval '7 days' and status in ('failed', 'stopped') and coalesce(message, '') not like 'CI on % is still running%' group by 2 order by 1 desc limit 30"
    ```
 
-   Each row is a count and the start of a message. Match the rows against the problem each bug's issue body describes, and take the bug below the gap's priority with the highest count. When no row matches any of them, take the oldest of them, the lowest issue number.
+   Each row is a count and the start of a message. Match the rows against the problem each bug's body in `$bugs` describes, and take the bug below the gap's priority with the highest count. When no row matches any of them, take the oldest of them, the lowest issue number.
 2. **Set.** `gh project item-edit 4 --owner ricksu978 --url https://github.com/ricksu978/software-factory/issues/<n> --field Priority --value <new>`. The value is the bare `1` or `2`, the option the board's other priority bugs carry. The factory reads only the bare numbers 1 to 5, so `P1` or `P2` would leave the bug at 3.
 3. **Comment.** `gh issue comment <n> -R ricksu978/software-factory --body "Moving from priority <old> to <new>, because <reason>."` Write `no priority` for a bug that had none. The reason gives the matched rows and their counts, or says that no bug below the gap showed a cost in the last 7 days and this one is the oldest.
 
-A bug moved from Priority 2 to Priority 1 opens a gap at 2, so the list runs again. Only move bugs up. Done when five or more lines read `1`, five or more read `2`, and every bug you moved has its comment. When no bug is left below a gap, stop there and report the gap. Report each move with its reason.
+A bug moved from Priority 2 to Priority 1 opens a gap at 2, so carry on down the list you hold. Only move bugs up. Done when five or more lines read `1`, five or more read `2`, and every bug you moved has its comment. When no bug is left below a gap, stop there and report the gap. Report each move with its reason.
 
 **Reading a lost claim.** A `lease_expired` transition has three sources, told apart by the process that logs it:
 
@@ -94,7 +95,7 @@ A bug moved from Priority 2 to Priority 1 opens a gap at 2, so the list runs aga
 
 ## 3. When a reviewer reports
 
-Relay its report in full. When its PR merged, top up the bug priorities (above). Once its PR has merged or closed, remove its worktree under `.claude/worktrees/`:
+Relay its report in full. Once its PR has merged or closed, remove its worktree under `.claude/worktrees/`:
 
 1. If its `node_modules` is a junction, remove the junction alone first with `cmd /c rmdir <worktree>\node_modules`, so removing the worktree leaves the main checkout's `node_modules` intact.
 2. `git worktree remove <worktree>` once `git status --porcelain` is empty there.

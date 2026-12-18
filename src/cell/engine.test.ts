@@ -935,7 +935,7 @@ describe("runCell", () => {
   test("address's claim ending on running CI hands the next claim the threads it fixed, which resolves them once CI passes (PBI 515, PBI 258)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const comments = [thread("t1", "rename foo"), thread("t2", "split bar"), thread("t3", "name baz")];
-    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 } },
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 }, trustedBot: "factory[bot]" },
       script: (a, stage) => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
@@ -946,7 +946,7 @@ describe("runCell", () => {
     assert.equal(await h.run(), "stopped");
     const report = stopReport(h, "address");
     assert.deepEqual(report.ciPending.fixed, { t2: 1 }, "the fixed thread, with its comment count at the claim");
-    assert.deepEqual(report.ciPending.seen, { t2: 1, t3: 1 }, "every thread left open, not the one replied to and resolved (#808)");
+    assert.deepEqual(report.ciPending.seen, { t1: 2, t2: 1, t3: 1 }, "every thread read, the one replied to with its reply counted (#808)");
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t1"], "only the reply's thread, before CI passed");
 
     // The next claim: t1 is resolved, so it's gone from the comments.
@@ -981,9 +981,11 @@ describe("runCell", () => {
   test("address's next claim answers a person's reply in a thread the earlier claim answered (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const since = new Date().toISOString();
-    // t1 was replied to and resolved, so it isn't in `seen`; t2 was fixed and has gained a comment since.
-    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t1", "It does now"), thread("t2", "split bar"), thread("t2", "Not split")],
-      threadCommentCounts: { t1: 1, t2: 2 }, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1 } } } });
+    // t1 was replied to and resolved, so it's in `seen` with the reply counted; a person reopened it and commented. t2
+    // was fixed and has gained a comment since.
+    const t1 = [thread("t1", "does it?"), { ...thread("t1", "It does"), author: "factory[bot]" }, thread("t1", "It does now")];
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [...t1, thread("t2", "split bar"), thread("t2", "Not split")],
+      threadCommentCounts: { t1: 3, t2: 2 }, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t1: 2, t2: 1 } } } });
     assert.equal(await h.run(), "done");
     const runs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
     assert.equal(runs.length, 1);
@@ -998,6 +1000,26 @@ describe("runCell", () => {
       threadCommentCounts: { t3: 1 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t3: 1 } } } });
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
+  });
+
+  test("address's next claim doesn't run the addresser for an untrusted reply inside a trusted thread (#808)", async () => {
+    const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
+    // A stranger replied in t3 while CI ran: every author's count grew, the trusted comments didn't.
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t3", "name baz")],
+      threadCommentCounts: { t3: 2 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t3: 1 } } } });
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), [], "a stranger's reply runs no addresser");
+  });
+
+  test("address's next claim doesn't answer again a thread the earlier claim replied to but couldn't resolve (#808)", async () => {
+    const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
+    // The earlier claim replied in t1, but resolving it failed, so it is still open with only its comment and the reply.
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedBot: "factory[bot]",
+      trustedComments: [thread("t1", "rename foo"), { ...thread("t1", "renamed"), author: "factory[bot]" }],
+      threadCommentCounts: { t1: 2 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t1: 2 } } } });
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
+    assert.ok(!h.routes().includes("/repo/replyToThread"), "no second reply");
   });
 
   test("address's next claim leaves a fixed thread open when CI fails, or when a reviewer replied in it since (PBI 515)", async () => {

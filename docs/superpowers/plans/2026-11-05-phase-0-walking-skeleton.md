@@ -604,9 +604,10 @@ A task that touches one of them follows this section and does not restate it.
    and address posts no reply,
    since the claim that pushed posted them before it ended.
    Address's `ciPending` also names `seen`,
-   each open line thread its attempt read and didn't reply to, with the thread's comment count then (#808).
+   each open line thread its attempt read, with the thread's trusted comment count then,
+   plus the factory's own reply in it when it posted one (#808).
    Once CI passes, a trusted thread open now that isn't in `seen`,
-   or that holds more comments than `seen` gives it,
+   or that holds more trusted comments than `seen` gives it,
    has a comment no addresser read,
    so address runs the PR addresser again with only those threads in its brief,
    and resolves the threads the earlier claim fixed along with its answers.
@@ -5402,7 +5403,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `GET /context` offers no `resume` for such an attempt either,
     but `ciWait: { stageId, sha, since }`,
     with address's `fixed` too when its report named one,
-    and its `seen`, each open thread the attempt read and didn't reply to with the thread's comment count then (#808),
+    and its `seen`, each open thread the attempt read with the thread's trusted comment count then, its reply counted (#808),
     and open-pr's `pr` when its report carried one.
     `ciPendingOf` takes a `since` later than the control plane's `now` as `now`,
     so a cell with a skewed clock can't hold the item past the 60 minutes,

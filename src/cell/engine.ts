@@ -79,8 +79,8 @@ export type CellContext = {
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
-   * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each open thread its attempt read and didn't
-   * reply to, with the thread's comment count then, so this claim answers a comment left since (#808). `pr` is what
+   * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each open thread its attempt read, with the
+   * thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
    * the claim that opened the PR wrote its body from, so this claim writes the body again and hands the PR over with
    * the tier the body shows, without classifying.
    */
@@ -2622,6 +2622,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #808: the threads the earlier claim fixed, which this claim resolves once CI passes on what it pushes.
     let carried = new Set<string>();
     const count = (id: string) => ctx.threadCommentCounts?.[id] ?? comments.filter((c) => c.threadId === id).length;
+    // #808: a thread's trusted comments only. `seen` is kept in these, so a reply from someone off the allowlist inside
+    // a trusted thread never counts as a comment left since, and never runs the addresser.
+    const trustedCount = (id: string) => comments.filter((c) => c.threadId === id).length;
     const findings = await attempts("address", retriesOf("address") + 1, async (attempt, last) => {
       const w = waited;
       waited = null;
@@ -2641,13 +2644,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         fixed = new Set(Object.keys(w.fixed ?? {}).filter((id) => byThread.has(id)));
         fixedCounts = w.fixed;
         // #808: a trusted person may have commented while CI ran. A thread open now that the earlier attempt didn't
-        // leave open, as one it replied to and resolved, or one that gained a comment since, holds a comment no
-        // addresser has read. Address doesn't pass with it unanswered: the addresser answers those threads in this
+        // read, or one that gained a trusted comment since, its reply counted, holds a comment no addresser has read.
+        // A comment from someone off the allowlist is never counted, so it runs nothing. Address doesn't pass with it unanswered: the addresser answers those threads in this
         // attempt, and the threads the earlier claim fixed are resolved with its answers once CI passes. A summary
         // comes back every round, so only threads count; a new review reaches address through the poller. A wait
         // reported without `seen` predates it and passes as before.
         const seen = w.seen;
-        const fresh = seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || count(c.threadId) > seen[c.threadId]))
+        const fresh = seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || trustedCount(c.threadId) > seen[c.threadId]))
           .map((c) => c.threadId)) : new Set<string>();
         if (!fresh.size) return freshDod("address", attempt);
         carried = new Set([...fixed].filter((id) => !fresh.has(id)));
@@ -2703,10 +2706,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             const replied = new Set(replies.map((r) => r.threadId));
             pendingFixed = Object.fromEntries([...fixed].filter((id) => byThread.get(id)!.path !== null)
               .map((id) => [id, count(id) + (replied.has(id) ? 1 : 0)]));
-            // #808: every thread left open, one this claim fixed included, at its count now. One replied to is
-            // resolved above, so the next claim finding it open again finds a comment left since.
-            pendingSeen = Object.fromEntries([...new Set(comments.filter((c) => c.path !== null && !replied.has(c.threadId)).map((c) => c.threadId))]
-              .map((id) => [id, count(id)]));
+            // #808: every thread this claim read, at its trusted comment count now, plus the reply posted in it, which
+            // the App's bot wrote and so counts as trusted. A replied thread is resolved above, but one whose resolve
+            // failed stays open, and the next claim takes it as fresh only once a trusted person comments in it again.
+            const botReply = ctx.trustedBot ? 1 : 0;
+            pendingSeen = Object.fromEntries([...new Set(comments.filter((c) => c.path !== null).map((c) => c.threadId))]
+              .map((id) => [id, trustedCount(id) + (replied.has(id) ? botReply : 0)]));
           }
           throw e;
         });

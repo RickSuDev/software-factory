@@ -19,7 +19,7 @@ import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
 import type { Launcher } from "./launcher.ts";
-import { shareSlots } from "./slots.ts";
+import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
 
@@ -725,7 +725,8 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * PBI 735: the slot kept for a PR item waiting on CI is lent to the next item in claim order, at or over review_capacity
  * too, though there never to an item whose run resumes at open-pr. Once CI on the lender's PR finishes and no slot is
  * free, the tick recalls the loan. PBI 897: so is the slot kept for an InReview PR item waiting on a reviewer, recalled
- * once the review sends it back, and a borrower that handed back a recalled loan returns its slot to the lender.
+ * once the review sends it back. #921: and the slot kept for one waiting on CI at address or green, or on a person in
+ * NeedsInput or FeatureChangeRequest, recalled once it can be claimed again. A borrower that handed back a recalled loan returns its slot to the lender.
  */
 async function startNext(d: TickDeps, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
@@ -805,7 +806,7 @@ async function claimFree(
   }
   const work = free > 0 ? await lendingWork(d.pool, skip) : [];
   const share = shareSlots(free, work, policy.review_capacity);
-  // A kept slot whose item can't be claimed now, FeatureChangeRequest or the like, stays empty. Each item is tried once.
+  // A kept slot whose item can't be claimed now, one held by a running dependency say, stays empty. Each item is tried once.
   for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
   const others = new Set([...tried, ...work.map((w) => w.id)]);
   for (let free = share.others; free > 0; free--) {
@@ -837,24 +838,26 @@ async function claimFree(
 
 /**
  * PBI 735: the PR work, each item marked `lending` when it's a PR item waiting on CI at pr-review: Queued at pr-review
- * while CI on its PR's head still runs (`skip`). One waiting on CI at another stage, address say, keeps its slot.
+ * while CI on its PR's head still runs (`skip`). #921: at address or green too.
  * PBI 897: a PR item InReview, its PR waiting on a reviewer, is marked `lending` too, since it can't be claimed until
- * the review sends it back. A FeatureChangeRequest one, waiting on the Product Owner, still keeps its slot.
+ * the review sends it back. #921: and so is one waiting on a person, in NeedsInput with its question unanswered, or in
+ * FeatureChangeRequest until the Product Owner decides. `lendsSlot` holds the rule.
  * PBI 899: each PR item waiting on CI, at any stage, is marked `waiting`, so it ranks behind the ones with work to do now.
  * A lender still waiting whose slot a borrower holds now takes no part in the sharing: its slot is already filled.
- * Once it can be claimed (CI finished, or the review sent it back) it keeps its slot again, so a free slot claims it,
+ * Once it can be claimed (CI finished, the review sent it back, the question was answered or the Product Owner decided) it keeps its slot again, so a free slot claims it,
  * or its loan is recalled.
  */
 async function lendingWork(pool: pg.Pool, skip: Set<string>) {
   const work = await prWork(pool);
   const prs = work.filter((w) => w.pr).map((w) => w.id);
-  const rows = prs.length === 0 ? [] : (await pool.query<{ id: string; review: boolean }>(
-    `select i.id, i.state = 'InReview' as review from item i where i.id = any($1::uuid[])
-       and (i.state = 'InReview' or (i.id = any($2::uuid[])
-         and exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'pr-review')))`,
-    [prs, [...skip]])).rows;
+  const ready = new Set(work.filter((w) => w.ready).map((w) => w.id));
+  const rows = prs.length === 0 ? [] : (await pool.query<{ id: string; state: string; next_stage: string | null }>(
+    `select i.id, i.state, (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null
+       order by r.started_at desc limit 1) as next_stage
+     from item i where i.id = any($1::uuid[])`,
+    [prs])).rows.filter((r) => lendsSlot({ state: r.state, nextStage: r.next_stage, ciRunning: skip.has(r.id), answered: ready.has(r.id) }));
+  const review = new Set(rows.filter((r) => r.state === "InReview").map((r) => r.id));
   const lenders = new Set(rows.map((r) => r.id));
-  const review = new Set(rows.filter((r) => r.review).map((r) => r.id));
   // A lender still waiting whose slot is out on loan already has it filled by its borrower, so it neither keeps a slot
   // nor lends one again this tick: its kept slot is lent once, and no other item's kept slot goes to a second loan.
   // Once it can be claimed it keeps a slot as before, so a free slot claims it this tick.
@@ -868,8 +871,8 @@ async function lendingWork(pool: pg.Pool, skip: Set<string>) {
 }
 
 /**
- * PBI 735: recalls each loan whose lender, a PR item, can be claimed now that CI on its PR has finished, or its review
- * sent it back (PBI 897), while no slot is free for it. The borrower's cell is then told on its lease renewal to hand back its claim at its next stage
+ * PBI 735: recalls each loan whose lender, a PR item, can be claimed now that CI on its PR has finished, its review
+ * sent it back (PBI 897), or its question was answered or its feature change request decided (#921), while no slot is free for it. The borrower's cell is then told on its lease renewal to hand back its claim at its next stage
  * boundary, and the lender is claimed into the slot on the tick after. With a free slot, this tick claimed the lender
  * already. `skip` is the tick's CI read, made here only when a loan is open.
  */

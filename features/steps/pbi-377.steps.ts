@@ -394,7 +394,8 @@ Given("the database went down and the worker has been started again {int} times"
   assert.ok(ok, `the database went down, and the worker was started again ${restarts(c)} times, not ${n}, and then exited: ${history(c)}`);
 });
 
-Given("the database came back and the worker has held the worker lock for {int} minutes since", long, async function (m: number) {
+// 600 s, not `long`: moving the fake clocks 20 minutes in 250 ms chunks ran past 300 s on loaded CI runners (#944).
+Given("the database came back and the worker has held the worker lock for {int} minutes since", { timeout: 600_000 }, async function (m: number) {
   const c = ctx(this);
   single(this).proxy.accept();
   const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && current(c)?.exitAt === undefined, 10 * 60_000);

@@ -56,7 +56,11 @@ export interface BacklogAdapter {
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;
   release(externalId: string): Promise<void>;
-  comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
+  /**
+   * Posts `body` on the item's issue once per `dedupeKey`. Given the issue's `repo`, it goes straight to the issue
+   * without finding it on the board, so an item taken off the board can be asked a question (PBI 583).
+   */
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;

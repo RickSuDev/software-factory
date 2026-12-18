@@ -576,6 +576,24 @@ flowchart LR
 
       If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
 
+      A Queued, InProgress or InReview item that such a read leaves out while its issue is open and labelled has a first miss recorded (PBI 583).
+
+      If the next such read leaves it out again, the item moves to NeedsInput:
+
+      an InProgress item's cell stops and its WIP slot goes to the next claim, and its PR stays open.
+
+      Its question shows on Floor and as a comment on its issue, naming both ways out:
+
+      put the item back on the board to carry on its run, or close the issue or remove the opt-in label to withdraw it.
+
+      A read that holds the item clears its miss.
+
+      Once a read holds an item waiting this way, the factory answers its question,
+
+      and the item goes back to InReview if it came from there, or the scheduler claims it at its run's next stage.
+
+      While it's still off the board, the scheduler doesn't claim it, whoever answered its question.
+
       A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
 
       before anything is withdrawn or closed,
@@ -832,14 +850,15 @@ stateDiagram-v2
   Queued --> InProgress: WIP slot + claim
   InProgress --> SignOff: scenarios written
   SignOff --> InProgress: approved, or changes asked
-  InProgress --> NeedsInput: agent blocked
+  InProgress --> NeedsInput: agent blocked, or left out of two board reads in a row with its issue open and labelled, as from Queued and InReview
+  NeedsInput --> InReview: a board read holds again an item moved off the board from InReview
   InProgress --> FeatureChangeRequest: a stage after sign-off asks to change a locked feature file
   FeatureChangeRequest --> Accepted: PR merged by a person while waiting
   FeatureChangeRequest --> Abandoned: label removed, item closed, or PR closed unmerged
   FeatureChangeRequest --> Queued: acceptance criteria changed
   FeatureChangeRequest --> Queued: the Product Owner approves or turns down the request, and the run resumes at the stage that asked
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
-  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures
+  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or once a board read holds again an item taken off the board
   InProgress --> InReview: PR open, CI green
   InReview --> Queued: changes requested, or a conflict
   InReview --> Accepted: approvals met, or merged by the factory or a person

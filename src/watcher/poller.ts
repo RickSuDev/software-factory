@@ -5,7 +5,7 @@ import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type Clo
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
-import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
+import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
@@ -15,6 +15,7 @@ import { parentFinal } from "../core/final-stage.ts";
 import { closedChildren, filedChildren, keepSplit, keepSplitChildren, keptSplit, keptSplits, splitChildren } from "../store/splits.ts";
 import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file-split.ts";
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
+import { heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { logAttemptedMerge, mergeBlocker, mergedNote } from "./merge.ts";
@@ -71,6 +72,8 @@ type Row = {
   run_id: string | null; branch: string | null; pr_number: number | null; reviews_seen_at: Date | null; run_repo_url: string | null;
   /** The issue's repo as the item stores it, `owner/name`. */
   repo: string | null;
+  /** PBI 583: whether a board miss is recorded for the item, or it waits off the board. */
+  missed: boolean;
 };
 
 type Readiness = {
@@ -170,6 +173,7 @@ function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((ch
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
   const r = await pool.query<Row>(
     `select i.id, i.external_id, i.state, i.held, i.criteria_hash, i.readiness_policy_sha, i.readiness_item_hash, i.repo,
+            (i.board_missed_at is not null or i.off_board_from is not null) as missed,
             r.id as run_id, r.branch, r.pr_number, r.reviews_seen_at, rp.url as run_repo_url
      from item i
      left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
@@ -359,6 +363,17 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     }
   };
 
+  // PBI 583: the board read left the item out while its issue is open and labelled. The first such poll records a miss;
+  // the next moves the item to NeedsInput, asking the owner on the issue and on Floor whether to withdraw it. The
+  // comment goes first and is keyed on the miss, so a move that then fails asks no second question on the next poll.
+  const missed = async (row: Row): Promise<void> => {
+    const miss = await recordMiss(pool, row.id, deps.clock?.now() ?? new Date());
+    if (miss.kind !== "again") return;
+    const question = offBoardQuestion(label);
+    await adapter.comment(row.external_id, question, `off-board:${miss.at.getTime()}`, row.repo ?? repoFromUrl(row.run_repo_url));
+    await moveOffBoard(pool, row.id, question, system);
+  };
+
   w.step("moving split parents out of Abandoned");
   // 0. A parent split before PBI 225 lost its label once its split was filed, and a poll withdrew it from NotReady to
   //    Abandoned. One whose kept split's children are all among its sub-issues, found by their split markers, moves to
@@ -457,7 +472,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   await each(await items(pool, sourceId, [...GATING, ...ACTIVE]), (row) => `checking item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     if (leftOut(row.external_id)) {
-      if (!(await withdrawnIssue(row))) return;
+      if (!(await withdrawnIssue(row))) {
+        await missed(row);
+        return;
+      }
       await closeOpenPr(repoHost, row.repo ?? repoFromUrl(row.run_repo_url), row, "This PR's item was withdrawn from the backlog.");
       await move(pool, row.id, "withdrawn");
       return;
@@ -467,6 +485,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       await move(pool, row.id, "withdrawn");
       return;
     }
+    // PBI 583: a read that holds the item clears its recorded miss, and sends one waiting off the board back to work.
+    if (row.missed) await heldAgain(pool, row.id, system);
     if (!fi || GATING.includes(row.state)) return;
     const hash = criteriaHash(fi.acceptanceCriteria);
     if (row.criteria_hash !== null && row.criteria_hash !== hash) {

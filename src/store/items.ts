@@ -41,6 +41,7 @@ export async function transitionItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, to]);
   }
+  await clearBoardMiss(c, itemId, from, to);
   // A merge answers whatever the item waited on, so its open question closes unanswered and nobody is asked any more (PBI 194).
   if (from === "NeedsInput" && to === "Accepted") {
     await c.query("update question set closed_at = now() where item_id = $1 and answer is null and closed_at is null", [itemId]);
@@ -75,6 +76,7 @@ export async function overrideItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, target]);
   }
+  await clearBoardMiss(c, itemId, from, target);
   // An operator's move closes or reopens the item as a transition does (PBI 451).
   await settleFinalStage(c, itemId, from, target, detail.at ?? null);
   // An override into a wait quotes the item's open question on the board, as a transition into one does, so the
@@ -93,6 +95,16 @@ export async function overrideItem(
   await writeOutboxRows(c, CONSUMER.boardMirror, eventId, [itemId]);
   logAfterCommit(c, r.rows[0].external_id, from, target, "override");
   return target;
+}
+
+/**
+ * PBI 583: a board miss counts only while the item stays in a state a miss moves, or waits off the board in NeedsInput.
+ * Leaving NeedsInput, or going anywhere else, clears the recorded miss and the off-board mark, so neither outlives the
+ * wait it was about.
+ */
+async function clearBoardMiss(c: pg.PoolClient, itemId: string, from: ItemState, to: ItemState): Promise<void> {
+  if (from !== "NeedsInput" && ["Queued", "InProgress", "InReview", "NeedsInput"].includes(to)) return;
+  await c.query("update item set board_missed_at = null, off_board_from = null where id = $1 and (board_missed_at is not null or off_board_from is not null)", [itemId]);
 }
 
 export const LEASE_RENEW_MS = 60_000;
@@ -124,8 +136,9 @@ const QUEUE_RANK = `(case when ${LATEST_MOVE} is null then i.backlog_rank
        when ${LATEST_MOVE} ? 'offset' then i.backlog_rank + (${LATEST_MOVE}->>'offset')::numeric
        else (${LATEST_MOVE}->>'rank')::numeric end)`;
 const QUEUE_TIE = `coalesce((${LATEST_MOVE}->>'tie')::numeric, ${ID_NUM})`;
-// A SignOff or NeedsInput item whose question was answered, and that has no newer open one.
-const ANSWERED = `(i.state in ('SignOff', 'NeedsInput')
+// A SignOff or NeedsInput item whose question was answered, and that has no newer open one. A NeedsInput item still off
+// the board isn't, whoever answered it, until a board read holds it again (PBI 583).
+const ANSWERED = `(i.state in ('SignOff', 'NeedsInput') and i.off_board_from is null
            and exists (select from question q where q.item_id = i.id and q.answer is not null)
            and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null))`;
 // The decision on an item's last answered question: approve, changes or answer (PBI 329).
@@ -483,11 +496,12 @@ export const OPEN_FACTORY_PR = `(i.state in ('Queued', 'InProgress', 'SignOff', 
  * item keeps none while it depends on an item the factory holds, which takes the slot in its place, so neither waits
  * on the other. A dependency keeps one only while it can be claimed. `ready` is an item with work to do now, or
  * once CI on its commit finishes: Queued, or SignOff or NeedsInput with an answer. One that isn't waits on a person.
+ * PBI 583: an item waiting off the board keeps no slot, so the slot it held goes to the next claim. Its PR still counts.
  */
 export async function prWork(c: pg.Pool | pg.PoolClient): Promise<{ id: string; pr: boolean; keeps: boolean; ready: boolean }[]> {
   return (await c.query<{ id: string; pr: boolean; keeps: boolean; ready: boolean }>(
     `${CLAIM_KEYS} select i.id, ${OPEN_FACTORY_PR} as pr,
-       i.state <> 'InProgress' and not i.held and (case when ${OPEN_FACTORY_PR}
+       i.state <> 'InProgress' and not i.held and i.off_board_from is null and (case when ${OPEN_FACTORY_PR}
          then not exists (select from item d where d.source_id = i.source_id and d.external_id = any(i.blocked_by)
            and d.state in ('Eligible', 'NotReady', 'Queued', 'InProgress', 'SignOff', 'NeedsInput', 'InReview', 'FeatureChangeRequest'))
          else cardinality(i.blocked_by) = 0 and (i.state = 'Queued' or ${ANSWERED}) end) as keeps,

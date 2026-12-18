@@ -2213,7 +2213,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "cell_died"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "cell_died" | "taken_off_board" | "back_on_board"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2259,6 +2259,8 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
   ["InProgress", "cell_died", "Failed"],
+  ["Queued", "taken_off_board", "NeedsInput"], ["InProgress", "taken_off_board", "NeedsInput"],
+  ["InReview", "taken_off_board", "NeedsInput"], ["NeedsInput", "back_on_board", "InReview"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -2804,6 +2806,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `backlog_source.board_count`,
     added by `029_board_count.sql`,
     holds how many items Task 8's last board read held (PBI 520).
+    `item.board_missed_at` and `item.off_board_from`,
+    added by `033_item_board_miss.sql`,
+    hold an item's first board miss and the state a second miss moved it to NeedsInput from (PBI 583).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -3017,7 +3022,7 @@ export interface BacklogAdapter {
   readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate" }>; // the issue itself, read directly (PBI 520), and how it was closed (PBI 426)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
-  comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -3472,6 +3477,20 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     because `listEligible` can't see an item that lost its label or closed.
     An item the poll's read left out is looked up by `readIssue` instead,
     and one whose issue can't be read stays put until the next poll (PBI 520).
+    A Queued, InProgress or InReview item left out while its issue is open and labelled has a first miss recorded in `item.board_missed_at` (PBI 583).
+    The next poll that leaves it out again posts `offBoardQuestion` on the issue,
+    through `comment` with the item's repo and a key on the miss,
+    then moves the item to NeedsInput through `taken_off_board`,
+    asks the same question there and records the state it left in `item.off_board_from`.
+    Leaving InProgress fences the cell, and the PR stays open.
+    A read that holds the item clears both columns.
+    An item waiting off the board has its question answered with `BACK_ON_BOARD`, `answered_by` left null,
+    and goes back to InReview through `back_on_board` when it came from there,
+    or waits answered in NeedsInput for `claimNext` at its run's next stage.
+    While `off_board_from` is set the item isn't answered for `claimNext`, whoever answered its question,
+    and keeps no WIP slot of its own as PR work (PBI 711), though its PR still counts toward review capacity.
+    Closing its issue or removing its label withdraws it on the next poll, as for any item.
+    Any move out of NeedsInput, or to a state other than Queued, InProgress, InReview or NeedsInput, clears both columns.
     A Split parent's child therefore closes only on its own issue's word;
   - writes `openDependencies` into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,

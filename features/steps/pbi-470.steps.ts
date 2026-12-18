@@ -335,9 +335,11 @@ export async function hold(b: Board, ext: string, state: string, h: Hold = {}): 
       number, repo: i.repo, branch, base: "main", title: i.title, body: "b", headSha: null, open: true, merged: false, mergeSha: null,
       mergeable: true, reviewers: [], comments: [], reviews: [],
     });
+    // A run that opened a PR was pinned by its first claim, so a later claim of the item reads no board to pin it
+    // (PBI 583), which would take a board read a step shaped for the poll.
     await pool().query(
-      `insert into run (item_id, run_number, next_stage, branch, pr_number, pr_url, reviews_seen_at, repo_id)
-       values ($1, 1, 'open-pr', $2, $3, $4, now() - interval '1 hour', $5)`,
+      `insert into run (item_id, run_number, next_stage, branch, pr_number, pr_url, reviews_seen_at, repo_id, config_sha, sop_version)
+       values ($1, 1, 'open-pr', $2, $3, $4, now() - interval '1 hour', $5, 'c0nf1g', '0.1.0')`,
       [id, branch, number, `https://github.com/${i.repo}/pull/${number}`, b.repos.get(i.repo)],
     );
   }

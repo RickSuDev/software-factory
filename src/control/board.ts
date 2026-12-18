@@ -17,6 +17,14 @@ const waitingFor: Partial<Record<ItemState, string>> = {
   Failed: "Failed. It waits for an operator to re-queue it from Run detail.",
 };
 
+/**
+ * The comment the mirror posts for a move into a wait, or none. PBI 583: the poller posts the off-board question itself,
+ * before the move, so a move through `taken_off_board` gets no second comment.
+ */
+export function waitingNote(to: ItemState, event: ItemEvent | "override"): string | undefined {
+  return event === "taken_off_board" ? undefined : waitingFor[to];
+}
+
 type Row = {
   external_id: string; source_id: string; field_map: { statusFor?: Record<string, string | null> } | null;
   run_number: number | null; branch: string | null; pr_number: number | null; pr_url: string | null; repo_url: string | null;
@@ -99,7 +107,7 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
   if (event === "pr_opened" && row.pr_url) await attempt("linkPr", () => board.linkPr(id, row.pr_url!));
   if (to === "Done" || to === "Failed" || to === "Abandoned") await attempt("release", () => board.release(id));
   if (to === "Done") await attempt("close", () => board.close(id));
-  const note = waitingFor[to];
+  const note = waitingNote(to, event);
   if (note) await attempt("comment", () => board.comment(id, e.question ? `${note}\n\n${e.question}` : note, `waiting:${e.eventId}`));
   if (event === "feature_change_requested" && e.featureChange?.length) {
     const featureChange = e.featureChange;

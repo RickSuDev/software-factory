@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { mirroredStatus, splitStatus } from "./board.ts";
+import { mirroredStatus, splitStatus, waitingNote } from "./board.ts";
 
 describe("the board status a Split parent mirrors to (PBI 227)", () => {
   test("is the status the field map names for Split, whatever its name", () => {
@@ -31,5 +31,13 @@ describe("the board status a closed item mirrors to (PBI 451)", () => {
     assert.equal(mirroredStatus(fieldMap, "Abandoned", null), "Dropped");
     assert.equal(mirroredStatus(fieldMap, "InReview", "Done"), "In Review");
     assert.equal(mirroredStatus(null, "Done", "Done"), null);
+  });
+});
+
+describe("the comment a move into a wait mirrors (PBI 583)", () => {
+  test("is the wait's note for a move into NeedsInput, and none for one through taken_off_board, whose question the poller posted", () => {
+    assert.equal(waitingNote("NeedsInput", "blocked"), "Waiting for an answer. Reply `/answer <text>`.");
+    assert.equal(waitingNote("NeedsInput", "taken_off_board"), undefined);
+    assert.equal(waitingNote("InReview", "back_on_board"), undefined);
   });
 });

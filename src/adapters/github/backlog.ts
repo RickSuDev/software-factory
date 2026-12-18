@@ -374,9 +374,11 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       }
     },
 
-    async comment(externalId, body, dedupeKey) {
+    async comment(externalId, body, dedupeKey, repo) {
       const gh = await app();
-      const i = await issue(externalId);
+      // Given the issue's repo, the comment goes straight to the issue, so one taken off the board gets it too (PBI 583).
+      const [owner, name] = repo ? repo.split("/") : [];
+      const i = owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
       const marker = `<!-- factory:${dedupeKey} -->`;
       // ponytail: one page of 100 comments is checked for the marker; an issue with more could get a repeat.
       const existing = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...i, per_page: 100 })).data as { body?: string; user?: { type?: string } }[];

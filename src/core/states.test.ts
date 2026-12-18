@@ -48,6 +48,9 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "rules_edited", "Eligible"], ["FeatureChangeRequest", "merged", "Accepted"],
   // PBI 365: the Product Owner's decision on the request queues the item to resume at the stage that asked.
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
+  // PBI 583: an item left out of two board reads in a row waits on the owner, and an InReview one goes back once held.
+  ["Queued", "taken_off_board", "NeedsInput"], ["InProgress", "taken_off_board", "NeedsInput"],
+  ["InReview", "taken_off_board", "NeedsInput"], ["NeedsInput", "back_on_board", "InReview"],
 ];
 
 for (const [from, ev, to] of edges) test(`${from} --${ev}--> ${to}`, () => assert.equal(next(from, ev), to));
@@ -82,4 +85,8 @@ test("feature_change_requested moves only an InProgress item", () => {
 });
 test("feature_change_decided moves only a FeatureChangeRequest item", () => {
   for (const s of ["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "Abandoned"] as ItemState[]) assert.equal(next(s, "feature_change_decided"), null);
+});
+test("taken_off_board moves only a Queued, InProgress or InReview item, and back_on_board only a NeedsInput one (PBI 583)", () => {
+  for (const s of ["Eligible", "NotReady", "SignOff", "NeedsInput", "FeatureChangeRequest", "Accepted", "Abandoned"] as ItemState[]) assert.equal(next(s, "taken_off_board"), null);
+  for (const s of ["Queued", "InProgress", "InReview", "Abandoned"] as ItemState[]) assert.equal(next(s, "back_on_board"), null);
 });

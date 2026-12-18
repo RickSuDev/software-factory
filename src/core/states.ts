@@ -13,7 +13,7 @@ export type ItemEvent =
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
   | "returned" | "split_filed" | "children_done" | "children_not_done" | "rechecked" | "rule_change_approved" | "rules_edited"
   | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"
-  | "ci_pending" | "cell_died";
+  | "ci_pending" | "cell_died" | "taken_off_board" | "back_on_board";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Eligible", "readiness_failed", "NotReady"],
@@ -37,6 +37,11 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
   // A person may merge the PR while the item waits on a question asked after the PR opened (PBI 194).
   ["NeedsInput", "merged", "Accepted"],
+  // PBI 583: a second board read in a row left the item out while its issue stayed open and labelled, so the factory
+  // asks the owner whether to withdraw it. Once a read holds it again, an item moved from InReview goes back there; one
+  // moved from Queued or InProgress has its question answered, and the scheduler claims it from NeedsInput.
+  ...(["Queued", "InProgress", "InReview"] as const).map((s): [ItemState, ItemEvent, ItemState] => [s, "taken_off_board", "NeedsInput"]),
+  ["NeedsInput", "back_on_board", "InReview"],
   ["InReview", "approvals_met", "Accepted"], // Phase 1. In Phase 0 a merge is `merged`, a person's or the factory's (PBI 181).
   ["Accepted", "dod_verified", "Done"],
   ["Accepted", "dod_failed", "Failed"],

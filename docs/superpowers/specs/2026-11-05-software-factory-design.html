@@ -921,6 +921,30 @@ stateDiagram-v2
 
     and the next claim spends only the retries left (PBI 393).
 
+    A live cell renews its lease whether or not its agent writes anything,
+
+    so the lease alone can't tell a silent attempt from a working one (PBI 739).
+
+    An attempt shows progress only through its cell's output, the transcript it uploads, or its <code>started</code> report.
+
+    A lease renewal isn't progress.
+
+    Every scheduler tick runs the stall check,
+
+    which fails a started attempt of any stage once the stall timeout, 10 minutes, passes with no progress,
+
+    or once its cell has exited without reporting a result.
+
+    The attempt ends failed with a message giving the reason,
+
+    and the item leaves InProgress at once, its lease released,
+
+    so the stalled cell's next renewal is refused.
+
+    With tries left, the item goes back to Queued through <code>stalled</code> and the next claim tries again;
+
+    without, the stage's <code>on_fail</code> applies, as for any failed attempt.
+
     Each lease carries a generation number that goes up on every claim,
 
     and again whenever the item leaves InProgress.

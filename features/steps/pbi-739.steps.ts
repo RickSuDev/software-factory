@@ -53,6 +53,8 @@ type Cell = {
   sub: { pbi18?: Pbi18 };
   /** Every call the engine made to the cell API, by route, at the scenario's time. */
   calls: { route: string; at: Date }[];
+  /** The engine's calls to the cell API still in flight, so a step can wait for what it sent to land. */
+  inflight: Set<Promise<unknown>>;
   /** The onMessage of the agent call the engine is waiting on, once it has called its agent. */
   say?: (line: string) => void;
   engine?: Promise<void>;
@@ -249,13 +251,15 @@ async function launchEngine(world: object, name: string, exec: string, run: { ru
   const sub: Cell["sub"] = {};
   const signedOff = !["understand", "specify"].includes(stage);
   const e = setUp(sub, stage, signedOff);
-  const cell: Cell = { item: name, exec, run, stage, attempt, launchedAt: c.clock, sub, calls: [], renewsEveryMinute: false, outputs: [], exited: false };
+  const cell: Cell = { item: name, exec, run, stage, attempt, launchedAt: c.clock, sub, calls: [], inflight: new Set(), renewsEveryMinute: false, outputs: [], exited: false };
   c.cells.set(name, cell);
   const record = (route: string) => cell.calls.push({ route, at: ctx(world).clock });
   const forward = async (route: string, body: unknown) => {
     record(`/${route}`);
     if (c.closed) return { status: 200, body: {} };
-    const a = await call(world, run, "POST", route, body);
+    const sent = call(world, run, "POST", route, body);
+    cell.inflight.add(sent);
+    const a = await sent.finally(() => cell.inflight.delete(sent));
     if (a.status === 409) throw new LeaseLost(`the cell API fenced this cell off at /${route}`);
     if (a.status !== 200) throw new Error(`the cell API answered /${route} with ${JSON.stringify(a)}`);
     return a;
@@ -404,7 +408,8 @@ function happenings(world: object, from: Date, to: Date): Happening[] {
   const within = (t: Date) => t.getTime() > from.getTime() && t.getTime() <= to.getTime();
   for (const cell of ctx(world).cells.values()) {
     const alive = (t: Date) => !cell.exitsAt || t.getTime() < cell.exitsAt.getTime();
-    for (let m = 1; cell.renewsEveryMinute; m++) {
+    // A cell that reports progress is alive, and a live cell renews its lease every minute, as the engine does.
+    for (let m = 1; cell.renewsEveryMinute || cell.progressEveryMinutes; m++) {
       const t = minutesFrom(cell.launchedAt, m);
       if (t.getTime() > to.getTime()) break;
       if (within(t) && alive(t)) out.push({ at: t, cell, kind: "renew" });
@@ -430,6 +435,8 @@ async function output(cell: Cell, at: Date) {
   cell.lastOutput = at;
   const deadline = Date.now() + 1_000;
   while (cell.calls.length === before && Date.now() < deadline) await pause(20);
+  // It lands at the time the agent wrote it, before the clock moves on or the stall check runs.
+  await Promise.allSettled([...cell.inflight]);
 }
 
 async function renewal(world: object, cell: Cell): Promise<Answer> {

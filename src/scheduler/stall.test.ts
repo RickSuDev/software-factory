@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { after, before, beforeEach, describe, test } from "node:test";
+import { dbTest, startTestDb } from "../store/test-db.ts";
+import { checkStalls, STALL_TIMEOUT_MS, stallMessage } from "./stall.ts";
+
+const t0 = new Date("2026-12-18T10:00:00Z");
+const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
+
+test("a stall's message names the timeout, and an exit's says the cell exited without a result (PBI 739)", () => {
+  assert.match(stallMessage("stalled", STALL_TIMEOUT_MS, t0), /^Stalled: .*since 2026-12-18T10:00:00\.000Z, past the 10-minute stall timeout/);
+  assert.match(stallMessage("stalled", 90_000, t0), /1\.5-minute stall timeout/);
+  assert.match(stallMessage("exited", STALL_TIMEOUT_MS, t0), /cell exited without reporting a result/);
+});
+
+describe("checkStalls (PBI 739)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  let source: string;
+
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+  beforeEach(async () => {
+    await db.pool.query("truncate item, backlog_source cascade");
+    source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+  });
+
+  /** An InProgress item leased to `cell-a` until `until`, its run at `stage`, with `earlier` attempts there before a started one. */
+  async function running(stage: string, opts: { progress?: Date | null; earlier?: { status: string; carry?: number }[]; until?: Date } = {}) {
+    const item = (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state, lease_owner, lease_expires, lease_generation)
+       values ($1, gen_random_uuid()::text, 't', 'InProgress', 'cell-a', $2, 3) returning id`, [source, opts.until ?? at(60)])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, execution_name) values ($1, $2, 'cell-a') returning id", [item, stage])).rows[0].id;
+    const earlier = opts.earlier ?? [];
+    for (const [i, e] of earlier.entries()) {
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry) values ($1, $2, $3, $4, $5::jsonb)",
+        [run, stage, i + 1, e.status, e.carry === undefined ? null : JSON.stringify({ tried: e.carry, findings: [] })]);
+    }
+    const attempt = earlier.length + 1;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, $2, $3, 'started', $4)",
+      [run, stage, attempt, opts.progress === undefined ? t0 : opts.progress]);
+    return { item, run, attempt };
+  }
+  const check = (now: Date, exited = false) =>
+    checkStalls({ pool: db.pool, now, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => exited });
+  const attemptRow = async (run: string, attempt: number) =>
+    (await db.pool.query("select status, ended_at, message, retry_carry from stage_run where run_id = $1 and attempt = $2", [run, attempt])).rows[0];
+  const itemRow = async (id: string) =>
+    (await db.pool.query("select state, lease_owner, lease_expires, lease_generation from item where id = $1", [id])).rows[0];
+
+  test("leaves an attempt alone until the stall timeout has passed since its last progress", async () => {
+    const a = await running("green", { progress: at(8) });
+    assert.deepEqual(await check(at(17.99)), []);
+    assert.equal((await attemptRow(a.run, 1)).status, "started");
+    assert.equal((await itemRow(a.item)).lease_owner, "cell-a");
+  });
+
+  test("fails a silent attempt at the timeout, releases the lease and requeues an item with tries left, carrying the tries", async () => {
+    const a = await running("green", { earlier: [{ status: "failed" }, { status: "failed" }] });
+    assert.deepEqual(await check(at(10)), [{ itemId: a.item, runId: a.run, stageId: "green", attempt: 3, reason: "stalled" }]);
+    const s = await attemptRow(a.run, 3);
+    assert.equal(s.status, "failed");
+    assert.equal(s.ended_at.toISOString(), at(10).toISOString());
+    assert.match(s.message, /10-minute stall timeout/);
+    assert.equal(s.retry_carry.tried, 3);
+    const i = await itemRow(a.item);
+    assert.deepEqual([i.state, i.lease_owner, i.lease_expires, i.lease_generation], ["Queued", null, null, 4]);
+  });
+
+  test("fails an attempt whose cell exited at once, without waiting out the timeout", async () => {
+    const a = await running("green");
+    assert.equal((await check(at(1), true))[0]?.reason, "exited");
+    assert.match((await attemptRow(a.run, 1)).message, /exited without reporting a result/);
+  });
+
+  test("the stall that spends green's last try sends the item to Failed through retries_exhausted", async () => {
+    const a = await running("green", { earlier: [{ status: "failed", carry: 2 }, { status: "stopped" }, { status: "failed" }] });
+    await check(at(10));
+    assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 4);
+    assert.equal((await itemRow(a.item)).state, "Failed");
+  });
+
+  test("a stage that goes to needs_input on failure asks a question once its tries are spent", async () => {
+    const a = await running("understand");
+    await check(at(10));
+    assert.equal((await itemRow(a.item)).state, "NeedsInput");
+    const q = await db.pool.query("select kind, body from question where item_id = $1", [a.item]);
+    assert.equal(q.rows[0].kind, "needs_input");
+    assert.match(q.rows[0].body, /understand attempt 1 used up the stage's tries\. Stalled:/);
+  });
+
+  test("an attempt with no progress time, which the cell API never saw start, isn't checked", async () => {
+    const a = await running("green", { progress: null });
+    assert.deepEqual(await check(at(60), true), []);
+    assert.equal((await attemptRow(a.run, 1)).status, "started");
+  });
+});

@@ -3,10 +3,23 @@
 // timeout, or whose cell process exited without reporting a result, is recorded as failed, with a message giving the
 // reason, before its lease runs out, and the item's lease is released at that moment. The stage's attempt rules then
 // work as for any failed attempt.
+//
+// Why #582's green attempt 3 was never caught: nothing watched an attempt's output. The only check on a cell was its
+// lease, and a cell whose agent has gone quiet keeps renewing it, so the attempt stayed started for as long as its
+// cell lived. stage_run.progress_at now holds the attempt's last progress, which the cell API writes on its `started`
+// report and on every transcript upload, the agent's output, whatever stage it is and whichever launch path started it.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type pg from "pg";
+import { loadSop, type Sop } from "../config/sop.ts";
+import { withTx } from "../store/db.ts";
+import { closeStartedAttempts, transitionItem } from "../store/items.ts";
 
 /** The stall timeout when none is configured. */
 export const STALL_TIMEOUT_MS = 10 * 60_000;
+
+/** The SOP every cell runs (src/cell/main.ts reads the same file), whose retries and on_fail a stalled attempt follows. */
+const defaultSop = (): Sop => loadSop(readFileSync(join(import.meta.dirname, "..", "..", "sop", "default.yml"), "utf8"));
 
 export type StallDeps = {
   pool: pg.Pool;
@@ -15,12 +28,98 @@ export type StallDeps = {
   stallTimeoutMs: number;
   /** True when the cell with this execution name has exited, as the launcher that started it knows. */
   exited: (executionName: string) => Promise<boolean>;
+  /** The SOP whose stage retries and on_fail apply. sop/default.yml, the one every cell runs, by default. */
+  sop?: Sop;
 };
 
 /** One attempt the stall check failed, and why. */
 export type Stalled = { itemId: string; runId: string; stageId: string; attempt: number; reason: "stalled" | "exited" };
 
+/** "10-minute", or "90-second" for a timeout under a minute. */
+function span(ms: number): string {
+  return ms >= 60_000 ? `${Number((ms / 60_000).toFixed(2))}-minute` : `${Math.round(ms / 1000)}-second`;
+}
+
+/** The message on an attempt the stall check failed. */
+export function stallMessage(reason: Stalled["reason"], timeoutMs: number, lastProgress: Date): string {
+  const then = `The factory failed the attempt and released the item's lease, so the stage's attempt rules apply as for any failed attempt.`;
+  return reason === "exited"
+    ? `The attempt's cell exited without reporting a result, after its last progress at ${lastProgress.toISOString()}. ${then}`
+    : `Stalled: the attempt's cell produced no output and no progress report since ${lastProgress.toISOString()}, past the ${span(timeoutMs)} stall timeout. A lease renewal isn't progress. ${then}`;
+}
+
+type Candidate = {
+  item_id: string; run_id: string; stage_id: string; attempt: number; progress_at: Date; execution_name: string | null;
+};
+
 /** Fails every started attempt whose cell stalled or exited without a result, and releases its item's lease. */
-export async function checkStalls(_d: StallDeps): Promise<Stalled[]> {
-  return [];
+export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
+  // An attempt the cell API never saw start has no progress time, so there's nothing to count its silence from.
+  const r = await d.pool.query<Candidate>(
+    `select i.id as item_id, r.id as run_id, s.stage_id, s.attempt, s.progress_at, r.execution_name
+     from stage_run s join run r on r.id = s.run_id and r.ended_at is null join item i on i.id = r.item_id
+     where s.status = 'started' and i.state = 'InProgress' and s.progress_at is not null
+     order by s.progress_at`,
+  );
+  const sop = d.sop ?? defaultSop();
+  const failed: Stalled[] = [];
+  for (const a of r.rows) {
+    const reason: Stalled["reason"] | null = a.execution_name !== null && (await d.exited(a.execution_name)) ? "exited"
+      : d.now.getTime() - a.progress_at.getTime() >= d.stallTimeoutMs ? "stalled" : null;
+    if (!reason) continue;
+    const done = await withTx(d.pool, (c) => fail(c, sop, d, a, reason));
+    if (done) failed.push({ itemId: a.item_id, runId: a.run_id, stageId: a.stage_id, attempt: a.attempt, reason });
+  }
+  return failed;
+}
+
+/**
+ * How many of the stage's tries the run has spent, this attempt's included: the failed attempts in a row before it,
+ * counting back to a passed one, and the tries an earlier claim carried over (PBI 393). A stopped attempt spends none.
+ */
+async function triesSpent(c: pg.PoolClient, runId: string, stageId: string, attempt: number): Promise<number> {
+  const earlier = await c.query<{ status: string; retry_carry: { tried: number } | null }>(
+    "select status, retry_carry from stage_run where run_id = $1 and stage_id = $2 and attempt < $3 order by attempt desc",
+    [runId, stageId, attempt],
+  );
+  let spent = 1;
+  for (const e of earlier.rows) {
+    if (e.status === "stopped") continue;
+    if (e.status !== "failed") break;
+    if (e.retry_carry) return spent + e.retry_carry.tried;
+    spent++;
+  }
+  return spent;
+}
+
+/** Fails the attempt, if it's still started under the same claim, and moves the item on. False when it wasn't. */
+async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reason: Stalled["reason"]): Promise<boolean> {
+  const item = await c.query<{ state: string }>("select state from item where id = $1 for update", [a.item_id]);
+  if (item.rows[0]?.state !== "InProgress") return false;
+  const message = stallMessage(reason, d.stallTimeoutMs, a.progress_at);
+  const tried = await triesSpent(c, a.run_id, a.stage_id, a.attempt);
+  const updated = await c.query(
+    `update stage_run set status = 'failed', ended_at = $4, message = $5, retry_carry = $6::jsonb
+     where run_id = $1 and stage_id = $2 and attempt = $3 and status = 'started'`,
+    [a.run_id, a.stage_id, a.attempt, d.now, message, JSON.stringify({ tried, findings: [message] })],
+  );
+  if (updated.rowCount === 0) return false;
+  // Any other attempt of the run still started goes with its cell, as when a lease runs out.
+  await closeStartedAttempts(c, a.item_id, d.now);
+  const stage = sop.stages.find((s) => s.id === a.stage_id);
+  const tries = Number(stage?.retries ?? 0) + 1;
+  const actor = { actor: "system" as const, actorId: "stall-check" };
+  const detail = { stageId: a.stage_id, attempt: a.attempt, reason };
+  // Leaving InProgress raises the lease generation and clears the lease, so the stalled cell's next renewal is "lost".
+  if (tried < tries) {
+    await transitionItem(c, a.item_id, "stalled", actor, detail);
+  } else if (stage?.on_fail === "needs_input") {
+    const question = `${a.stage_id} attempt ${a.attempt} used up the stage's tries. ${message}`;
+    await c.query("insert into question (item_id, kind, body) values ($1, 'needs_input', $2)", [a.item_id, question]);
+    await transitionItem(c, a.item_id, "blocked", actor, { ...detail, question });
+  } else {
+    const attempts = await c.query("select stage_id, attempt, status from stage_run where run_id = $1 order by started_at, attempt", [a.run_id]);
+    await transitionItem(c, a.item_id, "retries_exhausted", actor, { ...detail, attempts: attempts.rows });
+  }
+  return true;
 }

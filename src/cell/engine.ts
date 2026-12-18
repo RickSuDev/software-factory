@@ -684,6 +684,9 @@ export type TranscriptUploads = {
  * is uploaded on a setInterval of TRANSCRIPT_UPLOAD_MS, when messages have arrived since the last upload that worked.
  * A failed upload is logged and skipped, and never fails the call. close() stops the uploads, and settled() resolves
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
+ * PBI 739: the cell API counts a transcript upload as the attempt's progress, and fails an attempt silent for the stall
+ * timeout. So the first message after TRANSCRIPT_UPLOAD_MS with no upload goes up at once, without waiting for the
+ * interval: an attempt that started, or was quiet for a while, shows its progress as soon as its agent writes.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads): {
   open(stageId: string, attempt: number): void;
@@ -699,6 +702,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let busy = false;
+  // When the open attempt's last upload went, by Date.now(), or null before its first.
+  let sentAt: number | null = null;
 
   const tick = (stage: MeteredStage, calls: Set<string[]>) => {
     if (!uploads || !fresh || busy) return;
@@ -706,6 +711,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
     if (!body) return;
     fresh = false;
     busy = true;
+    sentAt = Date.now();
     inflight = uploads.upload({ kind: "transcript", stageId: stage.stageId, attempt: stage.attempt, body }).catch((e) => {
       // The next tick tries again, even if nothing new arrives by then.
       if (open === stage) fresh = true;
@@ -721,6 +727,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       open = stage;
       running = calls;
       fresh = false;
+      sentAt = null;
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
@@ -741,7 +748,10 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       calls.add(lines);
       const r = await agent({ ...a, onMessage: (l) => {
         lines.push(l);
-        if (open === stage) fresh = true;
+        if (open === stage) {
+          fresh = true;
+          if (sentAt === null || Date.now() - sentAt >= TRANSCRIPT_UPLOAD_MS) tick(stage, calls);
+        }
         a.onMessage?.(l);
       } }).finally(() => calls.delete(lines));
       stage.costUsd += r.costUsd;

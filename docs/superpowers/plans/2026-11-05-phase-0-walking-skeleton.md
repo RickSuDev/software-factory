@@ -2217,7 +2217,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "cell_died"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "cell_died" | "stalled"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2263,6 +2263,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
   ["InProgress", "cell_died", "Failed"],
+  ["InProgress", "stalled", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -2954,6 +2955,30 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and kept the claim under a pause, the kill switch or an operator's stop leaves it too.
     Both routes set `run.cell_stopped_generation` to the claim's lease generation (migration `032_run_cell_stopped.sql`),
     and `countDeath` counts nothing while it equals the item's `lease_generation`.
+  - **A silent attempt (PBI 739).**
+    A live cell renews its lease every minute whether or not its agent writes anything,
+    so on #582 a silent green attempt 3 held its item until the lease ran out.
+    `stage_run.progress_at` (migration `033_stage_run_progress.sql`) holds the attempt's last progress,
+    at the cell API's clock:
+    its `started` report sets it,
+    and so does each transcript upload while the attempt is still started,
+    since a transcript upload carries the agent's output.
+    A lease renewal leaves it alone.
+    The engine's `stageMeter` uploads the transcript at once on the first message after `TRANSCRIPT_UPLOAD_MS` with no upload,
+    and on its interval after that.
+    `checkStalls` in `src/scheduler/stall.ts` runs on every tick, after `expireLeases`.
+    It fails each `started` attempt of an InProgress item whose `progress_at` is `STALL_TIMEOUT_MS`,
+    10 minutes, or more before `now`,
+    or whose cell the launcher's `exited` says has exited.
+    The attempt ends `failed` at `now`, with a message that gives a stall and names the timeout,
+    or says the cell exited without reporting a result,
+    and a `retry_carry` of the stage's tries spent.
+    With tries left under the SOP's `retries`, the item goes to Queued through `stalled`;
+    with none, a stage whose `on_fail` is `needs_input` asks a question and goes to NeedsInput through `blocked`,
+    and any other goes to Failed through `retries_exhausted`.
+    Each of those leaves InProgress, so the lease is cleared and its generation goes up,
+    and the stalled cell's next renewal gets `lost`.
+    An attempt with no `progress_at` is never checked.
   - **Concurrency.**
     Two concurrent `claimNext` calls with one Queued item return one claim and one null.
     Use `SELECT ... FOR UPDATE SKIP LOCKED`.

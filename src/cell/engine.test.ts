@@ -367,7 +367,7 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
   const turn = () => new Promise((r) => setImmediate(r));
 
   test("uploads the transcript so far each tick there's something new, across finished and running calls", async () => {
-    mock.timers.enable({ apis: ["setInterval"] });
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
     const sent: { stageId: string; attempt: number; body: string }[] = [];
     const { calls, agent } = scripted();
     const meter = stageMeter(agent, { upload: async (b) => void sent.push(b) });
@@ -377,6 +377,8 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.equal(sent.length, 0, "nothing to upload before the first message");
     const first = meter.ask(args);
     calls[0].say("a");
+    await turn();
+    assert.deepEqual(sent.map((x) => x.body), ["a\n"], "the first message goes up at once (PBI 739)");
     calls[0].say("b");
     calls[0].finish("a\nb\n");
     await first;
@@ -384,22 +386,43 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     calls[1].say("c");
     mock.timers.tick(TRANSCRIPT_UPLOAD_MS - 1);
     await turn();
-    assert.equal(sent.length, 0, "not before the interval");
+    assert.equal(sent.length, 1, "not before the interval");
     mock.timers.tick(1);
     await turn();
-    assert.deepEqual(sent, [{ kind: "transcript", stageId: "green", attempt: 1, body: "a\nb\nc\n" }]);
+    assert.deepEqual(sent.at(-1), { kind: "transcript", stageId: "green", attempt: 1, body: "a\nb\nc\n" });
     mock.timers.tick(TRANSCRIPT_UPLOAD_MS * 3);
     await turn();
-    assert.equal(sent.length, 1, "nothing new, nothing uploaded");
-    calls[1].say("d");
-    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
-    await turn();
-    assert.equal(sent.at(-1)?.body, "a\nb\nc\nd\n");
+    assert.equal(sent.length, 2, "nothing new, nothing uploaded");
     meter.close();
     calls[1].say("e");
     mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
     await turn();
     assert.equal(sent.length, 2, "close stops the uploads");
+  });
+
+  test("the first message after a quiet spell goes up at once, and the next within the interval waits for it (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const sent: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, { upload: async (b) => void sent.push(b.body) });
+    meter.open("green", 1);
+    void meter.ask(args);
+    calls[0].say("a");
+    await turn();
+    assert.deepEqual(sent, ["a\n"]);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS - 2);
+    calls[0].say("b");
+    await turn();
+    assert.deepEqual(sent, ["a\n"], "within the interval of the last upload, a message waits for the tick");
+    mock.timers.tick(2);
+    await turn();
+    assert.deepEqual(sent, ["a\n", "a\nb\n"]);
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS * 4);
+    await turn();
+    calls[0].say("c");
+    await turn();
+    assert.deepEqual(sent.at(-1), "a\nb\nc\n", "after a quiet spell, the next message goes up at once");
+    meter.close();
   });
 
   test("a failed upload is logged, never fails the call, and the next tick tries again with nothing new", async (t) => {

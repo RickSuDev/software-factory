@@ -11,6 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
+import type { BackgroundRead } from "./background-runs.ts";
 import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
@@ -269,6 +270,27 @@ describe("sh's time limit (PBI 399)", () => {
     assert.equal(r.stopped, false);
     assert.notEqual(r.code, 0);
     assert.ok(Date.now() - t < 10_000, "sh kept running after its signal aborted");
+  });
+});
+
+describe("sh's output as it comes (PBI 636)", () => {
+  test("hands each stream's output to onOutput while the command runs, and still gives all of it at the end", async () => {
+    const heard: [string, string][] = [];
+    let before = "";
+    const r = await sh("echo first; echo oops >&2; sleep 0.3; echo last", tmpdir(), 10_000, undefined, (stream, chunk) => {
+      heard.push([stream, chunk]);
+      if (chunk.includes("first")) before = "first";
+    });
+    assert.equal(before, "first");
+    assert.equal(heard.filter(([s]) => s === "stdout").map(([, c]) => c).join(""), "first\nlast\n");
+    assert.deepEqual(heard.filter(([s]) => s === "stderr"), [["stderr", "oops\n"]]);
+    assert.equal(r.code, 0);
+  });
+
+  test("a character split across two chunks reaches onOutput whole", async () => {
+    let heard = "";
+    await sh("printf '\\303'; sleep 0.2; printf '\\251\\n'", tmpdir(), 10_000, undefined, (_s, chunk) => { heard += chunk; });
+    assert.equal(heard, "é\n");
   });
 });
 
@@ -3791,6 +3813,61 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.ok(next.prompt.startsWith(interruptedNote(2)), next.prompt);
     assert.equal(next.prompt.match(/No one asked you to stop/g)?.length, 1);
     assert.match(next.prompt, /`npm run bdd`.*exited 0/s);
+  });
+
+  test("Green's agent reads its own run by the id the cell gave it: the output so far, then all of it with its exit code (PBI 636)", async () => {
+    const reads: BackgroundRead[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const shell: CellDeps["shell"] = async (command, cwd, limitMs, signal, onOutput) => {
+      if (command !== "npm test") return sh(command, cwd, limitMs, signal);
+      onOutput?.("stdout", "2 passing\n");
+      await gate;
+      onOutput?.("stderr", "a warning\n");
+      onOutput?.("stdout", "5 passing\n");
+      return { code: 0, out: "2 passing\na warning\n5 passing\n", all: "2 passing\na warning\n5 passing\n" };
+    };
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun || !a.readBackground) return;
+      const id = a.backgroundRun("npm test");
+      assert.equal(typeof id, "string");
+      reads.push(await a.readBackground(id as string));
+      release();
+      await new Promise((res) => setTimeout(res, 20));
+      reads.push(await a.readBackground(id as string));
+      reads.push(await a.readBackground("bg-999"));
+      return { sessionId: "s-green" };
+    }, deps: { shell } });
+    const bodies: string[] = [];
+    const upload = h.deps.api.upload;
+    h.deps.api.upload = async (b) => { if (b.kind === "transcript" && b.stageId === "green") bodies.push(b.body); return upload(b); };
+    await h.run();
+    const [first, second, third] = reads;
+    assert.ok(first && !first.denied && first.running && first.output === "2 passing\n", JSON.stringify(first));
+    assert.ok(second && !second.denied && !second.running && second.exitCode === 0, JSON.stringify(second));
+    assert.equal(second.output, "2 passing\na warning\n5 passing\n");
+    assert.ok(third?.denied);
+    const lines = bodies.at(-1)!.split("\n").filter((l) => l.includes("background_output")).map((l) => JSON.parse(l));
+    assert.deepEqual(lines.map((l) => [l.command, l.denied]), [["npm test", false], ["npm test", false], [null, true]]);
+  });
+
+  test("a run another attempt started is denied to the next attempt, which still reads its own (PBI 636)", async () => {
+    const ids: string[] = [];
+    const reads: BackgroundRead[] = [];
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun || !a.readBackground) return;
+      const id = a.backgroundRun(`npm test ${ids.length + 1}`) as string;
+      for (const earlier of ids) reads.push(await a.readBackground(earlier));
+      reads.push(await a.readBackground(id));
+      ids.push(id);
+      return { sessionId: `s-green-${ids.length}` };
+    }, deps: { shell: async (command, cwd, limitMs, signal) => command.startsWith("npm test") ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs, signal) } });
+    // The gate's test command fails the first time, so Green's second attempt begins.
+    const once = join(h.root, "failed-once");
+    h.deps.config.commands.test = `if [ -f "${fwd(once)}" ]; then exit 0; fi; touch "${fwd(once)}"; exit 1`;
+    await h.run();
+    assert.equal(ids.length, 2, "no second attempt began");
+    assert.deepEqual(reads.map((r) => [r.command, r.denied]), [["npm test 1", false], ["npm test 1", true], ["npm test 2", false]]);
   });
 
   test("interruptedNote says the cell interrupted the agent for its runs' results, no person asked it to stop, and it carries on with its stage (PBI 517)", () => {

@@ -4950,6 +4950,29 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while `ask` waits on the runs,
     stops them too,
     and `ask` then ends the stage with no further call.
+  - Since PBI 636 `backgroundRun` gives back the run's id,
+    and the hook's reason (`BACKGROUND_RUN_TAKEN(command, id)`) names that id
+    and the tool that reads the run's output, `mcp__factory__background_output`.
+    A cell call given `AgentArgs.readBackground` gets that tool from an in-process MCP server named `factory`
+    (`backgroundOutputTool`, made with the SDK's `createSdkMcpServer` and `tool`, its input `{ id }` a zod shape),
+    whose handler answers with what `readBackground` read,
+    as an error result when the cell denied the request.
+    The engine keeps one `BackgroundRuns` record per cell (`src/cell/background-runs.ts`),
+    each run under its owner, the run's branch with the stage and attempt open when the call started.
+    `sh` takes an optional `onOutput` that hears each chunk of stdout and stderr as it comes,
+    and `ask` writes those chunks into the record in the order printed,
+    or, with a `Shell` that hands none on, the run's whole output once it ends,
+    then the run's end: its exit code, and the limit when the cell stopped it there.
+    A read by the run's own attempt gets the output so far and says the run is still running,
+    or that it has printed nothing yet,
+    and once the run has ended gets its whole stdout and stderr with its exit code,
+    or with the time limit the cell stopped it at.
+    A read of a run another attempt or another cell started, or of an id the cell never gave out, is denied,
+    with a reason that says the agent can only read the output of background processes its own attempt started,
+    and none of the run's output.
+    Each read adds a `{"type":"background_output","command":...,"denied":...}` line to the attempt's record,
+    a denied one with its `reason` too,
+    and the engine's `end` appends the attempt's lines to the transcript it uploads.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

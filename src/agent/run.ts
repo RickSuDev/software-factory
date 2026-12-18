@@ -1,15 +1,16 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
-import { query, type AgentDefinition, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool, type AgentDefinition, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
+import { z } from "zod";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
 import { fenced } from "../core/fence.ts";
 import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
-import type { BackgroundRead } from "../cell/background-runs.ts";
+import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
@@ -46,7 +47,7 @@ export type AgentArgs = {
    * for it: the output so far while the run goes on, and all of it with how the run ended once it has ended. A run that
    * another attempt or another cell started is denied, and the attempt's transcript names the request and its command.
    */
-  readBackground?: (id: string) => BackgroundRead;
+  readBackground?: (id: string) => BackgroundRead | Promise<BackgroundRead>;
   /**
    * PBI 437: when it aborts, the call is interrupted, not aborted: its turn stops and it still ends with its result
    * message, so its cost and tokens are counted. `signal` stays the hard stop.
@@ -200,16 +201,33 @@ export function shellBackgroundedTestRun(input: unknown): string | null {
   return backgrounds(i.command) && isTestRun(i.command) ? i.command : null;
 }
 
-/** What the agent hears in place of its background test run's output: the cell runs it, and says how it ended. */
-export const BACKGROUND_RUN_TAKEN = (command: string) =>
-  `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.`;
+/**
+ * What the agent hears in place of its background test run's output: the cell runs it, and says how it ended. PBI 636:
+ * with the run's `id`, it names the tool that reads the run's output, so far or whole once it has ended.
+ */
+export const BACKGROUND_RUN_TAKEN = (command: string, id?: string) =>
+  `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.${id ? ` To read its output yourself, call the \`${BACKGROUND_OUTPUT_TOOL}\` tool with the run's id, \`${id}\`: while it runs you get what it has printed so far, and once it has ended, all of its stdout and stderr and its exit code. The Bash tool's own BashOutput and TaskOutput don't know this run, since the cell started it.` : ""}`;
+
+/**
+ * PBI 636: the tool a cell's agent reads a background run's output with, by the id the cell gave it for the run. A
+ * request the cell denies comes back as an error result holding the cell's reason.
+ */
+export function backgroundOutputTool(read: (id: string) => BackgroundRead | Promise<BackgroundRead>) {
+  return tool("background_output",
+    "Reads the output of a test run the cell started for you in the background, by the run id the cell gave you when it took the run: the output printed so far while the run goes on, and, once it has ended, its whole stdout and stderr with its exit code.",
+    { id: z.string().describe("The run id the cell gave you, such as bg-1") },
+    async ({ id }) => {
+      const r = await read(id);
+      return { content: [{ type: "text" as const, text: r.text }], ...(r.denied ? { isError: true } : {}) };
+    }, { annotations: { readOnlyHint: true }, alwaysLoad: true });
+}
 
 /** What the agent hears when it sends a test run to the background in its own shell: start it with `run_in_background`. */
 export const SHELL_BACKGROUND_REFUSED = (command: string) =>
   `\`${command}\` didn't run: it sends a test run to the background with \`&\` or \`nohup\`, where nothing bounds a wait on it. To run it in the background, call Bash again with \`run_in_background: true\` and the command without the \`&\` or \`nohup\`: the cell then runs it within the repo's \`command_timeout_minutes\` and tells you its exit status and the last lines of its output once it has ended. Or run it in the foreground.`;
 
 /** PBI 437: a PreToolUse hook that hands each background test run the call starts to `backgroundRun`, in its place. */
-function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => void): Options["hooks"] {
+function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => string | void): Options["hooks"] {
   return { PreToolUse: [{ matcher: "Bash", hooks: [async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const refused = shellBackgroundedTestRun(input.tool_input);
@@ -217,8 +235,8 @@ function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => vo
     const command = backgroundTestRun(input.tool_input);
     if (command === null) return {};
     // The agent's Bash keeps its working directory between calls, so the run starts where the agent is.
-    backgroundRun(command, input.cwd);
-    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command) } };
+    const id = backgroundRun(command, input.cwd);
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command, id || undefined) } };
   }] }] };
 }
 
@@ -272,7 +290,9 @@ export function agentOptions(a: AgentArgs): Options {
   const agents = factoryAgent(a.agent);
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
     disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}),
-    ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}) };
+    ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}),
+    // PBI 636: the tool that reads the call's background runs, in process, so its answers come from the cell's record.
+    ...(a.readBackground ? { mcpServers: { factory: createSdkMcpServer({ name: "factory", tools: [backgroundOutputTool(a.readBackground)] }) } } : {}) };
 }
 
 /** Folds a call's messages into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */

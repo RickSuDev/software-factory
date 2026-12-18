@@ -7,6 +7,7 @@ import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -28,6 +29,7 @@ import type { CarriedPr } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
+import { BackgroundRuns, type Owner } from "./background-runs.ts";
 import type { Git } from "./git.ts";
 
 /** The body of GET /context (Run contract 5). */
@@ -140,11 +142,14 @@ export type CellDeps = {
 
 /** What a command the cell ran ended with. `stopped` is true when the cell stopped it at its time limit (PBI 399). */
 export type ShResult = { code: number; out: string; all: string; stopped?: boolean };
+/** PBI 636: hears a command's output as it prints it, chunk by chunk, each on the stream it printed it to. */
+export type OnOutput = (stream: "stdout" | "stderr", chunk: string) => void;
 /**
  * Runs `command` in `cwd` as `sh` does, and stops it once it has run for `limitMs` (PBI 399), or once `signal` aborts,
- * as when the call that started a background test run ends abnormally (PBI 437).
+ * as when the call that started a background test run ends abnormally (PBI 437). `onOutput`, when given, hears its
+ * output as it comes, so a background run's output so far can be read while it runs (PBI 636).
  */
-export type Shell = (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => Promise<ShResult>;
+export type Shell = (command: string, cwd: string, limitMs: number, signal?: AbortSignal, onOutput?: OnOutput) => Promise<ShResult>;
 
 const RENEW_MS = 60_000;
 const RENEW_GIVE_UP = 3; // a cell stops itself after 3 minutes of failed renewals
@@ -285,7 +290,7 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string,
  * stop reaches what it started, such as the node that `npm test` runs or cucumber-js's workers, and not only `sh`:
  * SIGTERM first, then SIGKILL for whatever is left after STOP_GRACE_MS.
  */
-export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, signal?: AbortSignal): Promise<ShResult> {
+export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, signal?: AbortSignal, onOutput?: OnOutput): Promise<ShResult> {
   return new Promise((resolve) => {
     const child = spawn("sh", ["-c", command], { cwd, env: commandEnv(), detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const stdout: Buffer[] = [];
@@ -301,16 +306,24 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
       }
     };
     // As execFile's maxBuffer did: output past the cap kills the command, which then fails.
-    const take = (into: Buffer[]) => (b: Buffer) => {
-      size += b.length;
-      if (size <= MAX_OUTPUT) into.push(b);
-      else if (!overflow) {
-        overflow = true;
-        kill("SIGKILL");
-      }
+    // PBI 636: a decoder per stream, so a character split across two chunks reaches onOutput whole.
+    const take = (into: Buffer[], stream: "stdout" | "stderr") => {
+      const decoder = new StringDecoder("utf8");
+      return (b: Buffer) => {
+        size += b.length;
+        if (size <= MAX_OUTPUT) {
+          into.push(b);
+          const text = decoder.write(b);
+          if (text) onOutput?.(stream, text);
+        }
+        else if (!overflow) {
+          overflow = true;
+          kill("SIGKILL");
+        }
+      };
     };
-    child.stdout.on("data", take(stdout));
-    child.stderr.on("data", take(stderr));
+    child.stdout.on("data", take(stdout, "stdout"));
+    child.stderr.on("data", take(stderr, "stderr"));
     let grace: NodeJS.Timeout | undefined;
     const stop = () => {
       if (grace) return;
@@ -1071,7 +1084,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 399: every command the cell runs, the gate's, the Definition of Done's and setup, gets the repo's limit.
   const limitMinutes = config.commandTimeoutMinutes ?? DEFAULT_COMMAND_TIMEOUT_MINUTES;
   const shell = d.shell ?? sh;
-  const exec = (command: string, cwd = dir, signal?: AbortSignal) => shell(command, cwd, limitMinutes * 60_000, signal);
+  const exec = (command: string, cwd = dir, signal?: AbortSignal, onOutput?: OnOutput) => shell(command, cwd, limitMinutes * 60_000, signal, onOutput);
+  // PBI 636: the record of the background runs this cell's agents start, which an attempt reads its own runs' output from.
+  const backgroundRuns = new BackgroundRuns();
+  const ownerOf = (c: { stageId: string; attempt: number }): Owner => ({ cell: ctx.branch, stageId: c.stageId, attempt: c.attempt });
   // What a gate command that didn't pass says: that the cell stopped it, or its exit code and output as before.
   const failedRun = (what: string, command: string, r: ShResult) =>
     r.stopped ? stoppedFinding(what, command, limitMinutes, r.out) : `${what} exited ${r.code}: ${r.out.trim()}`;
@@ -1253,8 +1269,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         console.error(`stopped attempt ${c.stageId}-${c.attempt}: ${kind} upload failed, reporting stopped anyway:`, e);
       });
     };
+    // PBI 636: each request the attempt's agent made to read a background run's output, allowed or denied, with its command.
+    const transcript = m.transcript + backgroundRuns.transcript(ownerOf(c)).map((l) => `${l}\n`).join("");
     const uploads = async () => {
-      if (m.transcript) await upload("transcript", m.transcript);
+      if (transcript) await upload("transcript", transcript);
       if (c.report !== null) await upload("report", c.report);
     };
     if (status === "stopped") await uploads();
@@ -1295,8 +1313,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // A stop or a lost lease stops them too, even once the call is over and the cell waits on them.
       const runSignal = AbortSignal.any([abort.signal, cancel.signal]);
       let over = false;
-      const backgroundRun = (command: string, cwd?: string) => {
-        const ended = exec(command, withinCheckout(cwd), runSignal).then((r) => backgroundRunResult(command, r, limitMinutes));
+      // PBI 636: the call's runs and its reads belong to the attempt open as it starts.
+      const owner = ownerOf(current ?? { stageId, attempt: 0 });
+      const backgroundRun = (command: string, cwd?: string): string => {
+        const id = backgroundRuns.start(owner, command);
+        // sh hands the output on as it comes. A shell that doesn't leaves the record the whole of it once the run ends.
+        let streamed = false;
+        const ended = exec(command, withinCheckout(cwd), runSignal, (stream, chunk) => {
+          streamed = true;
+          backgroundRuns.write(id, stream, chunk);
+        }).then((r) => {
+          if (!streamed && r.all) backgroundRuns.write(id, "stdout", r.all);
+          backgroundRuns.end(id, { code: r.code, ...(r.stopped ? { stoppedAtMinutes: limitMinutes } : {}) });
+          return backgroundRunResult(command, r, limitMinutes);
+        });
         runs.push(ended);
         // The call is interrupted first, so it still ends with its result and the stage's meter counts what it spent.
         // Only a call the interrupt doesn't end is aborted, at RUN_GRACE_MS, so the stage still goes on within it.
@@ -1305,11 +1335,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           interrupt.abort();
           return graceSleep(INTERRUPT_GRACE_MS).then(() => { if (!over) call.abort(new Error(`the agent's call was still going ${RUN_GRACE_MS / 60_000} minutes after its test run \`${command}\` ended`)); });
         });
+        return id;
       };
+      const readBackground = (id: string) => backgroundRuns.read(owner, id);
       let r: AgentResult;
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
-          signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
+          signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}) }).finally(() => { over = true; }));
       } catch (e) {
         // A stop, a usage limit, a lost lease or a failed call: the call's runs are stopped and over before the cell goes on.
         cancel.abort();

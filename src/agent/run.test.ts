@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
+import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
 
 const ids = { uuid: "00000000-0000-0000-0000-000000000000", session_id: "s1" };
 
@@ -465,5 +466,48 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   test("a call given no hand, and a judge, get no hook", () => {
     assert.equal(agentOptions({ ...base, mode: "cell" }).hooks, undefined);
     assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);
+  });
+});
+
+describe("reading a background run's output (PBI 636)", () => {
+  const preToolUse = (o: ReturnType<typeof agentOptions>) => {
+    const m = o.hooks?.PreToolUse?.find((x) => x.matcher === "Bash");
+    assert.ok(m, "no PreToolUse hook on Bash");
+    return (tool_input: unknown) => m.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input, tool_use_id: "t", session_id: "s", transcript_path: "", cwd: "." } as never,
+      "t", { signal: new AbortController().signal });
+  };
+  const allowed = (text: string): BackgroundRead => ({ denied: false, command: "npm test", output: "2 passing\n", running: true, exitCode: null, stoppedAtMinutes: null, text });
+
+  test("the agent is told its run's id and the tool that reads the run's output", async () => {
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: () => "bg-7", readBackground: () => allowed("") }));
+    const out = await hook({ command: "npm test", run_in_background: true }) as any;
+    assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN("npm test", "bg-7"));
+    assert.ok(BACKGROUND_RUN_TAKEN("npm test", "bg-7").includes("`bg-7`"));
+    assert.ok(BACKGROUND_RUN_TAKEN("npm test", "bg-7").includes(BACKGROUND_OUTPUT_TOOL));
+  });
+
+  test("a call the cell hands readBackground gets the background_output tool, which answers with what the cell read", async () => {
+    const asked: string[] = [];
+    const o = agentOptions({ ...base, mode: "cell", backgroundRun: () => "bg-1", readBackground: (id) => { asked.push(id); return allowed("still running: 2 passing"); } });
+    assert.ok(o.mcpServers?.factory, "no factory MCP server");
+    assert.equal(BACKGROUND_OUTPUT_TOOL, "mcp__factory__background_output");
+    const t = backgroundOutputTool((id) => { asked.push(id); return allowed("still running: 2 passing"); });
+    assert.equal(t.name, "background_output");
+    const r = await t.handler({ id: "bg-1" }, {});
+    assert.deepEqual(asked, ["bg-1"]);
+    assert.deepEqual(r.content, [{ type: "text", text: "still running: 2 passing" }]);
+    assert.ok(!r.isError);
+  });
+
+  test("a denied read answers with the cell's reason, as an error", async () => {
+    const t = backgroundOutputTool(() => ({ denied: true, command: "npm run bdd", reason: "not yours", text: "denied: not yours" }));
+    const r = await t.handler({ id: "bg-2" }, {});
+    assert.deepEqual(r.content, [{ type: "text", text: "denied: not yours" }]);
+    assert.equal(r.isError, true);
+  });
+
+  test("a call given no readBackground, and a judge, get no tool", () => {
+    assert.equal(agentOptions({ ...base, mode: "cell", backgroundRun: () => {} }).mcpServers, undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", readBackground: () => allowed("") }).mcpServers, undefined);
   });
 });

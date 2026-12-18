@@ -5792,6 +5792,16 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
 
+    The agent is told the run's id, and can read the run's output by that id with the cell's <code>background_output</code> tool while the run goes on:
+
+    the output printed so far while the run is still running, and its whole stdout and stderr with its exit code once it has ended,
+
+    or with the time limit when the cell stopped it there.
+
+    An attempt reads only the runs it started itself: a request for a run another attempt or another cell started is denied,
+
+    and the attempt's transcript gets an entry naming the denied request, the run's command and why (PBI 636).
+
     This repo sets 40.
 
     <span class="tag call">My call</span></li>

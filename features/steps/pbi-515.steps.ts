@@ -221,8 +221,8 @@ export function prepare(world: object) {
   Object.assign(run, mine(world).saved);
 }
 
-// PBI 809's next claims are this file's, so it prepares them too.
-BeforeStep({ tags: "@pbi-515 or @pbi-809" }, function ({ pickleStep }) {
+// PBI 809's and #808's next claims are this file's, so it prepares them too.
+BeforeStep({ tags: "@pbi-515 or @pbi-808 or @pbi-809" }, function ({ pickleStep }) {
   const w = this as { pbi18?: CellCtx; pbi128?: ReviewCtx };
   if (!w.pbi18) return;
   if (pickleStep.text === "the cell runs") return prepare(this);
@@ -272,9 +272,11 @@ function addressPushes(world: object, label: string) {
   git(tmp, "add", "-A");
   git(tmp, "commit", "-q", "-m", "main moves on");
   git(tmp, "push", "-q", "origin", "main");
-  // The PR addresser answers the person's thread with a reply, so address has nothing but the base merge to push.
-  assert.ok(pr128(world).personThreads.length > 0, "no person's thread was set up");
-  ci292(world).replyToPerson = true;
+  // The PR addresser answers the person's thread with a reply, so address has nothing but the base merge to push, unless
+  // a step already said how it answers that thread, as #808's "fixes the person's thread with the commit" does.
+  const c = pr128(world);
+  assert.ok(c.personThreads.length > 0, "no person's thread was set up");
+  if (!c.addresses.some((a) => a.actions.has(c.personThreads[0].body))) ci292(world).replyToPerson = true;
 }
 
 function addresserFixIs(world: object, label: string) {

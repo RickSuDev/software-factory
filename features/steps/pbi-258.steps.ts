@@ -26,6 +26,7 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, done, reviewerCall, type Ctx as PrCtx } from "./pbi-128.steps.ts";
 import { ctx as pbi12, polled, REPO as REPO12 } from "./pbi-12.steps.ts";
 import { factoryResolvedThread } from "./pbi-318.steps.ts";
+import { pbi808 } from "./pbi-808.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 
 // ---- the poller and the webhook ----
@@ -430,6 +431,7 @@ Then("the factory resolved that thread only after CI passed on the addresser's n
 });
 
 Then("the factory posted the reply {string} in the thread {string}", function (reply: string, body: string) {
+  if (pbi808.active(this)) return pbi808.postedReply(this, reply, body);
   const { c } = done(this);
   const p = personByBody(this, body);
   const replies = (c.host.reviewComments.get(`${CELL_REPO}#${PR}`) ?? []).filter((x) => x.threadId === p.threadId && x.author === "factory[bot]");
@@ -450,6 +452,7 @@ Then("the factory resolved the thread {string} after posting that reply", functi
 // PBI 318 uses the same phrase for a thread of the factory's own PR review, so a world with no PBI 258 cell goes to
 // its check.
 Then("the factory resolved the thread {string}", function (body: string) {
+  if (pbi808.active(this)) return pbi808.resolvedThread(this, body);
   if (!(this as { pbi258cell?: Track }).pbi258cell) return factoryResolvedThread(this, body);
   done(this);
   const p = personByBody(this, body);

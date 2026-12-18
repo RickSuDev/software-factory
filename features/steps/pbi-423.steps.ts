@@ -342,7 +342,9 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
   // PBI 515: a stage that ended its claim while CI on its commit was still running, reported `stopped` with `ciPending`,
   // is resumed at that CI read: the cell API hands the next claim the commit and when the stage began waiting on it.
   const waited = first.calls.filter((x) => x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending).at(-1);
-  const ciWait = waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since) } : undefined;
+  // Address's wait also names the threads its addresser marked fixed, which the cell API hands on as `fixed` (#808).
+  const ciWait = waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since),
+    ...(waited.body.ciPending.fixed ? { fixed: waited.body.ciPending.fixed } : {}) } : undefined;
   run.context = { ...run.context, stageAttempts: attempts, failedCiHeads, ...(ciWait ? { ciWait } : {}) };
   m.claim = 2;
   m.startedOn = null;

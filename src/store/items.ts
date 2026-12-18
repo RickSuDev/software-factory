@@ -548,6 +548,14 @@ export async function claimNext(
   const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, claimParams(opts));
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
+  // The wait the item's last claim ended on, while CI on the commit its stage pushed was still running (PBI 515), read
+  // before this claim's own transition becomes the last.
+  const wait = (await c.query<{ event: string | null; stage_id: string; since: string }>(
+    `select payload->>'event' as event, payload->>'stageId' as stage_id, payload->>'since' as since from event
+     where item_id = $1 and kind = 'transition' order by at desc, id desc limit 1`,
+    [itemId],
+  )).rows.filter((w) => w.event === "ci_pending")[0];
+  const ciWait = wait ? { stageId: wait.stage_id, since: new Date(wait.since) } : null;
   await transitionItem(c, itemId, "claimed", system(owner));
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,
@@ -574,10 +582,21 @@ export async function claimNext(
     runId = run.rows[0].id;
   } else {
     runId = open.rows[0].id;
-    // Run contract 10: reviews older than the claim that starts an address run have been addressed.
-    if (open.rows[0].next_stage === "address") await c.query("update run set reviews_seen_at = $2 where id = $1", [runId, now]);
+    const seen = reviewsSeenAtClaim(open.rows[0].next_stage, now, ciWait);
+    if (seen) await c.query("update run set reviews_seen_at = $2 where id = $1", [runId, seen]);
   }
   return { itemId, runId, generation: lease.rows[0].lease_generation };
+}
+
+/**
+ * The time a claim at `now` of an open run at `nextStage` marks the run's reviews seen up to, or null to leave the mark
+ * as it is. The poller sends an InReview item back to address only for a trusted review or comment newer than the mark.
+ * Run contract 10: reviews older than the claim that starts an address run have been addressed. `ciWait` is the wait
+ * the item's last claim ended on, at `stageId`, while CI on the commit it pushed still ran from `since` (PBI 515), or
+ * null when it ended on none.
+ */
+export function reviewsSeenAtClaim(nextStage: string | null, now: Date, _ciWait: { stageId: string; since: Date } | null): Date | null {
+  return nextStage === "address" ? now : null;
 }
 
 /** Pushes the lease out to now + LEASE_EXPIRY_MS while `generation` is current. An older generation gets "lost" and changes nothing. */

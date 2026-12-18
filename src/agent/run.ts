@@ -9,6 +9,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
+import type { BackgroundRead } from "../cell/background-runs.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
@@ -37,9 +38,15 @@ export type AgentArgs = {
    * PBI 437: the cell's hand on each test run the call starts in the background, by its command, so the cell runs it
    * within `command_timeout_minutes` and, once it has ended, the stage goes on within 5 minutes with its result, however
    * the call waits on the run's log. `cwd` is the agent's working directory when it started the run. A call given none
-   * runs its test runs itself.
+   * runs its test runs itself. PBI 636: it gives back the run's id, by which the call can ask to read the run's output.
    */
-  backgroundRun?: (command: string, cwd?: string) => void;
+  backgroundRun?: (command: string, cwd?: string) => string | void;
+  /**
+   * PBI 636: answers the call's request to read the output of a background run, by the id `backgroundRun` gave back
+   * for it: the output so far while the run goes on, and all of it with how the run ended once it has ended. A run that
+   * another attempt or another cell started is denied, and the attempt's transcript names the request and its command.
+   */
+  readBackground?: (id: string) => BackgroundRead;
   /**
    * PBI 437: when it aborts, the call is interrupted, not aborted: its turn stops and it still ends with its result
    * message, so its cost and tokens are counted. `signal` stays the hard stop.

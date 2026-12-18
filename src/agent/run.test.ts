@@ -361,7 +361,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a background test run goes to the cell, and the agent is told the cell hands it the run's result", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     const out = await hook({ command: "npm run bdd 2>&1 | tee /tmp/bdd.log", run_in_background: true }) as any;
     assert.deepEqual(runs, ["npm run bdd 2>&1 | tee /tmp/bdd.log"]);
     assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
@@ -370,14 +370,14 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a background test run goes to the cell with the agent's working directory", async () => {
     const runs: [string, string | undefined][] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => runs.push([c, cwd]) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => void runs.push([c, cwd]) }));
     await hook({ command: "npm test", run_in_background: true }, "/repo/web");
     assert.deepEqual(runs, [["npm test", "/repo/web"]]);
   });
 
   test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     assert.deepEqual(await hook({ command: "npm test" }), {});
     assert.deepEqual(await hook({ command: "npm test", run_in_background: false }), {});
     assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
@@ -389,7 +389,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a test run sent to the background with & or nohup is refused, and the agent told to use run_in_background", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const input of [{ command: "npm run bdd > /tmp/bdd.log 2>&1 &" }, { command: "nohup npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: false },
       { command: "npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: true }, { command: "timeout 900 npm run bdd > /tmp/bdd.log 2>&1 &" },
       { command: `(npm run bdd > /tmp/bdd.log 2>&1; echo "exit:$?" >> /tmp/bdd.log) &` }]) {
@@ -421,7 +421,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a wrapped test run sent to the background, outside or inside its quoted command, is refused with the unwrapped run's message (PBI 509)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const command of [`bash -c "npm run bdd > /tmp/bdd.log 2>&1" &`, `nohup sh -c "npm test" > /tmp/test.log 2>&1 &`,
       `bash -c "npm run bdd > /tmp/bdd.log 2>&1 &"`, `zsh -c "nohup npm test > /tmp/test.log 2>&1 &"`])
       for (const run_in_background of [false, true]) {
@@ -442,7 +442,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     for (const c of wrapped) assert.ok(isTestRun(c), c);
     for (const c of [`bash -o pipefail -c "tail -f /tmp/bdd.log"`, `bash -euo pipefail -c "tail -f /tmp/bdd.log"`, `bash --login -c "npm run dev"`]) assert.ok(!isTestRun(c), c);
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const c of wrapped) {
       const command = `${c} &`;
       const out = await hook({ command }) as any;
@@ -454,7 +454,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a wrapped background test run made with run_in_background is the cell's to run (PBI 509)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     const command = `bash -c "npm run bdd > /tmp/bdd.log 2>&1"`;
     const out = await hook({ command, run_in_background: true }) as any;
     assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN(command));

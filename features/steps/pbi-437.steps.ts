@@ -39,8 +39,16 @@ export type Plan = { minutes: number; out: string; exit: number };
 export type Entry = { cmd: string; event: "started" | "ended"; at: number; pid: number; minutes?: number; stopped?: boolean; limit?: number | null };
 
 export type Ctx = {
-  /** The stage whose agent starts the run, and the run's command. */
-  starter: { stage: Stage; cmd: string } | null;
+  /**
+   * The stage whose agent starts the run, and the run's command, the one its agent waits on. `cmds`, when set, are all
+   * the runs the agent starts, in order, as PBI 517's steps set.
+   */
+  starter: { stage: Stage; cmd: string; cmds?: string[] } | null;
+  /**
+   * PBI 517: replaces what the agent does once it has its brief, after the wait is recorded, as PBI 517's steps do to
+   * end the call on an interrupt. `r` is the harness's own result.
+   */
+  override?: (a: any, r: any) => Promise<any>;
   plans: Map<string, Plan>;
   timeout: number | null;
   bin: string; planFile: string; logFile: string; clockFile: string; outDir: string;
@@ -70,8 +78,11 @@ export function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-/** How the log names a command: npm's arguments lose their quotes on the way in. */
-export const key = (cmd: string) => cmd.trim().replace(/["']/g, "").replace(/\s+/g, " ");
+/**
+ * How the log names a command: npm's arguments lose their quotes on the way in, and a redirect of its output, as in
+ * PBI 517's "npm test > test-output.txt", never reaches npm.
+ */
+export const key = (cmd: string) => cmd.replace(/\s*>.*$/, "").trim().replace(/["']/g, "").replace(/\s+/g, " ");
 export const clock = (m: Ctx) => Number(readFileSync(m.clockFile, "utf8"));
 const stageOf = (s: string): Stage => (s === "Red" ? "red" : "green");
 
@@ -143,6 +154,7 @@ function agent(m: Ctx, c: CellCtx) {
     const brief = a.mode !== "judge" && !a.agent && !String(a.prompt).startsWith("# Definition of Done");
     if (!s || m.wait || !brief || c.stage !== s.stage) return r;
     m.wait = { how: "waiting", endedAt: null, callIndex: c.agentCalls.length - 1 };
+    if (m.override) return m.override(a, r);
     if (m.call) {
       if (!(await m.call(a))) { m.wait = { ...m.wait, how: "none", endedAt: clock(m) }; return r; }
     } else if (typeof a.backgroundRun === "function") a.backgroundRun(s.cmd);
@@ -163,11 +175,11 @@ function agent(m: Ctx, c: CellCtx) {
   };
 }
 
-Before({ tags: "@pbi-437" }, function () {
+Before({ tags: "@pbi-437 or @pbi-517" }, function () {
   setUp437(this);
 });
 
-/** PBI 437's run: the engine harness with the stand-ins first on PATH, the fake clock and the agent that waits on a log. */
+/** A fresh run for item 482: the engine harness with the stand-ins first on PATH, the fake clock and the agent that waits on a log, as PBI 437's and PBI 517's scenarios use. */
 export function setUp437(world: object): Ctx {
   const c = setUp(world, "green", true);
   const m: Ctx = {
@@ -214,6 +226,15 @@ export const pbi437 = {
     mine(world).timeout = Number(value);
   },
   run: (world: object, stage: Stage) => runStage(world, stage),
+  // PBI 517's steps build on these.
+  ctx: (world: object) => mine(world),
+  prepare: (world: object) => setUp437(world),
+  plan: (world: object, cmd: string, p: Partial<Plan> & { minutes: number }) => plan(mine(world), cmd, p),
+  clock: (world: object) => clock(mine(world)),
+  /** The next message the stage's agent gets after its wait: the stage's next call's prompt. */
+  result: (world: object, stage: Stage) => result(world, stage),
+  saysExited: (text: string, cmd: string, n: number) => saysExited(text, cmd, n),
+  WAIT_MS,
 };
 
 // ---- Given ----

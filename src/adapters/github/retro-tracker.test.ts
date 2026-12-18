@@ -1,7 +1,7 @@
 // PBI 452: GitHub as the issue host a Retro files through.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { githubRetroTracker } from "./retro-tracker.ts";
+import { githubPullDiff, githubRetroTracker } from "./retro-tracker.ts";
 
 type Call = { route: string; params: Record<string, unknown> };
 
@@ -78,4 +78,26 @@ test("any other failure is thrown, so the filing is tried again", async () => {
   });
   await assert.rejects(tracker.label("acme/shop", "retro"));
   await assert.rejects(tracker.createLabel("acme/shop", { name: "retro", color: "c5def5", description: "" }));
+});
+
+test("reads a pull request's diff, and none for one GitHub has gone or can't render (PBI 917)", async () => {
+  const calls: Call[] = [];
+  let fail = 0;
+  const diff = githubPullDiff(async () => ({
+    async request(route: string, params: Record<string, unknown> = {}) {
+      calls.push({ route, params });
+      if (fail) throw failing(fail);
+      return { data: "diff --git a/x b/x\n" };
+    },
+  }));
+  assert.equal(await diff("acme/shop", 42), "diff --git a/x b/x\n");
+  assert.deepEqual(calls[0], {
+    route: "GET /repos/{owner}/{repo}/pulls/{pull_number}", params: { owner: "acme", repo: "shop", pull_number: 42, mediaType: { format: "diff" } },
+  });
+  for (const s of [404, 406, 422]) {
+    fail = s;
+    assert.equal(await diff("acme/shop", 42), null, String(s));
+  }
+  fail = 502;
+  await assert.rejects(diff("acme/shop", 42), /502/);
 });

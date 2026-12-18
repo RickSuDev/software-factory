@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Watch the Floor
 
-You stand in for the owner on three decisions. You approve every scenario sign-off, you put a reviewer on every PR that reaches InReview, and you restart the factory when the Floor asks for a restart. Everything else the Floor shows is the owner's to act on, and you report it.
+You stand in for the owner on four decisions. You approve every scenario sign-off, you put a reviewer on every PR that reaches InReview, you restart the factory when the Floor asks for a restart, and you keep at least five open bugs at Priority 1 and five at Priority 2. Everything else the Floor shows is the owner's to act on, and you report it.
 
 ## 1. Start the watch
 
@@ -32,6 +32,7 @@ Done when the first digest line arrives.
 | An item newly in the `failed:` part | Report it to the owner with why it failed and the last lines of its Run detail. The owner decides whether to re-queue it. |
 | `restart needed for <sha>` under banners | Restart the factory (below), unless a `--restart` you started is still running. |
 | Any other banner, `usage pause until`, or `next up` holds items while no `in flight` item is `InProgress` | Report what holds the factory, leaving out the `restart pending` banner while a `--restart` you started runs. Drain, Pause, the kill switch and the usage pause are the owner's controls. |
+| The watch starts, or you re-arm it | Top up the bug priorities (below). |
 | One item `InProgress` in the same stage for over an hour | Check its cell: `docker ps --filter ancestor=factory-cell:local`, then `docker exec <cell> ps -eo etime,args`. A long BDD run is normal; report only a cell with no live work. |
 
 A `FeatureChangeRequest` item shows on no part of the Floor yet. When an `InProgress` item leaves `in flight`, run `aspire logs cell-api --search "FeatureChangeRequest"`. A line `item N: InProgress -> FeatureChangeRequest (feature_change_requested)` means its stage asked to change a locked feature file. Report it with the request the factory posted as a comment on issue #N.
@@ -62,6 +63,21 @@ Done when it prints `done: the factory runs <sha>`. Any `STOP:` line ends it and
 - The main checkout has local commits, or uncommitted or untracked changes to a file `main` changes.
 
 A STOP after the drain says what it already did and leaves Prepare restart on, so the factory claims nothing until the owner acts. Resume or a worker restart that clears Prepare restart mid-drain also stops it, before any service restarts.
+
+**Topping up the bug priorities.** The factory claims by the Priority field on the board, Software Factory Project (number 4), so the bugs at Priority 1 and 2 are the ones it fixes next. List the open bugs with their priority:
+
+```
+open=$(gh issue list -R ricksu978/software-factory --label bug --state open -L 1000 --json number --jq '[.[].number]')
+gh project item-list 4 --owner ricksu978 --format json -L 2000 | jq -r --argjson open "$open" '.items[] | select(.content.type == "Issue" and (.content.number as $n | $open | index($n))) | "\(.priority // "none") #\(.content.number) \(.id)"'
+```
+
+Each line gives a bug's priority, its number and its board item id. A bug that closes drops out of the list, which is how a closed Priority 1 or 2 bug leaves a gap. While fewer than five lines read `1`, or fewer than five read `2`, move one bug up at a time:
+
+1. **Pick.** From the bugs below the gap's priority, take the one costing the factory the most now: failed or stopped attempts in the factory DB's `stage_run` whose messages trace to it, CI runs it failed, or hours items waited on it. Count over the last 7 days and keep the numbers for the comment.
+2. **Set.** `gh project field-list 4 --owner ricksu978 --format json --jq '.fields[] | select(.name == "Priority")'` gives the Priority field's id and the ids of its options `1` and `2`. Use those bare options, the ones the board's other priority bugs carry, never `P1` or `P2`. Then run `gh project item-edit --project-id "$(gh project view 4 --owner ricksu978 --format json --jq .id)" --id <item id> --field-id <field id> --single-select-option-id <option id>`.
+3. **Comment.** `gh issue comment <n> -R ricksu978/software-factory --body "Moving from priority <old> to <new>, because <reason>."` Write `no priority` for a bug that had none. The reason names the evidence from step 1, with its numbers.
+
+A bug moved from Priority 2 to Priority 1 opens a gap at 2, so the list runs again. Only move bugs up. Done when five or more lines read `1`, five or more read `2`, and every bug you moved has its comment. Report each move with its reason.
 
 **Reading a lost claim.** A `lease_expired` transition has three sources, told apart by the process that logs it:
 

@@ -8,12 +8,17 @@ import { dbTest, startTestDb } from "../store/test-db.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
-  agentCovering, coveringPrompt, fileDueRetros, holdsPlaceholder, PLACEHOLDER, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
+  agentCovering, coveringPrompt, diffPart, focusPart, mergedPullOf, fileDueRetros, holdsPlaceholder, PLACEHOLDER, QUOTE_MAX_CHARS, QUOTE_MAX_LINE_CHARS, readFactoryRules, specForWriter, fileRetro, filingMarker, parseCovering, parseWrittenPbi, repoFor, retroComment, retroPbiBody, retroView,
   sourceBoards, sourceLink, writerPrompt, RETRO_LABEL, type RepoLabel, type RetroBoard, type RetroFilingDeps, type RetroIssue, type RetroTracker,
 } from "./retro-filing.ts";
 
 const imp: RetroImprovement = { text: "Green broke a lint rule", kind: "inefficiency", stage: "Green", record: "Green attempt 1 transcript", about: "code" };
 const source = { title: "Checkout", repo: "acme/shop", externalId: "120" };
+/** PBI 917: an item's merged diff, changing two files. */
+const diff = [
+  "diff --git a/src/cart.ts b/src/cart.ts", "index 1..2 100644", "--- a/src/cart.ts", "+++ b/src/cart.ts", "@@ -1,1 +1,2 @@", " // kept", "+const total = price * qty",
+  "diff --git a/src/other.ts b/src/other.ts", "--- a/src/other.ts", "+++ b/src/other.ts", "@@ -1 +1 @@", "-old", "+new", "",
+].join("\n");
 const specHtml = (rule: string) =>
   `<html><body><section id="s6">\n<h2><span class="n">06</span> Leases</h2>\n<p>${rule}</p>\n</section></body></html>`;
 const issue = (number: number, open = true, body = "b"): RetroIssue => ({ repo: "acme/shop", number, title: `#${number}`, body, open, labels: [RETRO_LABEL] });
@@ -101,6 +106,71 @@ describe("where a retro PBI goes and what it says", () => {
   test("a comment holds the new occurrence and the link back", () => {
     const body = retroComment({ imp, source, marker: filingMarker("r", 1) });
     for (const s of [imp.text, "Green stage", "https://github.com/acme/shop/issues/120"]) assert.ok(body.includes(s), s);
+  });
+
+  test("diffPart is the hunks of the one file's section, and null for a file the diff doesn't change (PBI 917)", () => {
+    assert.deepEqual(diffPart(diff, "src/cart.ts"), ["@@ -1,1 +1,2 @@", " // kept", "+const total = price * qty"]);
+    assert.deepEqual(diffPart(diff, "src/other.ts"), ["@@ -1 +1 @@", "-old", "+new"]);
+    assert.equal(diffPart(diff, "src/none.ts"), null);
+    assert.equal(diffPart(diff, "src/cart"), null);
+  });
+
+  test("a code problem's retro PBI and comment quote its part of the merged diff in a diff block, a process problem's don't (PBI 917)", () => {
+    const code = { ...imp, part: "src/cart.ts" };
+    const written = { title: "t", body: "Why", acceptanceCriteria: ["It stops"] };
+    for (const body of [
+      retroPbiBody({ written, imp: code, source, closed: [], marker: "m", diff }), retroComment({ imp: code, source, marker: "m", diff }),
+    ]) {
+      assert.match(body, /```diff\n@@ -1,1 \+1,2 @@\n \/\/ kept\n\+const total = price \* qty\n```/);
+      assert.ok(body.includes("`src/cart.ts`"));
+      assert.ok(!body.includes("+new"));
+    }
+    const process = retroPbiBody({ written, imp: { ...imp, about: "process" }, source, closed: [], marker: "m", diff });
+    assert.ok(!process.includes("const total"));
+    const missing = retroPbiBody({ written, imp: { ...code, part: "src/none.ts" }, source, closed: [], marker: "m", diff });
+    assert.ok(missing.includes("The merged diff doesn't change `src/none.ts`."), missing);
+    const noDiff = retroComment({ imp: code, source, marker: "m", diff: null });
+    assert.ok(!noDiff.includes("```"));
+  });
+
+  test("a quote longer than the most lines is cut, and a fence outlasts any backticks in it (PBI 917)", () => {
+    const long = ["+++ b/a.md", "@@ -0,0 +1,500 @@", "+```", ...Array.from({ length: 500 }, (_, i) => `+line ${i}`)].join("\n");
+    const body = retroComment({ imp: { ...imp, part: "a.md" }, source, marker: "m", diff: long });
+    assert.ok(body.includes("````diff\n"), body.slice(0, 300));
+    assert.ok(!body.includes("+line 499"));
+    assert.ok(body.includes("lines more"));
+  });
+
+  test("a quote reaches the lines a problem names past line 60 of a new file, with context, and quotes from the top when they're outside the diff (PBI 917)", () => {
+    const lines = Array.from({ length: 249 }, (_, i) => (i + 1 === 140 ? "+    Then the kept slot holds M" : `+  line ${i + 1}`));
+    const added = ["diff --git a/features/x.feature b/features/x.feature", "new file mode 100644", "--- /dev/null", "+++ b/features/x.feature", "@@ -0,0 +1,249 @@", ...lines].join("\n");
+    const code = { ...imp, part: "features/x.feature" };
+    const body = retroComment({ imp: { ...code, lines: { from: 140, to: 140 } }, source, marker: "m", diff: added });
+    assert.ok(body.includes("Then the kept slot holds M"), body);
+    assert.ok(body.includes("`features/x.feature`, around line 140 as merged:"), body);
+    assert.ok(body.includes("@@ -0,0 +1,249 @@\n+  line 137\n"), body);
+    assert.ok(body.includes("+  line 143\n```"), body);
+    assert.ok(!body.includes("+  line 136\n") && !body.includes("+  line 144\n") && !body.includes("+  line 1\n"), body);
+    const outside = retroComment({ imp: { ...code, lines: { from: 900, to: 910 } }, source, marker: "m", diff: added });
+    assert.ok(outside.includes("+  line 1\n") && !outside.includes("around line"), outside);
+  });
+
+  test("focusPart counts new-file lines from each hunk's header, a removed line at the line it stood before (PBI 917)", () => {
+    const part = ["@@ -1,3 +1,3 @@", " a", "-b", "+B", " c", "@@ -20,2 +20,3 @@", " t", "+u", " v"];
+    assert.deepEqual(focusPart(part, 2, 2)?.slice(0, 4), ["@@ -1,3 +1,3 @@", " a", "-b", "+B"]);
+    assert.deepEqual(focusPart(part, 21, 21), ["@@ -20,2 +20,3 @@", " t", "+u", " v"]);
+    assert.equal(focusPart(part, 10, 12), null);
+  });
+
+  test("a quote's lines and its whole are cut in characters, saying how much isn't shown (PBI 917)", () => {
+    const minified = ["+++ b/a.js", "@@ -0,0 +1 @@", `+${"x".repeat(300_000)}`].join("\n");
+    const one = retroComment({ imp: { ...imp, part: "a.js" }, source, marker: "m", diff: minified });
+    assert.ok(one.length < QUOTE_MAX_CHARS + 2000, String(one.length));
+    assert.ok(one.includes(`1 line is cut at ${QUOTE_MAX_LINE_CHARS} characters.`), one.slice(-300));
+    const wide = ["+++ b/a.json", "@@ -0,0 +1,59 @@", ...Array.from({ length: 59 }, () => `+${"y".repeat(5000)}`)].join("\n");
+    const many = retroComment({ imp: { ...imp, part: "a.json" }, source, marker: "m", diff: wide });
+    assert.ok(many.length < QUOTE_MAX_CHARS + 2000, String(many.length));
+    assert.ok(many.includes("lines more of it aren't shown."), many.slice(-300));
   });
 
   test("the coverage check names each candidate, and keeps its answer to them", () => {
@@ -499,6 +569,29 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(t.issues.length, 0);
     const { rows } = await db.pool.query<{ filing_tries: number }>("select filing_tries from retro where item_id = $1", [id]);
     assert.equal(rows[0].filing_tries, 1);
+  });
+
+  test("each code problem quotes the item's merged diff, read once for its Retro (PBI 917)", async () => {
+    const id = await recorded([{ ...imp, part: "src/cart.ts" }, { ...imp, text: "Other", part: "src/cart.ts" }, { ...imp, about: "process" }]);
+    const t = fake();
+    const reads: string[] = [];
+    await fileDueRetros({ ...deps(t), mergedDiff: async (itemId) => (reads.push(itemId), diff) });
+    assert.deepEqual(reads, [id]);
+    const [a, b, c] = t.issues;
+    assert.ok(a.body.includes("+const total = price * qty") && b.body.includes("+const total = price * qty"));
+    assert.ok(!c.body.includes("const total"));
+  });
+
+  test("the merged pull of an item is its latest run's that merged, in the run's repo or else the item's (PBI 917)", async () => {
+    const id = await recorded([]);
+    assert.equal(await mergedPullOf(db.pool, id), null);
+    await db.pool.query("insert into run (item_id, run_number, pr_number, merge_sha) values ($1, 1, 7, 'abc'), ($1, 2, 9, null)", [id]);
+    assert.deepEqual(await mergedPullOf(db.pool, id), { repo: "acme/shop", number: 7 });
+    const repo = (await db.pool.query<{ id: string }>(
+      "insert into repo (host_adapter, url) values ('github', 'https://github.com/acme/shop-code') on conflict (url) do update set url = excluded.url returning id",
+    )).rows[0].id;
+    await db.pool.query("update run set repo_id = $2, merge_sha = 'def' where item_id = $1 and run_number = 2", [id, repo]);
+    assert.deepEqual(await mergedPullOf(db.pool, id), { repo: "acme/shop-code", number: 9 });
   });
 
   test("an issue filed but not recorded is found by its marker, not filed again", async () => {

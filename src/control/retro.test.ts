@@ -72,6 +72,42 @@ describe("retroPrompt", () => {
   });
 });
 
+describe("the Retro asks only for problems the merged result still has (PBI 917)", () => {
+  const sentences = (p: string) => p.split(/(?<=[.!?])\s+|\n/);
+  const asks = (p: string, words: RegExp[]) => sentences(p).some((s) => words.every((w) => w.test(s)));
+
+  test("asks it to list only problems the merged result still has, and to leave out any a later record shows fixed", () => {
+    const p = retroPrompt("Checkout", []);
+    assert.ok(asks(p, [/\bonly\b/, /\bproblems\b/, /\bmerged result\b/, /\bstill has\b/]), p);
+    assert.ok(asks(p, [/\bleave out\b/i, /\blater record\b/, /\bfixed\b/]), p);
+  });
+
+  test("asks it to still list a process problem, such as a stage that cost a retry, though the code was fixed", () => {
+    const p = retroPrompt("Checkout", []);
+    assert.ok(asks(p, [/\bstill\b/i, /\bprocess\b/, /\bretry\b/, /\bfixed\b/]), p);
+  });
+
+  test("asks a code problem for the part it is about, and parseRetro keeps it", () => {
+    assert.ok(retroPrompt("Checkout", []).includes('"part"'));
+    const reply = (part: unknown, about = "code") => JSON.stringify({
+      "What went well": [], "What can be improved": [{ text: "t", kind: "mistake", stage: "Green", record: "r", about, part }],
+    });
+    assert.equal(parseRetro(reply(" src/cart.ts "), given)?.canBeImproved[0].part, "src/cart.ts");
+    for (const none of [undefined, "", 7]) assert.equal(parseRetro(reply(none), given)?.canBeImproved[0].part, undefined, String(none));
+    // A process problem is about no part of the item's diff, so one it names is dropped.
+    assert.equal(parseRetro(reply("src/cart.ts", "process"), given)?.canBeImproved[0].part, undefined);
+    // PBI 917: the lines of the part it names, as a range or one line, kept only beside a part.
+    assert.ok(retroPrompt("Checkout", []).includes('"lines"'));
+    const withLines = (lines: unknown, part: unknown = "src/cart.ts") => JSON.stringify({
+      "What went well": [], "What can be improved": [{ text: "t", kind: "mistake", stage: "Green", record: "r", about: "code", part, lines }],
+    });
+    assert.deepEqual(parseRetro(withLines("138-146"), given)?.canBeImproved[0].lines, { from: 138, to: 146 });
+    assert.deepEqual(parseRetro(withLines(140), given)?.canBeImproved[0].lines, { from: 140, to: 140 });
+    for (const none of [undefined, "", "lots", 0, "3-x"]) assert.equal(parseRetro(withLines(none), given)?.canBeImproved[0].lines, undefined, String(none));
+    assert.equal(parseRetro(withLines("1-2", ""), given)?.canBeImproved[0].lines, undefined);
+  });
+});
+
 describe("parentFinal", () => {
   test("is Done or Not Done when every child agrees, and Partially Done for a mix", () => {
     assert.equal(parentFinal(["Done", "Done"]), "Done");
@@ -318,6 +354,70 @@ describe("the Retro queue", dbTest, () => {
       },
       { stage: "CI", record: "CI re-run of abcdef1", detail: "re-ran ci at 2026-12-05T11:30:00.000Z" },
     ]);
+  });
+
+  test("stageRecords lists each feature change request between the attempts around it, with its files (PBI 917)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at) values
+       ($1, 'specify', 1, 'passed', '2026-12-05T08:00:00Z'), ($1, 'green', 1, 'passed', '2026-12-05T09:00:00Z'),
+       ($1, 'green', 2, 'passed', '2026-12-05T11:00:00Z')`, [run],
+    );
+    const files = [{ path: "features/checkout.feature", reason: "It checks the wrong total.", before: "Then a total", after: "Then a total in euros" }];
+    await db.pool.query(
+      "insert into event (actor, actor_id, item_id, kind, payload, at) values ('agent', $2, $1, 'transition', $3, '2026-12-05T10:00:00Z')",
+      [id, run, { from: "InProgress", to: "FeatureChangeRequest", event: "feature_change_requested", featureChange: files }],
+    );
+    const records = await stageRecords(db.pool, id);
+    assert.deepEqual(records.map((r) => r.record), [
+      "specify attempt 1 transcript", "green attempt 1 transcript", "Feature change request 1", "green attempt 2 transcript",
+    ]);
+    const change = records[2];
+    assert.equal(change.stage, "Feature change");
+    for (const s of ["2026-12-05T10:00:00.000Z", "features/checkout.feature", "It checks the wrong total.", "Then a total in euros"]) {
+      assert.ok(change.detail?.includes(s), s);
+    }
+  });
+
+  test("a feature change request's record says whether the owner approved it, turned it down, or hasn't decided (PBI 917)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at) values
+       ($1, 'specify', 1, 'passed', '2026-12-05T08:00:00Z'), ($1, 'specify', 2, 'passed', '2026-12-05T11:00:00Z')`, [run],
+    );
+    const files = [{ path: "features/checkout.feature", reason: "Drop item M.", before: "Then the slot holds L and M", after: "Then the slot holds L" }];
+    const event = (at: string, kind: string, payload: object) => db.pool.query(
+      `insert into event (actor, actor_id, item_id, kind, payload, at) values ('${kind === "decision" ? "human" : "agent"}', $2, $1, $3, $4, $5)`,
+      [id, run, kind, payload, at],
+    );
+    const request = { from: "InProgress", to: "FeatureChangeRequest", event: "feature_change_requested", featureChange: files };
+    await event("2026-12-05T09:00:00Z", "transition", request);
+    await event("2026-12-05T09:30:00Z", "decision", { about: "feature_change", kind: "changes", via: "web", text: "Keep M, it is right." });
+    await event("2026-12-05T10:00:00Z", "transition", request);
+    await event("2026-12-05T10:30:00Z", "decision", { about: "feature_change", kind: "approve", via: "web", text: "Fine." });
+    await event("2026-12-05T12:00:00Z", "transition", request);
+    const changes = (await stageRecords(db.pool, id)).filter((r) => r.stage === "Feature change").map((r) => r.detail ?? "");
+    assert.equal(changes.length, 3);
+    assert.ok(changes[0].includes("turned it down at 2026-12-05T09:30:00.000Z") && changes[0].includes("Keep M, it is right."), changes[0]);
+    assert.ok(changes[1].includes("approved it at 2026-12-05T10:30:00.000Z"), changes[1]);
+    assert.ok(changes[2].includes("hasn't decided"), changes[2]);
+  });
+
+  test("stageRecords lists each review round's findings after its attempt, from the message it ended with (PBI 917)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, message) values
+       ($1, 'pr-review', 1, 'passed', '2026-12-05T08:00:00Z', 'Finding 1: src/cart.ts leaves the total unrounded.'),
+       ($1, 'address', 1, 'passed', '2026-12-05T09:00:00Z', 'Rounded it.'), ($1, 'pr-review', 2, 'passed', '2026-12-05T10:00:00Z', null)`, [run],
+    );
+    const records = await stageRecords(db.pool, id);
+    assert.deepEqual(records.map((r) => r.record), [
+      "pr-review attempt 1 transcript", "pr-review round 1 findings", "address attempt 1 transcript", "pr-review attempt 2 transcript",
+    ]);
+    assert.deepEqual(records[1], { stage: "pr-review", record: "pr-review round 1 findings", detail: "Finding 1: src/cart.ts leaves the total unrounded." });
   });
 
   test("each Retro in a sweep is timed by its own call, not the sweep's start", async () => {

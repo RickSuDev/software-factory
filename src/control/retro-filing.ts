@@ -25,6 +25,10 @@
 // file. So a rule change's Before can quote `main` word for word. A spec that can't be read from `main` fails the
 // filing with an error naming its path, and a writer reply that still holds a "To be filled in" placeholder isn't filed.
 // Either leaves the improvement unhandled, and the filing is tried again later.
+//
+// PBI 917: a retro PBI or comment about the item's feature files or code quotes the part of the item's merged diff the
+// problem names, so a reader can see it on `main`. The diff is read once per Retro, through `mergedDiff`, and a process
+// problem quotes none of it.
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
@@ -33,6 +37,7 @@ import type { FileSplitDeps } from "../gate/file-split.ts";
 import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
 import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.ts";
 import { currentEffort } from "../store/effort.ts";
+import { repoName } from "../store/runs.ts";
 import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
 
 /** The label every retro PBI carries, and that makes a closed issue count when the factory looks for one covering a problem. */
@@ -108,7 +113,25 @@ export type RetroFilingDeps = {
   covering: (improvement: RetroImprovement, candidates: RetroIssue[]) => Promise<number[]>;
   /** The factory's default policies, read from `main` in the worker. Without them, the policy directory's. */
   defaults?: DefaultPolicies;
+  /**
+   * PBI 917: the merged diff of the item whose id is given, as a unified diff of what its PR put on `main`, or null when
+   * it has none. A retro PBI or comment about the item's feature files or code quotes the part of it the problem is about.
+   */
+  mergedDiff?: (itemId: string) => Promise<string | null>;
 };
+
+/**
+ * PBI 917: the pull request that put the item's work on `main`: its latest run's whose PR merged, in the run's repo, or
+ * the item's when the run names none. Null when no run's PR merged, as for an item closed Not Done.
+ */
+export async function mergedPullOf(c: pg.Pool | pg.PoolClient, itemId: string): Promise<{ repo: string; number: number } | null> {
+  const r = (await c.query<{ url: string | null; repo: string | null; pr_number: number }>(
+    `select repo.url, i.repo, r.pr_number from run r join item i on i.id = r.item_id left join repo on repo.id = r.repo_id
+     where r.item_id = $1 and r.merge_sha is not null and r.pr_number is not null order by r.run_number desc limit 1`, [itemId],
+  )).rows[0];
+  const repo = r ? (r.url ? repoName(r.url) : r.repo) : null;
+  return r && repo ? { repo, number: r.pr_number } : null;
+}
 
 /** How long one writer or coverage call may run before it is stopped and counts as failed. */
 export const FILING_CALL_TIMEOUT_MS = 10 * 60_000;
@@ -131,6 +154,122 @@ export function filingMarker(retroId: string, improvement: number): string {
 /** The repo an improvement is filed in: the factory's for a process problem, and the PBI's for a code problem. */
 export function repoFor(about: RetroAbout, factoryRepo: string, itemRepo: string | null): string | null {
   return about === "process" ? factoryRepo : itemRepo;
+}
+
+/** PBI 917: the most lines of the merged diff one retro PBI or comment quotes. */
+export const QUOTE_MAX_LINES = 60;
+/** PBI 917: the most characters of one quoted line, so a minified or generated line can't fill a retro PBI. */
+export const QUOTE_MAX_LINE_CHARS = 300;
+/** PBI 917: the most characters of the quoted lines in all, well under GitHub's 65,536-character body limit. */
+export const QUOTE_MAX_CHARS = 8000;
+
+/**
+ * PBI 917: the hunks of `path`'s section in the unified diff `diff`, from its first "@@" line, or null when the diff
+ * doesn't change that file. A deleted file is found by its old path.
+ */
+export function diffPart(diff: string, path: string): string[] | null {
+  const lines = diff.split("\n");
+  const sections: string[][] = [];
+  for (const l of lines) {
+    if (l.startsWith("diff --git ") || sections.length === 0) sections.push([]);
+    sections[sections.length - 1].push(l);
+  }
+  const named = (l: string, mark: string) => {
+    const p = l.slice(mark.length).replace(/\t.*$/, "").trim();
+    return p === path || p === `a/${path}` || p === `b/${path}`;
+  };
+  for (const section of sections) {
+    const hunk = section.findIndex((l) => l.startsWith("@@"));
+    const header = hunk < 0 ? section : section.slice(0, hunk);
+    const plus = header.find((l) => l.startsWith("+++ "));
+    const minus = header.find((l) => l.startsWith("--- "));
+    const isIt = plus && plus !== "+++ /dev/null" ? named(plus, "+++ ") : minus ? named(minus, "--- ") : false;
+    if (!isIt || hunk < 0) continue;
+    const body = section.slice(hunk);
+    while (body.length && body[body.length - 1] === "") body.pop();
+    return body;
+  }
+  return null;
+}
+
+/** PBI 917: the lines of context a focused quote keeps on each side of the lines a problem is about. */
+export const QUOTE_CONTEXT = 3;
+
+/**
+ * PBI 917: the hunk lines of a file's diff part (from diffPart) whose new-file line numbers fall in `from`..`to`, with
+ * QUOTE_CONTEXT lines around them, each hunk's kept lines under its "@@" header. A removed line counts at the new-file
+ * line it stood before. Null when no line of the part falls in the range, so the caller quotes from the top.
+ */
+export function focusPart(part: string[], from: number, to: number): string[] | null {
+  const lo = from - QUOTE_CONTEXT;
+  const hi = to + QUOTE_CONTEXT;
+  const out: string[] = [];
+  let header: string | null = null;
+  let n = 0;
+  let any = false;
+  let gap = false;
+  for (const line of part) {
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (h) {
+      header = line;
+      n = Number(h[1]);
+      gap = false;
+      continue;
+    }
+    if (header === null) continue;
+    const at = n;
+    if (!line.startsWith("-") && !line.startsWith("\\")) n++;
+    if (at < lo || at > hi) {
+      if (out.length) gap = true;
+      continue;
+    }
+    if (header !== "") {
+      out.push(header);
+      header = "";
+    } else if (gap) out.push("…");
+    gap = false;
+    out.push(line);
+    any = any || (at >= from && at <= to);
+  }
+  return any ? out : null;
+}
+
+/**
+ * PBI 917: the lines of a retro PBI or comment that quote the part of the item's merged diff a code problem is about,
+ * so a reader can see the problem on `main`. None for a process problem, one that names no part, or an item whose
+ * merged diff wasn't read (`diff` undefined) or that merged nothing (null).
+ */
+function mergedQuote(imp: RetroImprovement, diff: string | null | undefined): string[] {
+  if (imp.about !== "code" || !imp.part || !diff) return [];
+  const whole = diffPart(diff, imp.part);
+  if (!whole) return ["", `The merged diff doesn't change \`${imp.part}\`.`];
+  // The lines the Retro named, when it named any the diff holds, and the file's hunks from the top when not.
+  const focused = imp.lines ? focusPart(whole, imp.lines.from, imp.lines.to) : null;
+  const part = focused ?? whole;
+  const where = focused && imp.lines
+    ? `, around ${imp.lines.from === imp.lines.to ? `line ${imp.lines.from}` : `lines ${imp.lines.from} to ${imp.lines.to}`} as merged`
+    : "";
+  const shown: string[] = [];
+  let total = 0;
+  let cut = 0;
+  for (const line of part.slice(0, QUOTE_MAX_LINES)) {
+    const kept = line.length > QUOTE_MAX_LINE_CHARS ? line.slice(0, QUOTE_MAX_LINE_CHARS) : line;
+    if (total + kept.length + 1 > QUOTE_MAX_CHARS) break;
+    if (kept !== line) cut++;
+    shown.push(kept);
+    total += kept.length + 1;
+  }
+  const ticks = Math.max(0, ...shown.map((l) => Math.max(0, ...(l.match(/`+/g) ?? []).map((m) => m.length))));
+  const fence = "`".repeat(Math.max(3, ticks + 1));
+  const more = part.length - shown.length;
+  const notes = [
+    ...(cut > 0 ? [`${cut} ${cut === 1 ? "line is" : "lines are"} cut at ${QUOTE_MAX_LINE_CHARS} characters.`] : []),
+    ...(more > 0 ? [`${more} lines more of it aren't shown.`] : []),
+  ];
+  return [
+    "", `The part of the merged diff it is about, in \`${imp.part}\`${where}:`, "", `${fence}diff`, ...shown, fence,
+    ...(notes.length ? ["", notes.join(" ")] : []),
+  ];
 }
 
 const occurrence = (imp: RetroImprovement) =>
@@ -236,8 +375,13 @@ export function holdsPlaceholder(w: WrittenPbi): boolean {
   return parseRuleChanges(w.body).some((c) => isPlaceholder(c.before) || isPlaceholder(c.after));
 }
 
-/** The body of a retro PBI: the writer's body, its acceptance criteria, and where the problem came from. */
-export function retroPbiBody(p: { written: WrittenPbi; imp: RetroImprovement; source: RetroSource; closed: RetroIssue[]; marker: string }): string {
+/**
+ * The body of a retro PBI: the writer's body, its acceptance criteria, and where the problem came from, with (PBI 917) the
+ * part of the item's merged diff a code problem is about.
+ */
+export function retroPbiBody(p: {
+  written: WrittenPbi; imp: RetroImprovement; source: RetroSource; closed: RetroIssue[]; marker: string; diff?: string | null;
+}): string {
   const earlier = p.closed.map((i) => `- ${issueUrl(i.repo, String(i.number))} (closed): ${i.title}`);
   return [
     p.written.body,
@@ -251,6 +395,7 @@ export function retroPbiBody(p: { written: WrittenPbi; imp: RetroImprovement; so
     `The Retro on ${sourceLink(p.source)} found this:`,
     "",
     occurrence(p.imp),
+    ...mergedQuote(p.imp, p.diff),
     ...(earlier.length ? ["", "Earlier retro PBIs for this problem, closed since:", "", ...earlier] : []),
     "",
     p.marker,
@@ -258,8 +403,8 @@ export function retroPbiBody(p: { written: WrittenPbi; imp: RetroImprovement; so
 }
 
 /** The comment on an open issue that covers the problem, a retro PBI or (PBI 547) an ordinary one, for its new occurrence. */
-export function retroComment(p: { imp: RetroImprovement; source: RetroSource; marker: string }): string {
-  return [`This happened again, in the Retro on ${sourceLink(p.source)}:`, "", occurrence(p.imp), "", p.marker].join("\n");
+export function retroComment(p: { imp: RetroImprovement; source: RetroSource; marker: string; diff?: string | null }): string {
+  return [`This happened again, in the Retro on ${sourceLink(p.source)}:`, "", occurrence(p.imp), ...mergedQuote(p.imp, p.diff), "", p.marker].join("\n");
 }
 
 /** The most body characters a coverage prompt gives a `retro` issue, and an ordinary open one. */
@@ -370,10 +515,14 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
   const source: RetroSource = { title: r.title, repo: r.repo, externalId: r.external_id };
   const failures: string[] = [];
   const improvements = r.body.canBeImproved ?? [];
+  // PBI 917: the item's merged diff, read once, and only when a code problem names a part of it to quote.
+  let merged: Promise<string | null> | undefined;
+  const diffFor = (imp: RetroImprovement) =>
+    imp.about === "code" && imp.part && d.mergedDiff ? (merged ??= d.mergedDiff(r.item_id)) : Promise.resolve(undefined);
   for (const [i, imp] of improvements.entries()) {
     if (handled.has(i)) continue;
     try {
-      const done = await fileImprovement(d, r.id, i, imp, source);
+      const done = await fileImprovement(d, r.id, i, imp, source, await diffFor(imp));
       if (!done) continue;
       await d.pool.query(
         `insert into retro_filing (retro_id, improvement, repo, action, issue_number, done_at) values ($1, $2, $3, $4, $5, $6)
@@ -416,7 +565,9 @@ export async function candidatesIn(tracker: RetroTracker, repo: string): Promise
 }
 
 /** Files or comments for one improvement. Null when it has nowhere to go: a code problem of an item with no repo. */
-async function fileImprovement(d: RetroFilingDeps, retroId: string, index: number, imp: RetroImprovement, source: RetroSource): Promise<Done | null> {
+async function fileImprovement(
+  d: RetroFilingDeps, retroId: string, index: number, imp: RetroImprovement, source: RetroSource, diff: string | null | undefined,
+): Promise<Done | null> {
   const repo = repoFor(imp.about, d.factoryRepo, source.repo);
   if (!repo) {
     console.warn(`The Retro on ${JSON.stringify(source.title)} found a code problem, but the item has no repo to file it in: ${imp.text}`);
@@ -441,7 +592,7 @@ async function fileImprovement(d: RetroFilingDeps, retroId: string, index: numbe
   const covered = others.filter((i) => covering.has(i.number)).sort((a, b) => b.number - a.number);
   const open = covered.find((i) => i.open);
   if (open) {
-    await d.tracker.comment(repo, open.number, retroComment({ imp, source, marker }));
+    await d.tracker.comment(repo, open.number, retroComment({ imp, source, marker, diff }));
     return { repo, action: "commented", number: open.number };
   }
   const closed = covered.filter((i) => !i.open).sort((a, b) => a.number - b.number);
@@ -459,7 +610,7 @@ async function fileImprovement(d: RetroFilingDeps, retroId: string, index: numbe
   if (holdsPlaceholder(written)) throw new Error(`the writer's PBI holds a "${PLACEHOLDER}" placeholder`);
   if (!(await d.tracker.label(repo, RETRO_LABEL))) await d.tracker.createLabel(repo, { ...RETRO_LABEL_DEF });
   const number = await d.tracker.fileIssue(repo, {
-    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker }), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
+    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker, diff }), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
   });
   if (!board) console.warn(`No backlog board maps ${repo}, so retro PBI ${repo}#${number} is on no board and the factory won't pick it up.`);
   // An add that fails leaves the improvement unhandled: the next try finds the issue by its marker and adds it then.

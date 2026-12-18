@@ -1021,7 +1021,13 @@ stateDiagram-v2
 
     While CI on the PR runs at PR review (PBI 735),
 
-    or while the item is InReview and its PR waits on a reviewer (PBI 897),
+    or at address or Green (#921),
+
+    while the item is InReview and its PR waits on a reviewer (PBI 897),
+
+    or while it waits on a person,
+
+    in NeedsInput with its question unanswered or in FeatureChangeRequest (#921),
 
     the item can't be claimed,
 
@@ -1053,6 +1059,10 @@ stateDiagram-v2
 
     such as address after the reviewer requests changes,
 
+    its question is answered,
+
+    or the Product Owner approves or turns down its feature change request,
+
     and no slot is free,
 
     the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
@@ -1075,11 +1085,13 @@ stateDiagram-v2
 
     at PR review, address or Green alike (PBI 899),
 
-    which lend theirs when they wait at PR review,
-
     then to those waiting on a person,
 
     each in claim order with the final-stage group left out.
+
+    Those waiting on CI or on a person lend the slots they take (#921),
+
+    so with ready and waiting PR work together the ready item takes a kept slot and no slot stays empty.
 
     An item a PR item depends on is PR work too:
 
@@ -1611,13 +1623,39 @@ stateDiagram-v2
 
     each question with its answer,
 
-    and each CI re-run.
+    each CI re-run,
 
-    Review findings with their verdicts,
+    each review round's findings, from the message its self-review or pr-review attempt ended with,
+
+    and each feature change request with its files, listed among the stage attempts by when it was made,
+
+    with the owner's decision on it: approved or turned down and when, or still waiting,
+
+    since only an approved one changed the feature files that merged (PBI 917).
+
+    Each review finding on its own with its verdict,
 
     base merges and the full transcripts aren't kept apart by the factory yet,
 
     so the call doesn't get them.
+
+    A later stage can change what an earlier one made,
+
+    as when a feature change rewrites a scenario Specify wrote,
+
+    or an address round changes code a review flagged.
+
+    So the call is asked to list only the problems in the item's feature files and code that the run's merged result still has,
+
+    and to leave out any a later record shows fixed,
+
+    since a retro PBI for one would ask for work <code>main</code> doesn't need.
+
+    It is asked to still list a problem in the factory's process,
+
+    such as a stage that cost a retry,
+
+    even when a later record shows the item's code fixed (PBI 917).
 
     It answers with one JSON object holding "What went well" and "What can be improved".
 
@@ -1628,6 +1666,12 @@ stateDiagram-v2
     the record that shows it,
 
     and whether it is about the factory's process or the PBI's own code (PBI 452).
+
+    A code problem also names its part,
+
+    the path of the feature file or code file it is about,
+
+    and, when it can, the lines of that file as merged, such as "138-146" (PBI 917).
 
     A reply missing a section,
 
@@ -1810,6 +1854,28 @@ stateDiagram-v2
     and a link to each closed <code>retro</code> issue that covered the problem,
 
     which stays closed.
+
+    A retro PBI or comment about a code problem quotes the part of the item's merged diff it names,
+
+    that file's hunks of the merged PR's diff in a fenced <code>diff</code> block.
+
+    When the Retro gave lines the diff holds, the quote keeps only those new-file lines, counted from each hunk's header,
+
+    with three lines of context around them, and otherwise it quotes the file's hunks from the top,
+
+    so a reader can see the problem on <code>main</code> (PBI 917).
+
+    The worker reads that diff from GitHub once per Retro,
+
+    for the PR of the item's latest run that merged.
+
+    A quote is cut at 60 lines and 8,000 characters, and each line in it at 300 characters,
+
+    with a note saying how many lines were cut short and how many more aren't shown.
+
+    A file the diff doesn't change is named as such,
+
+    and an item with no merged PR, or a process problem, quotes nothing.
 
     A repo without a <code>retro</code> label gets one just before the factory first files there,
 

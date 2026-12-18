@@ -31,7 +31,7 @@ import { pass, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running } from "./pbi-156.steps.ts";
-import { ctx as c157, handOver, lockSessions, logger, ownPool, terminate, watch, type Log, type Proxy } from "./pbi-157.steps.ts";
+import { ctx as c157, dbUrl, handOver, lockSessions, logger, ownPool, proxied, terminate, watch, type Log, type Proxy } from "./pbi-157.steps.ts";
 
 /** One start of the worker, and its exit once it has one. Times are the fake clock's, in milliseconds. */
 type Start = {
@@ -254,6 +254,30 @@ function down(world: object): void {
   p.cut();
 }
 
+/**
+ * What a new connection through the worker's proxy meets within `ms` real milliseconds: a database that answers a query,
+ * one that refuses the connection, or one that stays silent, so a step that takes the database down or brings it back
+ * can check it did.
+ */
+async function probe(world: object, ms = 10_000): Promise<"answered" | "refused" | "silent"> {
+  const client = new pg.Client({ connectionString: proxied(await dbUrl(), single(world).proxy.port, "pbi-377 probe") });
+  client.on("error", () => {});
+  const asked = (async () => {
+    try {
+      await client.connect();
+      await client.query("select 1");
+      return "answered" as const;
+    } catch {
+      return "refused" as const;
+    }
+  })();
+  try {
+    return await Promise.race([asked, sleep(ms).then(() => "silent" as const)]);
+  } finally {
+    void client.end().catch(() => {});
+  }
+}
+
 async function workerLockHolders(): Promise<number[]> {
   return (await need().pool.query<{ pid: number }>(
     `select pid from pg_locks where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
@@ -356,8 +380,9 @@ Given("a second worker is running beside it as a standby", long, async function 
   await until("the second worker stands by", () => log.lines.some((l) => /stand(s|ing)? by/i.test(l)), 30_000);
 });
 
-Given("the database refuses every connection", function () {
+Given("the database refuses every connection", long, async function () {
   single(this).proxy.refuse();
+  assert.equal(await probe(this), "refused", "a connection through the worker's proxy wasn't refused");
 });
 
 Given("the database went down and the worker has been started again {int} times", long, async function (n: number) {
@@ -391,16 +416,22 @@ Given("the database went down and the worker is waiting to be started again", lo
 When("the database stops answering for longer than the worker's lock check allows", long, async function () {
   const p = single(this).proxy;
   p.stall();
+  // A connection opened now gets no answer either, for as long as the stall lasts.
+  const silent = probe(this, LOCK_CHECK_MS * 2 + 1_000);
   // A fake clock fires its timers one after another, so a tick stuck on the stalled database would hold back the lock
   // check behind it, and the fake clock stands still here. The stall lasts longer, in real time, than the lock check's
   // query may take, and then the connections it held end, as a timeout ends them. Connections opened from here on stay
   // held until the database answers again.
   await sleep(LOCK_CHECK_MS * 2 + 1_000);
+  const met = await silent;
   p.cut();
+  assert.equal(met, "silent", `the stalled database didn't stay silent for longer than the lock check allows: a connection through it was ${met}`);
 });
 
-When("the database answers again", function () {
+When("the database answers again", long, async function () {
   single(this).proxy.answer();
+  const met = await probe(this);
+  assert.equal(met, "answered", `the database didn't answer again: a connection through the worker's proxy was ${met}`);
 });
 
 When("the second worker stops", long, async function () {
@@ -424,10 +455,12 @@ When("the worker's lock connection is ended by Postgres again", long, async func
   await endLock(this);
 });
 
-When("the database goes down and stays down", function () {
+When("the database goes down and stays down", long, async function () {
   const c = ctx(this);
   c.periodFrom = now(this);
   down(this);
+  const met = await probe(this);
+  assert.equal(met, "refused", `the database didn't go down: a connection through the worker's proxy was ${met}`);
 });
 
 When("the worker resource starts under `aspire run`", long, async function () {
@@ -436,11 +469,13 @@ When("the worker resource starts under `aspire run`", long, async function () {
   await startResource(this);
 });
 
-When("the database comes back", function () {
+When("the database comes back", long, async function () {
   const c = ctx(this);
   single(this).proxy.accept();
   c.backAt = now(this);
   c.startsAtBack = c.starts.length;
+  const met = await probe(this);
+  assert.equal(met, "answered", `the database didn't come back: a connection through the worker's proxy was ${met}`);
 });
 
 When("the started worker's lock connection is ended by Postgres within {int} minute of its start", long, async function (m: number) {
@@ -467,7 +502,12 @@ When("`aspire run` ends", long, async function () {
   const c = ctx(this);
   c.endedAt = now(this);
   c.startsAtEnd = c.starts.length;
-  await bounded(c.supervisor?.stop(), 30_000);
+  assert.ok(c.supervisor, c.missing ?? "the worker resource was never started");
+  const stopped = await Promise.race([
+    c.supervisor.stop().then(() => "stopped", (e: unknown) => `failed: ${String(e)}`),
+    sleep(30_000).then(() => "still stopping after 30 seconds"),
+  ]);
+  assert.equal(stopped, "stopped", `the worker resource didn't stop as \`aspire run\` ended: ${stopped}`);
 });
 
 // ---- Then ----
@@ -828,13 +868,16 @@ After({ tags: "@pbi-377 and @local" }, function () {
 Given("the owner has started the factory with `aspire run`", local, async function () {
   const l = lc(this);
   l.started = true;
-  sh(`aspire start --isolated ${APPHOST}`);
+  const start = sh(`aspire start --isolated ${APPHOST}`);
+  assert.equal(start.status, 0, `\`aspire start\` failed with status ${start.status}: ${start.stderr.trim()}`);
   l.ticked = await within(300_000, async () => {
     await sleep(2_000);
     return /first scheduler tick/.test(sh(`aspire logs worker --search "first scheduler tick" ${APPHOST}`).stdout);
   });
   const uri = findKey(describeWorker(), /^FACTORY_DB_URI$/);
   if (typeof uri === "string") l.dbUri = uri;
+  assert.ok(l.ticked, "the worker resource's console never showed its first scheduler tick");
+  assert.ok(l.dbUri, "Aspire gave the worker resource no FACTORY_DB_URI");
 });
 
 Given("the dashboard shows the worker as running", local, function () {
@@ -847,14 +890,15 @@ Given("the dashboard shows the worker as running", local, function () {
 /** PBI 157's "the worker's lock connection is ended by Postgres" for the @local scenarios: ends the real worker's lock session. */
 export async function endLockLocal(world: object): Promise<void> {
   const l = lc(world);
-  if (!l.dbUri) return;
+  assert.ok(l.dbUri, "Aspire gave the worker resource no FACTORY_DB_URI, so its lock connection can't be ended");
   l.pid = workerState().pid;
   const client = new pg.Client({ connectionString: l.dbUri });
   await client.connect();
   try {
-    await client.query(
-      `select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1 and granted
+    const ended = await client.query<{ ended: boolean }>(
+      `select pg_terminate_backend(pid) as ended from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1 and granted
          and database = (select oid from pg_database where datname = current_database())`, [WORKER_LOCK_KEY]);
+    assert.ok(ended.rows.some((r) => r.ended), "no session holding the worker lock was ended");
   } finally {
     await client.end();
   }
@@ -915,8 +959,9 @@ When("the owner stops `aspire run`", local, async function () {
   // The AppHost's Postgres isn't persistent, so it goes with `aspire run`. The lock is read while the stop runs, so
   // "the worker lock is free" can check what Postgres last said of it before it went.
   const stopping = shAsync(`aspire stop ${APPHOST}`);
-  await Promise.all([stopping, watchLockWhile(l, stopping)]);
+  const [stopped] = await Promise.all([stopping, watchLockWhile(l, stopping)]);
   l.stoppedAt = Date.now();
+  assert.equal(stopped.status, 0, `\`aspire stop\` failed with status ${stopped.status}`);
 });
 
 Then("no worker process is left running on the machine", local, async function () {

@@ -845,6 +845,7 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
+  Queued --> Accepted: merged by a person while waiting at address or PR review
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
@@ -1241,6 +1242,34 @@ stateDiagram-v2
 
     so its slot goes to no other item (PBI 711).
 
+    Before it claims a Queued item whose run resumes at address or PR review,
+
+    the scheduler reads the item's PR.
+
+    One that has merged,
+
+    or closed without a merge,
+
+    leaves the stage nothing to do,
+
+    so the item is passed over:
+
+    no cell starts for it,
+
+    no attempt is recorded,
+
+    and it keeps no slot,
+
+    so a free slot goes to the next item in claim order.
+
+    The poller then moves it to Accepted,
+
+    or withdraws it for a close.
+
+    A PR whose state the scheduler can't read holds nothing back,
+
+    and the item is claimed as before (#596).
+
     An item that a final-stage item depends on,
 
     directly or through other items,
@@ -1332,6 +1361,10 @@ stateDiagram-v2
     during address for example,
 
     or while it waits in Needs input after its PR opened,
+
+    or while it waits Queued with its PR open,
+
+    sent back to address or waiting for PR review (#596),
 
     counts the same way:
 

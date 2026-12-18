@@ -30,7 +30,8 @@ Feature: Two of #582's lock-takeover scenarios pass every time in CI, so a merge
 
   Rule: CI runs #582's scenario for a claim connection that stays open 20 times in a row, and every run passes
 
-    @ac-2 @db
+    # Passes at Red outside CI: the flake doesn't come on demand; it passed 20 of 20 runs in a cell, after 19 of 20 before.
+    @ac-2 @db @regression
     Scenario: The open-claim-connection scenario passes on each of 20 runs back to back in CI
       When the owner runs bdd:repeat 20 times on "The new holder's first tick claims the old holder's item even while the old holder's claim connection stays open"
       Then the script exits with code 0

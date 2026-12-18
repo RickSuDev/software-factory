@@ -79,8 +79,8 @@ export type CellContext = {
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
-   * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each open thread its attempt read, with the
-   * thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
+   * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each thread its attempt read and left open, with
+   * the thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
    * the claim that opened the PR wrote its body from, so this claim writes the body again and hands the PR over with
    * the tier the body shows, without classifying.
    */
@@ -2702,15 +2702,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         keptNote(head);
         const ci = await readCi(head).catch(async (e: unknown) => {
           if (e instanceof CiRunning) {
-            await answerThreads(replies, new Set());
+            const resolved = await answerThreads(replies, new Set());
             const replied = new Set(replies.map((r) => r.threadId));
             pendingFixed = Object.fromEntries([...fixed].filter((id) => byThread.get(id)!.path !== null)
               .map((id) => [id, count(id) + (replied.has(id) ? 1 : 0)]));
-            // #808: every thread this claim read, at its trusted comment count now, plus the reply posted in it, which
-            // the App's bot wrote and so counts as trusted. A replied thread is resolved above, but one whose resolve
-            // failed stays open, and the next claim takes it as fresh only once a trusted person comments in it again.
+            // #808: every thread this claim read and left open, at its trusted comment count now. A thread resolved
+            // above is left out, so the next claim finding it open again finds it reopened by someone, and answers it,
+            // however the host lists a reopened thread's comments. One replied to whose resolve didn't happen stays
+            // open: it is kept with the reply posted in it counted, which the App's bot wrote and so counts as trusted,
+            // so the next claim takes it as fresh only once a trusted person comments in it again.
             const botReply = ctx.trustedBot ? 1 : 0;
-            pendingSeen = Object.fromEntries([...new Set(comments.filter((c) => c.path !== null).map((c) => c.threadId))]
+            pendingSeen = Object.fromEntries([...new Set(comments.filter((c) => c.path !== null && !resolved.has(c.threadId)).map((c) => c.threadId))]
               .map((id) => [id, trustedCount(id) + (replied.has(id) ? botReply : 0)]));
           }
           throw e;
@@ -2746,7 +2748,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Posts address's replies and resolves each person's thread it answered, by a reply or by a fix in `fixed`.
   // `counts` are the threads' comment counts an earlier claim's address saw them at, when this claim resolves the
   // threads that claim fixed (PBI 515). They stand in for this claim's counts, plus any reply, for those threads.
-  const answerThreads = async (replies: { threadId: string; body: string }[], fixed: Set<string>, counts?: Record<string, number>) => {
+  // Returns the threads it resolved.
+  const answerThreads = async (replies: { threadId: string; body: string }[], fixed: Set<string>, counts?: Record<string, number>): Promise<Set<string>> => {
     const comments = ctx.trustedComments;
     const byThread = new Map(comments.map((c) => [c.threadId, c]));
     // A reply is a comment, so the generation is checked first. A summary has no thread, so it gets one PR comment
@@ -2768,6 +2771,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // read, nothing is resolved, since a thread left open is only asked about again (PBI 258).
     const answered = new Set([...replies.map((r) => r.threadId), ...fixed]);
     const toResolve = [...answered].filter((id) => byThread.get(id)!.path !== null);
+    const resolved = new Set<string>();
     if (d.repoHost.resolveThread && d.repoHost.openReviewComments && toResolve.length) {
       const now = await d.repoHost.openReviewComments(ctx.repo, ctx.prNumber!).catch(() => null);
       const count = (list: { threadId: string }[], id: string) => list.filter((c) => c.threadId === id).length;
@@ -2780,8 +2784,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // A thread missing from the fresh read is already resolved, by a person, so it needs nothing.
         if (seen === 0 || seen > atClaim + (earlier === undefined && replied.has(id) ? 1 : 0)) continue;
         await d.repoHost.resolveThread(ctx.repo, id);
+        resolved.add(id);
       }
     }
+    return resolved;
   };
 
   // Merges the base into the branch. A conflict gets one agent pass, then blocks with its paths. The pass is an

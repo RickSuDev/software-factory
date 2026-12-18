@@ -389,11 +389,14 @@ A task that touches one of them follows this section and does not restate it.
    with the InReview ones, their PR waiting on a reviewer (`lending` too, PBI 897),
    so one waiting on CI at address or green never takes a slot ahead of a PR item whose CI has finished,
    then those waiting on a person (FeatureChangeRequest, an unanswered question),
-   each in that order,
+   each in that order (#921: a PR item waiting on a person is `lending` too, so it ranks with those waiting on CI),
    and `tick` claims each that can be claimed into its slot through `claimNext`'s `only`.
    PBI 735: a slot kept for a PR item waiting on CI at pr-review is lent.
    PBI 897: so is one kept for an InReview PR item.
-   One waiting on CI at address, or a FeatureChangeRequest PR item, keeps its slot empty.
+   #921: so is one kept for a PR item waiting on CI at address or green,
+   for one in NeedsInput with its question unanswered,
+   and for one in FeatureChangeRequest.
+   `lendsSlot` in `src/scheduler/slots.ts` holds the rule.
    A lender whose slot a borrower holds takes no part in later ticks' sharing while it still waits,
    so its slot is lent once.
    After the free slots,
@@ -409,6 +412,7 @@ A task that touches one of them follows this section and does not restate it.
    Once the tick's claims are done,
    `recallLoans` sets `item.loan_recalled` on each borrower whose lender is claimable now,
    since CI on its PR finished or its review sent it back (PBI 897),
+   or its question was answered or the Product Owner decided its feature change request (#921),
    while no slot is free.
    A lease renewal then answers `restarting: true` to that borrower's cell,
    and its release records `reason: "loan_recalled"` on its `lease_expired`.
@@ -6640,6 +6644,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       it's claimed over the limit with no loan,
       the lent slot goes to the next item in claim order,
       and CI finishing recalls nothing of it.
+    - #921: `lendsSlot` has its own tests in `src/scheduler/slots.test.ts`:
+      a Queued PR item lends its slot while CI runs at pr-review, address or green,
+      and so does one InReview, in NeedsInput with its question unanswered, or in FeatureChangeRequest.
     - An InReview PR item lends its slot once,
       and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
     - A borrower handing back a recalled review loan returns its slot to the lender,
@@ -6647,7 +6654,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and the slot goes back once only (PBI 897).
       A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
-    and the scenarios of PBI 735 and PBI 897 cover the rest.
+    and the scenarios of PBI 735, PBI 897 and #921 cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,

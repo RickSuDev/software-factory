@@ -1021,7 +1021,13 @@ stateDiagram-v2
 
     While CI on the PR runs at PR review (PBI 735),
 
-    or while the item is InReview and its PR waits on a reviewer (PBI 897),
+    or at address or Green (#921),
+
+    while the item is InReview and its PR waits on a reviewer (PBI 897),
+
+    or while it waits on a person,
+
+    in NeedsInput with its question unanswered or in FeatureChangeRequest (#921),
 
     the item can't be claimed,
 
@@ -1053,6 +1059,10 @@ stateDiagram-v2
 
     such as address after the reviewer requests changes,
 
+    its question is answered,
+
+    or the Product Owner approves or turns down its feature change request,
+
     and no slot is free,
 
     the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
@@ -1075,11 +1085,13 @@ stateDiagram-v2
 
     at PR review, address or Green alike (PBI 899),
 
-    which lend theirs when they wait at PR review,
-
     then to those waiting on a person,
 
     each in claim order with the final-stage group left out.
+
+    Those waiting on CI or on a person lend the slots they take (#921),
+
+    so with ready and waiting PR work together the ready item takes a kept slot and no slot stays empty.
 
     An item a PR item depends on is PR work too:
 

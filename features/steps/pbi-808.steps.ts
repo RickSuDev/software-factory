@@ -8,9 +8,10 @@
 //   PBI 515's clock, which then moves on another minute, so the next claim begins after it. One "in a new thread" opens
 //   a person's thread of its own, `PT-<n>`, which PBI 128's scripted addresser answers as a step says. A reply "in the
 //   thread" goes into that thread. Only "owner" and "octo" are people the repo trusts.
-// - The next claim's context is what the cell API hands it: its trusted comments are the repo host's open review
-//   comments then, by a trusted person, and its thread comment counts every open thread's comments, as the cell API
-//   reads them. PBI 423's next claim adds the wait the first claim ended on, with the threads its addresser fixed.
+// - The next claim's context is what the cell API hands it: PBI 423's next claim reads its trusted comments from the
+//   repo host's open review comments then, by a trusted person, and its thread comment counts from every open thread's
+//   comments, as the cell API reads them, and adds the wait the first claim ended on, with the threads its addresser
+//   fixed and those it left open.
 // - "In the next claim the PR addresser <answers>" scripts the addresser's next pass, the one after the first claim's,
 //   and stops PBI 292's reply to the person's thread, so that pass does only what the step says. A fix is reported
 //   `fixed` in the reply file, as the address prompt asks.
@@ -135,12 +136,6 @@ BeforeStep({ tags: "@pbi-808 and not @db" }, function ({ pickleStep }) {
   const run = w.pbi18;
   const c = pr128(this);
   m.claimAt = mine515(this).t;
-  const open = comments(c).filter((x) => !x.resolved);
-  const threadCommentCounts: Record<string, number> = {};
-  for (const x of open) if (x.path !== null) threadCommentCounts[x.threadId] = (threadCommentCounts[x.threadId] ?? 0) + 1;
-  const trustedComments = open.filter((x) => TRUSTED.has(x.author))
-    .map(({ threadId, path, line, author, body }) => ({ threadId, path, line, author, body }));
-  run.context = { ...run.context, trustedComments, threadCommentCounts };
   // The threads the factory resolves in the next claim, in order with the claim's calls to the cell API.
   const host = c.host;
   const resolve = host.resolveThread.bind(host);

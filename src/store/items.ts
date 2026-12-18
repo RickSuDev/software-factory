@@ -593,10 +593,13 @@ export async function claimNext(
  * as it is. The poller sends an InReview item back to address only for a trusted review or comment newer than the mark.
  * Run contract 10: reviews older than the claim that starts an address run have been addressed. `ciWait` is the wait
  * the item's last claim ended on, at `stageId`, while CI on the commit it pushed still ran from `since` (PBI 515), or
- * null when it ended on none.
+ * null when it ended on none. A claim that resumes address from address's own wait goes on with the address run that
+ * claim started, so the mark stays at that claim's start: a comment left while CI ran was never in an addresser's
+ * brief, and counts as seen only once this claim's address answers it, by resolving its thread (#808).
  */
-export function reviewsSeenAtClaim(nextStage: string | null, now: Date, _ciWait: { stageId: string; since: Date } | null): Date | null {
-  return nextStage === "address" ? now : null;
+export function reviewsSeenAtClaim(nextStage: string | null, now: Date, ciWait: { stageId: string; since: Date } | null): Date | null {
+  if (nextStage !== "address") return null;
+  return ciWait?.stageId === "address" ? null : now;
 }
 
 /** Pushes the lease out to now + LEASE_EXPIRY_MS while `generation` is current. An older generation gets "lost" and changes nothing. */

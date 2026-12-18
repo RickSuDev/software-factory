@@ -54,7 +54,7 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 const START = "2026-12-05T12:00:00Z";
 const DAY_MS = 24 * 3600 * 1000;
 
-type Row = Record<string, string>;
+export type Row = Record<string, string>;
 type Reply =
   | { kind: "retro"; rows: Row[]; tokensIn?: number; tokensOut?: number; costUsd?: number }
   | { kind: "text"; text: string }
@@ -81,6 +81,10 @@ export type Ctx = {
   /** Resolves once a call is left hanging. */
   hung: Promise<void>;
   onHang: () => void;
+  /** PBI 917: the records a Retro is given, when a scenario reads them as the worker does in place of its table. */
+  recordsOf?: (itemId: string) => Promise<RetroRecord[]>;
+  /** PBI 917: an improvement row as the agent writes it, citing its record by the name its call was given. */
+  cite?: (row: Row) => Row;
 };
 
 export function ctx(world: object): Ctx {
@@ -140,7 +144,7 @@ function agent(world: object): RetroDeps["agent"] {
     });
     const base = { usage: null, transcript: "" };
     switch (reply.kind) {
-      case "retro": return { ...base, ...spend(reply), ok: true, text: retroText(reply.rows), limit: null };
+      case "retro": return { ...base, ...spend(reply), ok: true, text: retroText(c.cite ? reply.rows.map(c.cite) : reply.rows), limit: null };
       case "text": return { ...base, ...spend({}), ok: true, text: reply.text, limit: null };
       case "api": return { ...base, ...spend(reply), ok: false, text: "API Error: 500 Internal server error", limit: null };
       case "limit": {
@@ -161,6 +165,7 @@ function deps(world: object): RetroDeps {
   return {
     pool: pool(), agent: agent(world), model: c.model, now: () => now(world),
     records: async (itemId) => {
+      if (c.recordsOf) return c.recordsOf(itemId);
       const title = [...c.items].find(([, v]) => v.id === itemId)?.[0];
       if (!title) return [];
       return c.records.get(title) ?? [...c.records.values()][0] ?? [];
@@ -189,7 +194,7 @@ const stageId = (stage: string) => stage.trim().toLowerCase().replace(/\s+/g, "-
 
 /**
  * Gives the item a stage attempt for each record of a stage the SOP runs (PBI 710), in its latest run, which is opened
- * when it has none. A readiness check, a question or a CI re-run is no stage attempt. "Green attempt 2 transcript" is
+ * when it has none. A readiness check, a question, a CI re-run or (PBI 917) a feature change request is no stage attempt. "Green attempt 2 transcript" is
  * Green's second attempt, and a record naming no attempt, such as a review round's findings, is its stage's first.
  */
 export async function ranStages(itemId: string, records: RetroRecord[]): Promise<void> {
@@ -198,7 +203,7 @@ export async function ranStages(itemId: string, records: RetroRecord[]): Promise
   )).rows[0]?.id ?? (await openRunOf(itemId));
   const seen = new Set<string>();
   for (const r of records) {
-    if (/^(readiness|ci|needsinput|signoff)$/i.test(r.stage.replace(/\s+/g, ""))) continue;
+    if (/^(readiness|ci|needsinput|signoff|featurechange)$/i.test(r.stage.replace(/\s+/g, ""))) continue;
     const attempt = Number(/attempt (\d+)/.exec(r.record)?.[1] ?? 1);
     const key = `${stageId(r.stage)}#${attempt}`;
     if (seen.has(key)) continue;
@@ -266,8 +271,8 @@ export async function newSource(world: object): Promise<void> {
   )).rows[0].id;
 }
 
-// PBI 452 and PBI 453 run on the same close path and Retro sweep, so their scenarios get this set-up too.
-Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752", ...long }, async function () {
+// PBI 452, PBI 453 and PBI 917 run on the same close path and Retro sweep, so their scenarios get this set-up too.
+Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917", ...long }, async function () {
   const db = await testDb();
   assert.ok(db, "src/store/test-db.ts doesn't exist");
   // A worker's scenarios share its database one at a time, and the sweep runs every Retro due in it. Retros an earlier
@@ -278,7 +283,7 @@ Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi
   onTimeSet.push(told);
 });
 
-After({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752", ...long }, async function () {
+After({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917", ...long }, async function () {
   const c = ctx(this);
   c.release();
   await Promise.all(c.sweeps);

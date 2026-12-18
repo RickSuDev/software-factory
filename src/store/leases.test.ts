@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { withTx } from "./db.ts";
-import { claimNext, closeStartedAttempts, expireLeases, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease } from "./items.ts";
+import { claimNext, closeStartedAttempts, expireLeases, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease, reviewsSeenAtClaim } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const t0 = new Date("2026-11-06T10:00:00Z");
@@ -95,6 +95,26 @@ describe("leases", dbTest, () => {
     await db.pool.query("insert into run (item_id, next_stage) values ($1, 'green')", [id]);
     await claim();
     assert.equal((await db.pool.query("select reviews_seen_at from run where item_id = $1", [id])).rows[0].reviews_seen_at, null);
+  });
+
+  test("a claim that resumes address from address's own CI wait leaves reviews_seen_at alone (#808)", async () => {
+    const earlier = new Date(t0.getTime() - 30 * 60_000);
+    const id = await item("Queued");
+    await db.pool.query("insert into run (item_id, next_stage, reviews_seen_at) values ($1, 'address', $2)", [id, earlier]);
+    await db.pool.query(
+      "insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 't', $2, 'transition', $3)",
+      [earlier, id, JSON.stringify({ event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: earlier.toISOString() })],
+    );
+    await claim();
+    assert.equal((await db.pool.query("select reviews_seen_at from run where item_id = $1", [id])).rows[0].reviews_seen_at.toISOString(), earlier.toISOString());
+  });
+
+  test("reviewsSeenAtClaim marks an address claim's start, unless it resumes address's own CI wait (#808)", () => {
+    const since = new Date(t0.getTime() - 60_000);
+    assert.equal(reviewsSeenAtClaim("address", t0, null), t0);
+    assert.equal(reviewsSeenAtClaim("address", t0, { stageId: "address", since }), null);
+    assert.equal(reviewsSeenAtClaim("address", t0, { stageId: "green", since }), t0);
+    assert.equal(reviewsSeenAtClaim("green", t0, null), null);
   });
 
   test("renewLease checks the generation and the state", async () => {

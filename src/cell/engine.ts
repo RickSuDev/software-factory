@@ -682,6 +682,19 @@ export type TranscriptUploads = {
   upload(b: { kind: "transcript"; stageId: string; attempt: number; body: string }): Promise<void>;
 };
 
+/** PBI 739: true when a transcript line is an agent message that calls a tool, so the agent waits on the tool until its next message. */
+export function callsTool(line: string): boolean {
+  let m: unknown;
+  try {
+    m = JSON.parse(line);
+  } catch {
+    return false;
+  }
+  const msg = m as { type?: unknown; message?: { content?: unknown } } | null;
+  const content = msg?.type === "assistant" ? msg.message?.content : undefined;
+  return Array.isArray(content) && content.some((b: unknown) => (b as { type?: unknown } | null)?.type === "tool_use");
+}
+
 /**
  * Charges every agent call a cell makes to the stage open at the time (PBI 132). A call made while no stage is open
  * is an error, and the model is never asked, so no call can go unrecorded.
@@ -699,6 +712,9 @@ export type TranscriptUploads = {
  * working() runs a step the engine runs itself while an attempt is open, such as a gate command or a wait for CI,
  * and reports progress every PROGRESS_REPORT_MS until the step ends, and at once when the attempt has reported none for
  * that long, counting from its opening, which its `started` report marks. A step that runs while an agent call is going reports nothing, so a silent agent is still caught.
+ * An agent call whose last message is a tool call is waiting on that tool, such as a test run that takes minutes, so
+ * it reports progress every PROGRESS_REPORT_MS the same way until its next message. A call silent for any other
+ * reason, such as a model request that hangs, reports nothing.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports): {
   open(stageId: string, attempt: number): void;
@@ -719,6 +735,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
   let openedAt = 0;
+  const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
   const report = (stage: MeteredStage) => {
     if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
     reportedAt = Date.now();
@@ -768,14 +785,25 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       const calls = running;
       const lines: string[] = [];
       calls.add(lines);
+      // True while the call's last message is a tool call, so the agent is waiting on the tool rather than gone silent.
+      let onTool = false;
+      const beat = () => {
+        if (onTool && open === stage && due()) report(stage);
+      };
+      const t = progress ? setInterval(beat, PROGRESS_REPORT_MS) : undefined;
+      t?.unref?.();
       const r = await agent({ ...a, onMessage: (l) => {
         lines.push(l);
+        onTool = callsTool(l);
         if (open === stage) {
           fresh = true;
           report(stage);
         }
         a.onMessage?.(l);
-      } }).finally(() => calls.delete(lines));
+      } }).finally(() => {
+        clearInterval(t);
+        calls.delete(lines);
+      });
       stage.costUsd += r.costUsd;
       stage.tokensIn += r.tokensIn;
       stage.tokensOut += r.tokensOut;
@@ -788,7 +816,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       if (!progress || !stage) return step();
       const calls = running;
       const beat = () => {
-        if (open === stage && calls.size === 0 && Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS) report(stage);
+        if (open === stage && calls.size === 0 && due()) report(stage);
       };
       beat();
       const t = setInterval(beat, PROGRESS_REPORT_MS);

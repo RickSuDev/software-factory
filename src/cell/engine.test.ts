@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, callsTool, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -490,6 +490,37 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     finishRun();
     await run;
     meter.close();
+  });
+
+  test("an agent call waiting on a tool call reports progress every PROGRESS_REPORT_MS, and a call silent otherwise doesn't (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    const toolCall = JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "npm test" } }] } });
+    const toolResult = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });
+    meter.open("green", 3);
+    const call = meter.ask(args);
+    calls[0].say(toolCall);
+    assert.equal(reported.length, 1, "the first message reports at once");
+    for (let i = 0; i < 30; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "a 30-minute test run the agent waits on reports every PROGRESS_REPORT_MS");
+    await turn();
+    calls[0].say(toolResult);
+    assert.equal(reported.length, 31, "the tool's result, within PROGRESS_REPORT_MS of the last report, keeps the spacing");
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "once the tool has answered, a call silent after that reports nothing");
+    calls[0].finish("");
+    await call;
+    meter.close();
+  });
+
+  test("callsTool is true only for an agent message holding a tool call (PBI 739)", () => {
+    assert.equal(callsTool(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }, { type: "tool_use", id: "t", name: "Bash", input: {} }] } })), true);
+    assert.equal(callsTool(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } })), false);
+    assert.equal(callsTool(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" }] } })), false);
+    assert.equal(callsTool("not json"), false);
+    assert.equal(callsTool("null"), false);
   });
 
   test("settled waits for an upload in flight when the stage closes", async () => {

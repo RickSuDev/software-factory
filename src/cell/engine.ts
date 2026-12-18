@@ -671,6 +671,12 @@ export type MeteredStage = {
 /** PBI 209: the most often a running stage's transcript so far is uploaded. */
 export const TRANSCRIPT_UPLOAD_MS = 15_000;
 
+/** PBI 739: the least time between two progress reports of one attempt, after its first. */
+export const PROGRESS_REPORT_MS = 60_000;
+
+/** PBI 739: where an attempt's progress goes: the cell API, which counts the attempt's silence from it. */
+export type ProgressReports = (stage: { stageId: string; attempt: number }) => Promise<void>;
+
 /** PBI 209: where a running stage's transcript so far goes, the attempt's usual path, as CellApi.upload puts it. */
 export type TranscriptUploads = {
   upload(b: { kind: "transcript"; stageId: string; attempt: number; body: string }): Promise<void>;
@@ -684,11 +690,13 @@ export type TranscriptUploads = {
  * is uploaded on a setInterval of TRANSCRIPT_UPLOAD_MS, when messages have arrived since the last upload that worked.
  * A failed upload is logged and skipped, and never fails the call. close() stops the uploads, and settled() resolves
  * once none is in flight, so the complete transcript the caller uploads after it lands last.
- * PBI 739: the cell API counts a transcript upload as the attempt's progress, and fails an attempt silent for the stall
- * timeout. So the first message after TRANSCRIPT_UPLOAD_MS with no upload goes up at once, without waiting for the
- * interval: an attempt that started, or was quiet for a while, shows its progress as soon as its agent writes.
+ *
+ * PBI 739: with `progress`, the attempt's first agent message, and after that the first one PROGRESS_REPORT_MS or more
+ * after the last report, is reported to the cell API at once as the attempt's progress, so the stall check sees the
+ * attempt's agent writing. The transcript uploads keep their own spacing. A failed report is logged and skipped, and
+ * settled() waits for one in flight too, so it lands before the attempt's closing report.
  */
-export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads): {
+export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
@@ -702,8 +710,16 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let timer: ReturnType<typeof setInterval> | undefined;
   let inflight: Promise<void> = Promise.resolve();
   let busy = false;
-  // When the open attempt's last upload went, by Date.now(), or null before its first.
-  let sentAt: number | null = null;
+  // PBI 739: the open attempt's progress report in flight, and when its last one went, by Date.now(), or null before its first.
+  let reporting: Promise<void> | null = null;
+  let reportedAt: number | null = null;
+  const report = (stage: MeteredStage) => {
+    if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
+    reportedAt = Date.now();
+    reporting = progress({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
+      console.error(`progress report for ${stage.stageId}-${stage.attempt} failed:`, e);
+    }).finally(() => { reporting = null; });
+  };
 
   const tick = (stage: MeteredStage, calls: Set<string[]>) => {
     if (!uploads || !fresh || busy) return;
@@ -711,7 +727,6 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
     if (!body) return;
     fresh = false;
     busy = true;
-    sentAt = Date.now();
     inflight = uploads.upload({ kind: "transcript", stageId: stage.stageId, attempt: stage.attempt, body }).catch((e) => {
       // The next tick tries again, even if nothing new arrives by then.
       if (open === stage) fresh = true;
@@ -727,7 +742,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       open = stage;
       running = calls;
       fresh = false;
-      sentAt = null;
+      reportedAt = null;
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
@@ -750,7 +765,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
         lines.push(l);
         if (open === stage) {
           fresh = true;
-          if (sentAt === null || Date.now() - sentAt >= TRANSCRIPT_UPLOAD_MS) tick(stage, calls);
+          report(stage);
         }
         a.onMessage?.(l);
       } }).finally(() => calls.delete(lines));
@@ -763,6 +778,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
     },
     async settled() {
       await inflight;
+      await reporting;
     },
   };
 }
@@ -1146,7 +1162,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Every agent call goes through the meter, which charges it to the open stage attempt (PBI 132).
   // PBI 209: the meter uploads a running attempt's transcript so far to the attempt's usual path. No call reaches
   // the agent without its model and its effort (PBI 319).
-  const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api);
+  // PBI 739: the attempt's progress goes to the cell API as its `started` report again, which the cell API reads as
+  // progress, so the stall check never fails an attempt whose agent is writing.
+  let startedReport: StageReport | null = null;
+  const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api, async (s) => {
+    if (startedReport && current && current.stageId === s.stageId && current.attempt === s.attempt) await api.stage(startedReport);
+  });
   // The stage attempt in flight: its report and its message. The meter holds what its agent calls cost.
   let current: {
     stageId: Recorded; attempt: number; report: string | null; message?: string; scenarioNotes?: string[];
@@ -1234,6 +1255,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
     const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
       ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) };
+    startedReport = report;
     await api.stage(report).catch((e: unknown) => {
       if (!(e instanceof Refused)) throw e;
       current = null;

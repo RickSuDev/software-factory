@@ -925,7 +925,11 @@ stateDiagram-v2
 
     so the lease alone can't tell a silent attempt from a working one (PBI 739).
 
-    An attempt shows progress only through its cell's output, the transcript it uploads, or its <code>started</code> report.
+    An attempt shows progress only through its cell's output:
+
+    the transcript it uploads, its <code>started</code> report,
+
+    or that report sent again when its agent writes, at once for the first message and then at most once a minute.
 
     A lease renewal isn't progress.
 

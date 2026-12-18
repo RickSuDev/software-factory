@@ -2960,12 +2960,16 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     so on #582 a silent green attempt 3 held its item until the lease ran out.
     `stage_run.progress_at` (migration `033_stage_run_progress.sql`) holds the attempt's last progress,
     at the cell API's clock:
-    its `started` report sets it,
+    each `started` report for the attempt sets it,
     and so does each transcript upload while the attempt is still started,
     since a transcript upload carries the agent's output.
     A lease renewal leaves it alone.
-    The engine's `stageMeter` uploads the transcript at once on the first message after `TRANSCRIPT_UPLOAD_MS` with no upload,
-    and on its interval after that.
+    The engine's `stageMeter` reports progress by sending the attempt's `started` report again,
+    at once on the attempt's first agent message,
+    and after that on the first message `PROGRESS_REPORT_MS`, a minute, or more after the last report.
+    The transcript uploads keep PBI 209's 15-second spacing.
+    `settled()` waits for a report in flight,
+    so it lands before the attempt's closing report.
     `checkStalls` in `src/scheduler/stall.ts` runs on every tick, after `expireLeases`.
     It fails each `started` attempt of an InProgress item whose `progress_at` is `STALL_TIMEOUT_MS`,
     10 minutes, or more before `now`,

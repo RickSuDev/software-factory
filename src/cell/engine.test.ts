@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -367,7 +367,7 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
   const turn = () => new Promise((r) => setImmediate(r));
 
   test("uploads the transcript so far each tick there's something new, across finished and running calls", async () => {
-    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    mock.timers.enable({ apis: ["setInterval"] });
     const sent: { stageId: string; attempt: number; body: string }[] = [];
     const { calls, agent } = scripted();
     const meter = stageMeter(agent, { upload: async (b) => void sent.push(b) });
@@ -377,8 +377,6 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.equal(sent.length, 0, "nothing to upload before the first message");
     const first = meter.ask(args);
     calls[0].say("a");
-    await turn();
-    assert.deepEqual(sent.map((x) => x.body), ["a\n"], "the first message goes up at once (PBI 739)");
     calls[0].say("b");
     calls[0].finish("a\nb\n");
     await first;
@@ -386,43 +384,22 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     calls[1].say("c");
     mock.timers.tick(TRANSCRIPT_UPLOAD_MS - 1);
     await turn();
-    assert.equal(sent.length, 1, "not before the interval");
+    assert.equal(sent.length, 0, "not before the interval");
     mock.timers.tick(1);
     await turn();
-    assert.deepEqual(sent.at(-1), { kind: "transcript", stageId: "green", attempt: 1, body: "a\nb\nc\n" });
+    assert.deepEqual(sent, [{ kind: "transcript", stageId: "green", attempt: 1, body: "a\nb\nc\n" }]);
     mock.timers.tick(TRANSCRIPT_UPLOAD_MS * 3);
     await turn();
-    assert.equal(sent.length, 2, "nothing new, nothing uploaded");
+    assert.equal(sent.length, 1, "nothing new, nothing uploaded");
+    calls[1].say("d");
+    mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
+    await turn();
+    assert.equal(sent.at(-1)?.body, "a\nb\nc\nd\n");
     meter.close();
     calls[1].say("e");
     mock.timers.tick(TRANSCRIPT_UPLOAD_MS);
     await turn();
     assert.equal(sent.length, 2, "close stops the uploads");
-  });
-
-  test("the first message after a quiet spell goes up at once, and the next within the interval waits for it (PBI 739)", async () => {
-    mock.timers.enable({ apis: ["setInterval", "Date"] });
-    const sent: string[] = [];
-    const { calls, agent } = scripted();
-    const meter = stageMeter(agent, { upload: async (b) => void sent.push(b.body) });
-    meter.open("green", 1);
-    void meter.ask(args);
-    calls[0].say("a");
-    await turn();
-    assert.deepEqual(sent, ["a\n"]);
-    mock.timers.tick(TRANSCRIPT_UPLOAD_MS - 2);
-    calls[0].say("b");
-    await turn();
-    assert.deepEqual(sent, ["a\n"], "within the interval of the last upload, a message waits for the tick");
-    mock.timers.tick(2);
-    await turn();
-    assert.deepEqual(sent, ["a\n", "a\nb\n"]);
-    mock.timers.tick(TRANSCRIPT_UPLOAD_MS * 4);
-    await turn();
-    calls[0].say("c");
-    await turn();
-    assert.deepEqual(sent.at(-1), "a\nb\nc\n", "after a quiet spell, the next message goes up at once");
-    meter.close();
   });
 
   test("a failed upload is logged, never fails the call, and the next tick tries again with nothing new", async (t) => {
@@ -444,6 +421,38 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.deepEqual(sent, ["a\n"]);
     calls[0].finish("a\n");
     assert.equal((await call).ok, true);
+  });
+
+  test("the attempt's first message is reported as progress at once, and later ones at most every PROGRESS_REPORT_MS (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const uploaded: string[] = [];
+    let land!: () => void;
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, { upload: async (b) => void uploaded.push(b.body) },
+      (s) => new Promise<void>((r) => { reported.push(`${s.stageId}-${s.attempt}`); land = r; }));
+    meter.open("green", 3);
+    void meter.ask(args);
+    calls[0].say("a");
+    assert.deepEqual(reported, ["green-3"], "the first message is reported at once");
+    assert.deepEqual(uploaded, [], "the transcript keeps its own 15-second spacing");
+    land();
+    await turn();
+    mock.timers.tick(PROGRESS_REPORT_MS - 1);
+    calls[0].say("b");
+    assert.equal(reported.length, 1, "not again within PROGRESS_REPORT_MS");
+    mock.timers.tick(1);
+    calls[0].say("c");
+    assert.equal(reported.length, 2);
+    meter.close();
+    let done = false;
+    const s = meter.settled().then(() => (done = true));
+    await turn();
+    assert.equal(done, false, "settled waits for the report in flight");
+    land();
+    await s;
+    calls[0].say("d");
+    assert.equal(reported.length, 2, "nothing is reported once the attempt closes");
   });
 
   test("settled waits for an upload in flight when the stage closes", async () => {

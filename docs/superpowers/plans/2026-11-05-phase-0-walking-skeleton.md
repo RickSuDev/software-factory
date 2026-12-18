@@ -5693,6 +5693,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   An exit with code 0 isn't started again.
   `runProcess` exits with code 0 once it has stopped the worker on SIGTERM, on SIGINT,
   or when the supervisor's IPC channel closes.
+  If the worker's start or stop is stuck, `runProcess` exits with code 0 anyway
+  `STOP_WAIT_MS` (15 seconds) after the signal or the closed channel,
+  and the lock connection closing with the process gives the lock back.
   When `aspire run` ends, the supervisor clears its wait and stops the worker.
   A worker still starting as `aspire run` ends is stopped once it's up,
   and logged as exiting cleanly.

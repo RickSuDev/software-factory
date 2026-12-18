@@ -3855,6 +3855,10 @@ Feature: Export invoices to CSV
 
     and it gives the lock back first.
 
+    A worker stuck on a database that stopped answering, in its start or its stop, still exits with code 0 15 seconds after the signal (<code>STOP_WAIT_MS</code>),
+
+    so the supervisor isn't left waiting on it; its lock connection closes with the process, which gives the lock back.
+
     When <code>aspire run</code> ends, the supervisor clears any wait, stops the worker, and starts none after.
 
     A worker still starting then is stopped once it's up.

@@ -81,6 +81,17 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     await check(at(10));
     assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 4);
     assert.equal((await itemRow(a.item)).state, "Failed");
+    // The board's comment on the move to Failed carries the payload's question, so it says the attempt stalled.
+    const ev = await db.pool.query("select payload from event where item_id = $1 order by at desc limit 1", [a.item]);
+    assert.match(ev.rows[0].payload.question, /^Stalled:/);
+  });
+
+  test("a stalled attempt of a step the SOP doesn't list, a base merge, asks a question instead of failing the item", async () => {
+    const a = await running("merge");
+    assert.equal((await check(at(10)))[0]?.stageId, "merge");
+    assert.equal((await itemRow(a.item)).state, "NeedsInput");
+    const q = await db.pool.query("select body from question where item_id = $1", [a.item]);
+    assert.match(q.rows[0].body, /merge attempt 1 used up the stage's tries\. Stalled:/);
   });
 
   test("a stage that goes to needs_input on failure asks a question once its tries are spent", async () => {

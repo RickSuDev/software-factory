@@ -113,13 +113,14 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   // Leaving InProgress raises the lease generation and clears the lease, so the stalled cell's next renewal is "lost".
   if (tried < tries) {
     await transitionItem(c, a.item_id, "stalled", actor, detail);
-  } else if (stage?.on_fail === "needs_input") {
+  } else if (stage?.on_fail === "needs_input" || !stage) {
+    // A stage the SOP doesn't list, such as a base merge, gets what the engine gives a merge it can't finish: a question.
     const question = `${a.stage_id} attempt ${a.attempt} used up the stage's tries. ${message}`;
     await c.query("insert into question (item_id, kind, body) values ($1, 'needs_input', $2)", [a.item_id, question]);
     await transitionItem(c, a.item_id, "blocked", actor, { ...detail, question });
   } else {
     const attempts = await c.query("select stage_id, attempt, status from stage_run where run_id = $1 order by started_at, attempt", [a.run_id]);
-    await transitionItem(c, a.item_id, "retries_exhausted", actor, { ...detail, attempts: attempts.rows });
+    await transitionItem(c, a.item_id, "retries_exhausted", actor, { ...detail, attempts: attempts.rows, question: message });
   }
   return true;
 }

@@ -270,7 +270,8 @@ Feature: An item taken off the board with its issue still open and labelled goes
       And GitHub answers each of the next 2 board reads with every item except "131"
       And GitHub answers every board read after that with every item
       When the poller runs twice
-      And the poller runs once more
+      Then the factory holds item "131" in state "NeedsInput"
+      When the poller runs once more
       Then the factory holds item "131" in state "InReview"
       When GitHub reports PR 57 as "clean", with no approval from an allowlisted user
       And the poller runs once more

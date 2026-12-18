@@ -263,8 +263,14 @@ Given("the cell API stops answering the cell before it reports green's attempt {
   ctx(this).downAfterPush = true;
 });
 
-Given("the cell has run, and item {int}'s claim ended on green's failed attempt {int}", { timeout: 60_000 }, async function (_item: number, _n: number) {
+Given("the cell has run, and item {int}'s claim ended on green's failed attempt {int}", { timeout: 60_000 }, async function (_item: number, n: number) {
   await runTheCell(this);
+  // What the step states holds before the sweep moves the clock: the attempt is recorded failed, and the claim's last
+  // end is the attempt_failed transition for it.
+  const a = await attemptOf(this, "green", n);
+  assert.equal(a.status, "failed", `green's attempt ${n} is recorded as ${a.status}, not failed`);
+  const e = await endedOnFailure(this, "green", n);
+  assert.equal(e.payload.event, "attempt_failed", `item 482's claim ended by ${String(e.payload.event)}, not attempt_failed`);
 });
 
 Given("{word}'s attempt {int} is started and the cell never reports again", long, async function (stage: string, n: number) {

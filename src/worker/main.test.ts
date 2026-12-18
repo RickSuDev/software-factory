@@ -577,6 +577,29 @@ describe("the worker lock", dbTest, () => {
   });
 });
 
+// PBI 377: a worker process stuck on a database that stopped answering still exits when told to stop, so its supervisor
+// isn't left waiting on it and no worker process outlives `aspire run`.
+describe("a worker process whose worker is stuck", () => {
+  const skip = process.platform === "win32" ? "Windows can't deliver a SIGTERM the process catches" : false;
+  test("exits with code 0 after its stop limit when it gets SIGTERM", { skip }, async () => {
+    const child = spawn(process.execPath, ["features/fixtures/pbi-377-stuck-worker-process.ts"], {
+      env: { ...process.env, STOP_WAIT_MS: "300" }, stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    let stderr = "";
+    child.stderr!.on("data", (b: Buffer) => void (stderr += b));
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    try {
+      await new Promise((resolve) => child.once("message", resolve));
+      child.kill("SIGTERM");
+      const code = await Promise.race([exited, new Promise<string>((resolve) =>
+        setTimeout(() => resolve("still running 10 s later"), 10_000).unref())]);
+      assert.equal(code, 0, stderr);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
+  });
+});
+
 describe("the worker heartbeat", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
   before(async () => {

@@ -411,7 +411,13 @@ When("the second worker stops", long, async function () {
 });
 
 When("the started worker has run with the worker lock for {int} minutes", long, async function (m: number) {
+  const c = ctx(this);
+  const started = current(c);
+  assert.ok(started && started.exitAt === undefined, `no started worker is running: ${history(c)}`);
   await pass(this, m * 60_000);
+  assert.equal(current(c), started, `the worker was started again in those ${m} minutes: ${history(c)}`);
+  assert.equal(started.exitAt, undefined, `the started worker exited in those ${m} minutes: ${history(c)}`);
+  assert.ok(await lockHeld(this), `the started worker didn't hold the worker lock ${m} minutes on: ${history(c)}`);
 });
 
 When("the worker's lock connection is ended by Postgres again", long, async function () {

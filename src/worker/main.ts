@@ -173,6 +173,11 @@ export const LOCK_RETRY_MS = 15_000;
 export const LOCK_CHECK_MS = 5_000;
 /** How long a worker that failed waits for the job under way before it exits anyway (PBI 377). */
 export const FAIL_WAIT_MS = 5_000;
+/**
+ * How long a worker process told to stop, by SIGTERM, SIGINT or its supervisor going away, waits for its worker to stop
+ * before it exits anyway (PBI 377). Longer than FAIL_WAIT_MS, so a cell launch under way has time to return and be recorded.
+ */
+export const STOP_WAIT_MS = 15_000;
 
 /**
  * How a worker heard that its lock connection closed (PBI 571): an error on the connection, a query on it that failed
@@ -699,12 +704,16 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
  * SIGTERM, SIGINT, or the supervisor that started it going away, stops the worker, giving the lock back, and exits it
  * with code 0, so it isn't started again.
  */
-export function runProcess(start: () => Promise<Worker>): void {
+export function runProcess(start: () => Promise<Worker>, stopWaitMs = STOP_WAIT_MS): void {
   const started = start();
   let ending = false;
   const end = () => {
     if (ending) return;
     ending = true;
+    // A worker stuck on a database that stopped answering, in its start or its stop, would never exit on the signal, and
+    // its supervisor would wait on it for ever. So it exits stopWaitMs after the signal anyway: its lock connection
+    // closes with the process, which gives the lock back.
+    setTimeout(() => process.exit(0), stopWaitMs);
     void started.then((w) => w.stop()).then(() => process.exit(0), () => process.exit(0));
   };
   process.once("SIGTERM", end);

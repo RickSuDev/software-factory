@@ -622,6 +622,12 @@ A task that touches one of them follows this section and does not restate it.
    so the head stays the PR's head on GitHub:
    a wait's claim reads CI on the waited commit alone,
    and address builds the addresser's fix on the PR's head and reads CI on it as on any pushed fix.
+   Since PBI 928 an open-pr claim that resumes a `ciWait` with no PR yet,
+   so with no `prState` to ask,
+   fetches the base and asks `git merge-tree --write-tree` whether it merges cleanly into the branch.
+   A clean base is left unmerged, as for `mergeable: true`,
+   so open-pr reads CI on the waited commit and opens the PR from it.
+   A base that conflicts is merged, with the merge agent's help, as before.
    `mergeable: false` or `null`,
    and a claim that resumes no `ciWait` at a stage other than address,
    such as a pr-review claim a restart cut short,

@@ -2687,6 +2687,12 @@ stateDiagram-v2
 
       and builds the addresser's fix on the PR's head.
 
+      A claim at Open PR that resumes such a wait before any PR exists has no PR for GitHub to judge,
+
+      so the cell asks git whether the base merges cleanly into the branch, and merges it only when it conflicts (PBI 928).
+
+      A clean base stays unmerged, and a pass on the waited commit opens the PR from that commit.
+
       A claim that resumes no wait and isn't at address,
 
       such as a claim at PR review that a restart cut short,
@@ -7817,6 +7823,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     or a claim at address,
 
     skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
+
+    A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
 
     A conflict the agent can't resolve goes to Needs input.
 

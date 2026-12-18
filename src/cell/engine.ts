@@ -2210,10 +2210,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // PBI 809: the base commit this claim fetched and didn't merge, because GitHub reported that the PR merges cleanly
   // with its base. The attempt that reads CI says so, naming the commit CI was read on.
+  // PBI 928: with no PR yet, the claim found that the base merges cleanly itself, and the note says that instead.
   let unmerged: string | null = null;
   const keptNote = (sha: string) => {
     if (!unmerged || !current) return;
-    current.notes = [...(current.notes ?? []), `GitHub reports that PR #${ctx.prNumber} merges cleanly with \`${ctx.base}\`, so this claim left the branch as it is on GitHub and didn't merge \`origin/${ctx.base}\` at ${unmerged} into it. CI was read on ${sha}.`];
+    const why = ctx.prNumber !== null
+      ? `GitHub reports that PR #${ctx.prNumber} merges cleanly with \`${ctx.base}\``
+      : `This claim resumes a CI wait at open-pr with no PR yet, and \`origin/${ctx.base}\` at ${unmerged} merges cleanly into the branch`;
+    current.notes = [...(current.notes ?? []), `${why}, so this claim left the branch as it is on GitHub and didn't merge \`origin/${ctx.base}\` at ${unmerged} into it. CI was read on ${sha}.`];
   };
 
   // PBI 515: the wait an earlier claim ended on, while CI on the commit its stage pushed was still running. The stage it
@@ -2764,15 +2768,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the branch as it is on GitHub, noting the fetched commit in `unmerged` when the branch lacks it. Such a claim has
   // dealt with the base, so `baseMerged` is set and Open PR doesn't merge it, but `baseMergedIn` stays false: the branch
   // still holds its older base, so onBase runs a failing command there (PBI 754), not at the fetched `origin/<base>`.
+  // PBI 928: `mergeable` "if-clean", for a claim with no PR that GitHub could ask, asks git instead whether the fetched
+  // base merges cleanly into the branch, and leaves it unmerged as for `true` when it does. A conflict merges it.
   let baseMerged = false;
   let baseMergedIn = false;
-  const mergeBase = async (stage: string, mergeable: boolean | null = null): Promise<boolean> => {
+  const mergeBase = async (stage: string, mergeable: boolean | "if-clean" | null = null): Promise<boolean> => {
     baseMerged = true;
     const before = await git.head();
     let baseAt = "";
     const conflict = await (async () => {
       baseAt = await git.fetchBase(ctx.base, { signal: fence.signal });
-      if (mergeable === true) {
+      if (mergeable === true || (mergeable === "if-clean" && await git.mergesCleanly(baseAt))) {
         const held = await run("git", ["merge-base", "--is-ancestor", baseAt, "HEAD"], { cwd: dir }).then(() => true, () => false);
         if (!held) unmerged = baseAt;
         return [];
@@ -2812,7 +2818,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // attempt fails and says why, as open-pr's does, and the poller or the webhook moves the item to Accepted (PBI 194).
     // It's asked before the base merge: a squash- or rebase-merged branch lacks the commit that landed on the base, so
     // merging the base could conflict and run a merge agent, or block, on a PR that has already merged.
-    let mergeable: boolean | null = null;
+    let mergeable: boolean | "if-clean" | null = null;
     if (ctx.nextStage === "address" && ctx.prNumber !== null) {
       const state = await d.repoHost.prState(ctx.repo, ctx.prNumber, []);
       mergeable = state.mergeable;
@@ -2849,10 +2855,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // when its stage is the one this claim resumes at, and address asked GitHub above. A claim on an answer to a question
     // that blamed the base merges it whatever GitHub says: the owner fixed the base, and a fix on main nearly always
     // merges cleanly, so skipping it would leave the branch failing on the old base and blame the item for it (PBI 754).
+    // PBI 928: a claim at Open PR with no PR yet that resumes a CI wait has no PR for GitHub to judge, so it asks git
+    // whether the fetched base merges cleanly into the branch. When it does, the branch stays as it is on GitHub, and
+    // Open PR reads CI on the commit it waited on and opens the PR from it. A base that conflicts is merged, as before.
+    // A first claim at Open PR, resuming no wait, merges the base before the PR opens, as before.
     const needsBase = ctx.prNumber !== null || ctx.nextStage === "open-pr" || ctx.decision?.baseFailure === true;
     if (needsBase) {
       if (ctx.nextStage !== "address" && ctx.prNumber !== null && ciWait) {
         mergeable = (await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, ctx.prNumber!, [])).catch(() => null))?.mergeable ?? null;
+      } else if (ctx.nextStage === "open-pr" && ctx.prNumber === null && ciWait) {
+        mergeable = "if-clean";
       }
       await mergeBase(ctx.nextStage, ctx.decision?.baseFailure === true ? null : mergeable);
     }

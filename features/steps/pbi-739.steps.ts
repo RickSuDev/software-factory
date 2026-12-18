@@ -193,7 +193,11 @@ async function running(world: object, name: string, cell: string, stage: string,
 const cellFor = (name: string) => `cell-${name.toLowerCase()}`;
 
 Given("the stall timeout is {int} minutes", function (n: number) {
-  ctx(this).stallMs = n * MINUTE;
+  const c = ctx(this);
+  assert.ok(n > 0, `a stall timeout of ${n} minutes`);
+  // The timeout holds for every attempt the scenario launches, so it's set before the first.
+  assert.equal(c.cells.size, 0, "the stall timeout is set after an attempt was launched");
+  c.stallMs = n * MINUTE;
 });
 
 Given("item {string} is running in a cell", long, async function (name: string) {
@@ -231,6 +235,8 @@ Given(/^item "([^"]+)"'s (\S+) attempts ((?:\d+, )*\d+ and \d+) failed$/, long, 
       "insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at, message, model, effort) values ($1, $2, $3, 'failed', $4, $5, $6, 'claude-opus-5-5', 'medium')",
       [run.id, stage, n, minutesFrom(c.clock, -60 + n * 10), minutesFrom(c.clock, -60 + n * 10 + 8), `${stage} attempt ${n}: a scenario still failed`]);
   }
+  assert.deepEqual(ns, ns.map((_, i) => i + 1), `item ${name}'s failed ${stage} attempts run from 1 without a gap`);
+  assert.equal((await stageAttempts(run.id))[stage], ns.length, `item ${name}'s run records ${ns.length} ${stage} attempts`);
 });
 
 // ---- launching an attempt through the stage's production launch path ----

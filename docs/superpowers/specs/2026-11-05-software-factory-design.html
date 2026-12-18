@@ -1229,11 +1229,13 @@ stateDiagram-v2
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
 
-    until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
+    until that CI run finishes or the repo's <code>ci_pending_minutes</code> has passed since the stage began waiting on the commit (PBI 853).
 
     The control plane takes a start of waiting later than its own clock as its own clock,
 
-    since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
+    since a cell's clock may be skewed and a wait that began in the future would never reach the cap.
+
+    The scheduler reads each repo's <code>ci_pending_minutes</code> from its <code>.factory/config.yml</code> on <code>main</code>, as §6 "Repo config" describes.
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
@@ -2198,9 +2200,9 @@ stateDiagram-v2
 
       and the next attempt's brief names each scenario CI failed, as the control plane reads them from the run's job log, and links the run.
 
-      CI still running 60 minutes after the push makes the item claimable,
+      CI still running once the repo's <code>ci_pending_minutes</code> has passed since the push makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI once more before it asks the pending-CI question.
 
       When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 
@@ -2424,7 +2426,7 @@ stateDiagram-v2
 
       for a re-run or a push,
 
-      and after 60 minutes asks a person instead.
+      and once the repo's <code>ci_pending_minutes</code> has passed asks a person instead.
 
       A pass on the re-run counts as green,
 
@@ -2603,7 +2605,7 @@ stateDiagram-v2
 
       then goes to Needs input (PBI 216).
 
-      CI still pending 60 minutes after the cell began waiting on a commit goes to Needs input,
+      CI still pending once the repo's <code>ci_pending_minutes</code> has passed since the cell began waiting on a commit goes to Needs input,
 
       with a question naming each check still pending.
 
@@ -2623,7 +2625,7 @@ stateDiagram-v2
 
       so it never goes back to stage 5 or uses up a retry,
 
-      and each commit gets its own 60 minutes (PBI 234).
+      and each commit gets its own <code>ci_pending_minutes</code> (PBI 234, PBI 853).
 
       A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
 
@@ -2719,11 +2721,17 @@ stateDiagram-v2
 
       so its next claim reads CI rather than run the stage's agent again on a commit already pushed.
 
-      The 60 minutes run from when the stage began waiting on the commit, across claims,
+      The repo's <code>ci_pending_minutes</code> run from when the stage began waiting on the commit, across claims,
 
       so CI still running then makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI on the commit once more before it asks the pending-CI question (PBI 853).
+
+      CI that passed by then goes on as after a pass,
+
+      and CI that failed goes back to Green with its failed checks as findings, with no pending-CI question asked.
+
+      Only CI still running at that last read is asked about, and the question names each check still pending then.
 
       A re-run's CI is still waited on inside the claim</td></tr>
 
@@ -3071,7 +3079,7 @@ stateDiagram-v2
 
       as before.
 
-      CI still pending on a fix 60 minutes after the cell began waiting on it,
+      CI still pending on a fix once the repo's <code>ci_pending_minutes</code> has passed since the cell began waiting on it,
 
       here or in address,
 
@@ -5664,7 +5672,8 @@ commands:                       # what the SOP's cmd checks call
   test: npm test
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
-command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs</pre>
+command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
+ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks</pre>
 
   <ul>
 
@@ -5859,6 +5868,28 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
 
     This repo sets 40.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Pending-CI cap.</b>
+
+    <code>ci_pending_minutes</code> sets how many minutes the factory waits on CI still running on a commit a stage pushed before it asks the pending-CI question.
+
+    The scheduler passes the item over while that CI runs, until the cap has passed since the stage began waiting on the commit,
+
+    and a cell that waits on CI on a fix inside its claim, in PR review or address, waits that long too.
+
+    The claim made once the cap has passed reads CI once more first,
+
+    and asks only when CI is still running then.
+
+    It's 60 when the key is missing.
+
+    As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
+
+    and the readiness check's reason names <code>ci_pending_minutes</code>.
+
+    This repo sets 90, since its full suite in CI can run past an hour (PBI 853).
 
     <span class="tag call">My call</span></li>
 

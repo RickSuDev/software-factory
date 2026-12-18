@@ -1,6 +1,7 @@
 // PBI 515: the Queued items the factory passes over while CI on the commit their stage pushed is still running.
 import type pg from "pg";
 import type { RepoHost } from "../adapters/types.ts";
+import { ciPendingCapMs } from "../config/repo-config.ts";
 import { NONE_AFTER_MS, PENDING_CI_CAP_MS } from "../core/ci-wait.ts";
 import { repoName } from "./runs.ts";
 
@@ -8,27 +9,51 @@ import { repoName } from "./runs.ts";
 export type CiWait = { itemId: string; repo: string; sha: string; since: Date };
 
 /**
- * Every Queued item whose last transition is `ci_pending` (PBI 515), within PENDING_CI_CAP_MS of when its stage began
- * waiting on the commit. One past the cap is claimable again, so its claim asks the pending-CI question (PBI 234).
+ * Every Queued item whose last transition is `ci_pending` (PBI 515), whatever its wait. waitingOnCi keeps those within
+ * their repo's cap. One past it is claimable again, so its claim reads CI once more and, when CI still runs, asks the
+ * pending-CI question (PBI 234, PBI 853).
  */
-export async function ciWaits(c: pg.Pool | pg.PoolClient, now: Date): Promise<CiWait[]> {
+export async function ciWaits(c: pg.Pool | pg.PoolClient): Promise<CiWait[]> {
   const rows = (await c.query<{ id: string; sha: string; since: Date; repo_url: string }>(
     `select i.id, e.payload->>'sha' as sha, (e.payload->>'since')::timestamptz as since, repo.url as repo_url
      from item i
      join lateral (select payload from event e where e.item_id = i.id and e.kind = 'transition' order by e.at desc, e.id desc limit 1) e on true
      join lateral (select repo_id from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      join repo on repo.id = r.repo_id
-     where i.state = 'Queued' and e.payload->>'event' = 'ci_pending'
-       and (e.payload->>'since')::timestamptz > $1`,
-    [new Date(now.getTime() - PENDING_CI_CAP_MS)],
+     where i.state = 'Queued' and e.payload->>'event' = 'ci_pending'`,
   )).rows;
   return rows.map((r) => ({ itemId: r.id, repo: repoName(r.repo_url), sha: r.sha, since: r.since }));
 }
 
-type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">;
+type ConfigReader = Partial<Pick<RepoHost, "readFile">>;
 
 /**
- * The items of ciWaits on whose commit CI is still running, as the repo host answers now. CI that passed, failed or
+ * PBI 853: each repo's pending-CI cap in milliseconds, its config.yml's `ci_pending_minutes` on main, read once per
+ * repo and all at once. A key that's missing or wrong, a repo without a config, a host that reads no files or a read
+ * that fails leaves the repo at PENDING_CI_CAP_MS, the 60 minutes every repo had before the key.
+ */
+export async function capsOf(repos: string[], host: ConfigReader): Promise<Map<string, number>> {
+  const unique = [...new Set(repos)];
+  return new Map(await Promise.all(unique.map(async (repo): Promise<[string, number]> => {
+    if (!host.readFile) return [repo, PENDING_CI_CAP_MS];
+    try {
+      return [repo, ciPendingCapMs(await host.readFile(repo, "main", ".factory/config.yml"))];
+    } catch (e) {
+      console.error(`reading ci_pending_minutes for ${repo} failed, so its items wait on CI for ${PENDING_CI_CAP_MS / 60_000} minutes:`, e);
+      return [repo, PENDING_CI_CAP_MS];
+    }
+  })));
+}
+
+/** PBI 853: the waits whose repo's cap hasn't passed since their stage began waiting. */
+export function withinCap(waits: CiWait[], caps: Map<string, number>, now: Date): CiWait[] {
+  return waits.filter((w) => now.getTime() - w.since.getTime() < (caps.get(w.repo) ?? PENDING_CI_CAP_MS));
+}
+
+type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & ConfigReader;
+
+/**
+ * The items of ciWaits, within their repo's cap (PBI 853), on whose commit CI is still running, as the repo host answers now. CI that passed, failed or
  * was cancelled lets the item be claimed, and its claim reads the answer. No checks on the commit yet holds the item for
  * NONE_AFTER_MS from when its stage began waiting, as the cell API reads them as pending that long. A host that can't
  * answer doesn't hold the item back: its claim reads CI itself, and ends again if CI still runs.
@@ -37,7 +62,10 @@ type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">;
  */
 export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader | undefined, now: Date): Promise<Set<string>> {
   if (!repoHost) return new Set();
-  return heldOnCi(await ciWaits(c, now), repoHost, now);
+  const waits = await ciWaits(c);
+  if (waits.length === 0) return new Set();
+  const caps = await capsOf(waits.map((w) => w.repo), repoHost);
+  return heldOnCi(withinCap(waits, caps, now), repoHost, now);
 }
 
 /** What CI on one commit says for the items waiting on it: still running, no checks yet, or neither (or unread). */

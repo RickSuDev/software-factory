@@ -2,12 +2,16 @@
 import { PENDING_CI_CAP_MS } from "../core/ci-wait.ts";
 import { LeaseLost, type CellApi } from "./api-client.ts";
 
-/** How long CI may stay pending on one commit before the cell asks a person. The scheduler reads it too (PBI 515). */
+/**
+ * How long CI may stay pending on one commit before the cell asks a person, in a repo whose config doesn't set
+ * `ci_pending_minutes` (PBI 853). The scheduler reads it too (PBI 515).
+ */
 export { PENDING_CI_CAP_MS };
 
 /**
  * Called each time CI answers pending on `sha`, `waitedMs` after the cell began waiting on that commit. Returns null
- * while the cell should go on waiting, and once CI has been pending for PENDING_CI_CAP_MS, the question for
+ * while the cell should go on waiting, and once CI has been pending for `capMs`, the repo's `ci_pending_minutes`
+ * (PBI 853) or PENDING_CI_CAP_MS when the repo doesn't set it, the question for
  * NeedsInput, naming each check still pending (from the cell API's `pendingChecks`) and none that already finished.
  * Pending CI isn't failed CI, so the engine moves the item to NeedsInput rather than back to Green. A `pendingChecks`
  * call that fails (an error, a rate limit, a PR that merged in the last poll) still gives the question, so a timeout is
@@ -15,8 +19,8 @@ export { PENDING_CI_CAP_MS };
  * none is, and the error goes to the cell's log (not the question, which is posted on the item). Only LeaseLost goes
  * through, since a fenced cell must end its run.
  */
-export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: number): Promise<string | null> {
-  if (waitedMs < PENDING_CI_CAP_MS) return null;
+export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: number, capMs = PENDING_CI_CAP_MS): Promise<string | null> {
+  if (waitedMs < capMs) return null;
   let pending: string[] | undefined;
   try {
     pending = await api.pendingChecks?.(sha);
@@ -24,7 +28,7 @@ export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: num
     if (e instanceof LeaseLost) throw e;
     console.error(`pendingChecks(${sha}) failed after CI stayed pending past the cap:`, e);
   }
-  const minutes = PENDING_CI_CAP_MS / 60_000;
+  const minutes = Math.round(capMs / 60_000);
   const which = pending === undefined ? "The factory couldn't read which checks are pending"
     : pending.length === 0 ? "No check named itself as pending"
     : `${pending.length === 1 ? "This check is" : "These checks are"} still pending: ${pending.map((n) => `"${n}"`).join(", ")}`;
@@ -37,8 +41,8 @@ export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: num
  * cancelled the run: a person may have. A cancelled run neither failed nor passed, so the cell waits for a re-run or a
  * push under the same cap as pending CI, and then asks a person. Null while it should go on waiting.
  */
-export function cancelledCiQuestion(sha: string, waitedMs: number): string | null {
-  if (waitedMs < PENDING_CI_CAP_MS) return null;
-  return `CI on ${sha} was cancelled, and nothing was pushed to the branch after it, so the cell stopped waiting after ${PENDING_CI_CAP_MS / 60_000} minutes. `
+export function cancelledCiQuestion(sha: string, waitedMs: number, capMs = PENDING_CI_CAP_MS): string | null {
+  if (waitedMs < capMs) return null;
+  return `CI on ${sha} was cancelled, and nothing was pushed to the branch after it, so the cell stopped waiting after ${Math.round(capMs / 60_000)} minutes. `
     + "A cancelled run neither failed nor passed. Rerun CI on the commit, or answer how the run should go on.";
 }

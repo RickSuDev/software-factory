@@ -776,7 +776,7 @@ async function claimFree(
   // back and no Start now item to claim stops here. It asks the repo host nothing.
   if (free <= 0 && returned.length === 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
-  // finishes or the 60-minute cap is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
+  // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
   ci.skip = skip;
   // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work and ahead of

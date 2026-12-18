@@ -9,7 +9,7 @@ import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
-import { LeaseLost, Refused } from "./api-client.ts";
+import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
@@ -991,6 +991,52 @@ describe("runCell", () => {
     assert.ok(!h.started().includes("green"));
   });
 
+  // PBI 853: once the cap has passed, the claim reads CI once more before it asks the pending-CI question.
+  const pendingThen = (h: ReturnType<typeof harness>, last: CheckAnswer) => {
+    let reads = 0;
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ++reads === 1 ? { status: "pending", failedChecks: [] } : last);
+    h.deps.api.pendingChecks = async () => ["ci"];
+  };
+
+  test("a next claim past the cap whose last read of CI finds it passed goes on as after a pass, asking nothing (PBI 853)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });
+    pendingThen(h, { status: "success", failedChecks: [] });
+    await h.run();
+    assert.equal(h.calls.filter((c) => c.route === "/checks" && c.body.sha === "abc1234").length, 2);
+    assert.ok(!h.transitions().some((t) => t.event === "blocked"), "no question was asked");
+  });
+
+  test("a next claim past the cap whose last read of CI finds it failed goes back to Green, asking no pending-CI question (PBI 853)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
+    pendingThen(h, { status: "failure", failedChecks: [{ name: "ci", url: "https://ci/ci", log: "boom" }] });
+    await h.run();
+    assert.ok(!h.transitions().some((t) => /stayed pending/.test(t.question?.body ?? "")), "the pending-CI question was asked");
+    assert.ok(h.started().includes("green"), "Green ran on the failure");
+  });
+
+  test("the cap is the repo's ci_pending_minutes: a next claim 61 minutes in, under a 90-minute cap, ends its claim again (PBI 853)", async () => {
+    const since = new Date(Date.now() - 61 * 60_000).toISOString();
+    const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });
+    h.deps.config.ciPendingMinutes = 90;
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    assert.equal(await h.run(), "stopped");
+    assert.match(stopReport(h, "open-pr").message, /90 minutes after the stage began waiting/);
+    assert.deepEqual(h.transitions(), []);
+  });
+
+  test("a next claim past a 90-minute cap whose last read finds CI still running asks, naming 90 minutes (PBI 853)", async () => {
+    const since = new Date(Date.now() - 90 * 60_000).toISOString();
+    const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });
+    h.deps.config.ciPendingMinutes = 90;
+    pendingThen(h, { status: "pending", failedChecks: [] });
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.match(blocked.question.body, /stayed pending for 90 minutes[\s\S]*"ci"/);
+    assert.equal(h.calls.filter((c) => c.route === "/checks").length, 2);
+  });
+
   // `/checks` answers failure as soon as one check fails, while others may still run.
   const failedWhileRunning = (h: ReturnType<typeof harness>) => {
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "failure", failedChecks: [{ name: "lint", url: "https://ci/lint", log: "boom" }] });
@@ -1016,7 +1062,7 @@ describe("runCell", () => {
     assert.equal(await h.run(), "waiting");
     const [blocked] = h.transitions();
     assert.match(blocked.question.body, /stayed pending for 60 minutes[\s\S]*"ci"/);
-    assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "the cap runs from when the stage began waiting");
+    assert.equal(h.calls.filter((c) => c.route === "/checks").length, 2, "the cap runs from when the stage began waiting, and CI is read once more before the question (PBI 853)");
     assert.ok(!h.started().includes("green"));
   });
 

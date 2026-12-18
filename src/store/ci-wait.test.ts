@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CiCheck } from "../adapters/types.ts";
-import { heldOnCi, type CiWait } from "./ci-wait.ts";
+import { capsOf, heldOnCi, withinCap, type CiWait } from "./ci-wait.ts";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const ago = (min: number) => new Date(NOW.getTime() - min * 60_000);
@@ -59,5 +59,36 @@ describe("heldOnCi", () => {
       new Set(["checksOnSha acme/shop@c1", "ciChecksOnSha acme/shop@c2"]));
     const held = await heldOnCi([wait("1", "c1"), wait("2", "c2"), wait("3", "c3")], host, NOW);
     assert.deepEqual([...held], ["3"]);
+  });
+});
+
+// PBI 853: each repo's `ci_pending_minutes`, read from its config.yml on main, caps how long its items are passed over.
+describe("capsOf and withinCap", () => {
+  const files = (byRepo: Record<string, string | null | Error>) => {
+    const reads: string[] = [];
+    return {
+      reads,
+      async readFile(repo: string, ref: string, path: string) {
+        reads.push(`${repo}@${ref}:${path}`);
+        const v = byRepo[repo];
+        if (v instanceof Error) throw v;
+        return v ?? null;
+      },
+    };
+  };
+
+  it("reads each repo's config once, on main, and falls back to 60 minutes when the key, the file or the read is missing", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const host = files({ "acme/widgets": "ci_pending_minutes: 90\n", "acme/gadgets": "command_timeout_minutes: 40\n", "acme/broken": new Error("boom") });
+    const caps = await capsOf(["acme/widgets", "acme/widgets", "acme/gadgets", "acme/none", "acme/broken"], host);
+    assert.deepEqual(Object.fromEntries(caps), { "acme/widgets": 90 * 60_000, "acme/gadgets": 60 * 60_000, "acme/none": 60 * 60_000, "acme/broken": 60 * 60_000 });
+    assert.deepEqual(host.reads.filter((r) => r.startsWith("acme/widgets")), ["acme/widgets@main:.factory/config.yml"]);
+    assert.deepEqual(Object.fromEntries(await capsOf(["acme/x"], {})), { "acme/x": 60 * 60_000 }, "a host that reads no files keeps the default");
+  });
+
+  it("keeps a wait only while its repo's cap hasn't passed", () => {
+    const caps = new Map([["acme/widgets", 90 * 60_000], ["acme/gadgets", 60 * 60_000]]);
+    const waits = [wait("A", "c1", ago(61), "acme/widgets"), wait("B", "c2", ago(61), "acme/gadgets"), wait("C", "c3", ago(90), "acme/widgets"), wait("D", "c4", ago(59), "acme/gadgets")];
+    assert.deepEqual(withinCap(waits, caps, NOW).map((w) => w.itemId), ["A", "D"]);
   });
 });

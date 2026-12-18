@@ -12,7 +12,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
-import { DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
+import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
 import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
@@ -132,7 +132,7 @@ export type CellDeps = {
   shell?: Shell;
   /**
    * PBI 515: a stage that pushed a commit and finds CI on it still running ends its claim, so the WIP slot goes to the
-   * next item. With this set, the cell waits on that CI inside its claim instead, under the 60-minute cap, as it did
+   * next item. With this set, the cell waits on that CI inside its claim instead, under the repo's pending-CI cap, as it did
    * before PBI 515. The factory's cells never set it. PBI 234's scenarios, which tell the cap within one claim, do.
    */
   holdClaimOnPendingCi?: boolean;
@@ -246,8 +246,8 @@ class Superseded extends Error {
 class CiRunning extends Error {
   readonly sha: string;
   readonly since: Date;
-  constructor(sha: string, since: Date) {
-    super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or asks about it 60 minutes after the stage began waiting on ${sha}.`);
+  constructor(sha: string, since: Date, capMinutes: number) {
+    super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or reads CI once more and asks about it ${capMinutes} minutes after the stage began waiting on ${sha}.`);
     this.sha = sha;
     this.since = since;
   }
@@ -1070,6 +1070,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const tag = `@pbi-${ctx.externalId}`;
   // PBI 399: every command the cell runs, the gate's, the Definition of Done's and setup, gets the repo's limit.
   const limitMinutes = config.commandTimeoutMinutes ?? DEFAULT_COMMAND_TIMEOUT_MINUTES;
+  // PBI 853: the repo's `ci_pending_minutes`, how long CI may stay pending on a commit a stage pushed before the cell asks.
+  const ciCapMinutes = config.ciPendingMinutes ?? DEFAULT_CI_PENDING_MINUTES;
+  const ciCapMs = ciCapMinutes * 60_000;
   const shell = d.shell ?? sh;
   const exec = (command: string, cwd = dir, signal?: AbortSignal) => shell(command, cwd, limitMinutes * 60_000, signal);
   // What a gate command that didn't pass says: that the cell stopped it, or its exit code and output as before.
@@ -1622,8 +1625,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the claim with CiRunning instead of waiting, until the cap is up. Its `running`, when given, says a failure CI
   // answered is still running: `/checks` answers failure as soon as one check fails while others run on, and that
   // counts as CI still running, so it ends the claim too, under the cap from `since`.
+  // PBI 853: the cap is the repo's `ci_pending_minutes`. Once it has passed, CI is read once more, at once, before the
+  // question is asked, so a run that finished just then goes on as after a pass, or back to Green on a failure.
   const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean> }): Promise<CheckAnswer> => {
     const began = (first?.since ?? d.now()).getTime();
+    let lastRead = false;
     for (;;) {
       const s = await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
@@ -1648,9 +1654,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (!running && !(stale && await stale())) return s;
       }
       const waited = d.now().getTime() - began;
-      const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited);
+      if (waited >= ciCapMs && !lastRead) {
+        lastRead = true;
+        continue;
+      }
+      const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited, ciCapMs) : await pendingCiQuestion(api, sha, waited, ciCapMs);
       if (question) throw new Blocked(question);
-      if (first?.endClaim && running) throw new CiRunning(sha, new Date(began));
+      if (first?.endClaim && running) throw new CiRunning(sha, new Date(began), ciCapMinutes);
       await sleep(CHECKS_POLL_MS);
       if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
     }
@@ -1928,7 +1938,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const gateChecks = [...new Set(policies.dod.criteria.flatMap((c) => (c.ci ? [c.ci] : [])))];
   // PBI 550: Green's gate on CI. Green's commit is pushed and CI read on it, or CI on the commit an earlier claim's Green
   // pushed when `waited` names it, as PBI 515's stages do: CI still running ends the claim, the attempt stopped with
-  // ciPending and charged nothing, and the 60-minute cap counts from when Green began waiting. A failure is the attempt's
+  // ciPending and charged nothing, and the pending-CI cap counts from when Green began waiting. A failure is the attempt's
   // findings, each failed check with its URL and the scenarios the control plane read from its job log as failing, so
   // the next attempt's brief names them. A pass sets gateRun with each check the Definition of Done names. Null when CI
   // can't stand in, as when no CI ran on the commit or none of those checks did, so the gate runs in the cell.

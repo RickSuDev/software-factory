@@ -113,7 +113,7 @@ export function gateRunOf(v: unknown): GateRun {
  * body from, which the next claim writes it again from: its summary, cut to 60,000 characters, its tier and reasons,
  * its self-review rounds and at most 500 scenarios, each string cut to 500 characters.
  * A `since` later than the control plane's `now` is taken as `now`: the cell is untrusted and its clock may be skewed,
- * and a wait that began in the future would hold the item past the 60-minute cap (PBI 234) and never ask the pending-CI
+ * and a wait that began in the future would hold the item past the pending-CI cap (PBI 234) and never ask the pending-CI
  * question. An earlier `since` stays as given, since a wait carried over from an earlier claim began before this attempt.
  */
 export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr } {
@@ -584,7 +584,7 @@ const routes: Record<string, Route> = {
     // the Product Owner signed them off again, so the next claim at that stage starts it afresh too.
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
-    // stage began waiting on it, so the 60-minute cap runs from then.
+    // stage began waiting on it, so the pending-CI cap runs from then.
     const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; pr: CarriedPr | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'pr', e.payload->'pr') from event e
@@ -738,7 +738,7 @@ const routes: Record<string, Route> = {
   },
 
   // PBI 234: the names of the checks still pending on one of the run's own commits, for the question a cell asks when
-  // CI stays pending for 60 minutes.
+  // CI stays pending past the repo's `ci_pending_minutes`.
   "GET pending-checks": async (deps, { run, query }) => {
     const { repo, sha } = await ownCommit(deps, run, query);
     return { checks: await deps.repoHost.pendingChecksOnSha(repo, sha) };

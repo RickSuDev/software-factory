@@ -20,8 +20,9 @@ Feature: The factory claims an item with an open PR only once CI on its head has
   PBI 711 changed what the freed slot does: an item with an open factory PR keeps its WIP slot until its PR closes,
   so while it waits on CI its slot goes to no other item, and the next item in line takes another free slot. PBI
   711's scenarios replaced the ones here in which the only free slot went to the next item in line. PBI 735 lends that
-  kept slot to the next item in line while CI on the PR runs. The rest run the cell engine against a fake control
-  plane, a fake agent, a fake repo host and a fake clock, so cells run them all.
+  kept slot to the next item in line while CI on the PR runs, and #921 lends it at address and green too, so the
+  scenario in which the next item in line is the next one by today's claim order has one slot, not two. The rest run
+  the cell engine against a fake control plane, a fake agent, a fake repo host and a fake clock, so cells run them all.
 
   Rule: A stage that pushes a commit while CI on it is still running ends its claim without charging the attempt, and the item goes back to Queued at that stage
 
@@ -147,7 +148,6 @@ Feature: The factory claims an item with an open PR only once CI on its head has
       And the check "ci" is still running on "c0ffee1"
       And item "B" has an open PR, is Queued to address requested changes, and has priority 3
       And item "C" is Queued, has priority 1, and is first on the board
-      And the factory has 2 WIP slots
       When the scheduler ticks once
       Then item "B" is "InProgress"
       And item "A" is "Queued"

@@ -2967,6 +2967,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     The engine's `stageMeter` reports progress by sending the attempt's `started` report again,
     at once on the attempt's first agent message,
     and after that on the first message `PROGRESS_REPORT_MS`, a minute, or more after the last report.
+    Its `working()` wraps each step the engine runs itself while an attempt is open:
+    every command `runCell` runs, so Green's gate, Red's bdd run and the Definition of Done's `run:` commands,
+    and each poll's wait in `waitForChecks`, so the in-claim CI re-run wait.
+    While the step runs it reports every `PROGRESS_REPORT_MS`,
+    and at once when the attempt has reported nothing for that long, counting from its `started` report.
+    A step that runs while an agent call is going reports nothing,
+    so a silent agent is still failed for a stall, and a hung command is bounded by the repo's command limit.
     The transcript uploads keep PBI 209's 15-second spacing.
     `settled()` waits for a report in flight,
     so it lands before the attempt's closing report.

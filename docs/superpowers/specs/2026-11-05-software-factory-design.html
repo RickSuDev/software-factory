@@ -931,6 +931,12 @@ stateDiagram-v2
 
     or that report sent again when its agent writes, at once for the first message and then at most once a minute.
 
+    A step the engine runs itself inside the attempt, a gate or bdd command, a Definition of Done command or a wait for CI,
+
+    sends that report again once a minute while it runs, since only the command limit bounds it.
+
+    A step run during an agent call sends none, so a silent agent is still caught.
+
     A lease renewal isn't progress.
 
     Every scheduler tick runs the stall check,

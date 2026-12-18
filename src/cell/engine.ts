@@ -695,11 +695,16 @@ export type TranscriptUploads = {
  * after the last report, is reported to the cell API at once as the attempt's progress, so the stall check sees the
  * attempt's agent writing. The transcript uploads keep their own spacing. A failed report is logged and skipped, and
  * settled() waits for one in flight too, so it lands before the attempt's closing report.
+ *
+ * working() runs a step the engine runs itself while an attempt is open, such as a gate command or a wait for CI,
+ * and reports progress every PROGRESS_REPORT_MS until the step ends, and at once when the attempt has reported none for
+ * that long, counting from its opening, which its `started` report marks. A step that runs while an agent call is going reports nothing, so a silent agent is still caught.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
+  working<T>(step: () => Promise<T>): Promise<T>;
   settled(): Promise<void>;
 } {
   let open: MeteredStage | null = null;
@@ -713,6 +718,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   // PBI 739: the open attempt's progress report in flight, and when its last one went, by Date.now(), or null before its first.
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
+  let openedAt = 0;
   const report = (stage: MeteredStage) => {
     if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
     reportedAt = Date.now();
@@ -743,6 +749,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       running = calls;
       fresh = false;
       reportedAt = null;
+      openedAt = Date.now();
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
@@ -775,6 +782,18 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       stage.transcript += r.transcript;
       if (r.usage) stage.usage = r.usage;
       return r;
+    },
+    working(step) {
+      const stage = open;
+      if (!progress || !stage) return step();
+      const calls = running;
+      const beat = () => {
+        if (open === stage && calls.size === 0 && Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS) report(stage);
+      };
+      beat();
+      const t = setInterval(beat, PROGRESS_REPORT_MS);
+      t.unref?.();
+      return step().finally(() => clearInterval(t));
     },
     async settled() {
       await inflight;
@@ -1096,7 +1115,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const tag = `@pbi-${ctx.externalId}`;
   // PBI 399: every command the cell runs, the gate's, the Definition of Done's and setup, gets the repo's limit.
   const limitMinutes = config.commandTimeoutMinutes ?? DEFAULT_COMMAND_TIMEOUT_MINUTES;
-  const shell = d.shell ?? sh;
+  // PBI 739: a command the engine runs inside an attempt, its gate's, Red's bdd run or a Definition of Done line's, is
+  // the attempt's progress while it runs, so a long one under the repo's limit isn't failed as stalled.
+  const shell: Shell = (command, cwd, limitMs, signal) => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal));
   const exec = (command: string, cwd = dir, signal?: AbortSignal) => shell(command, cwd, limitMinutes * 60_000, signal);
   // What a gate command that didn't pass says: that the cell stopped it, or its exit code and output as before.
   const failedRun = (what: string, command: string, r: ShResult) =>
@@ -1683,7 +1704,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited);
       if (question) throw new Blocked(question);
       if (first?.endClaim && running) throw new CiRunning(sha, new Date(began));
-      await sleep(CHECKS_POLL_MS);
+      // PBI 739: a wait for CI inside an attempt, as a re-run of failed checks in the claim, is the attempt's progress.
+      await meter.working(() => sleep(CHECKS_POLL_MS));
       if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
     }
   };

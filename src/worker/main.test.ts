@@ -352,6 +352,38 @@ describe("the worker lock", dbTest, () => {
     }
   });
 
+  // PBI 377: a cell launch under way when the lock goes isn't cut short by the exit limit, so the tick records the
+  // cell it launched and the kill switch can find it. A launch can take longer than FAIL_WAIT_MS.
+  test("a worker that loses its lock during a slow launch records the cell before it exits", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user" cascade');
+    await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 3, usage_paused_until = null");
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'slow-launch') returning id")).rows[0].id;
+    const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/slow') returning id")).rows[0].id;
+    const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
+    const runId = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, config_sha, repo_id, sop_version) values ($1, 'green', 'pinned', $2, 'v0') returning id", [itemId, repo])).rows[0].id;
+    const one = deps("slow-launch");
+    let launched = false;
+    let returned = false;
+    const launcher = {
+      start: async () => {
+        launched = true;
+        await sleep(FAIL_WAIT_MS + 1_500);
+        returned = true;
+        return "slow-cell";
+      },
+      stop: async () => {},
+    };
+    const w = await start({ ...one.d, launcher, tickMs: 600_000 });
+    await until("the launch begins", () => launched);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("slow-launch")]);
+    let returnedFirst: boolean | undefined;
+    await assert.rejects(w.done.finally(() => void (returnedFirst = returned)), /lost the worker lock/);
+    assert.equal(returnedFirst, true, "the worker exited while its launch was under way");
+    const r = await db.pool.query<{ execution_name: string | null }>("select execution_name from run where id = $1", [runId]);
+    assert.equal(r.rows[0].execution_name, "slow-cell", "the worker exited before it recorded the cell it launched");
+  });
+
   test("each way of hearing of a lost lock has its words", () => {
     assert.deepEqual(HEARD_BY, {
       error: "an error on its lock connection",

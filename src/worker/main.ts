@@ -365,9 +365,12 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     stopJobs = undefined;
     await lock?.close();
   };
+  /** The cell launches under way. A failed worker waits for each before its exit limit starts. */
+  const launching = new Set<Promise<unknown>>();
   // PBI 377: a worker that failed, as one that lost its lock does, exits once its lock connection has closed and the job
-  // under way has ended, or FAIL_WAIT_MS after, whichever comes first. The wait lets a tick that claimed an item record
-  // the cell it launched, so the kill switch can find it. The limit keeps a job stuck on a database that stopped
+  // under way has ended, or FAIL_WAIT_MS after, whichever comes first. A cell launch under way isn't cut short: the limit
+  // starts only once each launch has returned, so the tick that launched a cell has FAIL_WAIT_MS to record it, and the
+  // kill switch can find it. A worker that failed starts no cell after, so none can begin unseen. The limit keeps a job stuck on a database that stopped
   // answering from holding the exit back until the database answers again, as the worker resource starts no new worker
   // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
   // the worker's clock, as every other timer of the worker does. Abandoning the jobs lets a fake clock move on past a
@@ -375,9 +378,11 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // stands still never passes it, though, and a run every() started at once, not on a timer, holds no clock back, so
   // when a run is under way the limit also runs on the real clock. A worker that fails with no run under way has
   // nothing to wait for and sets no timer on the real clock, as PBI 396 has a worker on a fake clock do.
+  let failed = false;
   const fail = (e: Error) => {
     if (state === "stopped") return;
     state = "stopped";
+    failed = true;
     log.error(e.message);
     clock.clearTimeout(retry);
     clock.clearTimeout(check);
@@ -387,14 +392,17 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     const halted = halt().catch(() => {});
     let limit: unknown;
     let real: NodeJS.Timeout | undefined;
-    const capped = new Promise<void>((resolve) => {
+    let exited = false;
+    const capped = Promise.allSettled([...launching]).then(() => new Promise<void>((resolve) => {
+      if (exited) return resolve();
       limit = clock.setTimeout(resolve, FAIL_WAIT_MS);
       if (busy && clock !== realClock) {
         real = setTimeout(resolve, FAIL_WAIT_MS);
         real.unref();
       }
-    });
+    }));
     void closed.then(() => Promise.race([halted, capped])).then(() => {
+      exited = true;
       clock.clearTimeout(limit);
       clearTimeout(real);
       settle.reject(e);
@@ -414,7 +422,13 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   };
   const launcher: Launcher = {
     async start(env) {
-      const name = await d.launcher.start(env);
+      // A tick that claimed just as the worker failed starts no cell its exit could cut short (PBI 377). The tick's
+      // failed start hands the item back, as any failed start does.
+      if (failed) throw new Error("the worker has failed, as one that lost its lock does, so it starts no cell");
+      const launch = d.launcher.start(env);
+      launching.add(launch);
+      void launch.then(() => launching.delete(launch), () => launching.delete(launch));
+      const name = await launch;
       watch.launched(env.ITEM_ID);
       return name;
     },

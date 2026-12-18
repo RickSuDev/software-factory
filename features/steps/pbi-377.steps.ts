@@ -14,8 +14,8 @@
 // The database goes down at the worker's proxy: PBI 157's proxy refuses new connections and cuts the open ones, or
 // stalls, holding every byte until it answers again.
 //
-// A Given that needs the worker started again (the database went down and it was started again 4 times, say) does what
-// it can and notes what didn't happen, rather than failing, so the scenario fails on the Then that checks the restart.
+// A Given or When that sets up a state (the database went down and the worker was started again 4 times, say) asserts
+// that the state was reached, with the worker's starts so far, so no scenario passes on a state it never reached.
 //
 // The @local scenarios run the owner's real `aspire run`, as PBI 158's do. They record what they see in Given and When,
 // and assert in Then.
@@ -56,8 +56,6 @@ type Ctx = {
   /** Cells started, by any worker, at each start, by its index in `starts`. */
   cellsAtStart: number[];
   missing?: string;
-  /** What a Given or When couldn't bring about, for the Then that fails on it. */
-  notes: string[];
   /** When the minutes a Then counts starts in began: the database went down, or the worker resource started. */
   periodFrom?: number;
   backAt?: number;
@@ -70,7 +68,7 @@ type Ctx = {
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi377?: Ctx };
-  w.pbi377 ??= { starts: [], cellsAtStart: [], notes: [] };
+  w.pbi377 ??= { starts: [], cellsAtStart: [] };
   return w.pbi377;
 }
 
@@ -143,7 +141,7 @@ function waits(c: Ctx): number[] {
 
 function history(c: Ctx): string {
   const starts = c.starts.map((s, i) => `start ${i + 1} at ${fmt(s.at - c.starts[0].at)}${s.exitAt === undefined ? "" : `, exit ${s.code} at ${fmt(s.exitAt - c.starts[0].at)}`}`);
-  return `${starts.join("; ") || "no start"}${c.notes.length ? `. Before this: ${c.notes.join(" ")}` : ""}`;
+  return starts.join("; ") || "no start";
 }
 
 // ---- The worker resource ----
@@ -243,10 +241,7 @@ async function endLock(world: object): Promise<void> {
   const s = single(world);
   watch(w156(world).worker, s);
   const pids = await lockSessions(s.app);
-  if (!pids.length) {
-    ctx(world).notes.push("The worker held no advisory lock when its lock connection was to be ended.");
-    return;
-  }
+  assert.ok(pids.length, `the worker held no advisory lock when its lock connection was to be ended: ${history(ctx(world))}`);
   await terminate(pids);
   await until("Postgres no longer lists the worker's lock session", async () =>
     !(await need().pool.query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount, 10_000);
@@ -371,23 +366,24 @@ Given("the database went down and the worker has been started again {int} times"
   // As long as a worker that backs off up to 5 minutes takes for n starts, and more.
   // The nth start has failed too, so the worker is waiting again when the database comes back.
   const ok = await passWithin(this, GUARD_MS, () => restarts(c) >= n && current(c)?.exitAt !== undefined, (n + 2) * 5 * 60_000);
-  if (!ok) c.notes.push(`The database went down, and the worker was started again ${restarts(c)} times, not ${n}.`);
+  assert.ok(ok, `the database went down, and the worker was started again ${restarts(c)} times, not ${n}, and then exited: ${history(c)}`);
 });
 
 Given("the database came back and the worker has held the worker lock for {int} minutes since", long, async function (m: number) {
   const c = ctx(this);
   single(this).proxy.accept();
   const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && current(c)?.exitAt === undefined, 10 * 60_000);
-  if (!took) c.notes.push("The database came back, and no worker took the worker lock within 10 minutes.");
+  assert.ok(took, `the database came back, and no worker took the worker lock within 10 minutes: ${history(c)}`);
   await pass(this, m * 60_000);
-  if (!(await lockHeld(this))) c.notes.push(`The worker didn't hold the worker lock ${m} minutes after the database came back.`);
+  assert.ok(await lockHeld(this), `the worker didn't hold the worker lock ${m} minutes after the database came back: ${history(c)}`);
+  assert.equal(current(c)?.exitAt, undefined, `the worker exited in the ${m} minutes after the database came back: ${history(c)}`);
 });
 
 Given("the database went down and the worker is waiting to be started again", long, async function () {
   const c = ctx(this);
   down(this);
   const exited = await within(EXIT_WITHIN_MS, () => current(c)?.exitAt !== undefined);
-  if (!exited) c.notes.push("The database went down, and the worker didn't exit.");
+  assert.ok(exited, `the database went down, and the worker didn't exit: ${history(c)}`);
 });
 
 // ---- When ----
@@ -444,11 +440,12 @@ When("the database comes back", function () {
 When("the started worker's lock connection is ended by Postgres within {int} minute of its start", long, async function (m: number) {
   const c = ctx(this);
   const start = current(c);
-  if (!start) return;
+  assert.ok(start, "the worker resource started no worker");
   const left = m * 60_000 - (now(this) - start.at);
   // The started worker needs the lock before its lock connection can be ended.
   await passWithin(this, GUARD_MS, () => lockHeld(this), Math.max(left - 5_000, 0));
-  if (now(this) - start.at >= m * 60_000) c.notes.push(`The started worker didn't take the worker lock within ${m} minute of its start.`);
+  assert.ok(await lockHeld(this), `the started worker didn't take the worker lock: ${history(c)}`);
+  assert.ok(now(this) - start.at < m * 60_000, `the started worker didn't take the worker lock within ${m} minute of its start: ${history(c)}`);
   await endLock(this);
 });
 

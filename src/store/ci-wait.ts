@@ -50,7 +50,7 @@ export function withinCap(waits: CiWait[], caps: Map<string, number>, now: Date)
   return waits.filter((w) => now.getTime() - w.since.getTime() < (caps.get(w.repo) ?? PENDING_CI_CAP_MS));
 }
 
-type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & ConfigReader;
+type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">;
 
 /**
  * The items of ciWaits, within their repo's cap (PBI 853), on whose commit CI is still running, as the repo host answers now. CI that passed, failed or
@@ -59,13 +59,14 @@ type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & ConfigReader;
  * answer doesn't hold the item back: its claim reads CI itself, and ends again if CI still runs.
  * A failure while other checks on the commit still run is CI still running too: the host answers failure as soon as
  * one check fails, and the claim waits for every check to finish before it re-runs the failed ones.
+ * PBI 853: `caps` reads each waiting repo's config.yml for its `ci_pending_minutes`. The scheduler and Floor pass their
+ * repo host, so a repo's own cap holds. Without it every repo gets PENDING_CI_CAP_MS and the host is asked only about CI.
  */
-export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader | undefined, now: Date): Promise<Set<string>> {
+export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader | undefined, now: Date, caps?: ConfigReader): Promise<Set<string>> {
   if (!repoHost) return new Set();
   const waits = await ciWaits(c);
   if (waits.length === 0) return new Set();
-  const caps = await capsOf(waits.map((w) => w.repo), repoHost);
-  return heldOnCi(withinCap(waits, caps, now), repoHost, now);
+  return heldOnCi(withinCap(waits, await capsOf(waits.map((w) => w.repo), caps ?? {}), now), repoHost, now);
 }
 
 /** What CI on one commit says for the items waiting on it: still running, no checks yet, or neither (or unread). */

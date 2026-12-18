@@ -2202,7 +2202,7 @@ stateDiagram-v2
 
       CI still running once the repo's <code>ci_pending_minutes</code> has passed since the push makes the item claimable,
 
-      and its claim reads CI once more before it asks the pending-CI question.
+      and its claim reads CI on it a last time before it asks the pending-CI question, as at stage 7.
 
       When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 

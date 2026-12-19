@@ -958,6 +958,12 @@ stateDiagram-v2
     With tries left, the item goes back to Queued through <code>stalled</code> and the next claim tries again;
 
     without, the stage's <code>on_fail</code> applies, as for any failed attempt.
+    A stall counts the stage's tries as a failed attempt does;
+    green's are the run's, so every earlier green attempt that wasn't stopped counts, a passed one too,
+    since a later stage sending the item back to green spends the same tries.
+    The stall check skips a claim the factory stopped, under the kill switch, a pause or an operator's stop:
+    the kill switch marks each claim before it stops the cell,
+    so that cell's exit costs no try, and the attempt is left to lease expiry, which spends none, even when the switch is cleared first.
 
     A stalled attempt of a step the SOP doesn't list, such as a base merge, goes to NeedsInput with a question, as a merge the engine can't finish does.
 

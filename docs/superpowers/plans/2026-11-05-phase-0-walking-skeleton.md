@@ -2965,6 +2965,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and kept the claim under a pause, the kill switch or an operator's stop leaves it too.
     Both routes set `run.cell_stopped_generation` to the claim's lease generation (migration `032_run_cell_stopped.sql`),
     and `countDeath` counts nothing while it equals the item's `lease_generation`.
+    The scheduler's kill switch sets it too (PBI 739):
+    before it stops each live cell, the tick writes the claim's generation to the run's `cell_stopped_generation`,
+    so neither `countDeath` nor `checkStalls` charges the attempt for an exit the factory caused.
   - **A silent attempt (PBI 739).**
     A live cell renews its lease every minute whether or not its agent writes anything,
     so on #582 a silent green attempt 3 held its item until the lease ran out.
@@ -3000,6 +3003,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     The attempt ends `failed` at `now`, with a message that gives a stall and names the timeout,
     or says the cell exited without reporting a result,
     and a `retry_carry` of the stage's tries spent.
+    The tries spent are this attempt plus the failed attempts in a row before it, counting back to a passed one,
+    plus any `retry_carry` an earlier claim left, and a stopped attempt spends none.
+    Green's tries are the run's, as the engine's `greenTries` counts them,
+    since open-pr, pr-review or address sending the item back to green spends the same budget:
+    every earlier green attempt in the run that wasn't stopped counts, a passed one too.
     With tries left under the SOP's `retries`, the item goes to Queued through `stalled`;
     with none, a stage whose `on_fail` is `needs_input` asks a question and goes to NeedsInput through `blocked`,
     and any other goes to Failed through `retries_exhausted`, with the stall message as the payload's `question`,
@@ -3012,6 +3020,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Each of those leaves InProgress, so the lease is cleared and its generation goes up,
     and the stalled cell's next renewal gets `lost`.
     An attempt with no `progress_at` is never checked.
+    Nor is one whose run's `cell_stopped_generation` equals the item's `lease_generation`,
+    which the kill switch, a cell's `stopped` report or a `POST release` sets:
+    its cell's exit was the factory's doing, so the attempt is left to lease expiry,
+    which ends it `stopped` and spends no try, even when the kill switch is cleared before the lease runs out.
   - **Concurrency.**
     Two concurrent `claimNext` calls with one Queued item return one claim and one null.
     Use `SELECT ... FOR UPDATE SKIP LOCKED`.

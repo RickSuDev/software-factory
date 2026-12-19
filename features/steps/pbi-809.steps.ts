@@ -45,6 +45,7 @@ import { addRule, ctx as ci292, settled, shaOf } from "./pbi-292.steps.ts";
 import { nextClaim } from "./pbi-423.steps.ts";
 import { mine as mine515, prepare } from "./pbi-515.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
+import { pbi958 } from "./pbi-958.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -455,6 +456,7 @@ function greenBrief(world: object): string {
 }
 
 Then("Green's brief doesn't name {string}", function (label: string) {
+  if (pbi958.active(this)) return pbi958.doesntName(this, label);
   const b = greenBrief(this);
   assert.ok(!b.includes(short(sha(this, label))), `Green's brief names ${label}:\n${b}`);
 });

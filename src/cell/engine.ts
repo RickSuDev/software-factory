@@ -12,7 +12,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
-import { DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
+import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
 import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
@@ -134,7 +134,7 @@ export type CellDeps = {
   shell?: Shell;
   /**
    * PBI 515: a stage that pushed a commit and finds CI on it still running ends its claim, so the WIP slot goes to the
-   * next item. With this set, the cell waits on that CI inside its claim instead, under the 60-minute cap, as it did
+   * next item. With this set, the cell waits on that CI inside its claim instead, under the repo's pending-CI cap, as it did
    * before PBI 515. The factory's cells never set it. PBI 234's scenarios, which tell the cap within one claim, do.
    */
   holdClaimOnPendingCi?: boolean;
@@ -200,8 +200,22 @@ class BaseFails extends Blocked {
 }
 class Exhausted extends Error {}
 /**
+ * PBI 634: the stage's push failed, GitHub rejecting it, the network failing it past its retries (PBI 259), or the
+ * cell refusing it because it would rewrite the branch's history (PBI 741). The
+ * attempt fails with the push's error as its message, and its failed report ends the claim, since the cell exits next.
+ * `cause` is the push's own error, which the cell exits on.
+ */
+class PushFailed extends Error {
+  readonly error: unknown;
+  constructor(error: unknown) {
+    super(error instanceof Error ? error.message : String(error), { cause: error });
+    this.error = error;
+  }
+}
+/**
  * PBI 741: the local branch no longer holds the branch's head on GitHub, so a push would rewrite the branch's history.
- * The cell pushes nothing, and the attempt fails with this message, as one whose push GitHub rejected does.
+ * The cell pushes nothing, and the attempt fails with this message, as one whose push GitHub rejected does: it's
+ * thrown inside a PushFailed, so its failed report ends the claim at once (PBI 634).
  */
 class HistoryRewritten extends Error {
   constructor(head: string, tip: string) {
@@ -259,10 +273,13 @@ class Superseded extends Error {
 class CiRunning extends Error {
   readonly sha: string;
   readonly since: Date;
-  constructor(sha: string, since: Date) {
-    super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or asks about it 60 minutes after the stage began waiting on ${sha}.`);
+  /** PBI 853: the repo's `ci_pending_minutes` this cell waits under, recorded on the ci_pending transition so the scheduler holds the item by the same cap. */
+  readonly capMinutes: number;
+  constructor(sha: string, since: Date, capMinutes: number) {
+    super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or reads CI once more and asks about it ${capMinutes} minutes after the stage began waiting on ${sha}.`);
     this.sha = sha;
     this.since = since;
+    this.capMinutes = capMinutes;
   }
 }
 
@@ -918,6 +935,23 @@ export function gateNote(g: GateRun | null, tag: string): string {
 }
 
 /**
+ * Green's note on its gate on CI (PBI 958): with a Definition of Done that names a CI check, CI runs the repo's
+ * `bdd.run`, `commands.test` and `commands.lint`, named as `commands` gives them, after Green hands over, so Green runs
+ * only the scenarios and unit tests its change touches, not the full suite; a scenario CI finds failing elsewhere comes back
+ * on Green's next claim, named as CI reported it. Empty when `checks` names none.
+ */
+export function ciGateBriefNote(checks: string[], commands: string[]): string {
+  if (!checks.length) return "";
+  const named = commands.map((c) => `\`${c}\``);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named.join("");
+  const check = checks.map((n) => `"${n}"`).join(" or ");
+  return [
+    `CI runs ${list} on your commit after you hand over: the Definition of Done names the CI check ${check}, so Green's gate leaves them to CI and the cell doesn't run them. The suite must still pass there: a scenario CI finds failing elsewhere comes back on your next claim, named as CI reported it.`,
+    "Run only the scenarios and unit tests your change touches, not the full suite: CI runs it, and a full run in the cell holds a WIP slot for a run CI repeats.",
+  ].join("\n\n");
+}
+
+/**
  * Where the full suite passed at the commit under review, found by a self-review claim with no gate run of its own
  * (PBI 680): Green's gate in an earlier claim of the run, or the CI check a Definition of Done `ci:` line names.
  */
@@ -1083,6 +1117,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const tag = `@pbi-${ctx.externalId}`;
   // PBI 399: every command the cell runs, the gate's, the Definition of Done's and setup, gets the repo's limit.
   const limitMinutes = config.commandTimeoutMinutes ?? DEFAULT_COMMAND_TIMEOUT_MINUTES;
+  // PBI 853: the repo's `ci_pending_minutes`, how long CI may stay pending on a commit a stage pushed before the cell asks.
+  const ciCapMinutes = config.ciPendingMinutes ?? DEFAULT_CI_PENDING_MINUTES;
+  const ciCapMs = ciCapMinutes * 60_000;
   const shell = d.shell ?? sh;
   const exec = (command: string, cwd = dir, signal?: AbortSignal) => shell(command, cwd, limitMinutes * 60_000, signal);
   // What a gate command that didn't pass says: that the cell stopped it, or its exit code and output as before.
@@ -1170,7 +1207,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr };
+    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr };
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
   } | null = null;
@@ -1223,8 +1260,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const push = async () => {
     await guard();
     const head = await git.head();
-    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new HistoryRewritten(head, pushedTip);
-    await git.push({ signal: fence.signal, beforeRetry: guard });
+    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(head, pushedTip));
+    // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
+    // would anywhere else. Only the push's own failure is a PushFailed.
+    let checked: unknown;
+    const beforeRetry = () => guard().catch((e: unknown) => { checked = e; throw e; });
+    await git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
+      throw e === checked || fence.signal.aborted ? e : new PushFailed(e);
+    });
     pushedTip = head;
   };
 
@@ -1252,28 +1295,31 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // one a stop cut short (PBI 140), which uses up none of the stage's retries. It uploads first and sends /stage last,
   // because a stopped report during a restart ends the claim and raises the generation, so an upload after it gets 409.
   // Its row exists already, from the attempt's `started` report.
-  const end = async (status: "passed" | "failed" | "stopped") => {
+  // `endsClaim` marks a failed report after which the cell exits, so the cell API ends the claim with it (PBI 634).
+  // That report ends the claim as a stopped one does, so its uploads go first and best effort too, for the same reason.
+  const end = async (status: "passed" | "failed" | "stopped", endsClaim = false) => {
+    const uploadsFirst = status === "stopped" || (status === "failed" && endsClaim);
     const c = current;
     if (!c) return;
     current = null;
     const m = meter.close()!;
     // PBI 209: an upload of the transcript so far that's still going lands before the complete one, never after it.
     await meter.settled();
-    // A stopped attempt's uploads are best effort: a failed blob PUT must not keep the stopped report from going out,
-    // or the item stays InProgress until its lease runs out. A lost lease still ends the run, since nothing more may be sent.
+    // Uploads before a report that ends the claim are best effort: a failed blob PUT must not keep that report from going
+    // out, or the item stays InProgress until its lease runs out. A lost lease still ends the run, since nothing more may be sent.
     const upload = async (kind: "transcript" | "report", body: string) => {
       const sent = api.upload({ kind, stageId: c.stageId, attempt: c.attempt, body });
-      if (status !== "stopped") return sent;
+      if (!uploadsFirst) return sent;
       await sent.catch((e) => {
         if (e instanceof LeaseLost) throw e;
-        console.error(`stopped attempt ${c.stageId}-${c.attempt}: ${kind} upload failed, reporting stopped anyway:`, e);
+        console.error(`${status} attempt ${c.stageId}-${c.attempt}: ${kind} upload failed, reporting ${status} anyway:`, e);
       });
     };
     const uploads = async () => {
       if (m.transcript) await upload("transcript", m.transcript);
       if (c.report !== null) await upload("report", c.report);
     };
-    if (status === "stopped") await uploads();
+    if (uploadsFirst) await uploads();
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
       costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: [...(c.notes ?? []), c.message].filter(Boolean).join("\n\n") }),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
@@ -1284,12 +1330,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
+      ...(status === "failed" && endsClaim ? { endsClaim: true as const } : {}),
       // The SDK reports Unix seconds, and the cell API reads an ISO time.
       ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) };
     await api.stage(report).catch((e: unknown) => {
       throw e instanceof Refused ? new ReportRefused(report, e.why) : e;
     });
-    if (status !== "stopped") await uploads();
+    if (!uploadsFirst) await uploads();
   };
 
   // `resume` carries on an earlier call's session, as the PR review's restate does (PBI 190).
@@ -1638,8 +1685,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the claim with CiRunning instead of waiting, until the cap is up. Its `running`, when given, says a failure CI
   // answered is still running: `/checks` answers failure as soon as one check fails while others run on, and that
   // counts as CI still running, so it ends the claim too, under the cap from `since`.
+  // PBI 853: the cap is the repo's `ci_pending_minutes`. Once it has passed, CI is read once more, at once, before the
+  // question is asked, so a run that finished just then goes on as after a pass, or back to Green on a failure.
   const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean> }): Promise<CheckAnswer> => {
     const began = (first?.since ?? d.now()).getTime();
+    let lastRead = false;
     for (;;) {
       const s = await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
@@ -1664,14 +1714,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (!running && !(stale && await stale())) return s;
       }
       const waited = d.now().getTime() - began;
+      if (waited >= ciCapMs && !lastRead) {
+        lastRead = true;
+        continue;
+      }
       if (s.status === "cancelled") {
         const question = cancelledCiQuestion(sha, waited);
         if (question) throw new Blocked(question);
       } else {
-        const question = await pendingCiQuestion(api, sha, waited);
+        const question = await pendingCiQuestion(api, sha, waited, ciCapMs);
         if (question) throw new PendingCi(question, sha);
       }
-      if (first?.endClaim && running) throw new CiRunning(sha, new Date(began));
+      if (first?.endClaim && running) throw new CiRunning(sha, new Date(began), ciCapMinutes);
       await sleep(CHECKS_POLL_MS);
       if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
     }
@@ -1949,7 +2003,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const gateChecks = [...new Set(policies.dod.criteria.flatMap((c) => (c.ci ? [c.ci] : [])))];
   // PBI 550: Green's gate on CI. Green's commit is pushed and CI read on it, or CI on the commit an earlier claim's Green
   // pushed when `waited` names it, as PBI 515's stages do: CI still running ends the claim, the attempt stopped with
-  // ciPending and charged nothing, and the 60-minute cap counts from when Green began waiting. A failure is the attempt's
+  // ciPending and charged nothing, and the pending-CI cap counts from when Green began waiting. A failure is the attempt's
   // findings, each failed check with its URL and the scenarios the control plane read from its job log as failing, so
   // the next attempt's brief names them. A pass sets gateRun with each check the Definition of Done names. Null when CI
   // can't stand in, as when no CI ran on the commit or none of those checks did, so the gate runs in the cell.
@@ -2048,7 +2102,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       wait = null;
       if (!waited) {
         const tree = await treeSnapshot();
-        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, resumed("green"), retryNote(briefed)));
+        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
@@ -2154,7 +2208,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ));
       // PBI 741: a fix pass that reworded, squashed or dropped a pushed commit is never pushed, and its attempt fails.
       // One that folded its fix into a pushed commit, keeping the message, has its work put back on top (PBI 614).
-      if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new HistoryRewritten(await git.head(), pushedTip);
+      if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
       const rewrote = await keepPushed();
       if (rewrote) undone.push(rewrote);
       undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${r.text}\n${fix.text}`));
@@ -3082,7 +3136,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       current.message = e.message;
       const pr = carriedPr();
-      current.ciPending = { sha: e.sha, since: e.since.toISOString(), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
+      current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
         ...(pr ? { pr } : {}) };
       await end("stopped");
@@ -3127,6 +3181,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // runs (PBI 142). A merged PR needs no transition: the poller or the webhook moves the item to Accepted. Nor does
     // one closed without a merge: the poller withdraws the item (PBI 212).
     if (current) current.message = e instanceof Error ? e.message : String(e);
+    // PBI 634: a failed push ends the claim with the attempt's failed report, so the item goes back to Queued at once
+    // rather than when the lease runs out. The cell still exits on the push's error. A report that can't reach the cell
+    // API leaves the claim to the lease, as before.
+    if (e instanceof PushFailed) {
+      if (current) await end("failed", true).catch((again) => console.error("reporting the failed attempt failed:", again));
+      throw e.error;
+    }
     if (e instanceof AlreadyMerged || e instanceof ClosedUnmerged) {
       await end("failed");
       return "failed";

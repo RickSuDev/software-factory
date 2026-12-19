@@ -8450,6 +8450,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     a repository rule on GitHub declined it,
     or the network still failed it after its retries.
     The cell reports the attempt failed with the push's error as its message,
+    ahead of any note the stage made, such as the command Red ran,
+    since the cell API keeps only a message's first 500 characters,
     and that report ends the claim,
     since the cell exits on the error next.
     The item goes back to Queued at the same stage through the event <code>attempt_failed</code>,

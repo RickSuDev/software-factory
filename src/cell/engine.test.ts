@@ -561,6 +561,19 @@ describe("runCell", () => {
     });
   }
 
+  // PBI 634, PBI 961: the cell API keeps a message's first 500 characters, so a failed push's error goes before the
+  // stage's notes, such as Red's scoped command, and the record still says why the push failed.
+  test("a red attempt whose push fails leads its message with the push's error, then Red's scoped command", async () => {
+    const h = harness();
+    const boom = new Error("Command failed: git push -q origin HEAD:refs/heads/x\n ! [rejected]        HEAD -> x (fetch first)");
+    h.deps.git = { ...h.deps.git, push: async () => { throw boom; } };
+    await assert.rejects(h.run(), (e) => e === boom);
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.status === "failed").at(-1)?.body;
+    assert.equal(failed?.stageId, "red");
+    assert.ok(failed.message.startsWith(`${boom.message}\n\n`), `the message doesn't lead with the push's error: ${failed.message}`);
+    assert.match(failed.message, /Red ran `.*--tags "@pbi-\d+"`/);
+  });
+
   // PBI 634, PBI 741: a push the cell refuses, since it would rewrite the branch's history, fails the attempt as one
   // GitHub rejected does, so its failed report ends the claim too.
   test("an attempt whose push is refused because it would rewrite the pushed branch ends the claim with its failed report", async () => {

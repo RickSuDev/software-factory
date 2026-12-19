@@ -1193,6 +1193,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** Notes the factory adds, such as a missing CI check (PBI 229). They go before the message, since the cell API
      *  keeps only its first 500 characters, and a later `say` doesn't replace them. */
     notes?: string[];
+    /** PBI 634, PBI 961: the message goes before the notes, as a failed push's error does, so the cell API's cut to 500
+     *  characters still keeps why the attempt failed. */
+    messageFirst?: boolean;
     /** PBI 315: the CI failure this attempt found, on its failed report, so a later claim of the run knows the head
      *  failed even when this claim ends before Green starts. */
     ciFailure?: CiFailure;
@@ -1319,7 +1322,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     };
     if (uploadsFirst) await uploads();
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
-      costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: [...(c.notes ?? []), c.message].filter(Boolean).join("\n\n") }),
+      costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(c.notes ?? [])] : [...(c.notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
@@ -3178,7 +3181,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // rather than when the lease runs out. The cell still exits on the push's error. A report that can't reach the cell
     // API leaves the claim to the lease, as before.
     if (e instanceof PushFailed) {
-      if (current) await end("failed", true).catch((again) => console.error("reporting the failed attempt failed:", again));
+      if (current) {
+        current.messageFirst = true;
+        await end("failed", true).catch((again) => console.error("reporting the failed attempt failed:", again));
+      }
       throw e.error;
     }
     if (e instanceof AlreadyMerged || e instanceof ClosedUnmerged) {

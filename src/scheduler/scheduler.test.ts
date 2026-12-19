@@ -184,6 +184,21 @@ describe("scheduler", dbTest, () => {
       [{ state: "Queued", lease_owner: null }, { state: "Queued", lease_owner: null }, { state: "InProgress", lease_owner: "cell-x" }]);
   });
 
+  test("a cell the kill switch stopped costs no try when the switch is cleared before its lease runs out (PBI 739)", async () => {
+    const id = await item("1", "InProgress", `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 5 * 60_000).toISOString()}'`);
+    const runId = await openRun(id, `next_stage = 'green', execution_name = 'cell-k', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)", [runId, NOW]);
+    await run(NOW, true);
+    assert.deepEqual(stopped, ["cell-k"]);
+    // The switch is cleared a minute later: the cell is gone, but its exit was the factory's doing.
+    launcher.exited = async (name) => name === "cell-k";
+    await run(new Date(NOW.getTime() + 60_000));
+    assert.equal((await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status, "started");
+    // Lease expiry then stops the attempt, which spends no try, as before.
+    await run(new Date(NOW.getTime() + 6 * 60_000));
+    assert.equal((await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status, "stopped");
+  });
+
   test("a cell gets exactly the six Run contract 5 variables, and the first claim pins the run", async () => {
     const id = await item("1", "Queued");
     await run();

@@ -92,8 +92,11 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   // The kill switch stops every cell with a live lease and starts nothing. Their leases then run out as usual.
   if (d.killFlag || factory("kill")) {
     w.step("stopping every cell");
-    for (const { execution_name } of await liveCells(d)) {
+    for (const { execution_name, run_id, generation } of await liveCells(d)) {
       await isolated(`stopping ${execution_name}`, async () => {
+        // PBI 739: the claim is marked stopped first, so the stall check never charges a try for the exit the factory
+        // caused, should the kill switch be cleared before the lease runs out. Lease expiry stops its attempt as before.
+        await d.pool.query("update run set cell_stopped_generation = $2 where id = $1", [run_id, generation]);
         await d.launcher.stop(execution_name);
         result.stopped.push(execution_name);
       });

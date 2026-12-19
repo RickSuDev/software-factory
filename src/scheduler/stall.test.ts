@@ -103,6 +103,28 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     assert.match(q.rows[0].body, /understand attempt 1 used up the stage's tries\. Stalled:/);
   });
 
+  test("green's stall counts every earlier green attempt in the run, a passed one too, as the engine's budget does", async () => {
+    // Green 1 passed, open-pr sent the item back, green 2 and 3 failed: green 4 is the last of 4 tries.
+    const a = await running("green", { earlier: [{ status: "passed" }, { status: "failed" }, { status: "failed" }] });
+    await check(at(10));
+    assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 4);
+    assert.equal((await itemRow(a.item)).state, "Failed");
+  });
+
+  test("another stage's tries still count back only to a passed attempt", async () => {
+    const a = await running("self-review", { earlier: [{ status: "failed" }, { status: "passed" }] });
+    await check(at(10));
+    assert.equal((await attemptRow(a.run, 3)).retry_carry.tried, 1);
+  });
+
+  test("a claim the factory stopped under the kill switch is left to lease expiry, its exit charged no try", async () => {
+    const a = await running("green");
+    await db.pool.query("update run set cell_stopped_generation = 3 where id = $1", [a.run]);
+    assert.deepEqual(await check(at(11), true), []);
+    assert.equal((await attemptRow(a.run, 1)).status, "started");
+    assert.equal((await itemRow(a.item)).state, "InProgress");
+  });
+
   test("an attempt with no progress time, which the cell API never saw start, isn't checked", async () => {
     const a = await running("green", { progress: null });
     assert.deepEqual(await check(at(60), true), []);

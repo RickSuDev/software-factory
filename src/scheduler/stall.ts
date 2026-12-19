@@ -54,11 +54,14 @@ type Candidate = {
 
 /** Fails every started attempt whose cell stalled or exited without a result, and releases its item's lease. */
 export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
-  // An attempt the cell API never saw start has no progress time, so there's nothing to count its silence from.
+  // An attempt the cell API never saw start has no progress time, so there's nothing to count its silence from. A claim
+  // the factory stopped, under the kill switch, is marked through run.cell_stopped_generation: its cell's exit is the
+  // factory's doing, not the attempt's, so its attempt is left to lease expiry, which stops it and spends no try.
   const r = await d.pool.query<Candidate>(
     `select i.id as item_id, r.id as run_id, s.stage_id, s.attempt, s.progress_at, r.execution_name
      from stage_run s join run r on r.id = s.run_id and r.ended_at is null join item i on i.id = r.item_id
      where s.status = 'started' and i.state = 'InProgress' and s.progress_at is not null
+       and r.cell_stopped_generation is distinct from i.lease_generation
      order by s.progress_at`,
   );
   const sop = d.sop ?? defaultSop();
@@ -76,6 +79,8 @@ export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
 /**
  * How many of the stage's tries the run has spent, this attempt's included: the failed attempts in a row before it,
  * counting back to a passed one, and the tries an earlier claim carried over (PBI 393). A stopped attempt spends none.
+ * Green's budget is the run's, as the engine counts it: open-pr, pr-review or address sending the item back to green
+ * spends the same tries, so every earlier green attempt counts, a passed one too.
  */
 async function triesSpent(c: pg.PoolClient, runId: string, stageId: string, attempt: number): Promise<number> {
   const earlier = await c.query<{ status: string; retry_carry: { tried: number } | null }>(
@@ -85,7 +90,7 @@ async function triesSpent(c: pg.PoolClient, runId: string, stageId: string, atte
   let spent = 1;
   for (const e of earlier.rows) {
     if (e.status === "stopped") continue;
-    if (e.status !== "failed") break;
+    if (e.status !== "failed" && stageId !== "green") break;
     if (e.retry_carry) return spent + e.retry_carry.tried;
     spent++;
   }

@@ -907,6 +907,23 @@ export function gateNote(g: GateRun | null, tag: string): string {
 }
 
 /**
+ * Green's note on its gate on CI (PBI 958): with a Definition of Done that names a CI check, CI runs the repo's
+ * `bdd.run`, `commands.test` and `commands.lint`, named as `commands` gives them, after Green hands over, so Green runs
+ * only the scenarios and unit tests its change touches, not the full suite; a scenario CI finds failing elsewhere comes back
+ * on Green's next claim, named as CI reported it. Empty when `checks` names none.
+ */
+export function ciGateBriefNote(checks: string[], commands: string[]): string {
+  if (!checks.length) return "";
+  const named = commands.map((c) => `\`${c}\``);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named.join("");
+  const check = checks.map((n) => `"${n}"`).join(" or ");
+  return [
+    `CI runs ${list} on your commit after you hand over: the Definition of Done names the CI check ${check}, so Green's gate leaves them to CI and the cell doesn't run them. The suite must still pass there: a scenario CI finds failing elsewhere comes back on your next claim, named as CI reported it.`,
+    "Run only the scenarios and unit tests your change touches, not the full suite: CI runs it, and a full run in the cell holds a WIP slot for a run CI repeats.",
+  ].join("\n\n");
+}
+
+/**
  * Where the full suite passed at the commit under review, found by a self-review claim with no gate run of its own
  * (PBI 680): Green's gate in an earlier claim of the run, or the CI check a Definition of Done `ci:` line names.
  */
@@ -2032,7 +2049,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       wait = null;
       if (!waited) {
         const tree = await treeSnapshot();
-        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, resumed("green"), retryNote(briefed)));
+        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);

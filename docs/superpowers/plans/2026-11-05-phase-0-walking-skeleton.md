@@ -668,6 +668,10 @@ A task that touches one of them follows this section and does not restate it.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
+   Since PBI 958 Green's brief then carries `ciGateBriefNote(gateChecks, gateCommands())`, after the Definition of Done:
+   it says CI runs those three commands after Green hands over, each as `config.yml` gives it,
+   and tells Green to run only the scenarios and unit tests its change touches, not the full suite.
+   With no `ci:` check on any line the note is empty and the brief is as before.
    CI still running ends the claim with `ciPending`,
    and the run resumes at green.
    The next claim's green takes `ciWait` in its first attempt,

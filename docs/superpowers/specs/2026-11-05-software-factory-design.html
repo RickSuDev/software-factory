@@ -2169,6 +2169,10 @@ stateDiagram-v2
 
       and runs none of <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code>.
 
+      Green's brief tells its agent so: the agent runs the scenarios and unit tests its change touches,
+
+      and leaves the full suite, <code>commands.test</code> and <code>commands.lint</code> to CI, which names any scenario failing elsewhere on Green's next claim.
+
       CI still running on the commit ends the claim as at stage 7 (PBI 515):
 
       the attempt counts against no retries,

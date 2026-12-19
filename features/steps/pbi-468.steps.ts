@@ -31,7 +31,7 @@ import { inNestedSlot } from "../support/nested-runs.ts";
 import { answers } from "./pbi-288.steps.ts";
 
 const repo = process.cwd();
-const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
+export const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
 const RUN_TIMEOUT_MS = 5 * 60_000;
 /** Room for the wait for a nested-run slot as well, behind other items' runs, which can hold one for minutes. */
 const innerRun = { timeout: RUN_TIMEOUT_MS + 30 * 60_000 };
@@ -51,7 +51,7 @@ type Kind =
 
 type Practice = { name: string; kind: Kind };
 
-type BffRecord = { event: "bff"; pid: number; port: number; mode: string; scenario: string | null; at: number };
+export type BffRecord = { event: "bff"; pid: number; port: number; mode: string; scenario: string | null; at: number };
 type Rec =
   | BffRecord
   | { event: "start"; scenario: string; at: number; pids: number[] }
@@ -59,7 +59,7 @@ type Rec =
   | { event: "processes"; scenario: string; at: number; pids: number[] }
   | { event: "answered"; scenario: string; port: number; answered: boolean };
 
-type Run = {
+export type Run = {
   status: number | null;
   signal: string | null;
   out: string;
@@ -84,7 +84,7 @@ type Ctx = {
   children: ChildProcess[];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi468?: Ctx };
   w.pbi468 ??= { practices: [], dirs: [], pids: [], children: [] };
   return w.pbi468;
@@ -115,7 +115,7 @@ After({ tags: "@pbi-468", timeout: 60_000 }, async function () {
 // ---- processes and ports ----
 
 /** Whether a process with `pid` is running: it exists and isn't a zombie waiting to be reaped. */
-function running(pid: number): boolean {
+export function running(pid: number): boolean {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
@@ -304,7 +304,7 @@ function scratch(c: Ctx): { dir: string; records: string; feature: string } {
 
 const recordsFile = (c: Ctx) => (c.live ? join(c.live.dir, "records.ndjson") : undefined);
 
-function readRecords(file: string | undefined): Rec[] {
+export function readRecords(file: string | undefined): Rec[] {
   if (!file || !existsSync(file)) return [];
   return readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => {
     try {
@@ -315,7 +315,7 @@ function readRecords(file: string | undefined): Rec[] {
   });
 }
 
-function recordsIn(c: Ctx): Rec[] {
+export function recordsIn(c: Ctx): Rec[] {
   return c.dirs.flatMap((d) => readRecords(join(d, "records.ndjson")));
 }
 
@@ -638,9 +638,8 @@ Then("no BFF process the run started is still running", function () {
 });
 
 Then("every port a BFF in the run listened on is free", async function () {
-  const taken: number[] = [];
-  for (const b of runBffs(this)) if (!(await free(b.port))) taken.push(b.port);
-  assert.deepEqual(taken, [], `ports ${taken.join(", ")}, which the run's BFFs listened on, are taken`);
+  const failure = await portCheck(this);
+  assert.equal(failure, undefined, failure ?? "");
 });
 
 Given("a BFF the test started itself, outside any BDD run, answering on its port", { timeout: 60_000 }, async function () {
@@ -663,3 +662,13 @@ Then("the BFF the test started itself is still running and answering on its port
   assert.ok(running(o.pid), `the test's own BFF ${o.pid} isn't running`);
   assert.ok(await answers(o.port), `the test's own BFF doesn't answer on port ${o.port}`);
 });
+
+/**
+ * The check "every port a BFF in the run listened on is free", which PBI 829's steps make too: undefined when it
+ * passes, and otherwise the message it fails with.
+ */
+export async function portCheck(world: object): Promise<string | undefined> {
+  const taken: number[] = [];
+  for (const b of runBffs(world)) if (!(await free(b.port))) taken.push(b.port);
+  return taken.length === 0 ? undefined : `ports ${taken.join(", ")}, which the run's BFFs listened on, are taken`;
+}

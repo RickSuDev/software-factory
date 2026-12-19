@@ -2205,7 +2205,11 @@ stateDiagram-v2
 
       CI still running <code>ci_pending_minutes</code> after the push, 60 by default, makes the item claimable,
 
-      and its claim reads CI on the commit once more, going on from a pass or a failure as from any CI read, and asks the pending-CI question only when CI is still running.
+      and its claim reads CI on the commit once more before it asks the pending-CI question:
+
+      CI that passed by then goes on as after a pass, CI that failed goes back to Green with its failed checks as findings,
+
+      and only CI still running then is asked about.
 
       When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 
@@ -2429,7 +2433,7 @@ stateDiagram-v2
 
       for a re-run or a push,
 
-      and after 60 minutes asks a person instead.
+      and after a fixed hour, whatever the repo's <code>ci_pending_minutes</code>, asks a person instead.
 
       A pass on the re-run counts as green,
 

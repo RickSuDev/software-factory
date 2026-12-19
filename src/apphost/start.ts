@@ -1,6 +1,8 @@
 // What `aspire run` does before any resource starts (PBI 205), so it is the one command that starts the factory (PBI
 // 208). On `main` it runs a fast-forward-only pull, so control, the worker and migrate run the code it pulled,
-// and a pull that fails stops the start with git's own message. On any other branch, or on no branch, it warns that it
+// and a pull that fails stops the start with git's own message. A pull that changes the AppHost's own code
+// (aspire-apphost/ or src/apphost/), which `aspire run` has loaded by then, stops the start too, naming each changed
+// file and asking for `aspire run` again (PBI 957). On any other branch, or on no branch, it warns that it
 // runs the checkout as it is and pulls nothing. Then, when Docker doesn't answer, it launches Docker Desktop and waits
 // up to 3 minutes for it. A test run (FACTORY_FLOAT_PORTS=1, as the BDD suites start the AppHost) runs no git at all,
 // so a suite run on `main` never moves the checkout or waits on a credential prompt. aspire-apphost/apphost.mts calls
@@ -106,7 +108,7 @@ function pullMain(deps: StartDeps): void {
       : "On no branch (a detached HEAD), not on 'main', so it runs as it is and pulls nothing.");
     return;
   }
-  // The commit before the pull, so a pull that changes the AppHost's own files can ask for a restart.
+  // The commit before the pull, so a pull that changes the AppHost's own code can stop the start (PBI 957).
   const before = deps.git(["rev-parse", "HEAD"]);
   // --ff-only: a main that has diverged, or local edits the pull would overwrite, fail the pull rather than merge.
   const pull = deps.git(["pull", "--ff-only"]);
@@ -116,26 +118,37 @@ function pullMain(deps: StartDeps): void {
   }
   const said = pull.stdout.trim();
   if (said) deps.say(said);
-  if (before.status === 0) warnOnAppHostChange(deps, before.stdout.trim());
+  if (before.status === 0) stopOnAppHostChange(deps, before.stdout.trim());
 }
 
-/** The AppHost's own directory, which it has already run by the time it pulls. */
-export const APPHOST_DIR = "aspire-apphost/";
-export const APPHOST_CHANGED =
-  "The pull changed the AppHost (aspire-apphost/), but this start runs the AppHost as it was before the pull. Stop it and run `aspire run` again to pick up the change.";
+/**
+ * The AppHost's own code: its directory, and the start code under src/apphost/ that apphost.mts imports. `aspire run`
+ * has loaded both by the time it pulls, so a pulled change to either takes effect only on the next start.
+ */
+export const APPHOST_PATHS = ["aspire-apphost/", "src/apphost/"] as const;
+
+/** What a start that stops for a pulled AppHost change shows: each changed file, then the ask to run it again. */
+export const appHostChanged = (files: string[]) =>
+  [
+    "The pull changed the AppHost's own code, which this start loaded before the pull, so no resource started:",
+    ...files.map((f) => `  ${f}`),
+    "Run `aspire run` again to start the resources on the pulled AppHost.",
+  ].join("\n");
 
 /**
- * The AppHost has built its resource graph from aspire-apphost/ before it pulls, so a pull that changes that directory
- * starts the old graph while the services and the worker run the pulled src/. Warns, asking for a restart, when it did.
+ * Stops the start, before any resource starts, when the pull changed a file under APPHOST_PATHS. The checkout stays at
+ * the pulled commit, so the next `aspire run` loads the pulled AppHost and its pull finds nothing new. When git can't
+ * say, it warns and carries on, as the pull itself succeeded.
  */
-function warnOnAppHostChange(deps: StartDeps, before: string): void {
+function stopOnAppHostChange(deps: StartDeps, before: string): void {
   if (!before) return;
-  const diff = deps.git(["diff", "--name-only", before, "HEAD", "--", APPHOST_DIR]);
+  const diff = deps.git(["diff", "--name-only", before, "HEAD", "--", ...APPHOST_PATHS]);
   if (diff.status !== 0) {
-    deps.warn(`git couldn't say whether the pull changed ${APPHOST_DIR}, so run \`aspire run\` again if it did:\n${gitSaid(diff)}`);
+    deps.warn(`git couldn't say whether the pull changed ${APPHOST_PATHS.join(" or ")}, so run \`aspire run\` again if it did:\n${gitSaid(diff)}`);
     return;
   }
-  if (diff.stdout.trim()) deps.warn(APPHOST_CHANGED);
+  const files = diff.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (files.length > 0) throw new StartStopped(appHostChanged(files));
 }
 
 /** When Docker doesn't answer, launches Docker Desktop and waits up to DOCKER_WAIT_MS for it. */

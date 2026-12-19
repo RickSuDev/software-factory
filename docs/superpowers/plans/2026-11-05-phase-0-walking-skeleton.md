@@ -2001,10 +2001,13 @@ Azure comes in Task 19.
     which runs `startAppHost` from `src/apphost/start.ts` first,
     so the checks finish before any resource starts.
     On `main` it runs `git pull --ff-only` in the repo root and stops on a failed pull with git's stderr.
-    The AppHost has built its resource graph before it pulls,
+    The AppHost has loaded `aspire-apphost/apphost.mts` and `src/apphost/` before it pulls,
     so it reads `git rev-parse HEAD` before the pull and,
     after one that succeeds,
-    warns asking for `aspire run` again when `git diff --name-only <before> HEAD -- aspire-apphost/` lists anything.
+    stops the start before any resource starts when `git diff --name-only <before> HEAD -- aspire-apphost/ src/apphost/` lists anything (PBI 957).
+    Its message names each listed file and says to run `aspire run` again.
+    The checkout stays at the pulled commit, so the next start's pull finds nothing new and the resources start.
+    When git can't run that diff, it warns and carries on.
     On any other branch,
     or none,
     it warns and pulls nothing.
@@ -2024,7 +2027,7 @@ Azure comes in Task 19.
     so `tsconfig.apphost.json`,
     rooted in `aspire-apphost/`,
     never compiles `src/`.
-    `src/apphost/start.test.ts` and `features/pbi-205-apphost-pull-and-docker.feature` cover the checks against fake git,
+    `src/apphost/start.test.ts` `features/pbi-205-apphost-pull-and-docker.feature` and `features/pbi-957-apphost-change-pulled-stops-the-start.feature` cover the checks against fake git,
     Docker and clock,
     and `src/apphost/node-start.test.ts` covers the real deps.
     Cell image at start (PBI 206).

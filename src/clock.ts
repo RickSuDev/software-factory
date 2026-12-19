@@ -9,6 +9,11 @@ export type Clock = {
   /** Calls `fn` once `ms` have passed. A fake clock waits for what `fn` returns before it fires the next timer. */
   setTimeout(fn: () => unknown, ms: number): unknown;
   clearTimeout(handle: unknown): void;
+  /**
+   * Tells the clock of work started now, outside a timer, such as a worker's first tick. A fake clock fires no timer,
+   * and ends no move, until it has settled, as it waits for a timer's work (PBI 944). The real clock has no need of it.
+   */
+  hold?(work: Promise<unknown>): void;
 };
 
 /** A clock that stands still until advance() moves it on. */
@@ -29,6 +34,7 @@ export type FakeClock = Clock & {
    * Returns a function that stops it.
    */
   onFire(listener: (t: { due: number; at: number }) => void): () => void;
+  hold(work: Promise<unknown>): void;
 };
 
 /** The process's own clock and timers. */
@@ -51,6 +57,11 @@ export function fakeClock(start: Date = new Date(0)): FakeClock {
   const timers = new Set<Timer>();
   const listeners = new Set<(t: { due: number; at: number }) => void>();
   let moving = Promise.resolve();
+  /** Work held outside a timer that hasn't settled yet. */
+  const held = new Set<Promise<void>>();
+  const heldSettled = async () => {
+    while (held.size) await Promise.all(held);
+  };
   const next = (until: number) => {
     let first: Timer | undefined;
     for (const t of timers) if (t.at <= until && (!first || t.at < first.at || (t.at === first.at && t.seq < first.seq))) first = t;
@@ -62,6 +73,7 @@ export function fakeClock(start: Date = new Date(0)): FakeClock {
   const move = async (ms: number) => {
     const until = at + Math.max(ms, 0);
     for (await settle(); ; await settle()) {
+      await heldSettled();
       const t = next(until);
       if (!t) break;
       timers.delete(t);
@@ -84,6 +96,11 @@ export function fakeClock(start: Date = new Date(0)): FakeClock {
     pending: () => timers.size,
     nextDue: () => next(Infinity)?.at,
     overdue: () => [...timers].filter((t) => t.at <= at).length,
+    hold(work) {
+      const p = work.then(() => {}, () => {});
+      held.add(p);
+      void p.then(() => held.delete(p));
+    },
     onFire(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

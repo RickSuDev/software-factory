@@ -5,15 +5,17 @@
 //
 // Moving on goes a chunk at a time, every clock by the same amount at once. Each chunk ends at the next time a timer of
 // any of the scenario's clocks falls due, or at the end of the move, so a move of minutes costs real time for the
-// timers that fall due in it, not for the minutes it covers (PBI 944). After a chunk that fired a timer, and after the
-// last, comes a short real pause. The pause lets the work a worker starts outside a timer, such as the first tick
-// after a takeover, reach the database, and lets a step's check see it before the clocks move further on.
+// timers that fall due in it, not for the minutes it covers (PBI 944). A chunk of pass() covers at least CHUNK_MS, so
+// timers that fall due more often than that, as PBI 377's 100 ms tick does, cost no more pauses than before. After a
+// chunk that fired a timer, and after the last, comes a short real pause. The pause lets the work a worker starts
+// outside a timer reach the database, and lets a step's check see it before the clocks move further on. The work a
+// worker starts at once, such as its first tick, holds its fake clock until it ends, so a move waits for it too.
 import assert from "node:assert/strict";
 import { fakeClock, type FakeClock } from "../../src/clock.ts";
 
 /**
- * How far a chunk of passWithin() moves the clocks on when none of them has a timer waiting, so its check still runs as
- * the clocks move on.
+ * The least a chunk of pass() moves the clocks on, and how far a chunk of passWithin() moves them on when none of them
+ * has a timer waiting, so its check still runs as the clocks move on.
  */
 const CHUNK_MS = 250;
 /** The real pause after a chunk that fired a timer, and after the last. */
@@ -84,11 +86,6 @@ function untilNextDue(world: object): number | undefined {
   return soonest;
 }
 
-/** How far the next chunk moves the clocks on: to the next timer due, and no further than `left`. */
-function nextChunk(world: object, left: number, idle: number): number {
-  return Math.min(left, untilNextDue(world) ?? idle);
-}
-
 /** Moves every clock `ms` on together, then pauses on the real clock if a timer fired in it or `last` says so. */
 async function chunk(world: object, ms: number, last: boolean): Promise<void> {
   const s = clockStats(world);
@@ -103,7 +100,7 @@ async function chunk(world: object, ms: number, last: boolean): Promise<void> {
 /** Moves every fake clock of the scenario `ms` on, firing each timer that falls due and waiting for its work. */
 export async function pass(world: object, ms: number): Promise<void> {
   for (let left = ms; left > 0; ) {
-    const step = nextChunk(world, left, left);
+    const step = Math.min(left, Math.max(untilNextDue(world) ?? left, CHUNK_MS));
     left -= step;
     await chunk(world, step, left <= 0);
   }
@@ -121,7 +118,7 @@ export async function passWithin(world: object, realMs: number, ok: () => boolea
     if (Date.now() >= end) return false;
     if (onFakeClocks(world)) {
       if (left <= 0) return false;
-      const ms = nextChunk(world, left, CHUNK_MS);
+      const ms = Math.min(left, untilNextDue(world) ?? CHUNK_MS);
       await chunk(world, ms, true);
       left -= ms;
     } else await sleep(25);

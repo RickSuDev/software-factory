@@ -3753,6 +3753,10 @@ Feature: Export invoices to CSV
 
     so a move of minutes costs real time for the timers that fall due in it, not for the minutes it covers (PBI 944).
 
+    A worker's first tick, and the first run of each of its other jobs, starts at once, outside a timer,
+
+    so the worker hands it to its fake clock to hold, and a move ends only once that run has ended.
+
     A closed lock connection still reaches the worker as an event,
 
     so a worker whose fake clock never moves still exits when it loses the lock.

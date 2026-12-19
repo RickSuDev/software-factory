@@ -91,3 +91,27 @@ test("a fake clock tells when its next timer falls due, and nothing once none is
   await c.advance(5_000);
   assert.equal(c.nextDue(), undefined);
 });
+
+test("a fake clock fires no timer, and ends no move, until work it holds has settled (PBI 944)", async () => {
+  const c = fakeClock(new Date(0));
+  const seen: string[] = [];
+  let finish!: () => void;
+  const work = new Promise<void>((resolve) => void (finish = resolve)).then(() => {
+    seen.push(`work done at ${c.now().getTime()}`);
+    c.setTimeout(() => seen.push(`set by the work, fired at ${c.now().getTime()}`), 500);
+  });
+  c.hold(work);
+  c.setTimeout(() => seen.push(`timer fired at ${c.now().getTime()}`), 1_000);
+  setTimeout(finish, 20);
+  await c.advance(2_000);
+  assert.deepEqual(seen, ["work done at 0", "set by the work, fired at 500", "timer fired at 1000"]);
+});
+
+test("a fake clock moves on past held work that failed (PBI 944)", async () => {
+  const c = fakeClock(new Date(0));
+  const failed = Promise.reject(new Error("the database is down"));
+  failed.catch(() => {});
+  c.hold(failed);
+  await c.advance(1_000);
+  assert.equal(c.now().getTime(), 1_000);
+});

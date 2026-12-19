@@ -5787,9 +5787,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   which `nextDue()` on the fake clock tells,
   so a move of minutes costs real time for the timers that fall due in it,
   not for the minutes it covers.
+  A chunk of `pass()` covers at least 250 ms,
+  so timers that fall due more often than that, as PBI 377's 100 ms tick does,
+  cost no more pauses than they did before.
   A 5 ms real pause follows each chunk that fired a timer, and the last,
-  so work a timer starts outside a timer, such as the first tick after a takeover,
+  so work a timer starts outside a timer
   reaches the database before the clocks move further on.
+  The first run of each of the worker's jobs starts at once, not on a timer,
+  so `every()` hands it to `hold(work)` on the clock.
+  A fake clock fires no timer, and ends no move, until the work it holds has settled,
+  as it waits for a timer's work.
+  The real clock has no `hold`.
   A check that waits while no timer is waiting moves the clocks 250 ms at a time.
   So PBI 377's 10-minute step runs under `long`, the shared 300 seconds.
   A Then that gives the workers some seconds keeps a real deadline,

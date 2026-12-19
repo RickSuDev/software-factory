@@ -146,7 +146,10 @@ function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown
     })();
     return Promise.race([current, gone]);
   };
+  // The first run starts at once, outside a timer, so a fake clock is told to wait for it as it waits for each run after
+  // (PBI 944): a move ends only once it has ended, and a step's next check sees what it did.
   const first = run();
+  clock.hold?.(first);
   return Object.assign(async () => {
     stopped = true;
     clock.clearTimeout(timer);
@@ -382,9 +385,9 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
   // the worker's clock, as every other timer of the worker does. Abandoning the jobs lets a fake clock move on past a
   // run stuck on the database, as every() says, so the limit still passes as the clock moves on. A fake clock that
-  // stands still never passes it, though, and a run every() started at once, not on a timer, holds no clock back, so
-  // when a run is under way the limit also runs on the real clock. A worker that fails with no run under way has
-  // nothing to wait for and sets no timer on the real clock, as PBI 396 has a worker on a fake clock do.
+  // stands still never passes it, though, so when a run is under way the limit also runs on the real clock. A worker
+  // that fails with no run under way has nothing to wait for and sets no timer on the real clock, as PBI 396 has a
+  // worker on a fake clock do.
   let failed = false;
   const fail = (e: Error) => {
     if (state === "stopped") return;

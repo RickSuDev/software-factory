@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,7 +11,7 @@ import { createPool, withTx } from "../store/db.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
+import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
@@ -104,6 +104,8 @@ describe("the worker lock", dbTest, () => {
     // A tick's own pg_locks check can beat the connection's news, as Postgres may drop the lock from pg_locks first.
     await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message)
       && (e.heardBy === "error" || e.heardBy === "end" || e.heardBy === "pg_locks"));
+    // A tick under way as the lock went may still end after done rejects (PBI 377), but no tick starts after it.
+    await sleep(100);
     const n = ticks(w);
     await sleep(200);
     assert.equal(ticks(w), n);
@@ -248,6 +250,138 @@ describe("the worker lock", dbTest, () => {
     } finally {
       proto.emit = emit;
     }
+  });
+
+  // PBI 377: a job stuck on a database that stopped answering doesn't hold back the exit of a worker that lost its lock.
+  test("a worker that loses its lock exits without waiting for a job that hangs", async () => {
+    const one = deps("hung-job");
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => void (release = resolve));
+    // A job whose stop waits until the test releases it, as one stuck on a stalled pool does.
+    const cellEvents = (): AsyncIterable<never> => ({
+      [Symbol.asyncIterator]: () => ({ next: () => released.then(() => ({ done: true as const, value: undefined as never })) }),
+    });
+    try {
+      const w = await start({ ...one.d, cellEvents });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("hung-job")]);
+      // It waits up to FAIL_WAIT_MS for the job, then exits anyway.
+      const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(FAIL_WAIT_MS + 5_000).then(() => "still running")]);
+      assert.equal(exited, "rejected");
+      // A tick under way as the lock went may still end after done rejects, but no tick starts after it.
+      await sleep(100);
+      const n = ticks(w);
+      await sleep(200);
+      assert.equal(ticks(w), n, "the worker ticked after its done rejected");
+    } finally {
+      release();
+    }
+  });
+
+  // PBI 377: a fake clock waits for the work of each timer it fires, so a tick it fired that hangs on a database that
+  // stopped answering would hold the clock, and with it the exit limit on that clock, until the database answered.
+  test("a worker on a fake clock that loses its lock while a tick hangs exits once the clock moves its limit on", async () => {
+    const one = deps("hung-tick-fake");
+    const pool = one.d.pool as unknown as { query: (...a: unknown[]) => unknown; connect: (...a: unknown[]) => unknown };
+    let hang = false;
+    const query = pool.query.bind(pool);
+    const connect = pool.connect.bind(pool);
+    pool.query = (...a: unknown[]) => (hang ? new Promise(() => {}) : query(...a));
+    pool.connect = (...a: unknown[]) => (hang ? new Promise(() => {}) : connect(...a));
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 1_000, pollMs: 600_000, outboxMs: 600_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    const pids = await lockPids("hung-tick-fake");
+    hang = true;
+    // The next tick falls due and hangs, so this move doesn't end while that tick holds the clock.
+    void clock.advance(1_000);
+    await sleep(100);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [pids]);
+    let exited: string | undefined;
+    void w.done.then(() => (exited = "resolved"), () => (exited = "rejected"));
+    const end = Date.now() + 5_000;
+    while (!exited && Date.now() < end) {
+      void clock.advance(250);
+      await sleep(25);
+    }
+    assert.equal(exited ?? "still running", "rejected");
+  });
+
+  // PBI 377: a run every() started at once, not on a timer, holds no fake clock back, and a fake clock that stands still
+  // never passes the exit limit on it, so with a run under way the limit runs on the real clock too.
+  test("a worker on a fake clock that stands still exits within the limit while its first poll hangs", async () => {
+    const one = deps("hung-poll-fake");
+    const board = fakeBacklog();
+    const id = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'hung-poll') returning id")).rows[0].id;
+    let polled = false;
+    const adapter = new Proxy(board.adapter, {
+      get: (t, k, r) => k === "listEligible" ? () => {
+        polled = true;
+        return new Promise(() => {});
+      } : Reflect.get(t, k, r),
+    });
+    const w = await start({ ...one.d, sources: [{ id, adapter }], clock: fakeClock(new Date("2026-01-01T09:00:00Z")) });
+    await until("the poll hangs", () => polled);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("hung-poll-fake")]);
+    const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(FAIL_WAIT_MS + 3_000).then(() => "still running")]);
+    assert.equal(exited, "rejected");
+  });
+
+  // PBI 377: a job that ends within FAIL_WAIT_MS, as a tick recording the cell it launched does, ends before the exit.
+  test("a worker that loses its lock waits for a job under way that ends in time before it exits", async () => {
+    const one = deps("slow-job");
+    let released = false;
+    let release!: () => void;
+    const ended = new Promise<void>((resolve) => void (release = () => {
+      released = true;
+      resolve();
+    }));
+    const cellEvents = (): AsyncIterable<never> => ({
+      [Symbol.asyncIterator]: () => ({ next: () => ended.then(() => ({ done: true as const, value: undefined as never })) }),
+    });
+    try {
+      const w = await start({ ...one.d, cellEvents });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("slow-job")]);
+      setTimeout(release, 1_000);
+      let releasedFirst: boolean | undefined;
+      await assert.rejects(w.done.finally(() => void (releasedFirst = released)), /lost the worker lock/);
+      assert.equal(releasedFirst, true, "the worker exited before the job under way ended");
+    } finally {
+      release();
+    }
+  });
+
+  // PBI 377: a cell launch under way when the lock goes isn't cut short by the exit limit, so the tick records the
+  // cell it launched and the kill switch can find it. A launch can take longer than FAIL_WAIT_MS.
+  test("a worker that loses its lock during a slow launch records the cell before it exits", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user" cascade');
+    await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 3, usage_paused_until = null");
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'slow-launch') returning id")).rows[0].id;
+    const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/slow') returning id")).rows[0].id;
+    const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
+    const runId = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, config_sha, repo_id, sop_version) values ($1, 'green', 'pinned', $2, 'v0') returning id", [itemId, repo])).rows[0].id;
+    const one = deps("slow-launch");
+    let launched = false;
+    let returned = false;
+    const launcher = {
+      start: async () => {
+        launched = true;
+        await sleep(FAIL_WAIT_MS + 1_500);
+        returned = true;
+        return "slow-cell";
+      },
+      stop: async () => {},
+    };
+    const w = await start({ ...one.d, launcher, tickMs: 600_000 });
+    await until("the launch begins", () => launched);
+    await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("slow-launch")]);
+    let returnedFirst: boolean | undefined;
+    await assert.rejects(w.done.finally(() => void (returnedFirst = returned)), /lost the worker lock/);
+    assert.equal(returnedFirst, true, "the worker exited while its launch was under way");
+    const r = await db.pool.query<{ execution_name: string | null }>("select execution_name from run where id = $1", [runId]);
+    assert.equal(r.rows[0].execution_name, "slow-cell", "the worker exited before it recorded the cell it launched");
   });
 
   test("each way of hearing of a lost lock has its words", () => {
@@ -406,6 +540,63 @@ describe("the worker lock", dbTest, () => {
     const one = deps("noegress");
     await assert.rejects(startWorker({ ...one.d, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
     assert.equal((await lockPids("noegress")).length, 0);
+  });
+
+  // runProcess, as src/worker/restart.ts starts it under `aspire run` (PBI 377): the worker process exits with code 0,
+  // giving the lock back, when its supervisor goes away or it gets SIGTERM, so it's not started again.
+  describe("as its own process", () => {
+    const ends: [string, (child: ReturnType<typeof spawn>) => void][] = [
+      ["its supervisor's IPC channel closes", (child) => child.disconnect()],
+      ["it gets SIGTERM", (child) => child.kill("SIGTERM")],
+    ];
+    for (const [what, end] of ends) {
+      // Windows has no SIGTERM a process can catch: child.kill("SIGTERM") ends it outright, with no exit code.
+      const skip = process.platform === "win32" && what.includes("SIGTERM") ? "Windows can't deliver a SIGTERM the process catches" : false;
+      test(`exits with code 0 and gives the lock back when ${what}`, { skip }, async () => {
+        const app = `proc-${what.includes("IPC") ? "ipc" : "term"}`;
+        const child = spawn(process.execPath, ["features/fixtures/pbi-157-worker-process.ts"], {
+          env: { ...process.env, FACTORY_DB_URI: `${db.url}${db.url.includes("?") ? "&" : "?"}application_name=${app}`, SOURCE_ID: crypto.randomUUID() },
+          stdio: ["ignore", "ignore", "pipe", "ipc"],
+        });
+        // Kept to show on failure only: with no board row, each poll logs that its source isn't found.
+        let stderr = "";
+        child.stderr!.on("data", (b: Buffer) => void (stderr += b));
+        const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+        try {
+          await until("the worker process takes the lock", async () => (await lockPids(app)).length === 1, 30_000);
+          end(child);
+          const code = await Promise.race([exited, new Promise<string>((resolve) =>
+            setTimeout(() => resolve("still running 15 s later"), 15_000).unref())]);
+          assert.equal(code, 0, stderr);
+          assert.equal((await lockPids(app)).length, 0, stderr);
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        }
+      });
+    }
+  });
+});
+
+// PBI 377: a worker process stuck on a database that stopped answering still exits when told to stop, so its supervisor
+// isn't left waiting on it and no worker process outlives `aspire run`.
+describe("a worker process whose worker is stuck", () => {
+  const skip = process.platform === "win32" ? "Windows can't deliver a SIGTERM the process catches" : false;
+  test("exits with code 0 after its stop limit when it gets SIGTERM", { skip }, async () => {
+    const child = spawn(process.execPath, ["features/fixtures/pbi-377-stuck-worker-process.ts"], {
+      env: { ...process.env, STOP_WAIT_MS: "300" }, stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    let stderr = "";
+    child.stderr!.on("data", (b: Buffer) => void (stderr += b));
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    try {
+      await new Promise((resolve) => child.once("message", resolve));
+      child.kill("SIGTERM");
+      const code = await Promise.race([exited, new Promise<string>((resolve) =>
+        setTimeout(() => resolve("still running 10 s later"), 10_000).unref())]);
+      assert.equal(code, 0, stderr);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
   });
 });
 

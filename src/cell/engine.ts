@@ -907,6 +907,15 @@ export function gateNote(g: GateRun | null, tag: string): string {
 }
 
 /**
+ * Green's note on its gate on CI (PBI 958): with a Definition of Done that names a CI check, CI runs the repo's
+ * `bdd.run`, `commands.test` and `commands.lint`, named as `commands` gives them, after Green hands over, so Green runs
+ * only the scenarios and unit tests its change touches, not the full suite. Empty when `checks` names none.
+ */
+export function ciGateBriefNote(_checks: string[], _commands: string[]): string {
+  return "";
+}
+
+/**
  * Where the full suite passed at the commit under review, found by a self-review claim with no gate run of its own
  * (PBI 680): Green's gate in an earlier claim of the run, or the CI check a Definition of Done `ci:` line names.
  */
@@ -2032,7 +2041,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       wait = null;
       if (!waited) {
         const tree = await treeSnapshot();
-        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, resumed("green"), retryNote(briefed)));
+        const said = await say("green", brief(await promptOf("green"), item(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);

@@ -771,6 +771,8 @@ describe("runCell", () => {
     const [blocked] = h.transitions();
     assert.equal(blocked.event, "blocked");
     assert.match(blocked.question.body, /was cancelled, and nothing was pushed to the branch after it/);
+    // #941: only the pending-CI question names a wait for the claim after the answer to read CI on.
+    assert.equal(blocked.question.pendingCi, undefined);
     assert.ok(!h.started().includes("green"));
   });
 
@@ -1054,6 +1056,26 @@ describe("runCell", () => {
     assert.equal(blocked.event, "blocked");
     assert.match(blocked.question.body, /stayed pending for 60 minutes[\s\S]*"ci"/);
     assert.ok(!h.started().includes("green"));
+  });
+
+  test("the pending-CI question names the stage that waited and the commit as its pendingCi, so the claim after the answer reads CI there (#941)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "pr-review", ctx: { prNumber: 7, ciWait: { stageId: "pr-review", sha: "f1x0001", since } } });
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.equal(blocked.event, "blocked");
+    assert.deepEqual(blocked.question.pendingCi, { stageId: "pr-review", sha: "f1x0001" });
+  });
+
+  test("address's pending-CI question names the threads its wait names as fixed and seen (#941, #808)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1, t3: 2 } } } });
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions()[0].question.pendingCi, { stageId: "address", sha: "abc1234", fixed: { t2: 1 }, seen: { t2: 1, t3: 2 } });
   });
 
   // `/checks` answers failure as soon as one check fails, while others may still run.

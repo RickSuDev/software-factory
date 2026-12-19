@@ -2707,6 +2707,24 @@ stateDiagram-v2
 
       merges the base as before.
 
+      The pending-CI question names the commit CI stayed pending on and the stage that waited,
+
+      and the first claim after a person answers it resumes that wait, from the time of the answer,
+
+      at PR review, Open PR, address or Green alike (#941).
+
+      It reads CI on that commit instead of merging the base and waiting on a new CI run:
+
+      a failure goes back to stage 5 with that commit's failed checks,
+
+      a pass goes on as after a pass on that commit,
+
+      and when GitHub reports that the PR merges cleanly the claim leaves the branch as it is on GitHub and pushes nothing.
+
+      At address the threads the addresser already fixed are resolved once CI passes, without the PR addresser running again.
+
+      A claim after an answer to a question that blamed the base still merges the base (PBI 754).
+
       The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
 
       Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.

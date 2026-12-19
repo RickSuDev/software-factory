@@ -143,7 +143,9 @@ const status = (r: Row, dry?: boolean) => dry || r.state === "passed" || r.state
 function fakeNpm(planFile: string, logFile: string, clockFile: string): string {
   return `#!/usr/bin/env node
 const fs = require("node:fs");
-const cmd = ["npm", ...process.argv.slice(2)].join(" ").replace(/["']/g, "").replace(/\\s+/g, " ").trim();
+// Red adds the item's tag filter to bdd.run (PBI 961). This file's scenarios all carry the item's tag, so Red's
+// scoped run plays the plan of bdd.run as the repo wrote it.
+const cmd = ["npm", ...process.argv.slice(2)].join(" ").replace(/["']/g, "").replace(/\\s+/g, " ").trim().replace(/ --tags @pbi-\\d+$/, "");
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, "utf8"));
 const log = fs.existsSync(${JSON.stringify(logFile)}) ? fs.readFileSync(${JSON.stringify(logFile)}, "utf8").split("\\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 const list = plan[cmd] || [{ minutes: 0, exit: 0 }];

@@ -3630,6 +3630,26 @@ Feature: Export invoices to CSV
 
     since nothing then proves it red.
 
+    Red runs only the item's own scenarios (PBI 961).
+
+    Its command is <code>bdd.run</code> with <code>--tags "&lt;tag&gt;"</code> added,
+
+    such as <code>npm run bdd -- --tags "not @local" --tags "@pbi-482"</code>.
+
+    cucumber-js ANDs every <code>--tags</code> it gets,
+
+    so <code>bdd.run</code>'s own filter still holds,
+
+    and no scenario without the item's tag runs in the cell.
+
+    Another item's scenario that fails or hangs on main then can't sway Red's verdict,
+
+    and doesn't hold a WIP slot while it runs.
+
+    CI runs the full suite on the pushed commit.
+
+    Red's stage on Run detail names the command it ran.
+
     Traceability still counts every scenario,
 
     filtered or not.

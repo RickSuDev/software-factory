@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -293,6 +293,12 @@ describe("the findings for a command the cell stopped (PBI 399)", () => {
     assert.match(bddRunUnfinished({ report: "", stopped: true }, "npm run bdd", 40)!, /No scenario was running/);
     assert.equal(bddRunUnfinished({ report: msgs({ testRunStarted: {} }, { testRunFinished: {} }) }, "npm run bdd", 40), null);
     assert.equal(bddRunUnfinished({ report: "" }, "npm run bdd", 40), null);
+  });
+
+  test("Red's command is bdd.run with the item's tag filter added, whatever bdd.run filters already (PBI 961)", () => {
+    assert.equal(itemRun('npm run bdd -- --tags "not @local"', "@pbi-482"), 'npm run bdd -- --tags "not @local" --tags "@pbi-482"');
+    assert.equal(itemRun('npx cucumber-js --profile ci --tags "not @slow"', "@pbi-482"), 'npx cucumber-js --profile ci --tags "not @slow" --tags "@pbi-482"');
+    assert.equal(itemRun("npm run bdd --  ", "@pbi-482"), 'npm run bdd -- --tags "@pbi-482"');
   });
 });
 
@@ -1594,7 +1600,9 @@ describe("runCell", () => {
     assert.equal(await h.run(), "done");
     const passed = h.calls.filter((c) => c.route === "/stage" && c.body.status === "passed").map((c) => [c.body.stageId, c.body.message]);
     assert.deepEqual(passed.map(([s]) => s), ["red", "green", "self-review", "open-pr", "pr-review"]);
-    assert.deepEqual(passed.filter(([s]) => !s.endsWith("review")), [["red", "said at red"], ["green", "said at green"], ["open-pr", "## Problem\n\nsaid at open-pr"]]);
+    // Red's message leads with the scoped command it ran (PBI 961), then its own prompted call's text.
+    assert.match(passed[0][1], /^Red ran `.* --tags "@pbi-482"`: [^\n]*\n\nsaid at red$/);
+    assert.deepEqual(passed.filter(([s]) => s !== "red" && !s.endsWith("review")), [["green", "said at green"], ["open-pr", "## Problem\n\nsaid at open-pr"]]);
     assert.match(passed[2][1], /APPROVED$/);
     assert.equal(passed[4][1], "APPROVED");
   });

@@ -441,6 +441,15 @@ const stoppedAt = (what: string, command: string, minutes: number) =>
   `the cell stopped ${what} \`${command}\` at its time limit of ${minutes} minute${minutes === 1 ? "" : "s"}`;
 
 /**
+ * The command Red runs (PBI 961): the repo's bdd.run with a filter on the item's tag added. cucumber-js ANDs every
+ * `--tags` it's given, so bdd.run's own filter, such as `not @local`, still holds, and no scenario without the item's
+ * tag runs in the cell. CI runs the rest of the suite on the pushed commit.
+ */
+export function itemRun(bddRun: string, tag: string): string {
+  return `${bddRun.trimEnd()} --tags "${tag}"`;
+}
+
+/**
  * Green's and Red's finding for bdd.run's report when the run didn't finish, or null when it did (PBI 399): one for
  * the whole run, naming the scenarios that were running, in place of each unfinished scenario's crash or failure.
  */
@@ -1942,11 +1951,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const dry = await selected("Red");
       if ("findings" in dry) return dry.findings;
       const expected = [...dry.results.values()].filter((r) => r.tags.includes(tag)).map((r) => r.name);
-      const run = await bdd("run");
-      if (current) current.report = run.report;
+      // PBI 961: only the item's own scenarios run, so another item's scenario that fails or hangs on main can't sway Red.
+      const command = itemRun(config.bdd.run, tag);
+      const run = { ...(await exec(command)), report: await readReport() };
+      if (current) {
+        current.report = run.report;
+        current.notes = [...(current.notes ?? []), `Red ran \`${command}\`: the repo's bdd.run with the item's tag filter added, so only the item's own scenarios ran, and CI runs the rest of the suite.`];
+      }
       keep(redResults, run.report);
       // A run that didn't finish proves nothing red: its unfinished scenarios neither failed nor crashed (PBI 399).
-      const cut = bddRunUnfinished(run, config.bdd.run, limitMinutes);
+      const cut = bddRunUnfinished(run, command, limitMinutes);
       if (cut) return [cut];
       return redGate(classify(run.report), tag, expected, listed).findings;
     });

@@ -623,6 +623,17 @@ A task that touches one of them follows this section and does not restate it.
    so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
    CI still running on the merged head ends this claim too,
    with `ciPending` naming that commit.
+   Since #947 the claim first reads the branch's head on origin with `ls-remote`.
+   When a person pushed there while the item waited,
+   so the head is no longer the waited commit,
+   the claim re-runs none of the waited commit's checks,
+   which would cancel CI on the person's commit.
+   It reads `/checks` on the waited commit once, only to find a run the push cancelled,
+   which ends the attempt through `ci_superseded` as before (PBI 423).
+   It reads CI on the head instead, as on a commit it pushed:
+   CI still running ends the claim with `ciPending` naming the head and `since` now,
+   and a failure is re-run once there and charged on the head.
+   The attempt gets a note naming both commits.
    Since PBI 809 a claim at address,
    or a claim at any stage that resumes a `ciWait` on a PR,
    whether the wait is green's, open-pr's, pr-review's or address's,

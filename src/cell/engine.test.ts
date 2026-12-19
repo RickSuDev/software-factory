@@ -775,6 +775,12 @@ describe("runCell", () => {
   });
 
   // PBI 515: CI on the commit a stage pushed is still running.
+  // A wait names a commit its stage pushed, the branch's head on origin while nobody else pushed (#947).
+  const waitOnHead = (h: ReturnType<typeof harness>) => {
+    const sha = git(h.origin, "rev-parse", BRANCH);
+    h.deps.ctx.ciWait = { ...h.deps.ctx.ciWait!, sha };
+    return sha;
+  };
   const stopReport = (h: ReturnType<typeof harness>, stageId: string) =>
     h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status !== "started").at(-1)!.body;
 
@@ -915,20 +921,115 @@ describe("runCell", () => {
 
   test("a merged head pushed after a wait whose CI still runs ends the claim again, waiting on that head (PBI 515)", async () => {
     const h = harness({ nextStage: "pr-review", ctx: { ciWait: { stageId: "pr-review", sha: "f1x0001", since: new Date().toISOString() } } });
-    h.deps.api.checks = async (sha) => ({ status: sha === "f1x0001" ? "success" : "pending", failedChecks: [] });
-    // GitHub can't yet say whether the PR conflicts with its base, so the claim merges it (PBI 809).
+    const waited = waitOnHead(h);
+    h.deps.api.checks = async (sha) => ({ status: sha === waited ? "success" : "pending", failedChecks: [] });
+    // GitHub can't yet say whether the PR conflicts with its base, so the claim merges it (PBI 809), and main moved.
     h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: null, lastChangesRequestedAt: null });
+    const other = join(h.root, "other");
+    git(h.root, "clone", "-q", "-b", "main", h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    writeFileSync(join(other, "fix.txt"), "fix\n");
+    git(other, "add", "-A");
+    git(other, "commit", "-q", "-m", "main moves");
+    git(other, "push", "-q", "origin", "main");
     assert.equal(await h.run(), "stopped");
-    assert.equal(stopReport(h, "pr-review").ciPending.sha, git(h.origin, "rev-parse", BRANCH));
+    const merged = git(h.origin, "rev-parse", BRANCH);
+    assert.notEqual(merged, waited, "the merged head is on the PR's branch");
+    assert.equal(stopReport(h, "pr-review").ciPending.sha, merged);
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer"), []);
+  });
+
+  // #947: a person pushed onto the branch while the item waited on CI for the factory's commit.
+  describe("a claim that resumes a CI wait after a person pushed to the branch (#947)", () => {
+    /** The factory's commit the wait names, and a person's commit on top of it on origin. */
+    const personPushed = (h: ReturnType<typeof harness>) => {
+      const waited = git(h.origin, "rev-parse", BRANCH);
+      const other = join(h.root, "person");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+      git(other, "config", "user.email", "p@example.com");
+      git(other, "config", "user.name", "p");
+      writeFileSync(join(other, "person.txt"), "mine\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "a person's push");
+      git(other, "push", "-q", "origin", BRANCH);
+      // The claim's clone is made after the push, as a real claim's is.
+      git(h.dir, "pull", "-q", "--ff-only", "origin", BRANCH);
+      return { waited, person: git(other, "rev-parse", "HEAD") };
+    };
+    const ci = (h: ReturnType<typeof harness>, status: (sha: string) => "pending" | "success" | "failure") => {
+      h.deps.api.checks = async (sha) => {
+        h.calls.push({ route: "/checks", body: { sha } });
+        const s = status(sha);
+        return s === "failure" ? { status: s, failedChecks: [{ name: "ci", url: "https://ci/ci", log: "boom" }] } : { status: s, failedChecks: [] };
+      };
+      h.deps.api.ciChecks = async (sha) => [{ name: "ci", conclusion: status(sha), url: "https://ci/ci" }];
+      h.deps.api.rerunFailedChecks = async (sha, checks) => { h.calls.push({ route: "/rerun-checks", body: { sha, checks } }); };
+    };
+
+    for (const stage of ["open-pr", "address", "pr-review"]) {
+      test(`${stage}'s claim re-runs no check on the waited commit and ends while CI on the person's commit runs`, async () => {
+        const h = harness({ nextStage: stage });
+        const { waited, person } = personPushed(h);
+        h.deps.ctx.ciWait = { stageId: stage, sha: waited, since: new Date(Date.now() - 30 * 60_000).toISOString() };
+        ci(h, (sha) => (sha === waited ? "failure" : "pending"));
+        assert.equal(await h.run(), "stopped");
+        assert.deepEqual(h.calls.filter((c) => c.route === "/rerun-checks"), []);
+        assert.equal(h.calls.filter((c) => c.route === "/checks" && c.body.sha === waited).length, 1, "CI on the waited commit is read once, for a cancelled run");
+        assert.ok(h.calls.some((c) => c.route === "/checks" && c.body.sha === person), "CI on the person's commit is read");
+        const stop = stopReport(h, stage);
+        assert.equal(stop.ciPending.sha, person);
+        assert.equal(stop.ciFailure, undefined);
+        assert.equal(git(h.origin, "rev-parse", BRANCH), person, "nothing was pushed");
+        assert.match(String(stop.message ?? ""), new RegExp(`${person.slice(0, 7)}[\\s\\S]*${waited.slice(0, 7)}|${waited.slice(0, 7)}[\\s\\S]*${person.slice(0, 7)}`));
+      });
+    }
+
+    test("a person's push that cancelled CI on the waited commit still stops the claim as superseded, re-running nothing (PBI 515)", async () => {
+      const h = harness({ nextStage: "open-pr" });
+      const { waited, person } = personPushed(h);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: waited, since: new Date().toISOString() };
+      ci(h, () => "pending");
+      const read = h.deps.api.checks;
+      h.deps.api.checks = async (sha) => (sha === waited ? { status: "cancelled", failedChecks: [] } : read(sha));
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(h.calls.filter((c) => c.route === "/rerun-checks"), []);
+      assert.match(String(stopReport(h, "open-pr").message ?? ""), new RegExp(`cancelled[\\s\\S]*${person.slice(0, 7)}`));
+    });
+
+    test("open-pr's claim goes on to the PR review at the person's commit once CI there passes", async () => {
+      const h = harness({ nextStage: "open-pr" });
+      const { waited, person } = personPushed(h);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: waited, since: new Date().toISOString() };
+      ci(h, (sha) => (sha === waited ? "failure" : "success"));
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(h.calls.filter((c) => c.route === "/rerun-checks"), []);
+      const reviewed = h.calls.filter((c) => c.route === "/repo/postReview").map((c) => c.body.commitSha);
+      assert.ok(reviewed.length > 0 && reviewed.every((s) => s === person), "the review is at the person's commit");
+    });
+
+    test("a failure on the person's commit is re-run there once, never on the waited commit", async () => {
+      const h = harness({ nextStage: "open-pr" });
+      const { waited, person } = personPushed(h);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: waited, since: new Date().toISOString() };
+      let reran = false;
+      ci(h, (sha) => (sha === waited || (sha === person && !reran) ? "failure" : "success"));
+      // The re-run shows at a new URL, as GitHub's does.
+      h.deps.api.ciChecks = async (sha) => [sha === person && reran ? { name: "ci", conclusion: "success", url: "https://ci/ci/2" } : { name: "ci", conclusion: "failure", url: "https://ci/ci" }];
+      const rerun = h.deps.api.rerunFailedChecks!;
+      h.deps.api.rerunFailedChecks = async (sha, checks) => { reran = true; return rerun(sha, checks); };
+      assert.equal(await h.run(), "done");
+      assert.deepEqual(h.calls.filter((c) => c.route === "/rerun-checks").map((c) => c.body.sha), [person]);
+    });
   });
 
   test("a next claim still within the cap whose CI still runs ends its claim again, keeping when the stage began waiting (PBI 515)", async () => {
     const since = new Date(Date.now() - 30 * 60_000).toISOString();
     const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
+    const waited = waitOnHead(h);
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
-    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since });
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: waited, since });
     assert.deepEqual(h.agentCalls.filter((a) => a.stage === "address" && a.agent === "factory-pr-addresser"), []);
   });
 
@@ -966,6 +1067,7 @@ describe("runCell", () => {
       ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1, t3: 1 } } },
       script: (a, stage) => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+    const waited = waitOnHead(h);
         if (stage === "address" && file) writeFileSync(file, '{"threadId":"t4","body":"rounded"}\n');
       } });
     h.deps.repoHost.openReviewComments = async () => [thread("t2", "split bar"), thread("t3", "name baz"), thread("t4", "round the total"), thread("t4", "rounded")];
@@ -985,6 +1087,7 @@ describe("runCell", () => {
     // only that comment. t2 was fixed and has gained a comment since.
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t1", "It does now"), thread("t2", "split bar"), thread("t2", "Not split")],
       threadCommentCounts: { t1: 1, t2: 2 }, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1 } } } });
+    const waited = waitOnHead(h);
     assert.equal(await h.run(), "done");
     const runs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
     assert.equal(runs.length, 1);
@@ -997,6 +1100,7 @@ describe("runCell", () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t3", "name baz"), { threadId: "r1", path: null, line: null, author: "owner", body: "summary" }],
       threadCommentCounts: { t3: 1 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t3: 1 } } } });
+    const waited = waitOnHead(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
   });
@@ -1006,6 +1110,7 @@ describe("runCell", () => {
     // A stranger replied in t3 while CI ran: every author's count grew, the trusted comments didn't.
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t3", "name baz")],
       threadCommentCounts: { t3: 2 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t3: 1 } } } });
+    const waited = waitOnHead(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), [], "a stranger's reply runs no addresser");
   });
@@ -1016,6 +1121,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedBot: "factory[bot]",
       trustedComments: [thread("t1", "rename foo"), { ...thread("t1", "renamed"), author: "factory[bot]" }],
       threadCommentCounts: { t1: 2 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t1: 2 } } } });
+    const waited = waitOnHead(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
     assert.ok(!h.routes().includes("/repo/replyToThread"), "no second reply");
@@ -1039,14 +1145,16 @@ describe("runCell", () => {
   test("address's next claim that finds CI still running carries the fixed threads on (PBI 515)", async () => {
     const since = new Date().toISOString();
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 } } } });
+    const waited = waitOnHead(h);
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
-    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since, fixed: { t2: 1 } });
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: waited, since, fixed: { t2: 1 } });
   });
 
   test("a next claim whose CI still runs 60 minutes after the stage began waiting asks the pending-CI question (PBI 515)", async () => {
     const since = new Date(Date.now() - 60 * 60_000).toISOString();
     const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });
+    const waited = waitOnHead(h);
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     h.deps.api.pendingChecks = async () => ["ci"];
     assert.equal(await h.run(), "waiting");
@@ -1067,9 +1175,10 @@ describe("runCell", () => {
   test("a failed check beside one still running ends the claim as CI still running, re-running nothing (PBI 515)", async () => {
     const since = new Date(Date.now() - 30 * 60_000).toISOString();
     const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
+    const waited = waitOnHead(h);
     failedWhileRunning(h);
     assert.equal(await h.run(), "stopped");
-    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since });
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: waited, since });
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
     assert.ok(!h.started().includes("green"));
   });
@@ -1077,6 +1186,7 @@ describe("runCell", () => {
   test("a failed check beside one still running 60 minutes after the stage began waiting asks the pending-CI question at once (PBI 515)", async () => {
     const since = new Date(Date.now() - 60 * 60_000).toISOString();
     const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
+    const waited = waitOnHead(h);
     failedWhileRunning(h);
     assert.equal(await h.run(), "waiting");
     const [blocked] = h.transitions();
@@ -1086,15 +1196,22 @@ describe("runCell", () => {
   });
 
   test("pr-review's next claim reads CI on the addresser's fix, and a failure goes back to Green without the reviewer or the addresser (PBI 515)", async () => {
-    const h = harness({ nextStage: "pr-review", ctx: { ciWait: { stageId: "pr-review", sha: "f1x0001", since: new Date().toISOString() } } });
+    const h = harness({ nextStage: "pr-review", ctx: { ciWait: { stageId: "pr-review", sha: "f1x0001", since: new Date().toISOString() } }, script: (a, stage) => {
+      // Green fixes the failure with a commit of its own.
+      if (stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")) {
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        git(a.cwd, "commit", "-qam", "fix CI");
+      }
+    } });
+    const waited = waitOnHead(h);
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }),
-      sha === "f1x0001" ? { status: "failure", failedChecks: [{ name: "ci", url: "https://ci/1", log: "boom" }] } : { status: "success", failedChecks: [] });
+      sha === waited ? { status: "failure", failedChecks: [{ name: "ci", url: "https://ci/1", log: "boom" }] } : { status: "success", failedChecks: [] });
     assert.equal(await h.run(), "done");
     const s = h.started();
     assert.deepEqual(s.slice(0, 2), ["pr-review", "green"]);
     const greenAt = h.calls.findIndex((c) => c.route === "/stage" && c.body.stageId === "green");
     assert.deepEqual(h.agentCalls.slice(0, h.agentCalls.findIndex((a) => a.stage === "green")).filter((a) => a.agent === "factory-pr-reviewer" || a.agent === "factory-pr-addresser"), []);
-    assert.ok(h.calls.findIndex((c) => c.route === "/checks" && c.body.sha === "f1x0001") < greenAt);
+    assert.ok(h.calls.findIndex((c) => c.route === "/checks" && c.body.sha === waited) < greenAt);
   });
 
   // PBI 809: a claim at address, or one that resumes a CI wait at any stage, merges the base only when GitHub reports the

@@ -5708,6 +5708,38 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and `Worker.done` rejects with an error saying it lost the worker lock.
   `runProcess` then exits the process with code 1,
   and the platform restarts it.
+  Under `aspire run` the worker resource runs `src/worker/restart.ts`,
+  which runs `src/worker/main.ts` as a child process
+  and starts it again after each exit with a non-zero code (PBI 377).
+  It waits 5 seconds before the first new start,
+  and doubles the wait after each exit that comes within 10 minutes of its start,
+  up to 5 minutes.
+  A worker that ran 10 minutes counts as well again,
+  so its next wait is 5 seconds.
+  An exit with code 0 isn't started again.
+  `runProcess` exits with code 0 once it has stopped the worker on SIGTERM, on SIGINT,
+  or when the supervisor's IPC channel closes.
+  If the worker's start or stop is stuck, `runProcess` exits with code 0 anyway
+  `STOP_WAIT_MS` (15 seconds) after the signal or the closed channel,
+  and the lock connection closing with the process gives the lock back.
+  When `aspire run` ends, the supervisor clears its wait and stops the worker.
+  A worker still starting as `aspire run` ends is stopped once it's up,
+  and logged as exiting cleanly.
+  It logs each exit, wait and start.
+  The dashboard shows the `worker` resource as running throughout,
+  since that resource is the supervisor,
+  so the owner reads each exit and new start in its log.
+  A worker that lost the lock rejects `Worker.done` once its lock connection has closed
+  and the job under way has ended, or `FAIL_WAIT_MS` (5 seconds) after, whichever comes first.
+  The wait lets a tick that claimed an item record its cell's `execution_name`, which the kill switch reads.
+  The limit runs on the worker's clock, as its other timers do.
+  It keeps a tick stuck on a database that stopped answering from holding the exit back until the database answered.
+  Abandoning the jobs lets a fake clock move on past a run stuck on that database, since a fake clock waits for each run it fires, so the limit on that clock still passes.
+  A fake clock that stands still never passes it, so when a job's run is under way as the worker fails, the limit runs on the real clock too.
+  A worker on a fake clock that fails with no run under way sets no real timer.
+  That job isn't run again,
+  and it claims nothing without the lock connection.
+  `src/worker/restart.test.ts` covers the waits, the reset and the clean exits.
   A standby whose lock connection closes exits the same way.
   A worker that stops gives the lock back with `pg_advisory_unlock_all()` before it closes its lock connection.
   Postgres frees a closed session's locks only once its backend exits,

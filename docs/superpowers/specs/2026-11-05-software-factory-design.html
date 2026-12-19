@@ -2132,7 +2132,17 @@ stateDiagram-v2
 
       The failing run is kept as evidence,
 
-      and the feature files match the lock.</td>
+      and the feature files match the lock.
+
+      Red runs <code>bdd.run</code> with the item's tag added to its filter,
+
+      such as <code>--tags "@pbi-N"</code>,
+
+      so only the item's own scenarios run in the cell,
+
+      its <code>@regression</code> ones among them.
+
+      CI's run of the full suite at Green checks every other scenario.</td>
       
       <td>Retry up to 2 times,
 

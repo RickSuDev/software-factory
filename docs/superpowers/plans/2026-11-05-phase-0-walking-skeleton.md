@@ -4677,6 +4677,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     since nothing then proves the item red.
     Per Run contract 4,
     other scenarios are ignored here.
+    Since PBI 961, Red runs `bdd.run` with `--tags "<pbiTag>"` added,
+    so other scenarios don't run at Red,
+    and CI's run of the full suite at Green checks them.
   - `greenGate(results): { ok: boolean; findings: string[] }`,
     which is ok only when every scenario in the suite is green.
   - `traceability(results, criteriaCount: number, pbiTag: string): string[]`,

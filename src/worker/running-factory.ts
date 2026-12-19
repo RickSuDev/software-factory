@@ -1,7 +1,7 @@
 // PBI 960: the running factory as the worker sees itself, which the live evidence check reads. The commit it runs is
 // its checkout's HEAD, which it has run since the process started. Its output is every line the process wrote to
-// stdout or stderr since then, kept in memory up to OUTPUT_MAX lines. Its API answers come from the control plane's
-// API at `apiUrl`, when one is set.
+// stdout or stderr since then, kept in memory up to OUTPUT_MAX lines. Its API answers come from `api`, which the worker
+// builds as the API's own app in its process (src/api/main.ts's viewerApi), so they're the answers of the commit it runs.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { OutputLine, RunningFactory } from "../scheduler/live-evidence.ts";
@@ -33,8 +33,10 @@ export function teeLines(stream: NodeJS.WriteStream, lines: OutputLine[], now: (
 export type ProcessFactoryDeps = {
   /** The checkout the worker runs from. */
   checkout: string;
-  /** The control plane API's base URL, as the worker reaches it. Absent, every route answers status 0. */
-  apiUrl?: string;
+  /** The repo the checkout is of, owner/name, or null when it isn't known. Only its items are held for live evidence. */
+  repo: string | null;
+  /** Answers a GET on a path as the API would. Absent, every route answers status 0. */
+  api?: (path: string) => Promise<{ status: number; body: string }>;
   now?: () => Date;
   /** Where its output is read from. This process's stdout and stderr by default. */
   streams?: NodeJS.WriteStream[];
@@ -50,6 +52,7 @@ export function processFactory(d: ProcessFactoryDeps): RunningFactory {
   const readHead = () => run("git", ["-C", d.checkout, "rev-parse", "HEAD"]).then((r) => r.stdout.trim(), () => null);
   let head: Promise<string | null> | null = readHead();
   return {
+    repo: d.repo,
     async commit() {
       head ??= readHead();
       const sha = await head;
@@ -60,15 +63,11 @@ export function processFactory(d: ProcessFactoryDeps): RunningFactory {
       return { startedAt, lines: [...lines] };
     },
     async answer(route) {
-      if (!d.apiUrl) return { status: 0, body: "The worker knows no API address to ask." };
-      // The route comes from a PR body, so it may only name a path on the API: `//host/x` or `/\host/x` would
-      // otherwise send the worker to another host, and its answer would be quoted on the issue and on Floor.
-      const base = new URL(d.apiUrl);
-      const url = new URL(route, base);
-      if (!route.startsWith("/") || url.origin !== base.origin) return { status: 0, body: `The route ${JSON.stringify(route)} isn't a path on the API, so the worker didn't ask it.` };
+      if (!d.api) return { status: 0, body: "The worker has no API to ask." };
+      // The route comes from a PR body, so it may only name a path: the API in this process is all it reaches.
+      if (!/^\/(?![/\\])/.test(route)) return { status: 0, body: `The route ${JSON.stringify(route)} isn't a path on the API, so the worker didn't ask it.` };
       try {
-        const r = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: "manual" });
-        return { status: r.status, body: await r.text() };
+        return await d.api(route);
       } catch (e) {
         return { status: 0, body: `The request failed: ${(e as Error).message}` };
       }

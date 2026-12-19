@@ -19,12 +19,20 @@ describe("teeLines", () => {
 });
 
 describe("processFactory's answer", () => {
-  test("asks no host but the API's, whatever the route names", async () => {
-    const f = processFactory({ checkout: ".", apiUrl: "http://127.0.0.1:1", streams: [] });
+  test("asks the API only a path, whatever the route names", async () => {
+    const asked: string[] = [];
+    const f = processFactory({ checkout: ".", repo: "acme/factory", streams: [], api: async (p) => { asked.push(p); return { status: 200, body: "{}" }; } });
     for (const route of ["//evil.example/x", "/\\evil.example/x", "http://evil.example/x"]) {
       const a = await f.answer(route);
       assert.equal(a.status, 0);
       assert.match(a.body, /isn't a path on the API/, route);
     }
+    assert.deepEqual(asked, []);
+  });
+
+  test("answers a path as the API in this process does, and knows its repo", async () => {
+    const f = processFactory({ checkout: ".", repo: "acme/factory", streams: [], api: async (p) => ({ status: 200, body: `asked ${p}` }) });
+    assert.deepEqual(await f.answer("/v1/floor"), { status: 200, body: "asked /v1/floor" });
+    assert.equal(f.repo, "acme/factory");
   });
 });

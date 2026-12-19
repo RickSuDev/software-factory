@@ -22,7 +22,7 @@ import type { Launcher } from "./launcher.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
-import { checkLiveEvidence, evidenceOfPr, type RunningFactory } from "./live-evidence.ts";
+import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
 const DAY_MS = 86_400_000;
@@ -350,7 +350,7 @@ export type CiMemo = Map<string, number>;
 export type FilesMemo = Map<string, boolean>;
 const FILES_MEMO_MAX = 10_000;
 
-type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo">;
+type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo" | "factory">;
 
 /**
  * An Accepted item is Done once CI on its merge commit passes, and Failed when it never reports within an hour. A red
@@ -621,12 +621,14 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
 
 /**
  * CI passed on main for the item's merge. It's Done, unless its PR's "Live evidence" section names evidence (PBI 960):
- * then the run records it and the item stays Accepted until checkLiveEvidence sees the running factory show it.
+ * then the run records it and the item stays Accepted until checkLiveEvidence sees the running factory show it. Only an
+ * item of the repo the running factory runs is held so: the factory can't show a change merged into another repo.
  * `also` runs in the same transaction either way.
  */
 async function passedOnMain(d: MergedCiDeps, row: { item_id: string; run_id: string; pr_number: number | null; repo_url: string },
   also?: (c: pg.PoolClient) => Promise<unknown>) {
-  const evidence = await evidenceOfPr(d.repoHost, repoName(row.repo_url), row.pr_number);
+  const repo = repoName(row.repo_url);
+  const evidence = isFactoryRepo(d.factory, repo) ? await evidenceOfPr(d.repoHost, repo, row.pr_number) : null;
   await withTx(d.pool, async (c) => {
     await also?.(c);
     if (evidence) await c.query("update run set live_evidence = $2 where id = $1", [row.run_id, JSON.stringify(evidence)]);

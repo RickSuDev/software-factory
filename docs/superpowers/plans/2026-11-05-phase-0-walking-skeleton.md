@@ -6564,9 +6564,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     because Task 12's `/checks` asks `RepoHost` live on every call.
   - **Live evidence (PBI 960).**
     `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
-    `src/worker/running-factory.ts` builds one for the worker process: its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `FACTORY_API_URL` for routes.
-    The AppHost sets `FACTORY_API_URL` to the API's endpoint.
-    The worker sends no bearer token, so a `/v1` route answers it 401.
+    `src/worker/running-factory.ts` builds one for the worker process: the factory's repo (`FACTORY_REPO` or the checkout's remote), its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `viewerApi` from `src/api/main.ts` for routes.
+    `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
+    `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
     For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.

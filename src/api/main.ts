@@ -63,6 +63,30 @@ export type ApiDeps = {
 
 export type Api = { server: Server; stop(): Promise<void> };
 
+/** The /v1 routes viewerApi won't answer: a blob is a stored transcript or report, and the event feed never ends. */
+const VIEWER_API_REFUSED = /^\/v1\/(blobs|events)(\/|$)/;
+
+/**
+ * PBI 960: the API as the worker asks it for a route an item's "Live evidence" section names. It's the same app, built
+ * in the worker's process, so it answers as the code the worker runs, and it reads the same database. It never listens
+ * on a port. Every /v1 request it gets reads as a viewer's, with no token, and it answers GET only. It won't answer
+ * /v1/blobs/* or /v1/events, since the answer is quoted on the item's issue. A path the browser sends to the BFF,
+ * /bff/v1/*, is asked as the API's /v1/*.
+ */
+export function viewerApi(d: Pick<ApiDeps, "pool" | "repoHost" | "readBlob" | "env" | "now">): (path: string) => Promise<{ status: number; body: string }> {
+  const { app } = apiApp({
+    ...d, issuer: "", audience: "", webhookSecret: "", verify: async () => null,
+    asViewer: { id: "00000000-0000-0000-0000-000000000000", role: "viewer", product_owner: false, github_login: null },
+  });
+  return async (path) => {
+    const p = path.replace(/^\/bff\/v1\//, "/v1/");
+    if (!p.startsWith("/v1/")) return { status: 404, body: `The API serves only /v1 routes, so ${JSON.stringify(path)} isn't one it answers.` };
+    if (VIEWER_API_REFUSED.test(p.split("?")[0]!)) return { status: 403, body: `The worker doesn't ask ${JSON.stringify(path)} for live evidence: its answer would be quoted on the issue, or never end.` };
+    const r = await app.request(p, { method: "GET" });
+    return { status: r.status, body: await r.text() };
+  };
+}
+
 type User = { id: string; role: Role; product_owner: boolean; github_login: string | null };
 type Env = { Bindings: Partial<HttpBindings>; Variables: { user: User } };
 
@@ -119,7 +143,7 @@ function only(c: Context<Env>, role: Role, what: string): User {
 }
 
 /** The API as a Hono app, with the event feed it shares between streams. */
-export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>; close(): Promise<void> } {
+export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): { app: Hono<Env>; close(): Promise<void> } {
   const now = d.now ?? (() => new Date());
   const feed = eventFeed(d.pool);
   // A copy taken now, so the Configuration page shows the env the API started with.
@@ -152,6 +176,11 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer }): { app: Hono<Env>;
 
   // Every /v1 route: a valid bearer token, then the caller's row in "user", read afresh on every request.
   app.use("/v1/*", async (c, next) => {
+    // Only viewerApi sets asViewer, for its copy of the app that never listens on a port.
+    if (d.asViewer) {
+      c.set("user", d.asViewer);
+      return next();
+    }
     const caller = await d.verify(c.req.header("authorization"));
     if (!caller) {
       c.header("www-authenticate", 'Bearer error="invalid_token"');

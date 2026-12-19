@@ -137,6 +137,7 @@ onTimeSet.push(async (world, at) => {
 function runningFactory(m: Ctx): RunningFactory {
   const f = m.factory;
   return {
+    repo: REPO,
     async commit() {
       const current = f.ran.filter((r) => r.until === null).at(-1);
       return current ? { sha: current.sha, since: current.since } : null;
@@ -151,7 +152,7 @@ function runningFactory(m: Ctx): RunningFactory {
   };
 }
 
-const deps = (m: Ctx, at = m.now) => ({ pool: pool(), repoHost: m.host, backlogFor: () => m.fake.adapter, now: at });
+const deps = (m: Ctx, at = m.now) => ({ pool: pool(), repoHost: m.host, backlogFor: () => m.fake.adapter, now: at, factory: runningFactory(m) });
 
 async function stateNow(m: Ctx): Promise<string | undefined> {
   assert.ok(m.itemId, "item 482 isn't in place");
@@ -161,7 +162,7 @@ async function stateNow(m: Ctx): Promise<string | undefined> {
 /** The factory's pass over merged items: its CI check, then its live evidence check. */
 async function factoryPass(m: Ctx): Promise<void> {
   await pollMergedCi(deps(m));
-  await checkLiveEvidence({ ...deps(m), factory: runningFactory(m) });
+  await checkLiveEvidence(deps(m));
 }
 
 // ---- the item and its PR ----

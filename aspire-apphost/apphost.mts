@@ -171,9 +171,6 @@ else await api.withEnvironment('FACTORY_BLOB', blobs);
 if (keycloak) await api.waitFor(keycloak);
 // The BFF reaches the API from this machine, on the API's own endpoint, so it follows the port whether pinned or picked.
 const apiPort = await api.getEndpoint('http').property(EndpointProperty.Port);
-// PBI 960: the worker asks a route an item's "Live evidence" section names at the API's own endpoint. It sends no
-// bearer token, so a /v1 route answers it 401, which Floor shows under Waiting on you as the answer the factory found.
-await worker.withEnvironment('FACTORY_API_URL', refExpr`http://localhost:${apiPort}`);
 
 // The SPA (redesign step 8a): the BFF serves web/dist, which `npm run build` (scripts/build-spa.ts) type-checks and
 // builds with Vite. Under `aspire run` a resource of its own builds it from this checkout, after the start checks' pull,

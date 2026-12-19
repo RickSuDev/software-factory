@@ -3,7 +3,9 @@
 // passes on main such an item stays Accepted until the running factory runs a commit that contains its merge and shows
 // the named evidence. The item then moves to Done, and its issue gets one comment quoting the evidence. Evidence that
 // hasn't shown `live_evidence_hours` (24 by default) after the factory began running a commit with the merge puts the
-// item under Floor's "Waiting on you", naming the check, what the factory found and the commit it runs.
+// item under Floor's "Waiting on you", naming the check, what the factory found and the commit it runs. Only items of
+// the factory's own repo are held: a change merged into a repo the factory serves never runs in the factory, so such
+// an item is Done when CI passes on main, as before.
 import type pg from "pg";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { DEFAULT_LIVE_EVIDENCE_HOURS, liveEvidenceHours } from "../config/repo-config.ts";
@@ -23,6 +25,11 @@ export type OutputLine = { at: Date; text: string };
 
 /** The factory as it runs now, which the check reads its evidence from. */
 export type RunningFactory = {
+  /**
+   * The repo whose code the factory runs, owner/name, or null when that can't be told. Only that repo's items are held
+   * for live evidence: the running factory can show nothing of a change merged into another repo.
+   */
+  repo: string | null;
   /** The commit the running factory runs and when it began running it, or null when that can't be told. */
   commit(): Promise<{ sha: string; since: Date } | null>;
   /**
@@ -129,9 +136,19 @@ export async function checkLiveEvidence(d: LiveEvidenceDeps): Promise<void> {
   }
 }
 
+/** Whether `repo` is the repo whose code the running factory runs. Repo names on GitHub ignore case. */
+export function isFactoryRepo(factory: Pick<RunningFactory, "repo"> | undefined, repo: string): boolean {
+  return !!factory?.repo && factory.repo.toLowerCase() === repo.toLowerCase();
+}
+
 async function checkOne(d: LiveEvidenceDeps, row: Row, current: { sha: string; since: Date },
   workerOutput: () => Promise<{ startedAt: Date; lines: OutputLine[] }>): Promise<void> {
   const repo = repoName(row.repo_url);
+  if (!isFactoryRepo(d.factory, repo)) {
+    // Held before the factory knew its repo, or in a repo it doesn't run: CI passed on main, so it's Done.
+    await withTx(d.pool, (c) => transitionItem(c, row.item_id, "dod_verified", system));
+    return;
+  }
   const contains = current.sha === row.merge_sha || (await d.repoHost.commitsAfter(repo, BASE, row.merge_sha)).includes(current.sha);
   if (!contains) return;
   // The hours count from when the factory was first seen running a commit with the merge.

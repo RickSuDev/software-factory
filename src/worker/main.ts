@@ -19,7 +19,8 @@ import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
-import { githubSources, missing, sop, type Source } from "../sources.ts";
+import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
+import { viewerApi } from "../api/main.ts";
 import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
@@ -699,8 +700,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
-    // PBI 960: the live evidence check reads this process's output, its checkout's HEAD and the API at FACTORY_API_URL.
-    runningFactory: processFactory({ checkout, ...(env.FACTORY_API_URL ? { apiUrl: env.FACTORY_API_URL } : {}) }),
+    // PBI 960: the live evidence check reads this process's output, its checkout's HEAD, and the API's answers from the
+    // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
+    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
   });
 }
 

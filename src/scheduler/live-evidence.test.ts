@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { describeCheck, liveEvidenceSection, parseLiveEvidence } from "./live-evidence.ts";
+import { describeCheck, isFactoryRepo, liveEvidenceSection, parseLiveEvidence } from "./live-evidence.ts";
 
 const body = (section: string) => `## Problem\n\nIt asked.\n\n## Live evidence\n\n${section}\n\n## Review focus\n\nThe \`x\` file.`;
 
@@ -45,5 +45,14 @@ describe("describeCheck", () => {
   test("names the line or the route and what its answer holds", () => {
     assert.match(describeCheck({ kind: "log", line: "a b" }), /worker log line `a b`/);
     assert.match(describeCheck({ kind: "route", route: "/r", holds: "h" }), /`GET \/r`.*`h`/);
+  });
+});
+
+describe("isFactoryRepo", () => {
+  test("only the repo the running factory runs, in any case, and none when it isn't known", () => {
+    assert.equal(isFactoryRepo({ repo: "Acme/Factory" }, "acme/factory"), true);
+    assert.equal(isFactoryRepo({ repo: "acme/factory" }, "acme/widgets"), false);
+    assert.equal(isFactoryRepo({ repo: null }, "acme/factory"), false);
+    assert.equal(isFactoryRepo(undefined, "acme/factory"), false);
   });
 });

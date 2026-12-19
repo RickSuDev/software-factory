@@ -8247,7 +8247,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
 
-    The worker asks the route at the API's endpoint, which the AppHost hands it as <code>FACTORY_API_URL</code>, with no bearer token, so a <code>/v1</code> route answers it 401 and can't prove a change.
+    The worker asks the route of the API's own app, which it builds in its own process, so the answer is the one the commit it runs gives.
+
+    That app reads the same database, never listens on a port, answers GET only, and reads every <code>/v1</code> request as a viewer's, with no token.
+
+    It won't answer <code>/v1/blobs/*</code>, whose transcripts mustn't be quoted on an issue, or <code>/v1/events</code>, which never ends, and it asks a BFF path <code>/bff/v1/*</code> as <code>/v1/*</code>.
+
+    Only items of the repo the factory runs are held: a change merged into another repo the factory serves never runs in the factory, so such an item is Done when CI passes on <code>main</code>, as before.
 
     When it shows, the item moves to Done, and its issue gets one comment quoting the line with its time, or the answer, and naming the commit the factory runs.
 

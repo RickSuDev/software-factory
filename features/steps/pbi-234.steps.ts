@@ -113,6 +113,14 @@ function names(q: string, check: string): boolean {
   return new RegExp(`(^|[^\\w-])${esc}([^\\w-]|$)`).test(q);
 }
 
+/**
+ * PBI 853: the check stays pending on the commit `on` names, for `minutes` and then ends as `then`, or for good when
+ * `minutes` is null. `words` is one of COMMIT's names for a commit.
+ */
+export function staysPending(world: object, words: string, check: string, minutes: number | null, then: "passed" | "failed" = "passed") {
+  rule(ctx(world), target(words), check, { pendingFor: minutes === null ? Infinity : minutes * MIN, then });
+}
+
 Before({ tags: "@pbi-234" }, function () {
   (this as { pbi234Hold?: boolean }).pbi234Hold = true;
 });

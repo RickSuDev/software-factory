@@ -61,8 +61,13 @@ export function processFactory(d: ProcessFactoryDeps): RunningFactory {
     },
     async answer(route) {
       if (!d.apiUrl) return { status: 0, body: "The worker knows no API address to ask." };
+      // The route comes from a PR body, so it may only name a path on the API: `//host/x` or `/\host/x` would
+      // otherwise send the worker to another host, and its answer would be quoted on the issue and on Floor.
+      const base = new URL(d.apiUrl);
+      const url = new URL(route, base);
+      if (!route.startsWith("/") || url.origin !== base.origin) return { status: 0, body: `The route ${JSON.stringify(route)} isn't a path on the API, so the worker didn't ask it.` };
       try {
-        const r = await fetch(new URL(route, d.apiUrl), { signal: AbortSignal.timeout(10_000) });
+        const r = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: "manual" });
         return { status: r.status, body: await r.text() };
       } catch (e) {
         return { status: 0, body: `The request failed: ${(e as Error).message}` };

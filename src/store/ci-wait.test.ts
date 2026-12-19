@@ -91,4 +91,11 @@ describe("capsOf and withinCap", () => {
     const waits = [wait("A", "c1", ago(61), "acme/widgets"), wait("B", "c2", ago(61), "acme/gadgets"), wait("C", "c3", ago(90), "acme/widgets"), wait("D", "c4", ago(59), "acme/gadgets")];
     assert.deepEqual(withinCap(waits, caps, NOW).map((w) => w.itemId), ["A", "D"]);
   });
+
+  it("holds a wait by the cap its cell recorded, not by main's, so a cap changed mid-run doesn't free or hold the item off the cell's (review)", () => {
+    const caps = new Map([["acme/widgets", 60 * 60_000]]);
+    const waits = [{ ...wait("A", "c1", ago(61), "acme/widgets"), capMs: 90 * 60_000 }, { ...wait("B", "c2", ago(61), "acme/widgets"), capMs: 60 * 60_000 }];
+    assert.deepEqual(withinCap(waits, new Map([["acme/widgets", 120 * 60_000]]), NOW).map((w) => w.itemId), ["A"], "main's higher cap holds none past the cell's");
+    assert.deepEqual(withinCap(waits, caps, NOW).map((w) => w.itemId), ["A"], "main's lower cap frees none before the cell's");
+  });
 });

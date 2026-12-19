@@ -5,24 +5,31 @@ import { ciPendingCapMs } from "../config/repo-config.ts";
 import { NONE_AFTER_MS, PENDING_CI_CAP_MS } from "../core/ci-wait.ts";
 import { repoName } from "./runs.ts";
 
-/** A Queued item whose stage ended its claim while CI on `sha` was still running, from `since`, still within the cap. */
-export type CiWait = { itemId: string; repo: string; sha: string; since: Date };
+/**
+ * A Queued item whose stage ended its claim while CI on `sha` was still running, from `since`, still within the cap.
+ * PBI 853: `capMs` is the cap the cell waited under, from the run's pinned config, as its ci_pending transition recorded
+ * it. A transition from before the cell recorded one has none, and the repo's config on main gives the cap instead.
+ */
+export type CiWait = { itemId: string; repo: string; sha: string; since: Date; capMs?: number };
 
 /**
  * Every Queued item whose last transition is `ci_pending` (PBI 515), whatever its wait. waitingOnCi keeps those within
- * their repo's cap. One past it is claimable again, so its claim reads CI once more and, when CI still runs, asks the
+ * their cap. One past it is claimable again, so its claim reads CI once more and, when CI still runs, asks the
  * pending-CI question (PBI 234, PBI 853).
  */
 export async function ciWaits(c: pg.Pool | pg.PoolClient): Promise<CiWait[]> {
-  const rows = (await c.query<{ id: string; sha: string; since: Date; repo_url: string }>(
-    `select i.id, e.payload->>'sha' as sha, (e.payload->>'since')::timestamptz as since, repo.url as repo_url
+  const rows = (await c.query<{ id: string; sha: string; since: Date; cap_minutes: string | null; repo_url: string }>(
+    `select i.id, e.payload->>'sha' as sha, (e.payload->>'since')::timestamptz as since, e.payload->>'capMinutes' as cap_minutes, repo.url as repo_url
      from item i
      join lateral (select payload from event e where e.item_id = i.id and e.kind = 'transition' order by e.at desc, e.id desc limit 1) e on true
      join lateral (select repo_id from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      join repo on repo.id = r.repo_id
      where i.state = 'Queued' and e.payload->>'event' = 'ci_pending'`,
   )).rows;
-  return rows.map((r) => ({ itemId: r.id, repo: repoName(r.repo_url), sha: r.sha, since: r.since }));
+  return rows.map((r) => {
+    const cap = r.cap_minutes === null ? NaN : Number(r.cap_minutes);
+    return { itemId: r.id, repo: repoName(r.repo_url), sha: r.sha, since: r.since, ...(Number.isInteger(cap) && cap > 0 ? { capMs: cap * 60_000 } : {}) };
+  });
 }
 
 type ConfigReader = Partial<Pick<RepoHost, "readFile">>;
@@ -45,9 +52,13 @@ export async function capsOf(repos: string[], host: ConfigReader): Promise<Map<s
   })));
 }
 
-/** PBI 853: the waits whose repo's cap hasn't passed since their stage began waiting. */
+/**
+ * PBI 853: the waits whose cap hasn't passed since their stage began waiting. A wait's own `capMs`, the one its cell
+ * waited under, comes first, so the scheduler frees the item when the cell would ask, even when main's config has
+ * changed since the run pinned its own. `caps`, from main, serves only a wait that recorded none.
+ */
 export function withinCap(waits: CiWait[], caps: Map<string, number>, now: Date): CiWait[] {
-  return waits.filter((w) => now.getTime() - w.since.getTime() < (caps.get(w.repo) ?? PENDING_CI_CAP_MS));
+  return waits.filter((w) => now.getTime() - w.since.getTime() < (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS));
 }
 
 type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">;
@@ -59,14 +70,16 @@ type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">;
  * answer doesn't hold the item back: its claim reads CI itself, and ends again if CI still runs.
  * A failure while other checks on the commit still run is CI still running too: the host answers failure as soon as
  * one check fails, and the claim waits for every check to finish before it re-runs the failed ones.
- * PBI 853: `caps` reads each waiting repo's config.yml for its `ci_pending_minutes`. The scheduler and Floor pass their
- * repo host, so a repo's own cap holds. Without it every repo gets PENDING_CI_CAP_MS and the host is asked only about CI.
+ * PBI 853: a wait is held by the cap its cell recorded on its ci_pending transition. Only for a wait that recorded none
+ * does `caps` read the repo's config.yml on main for its `ci_pending_minutes`. The scheduler and Floor pass their repo
+ * host. Without it such a wait gets PENDING_CI_CAP_MS and the host is asked only about CI.
  */
 export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader | undefined, now: Date, caps?: ConfigReader): Promise<Set<string>> {
   if (!repoHost) return new Set();
   const waits = await ciWaits(c);
   if (waits.length === 0) return new Set();
-  return heldOnCi(withinCap(waits, await capsOf(waits.map((w) => w.repo), caps ?? {}), now), repoHost, now);
+  const uncapped = waits.filter((w) => w.capMs === undefined).map((w) => w.repo);
+  return heldOnCi(withinCap(waits, uncapped.length ? await capsOf(uncapped, caps ?? {}) : new Map(), now), repoHost, now);
 }
 
 /** What CI on one commit says for the items waiting on it: still running, no checks yet, or neither (or unread). */

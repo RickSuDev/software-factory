@@ -74,8 +74,10 @@ export type StageReport = {
    * commit, and when the stage began waiting on it. The report ends the claim without charging the attempt, and the
    * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,
    * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
+   * PBI 853: `capMinutes` is the `ci_pending_minutes` the cell waited under, from the run's pinned config, which the
+   * scheduler then holds the item by, so both sides use one cap.
    */
-  ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
+  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; pr?: CarriedPr };
   /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;

@@ -248,10 +248,13 @@ class Superseded extends Error {
 class CiRunning extends Error {
   readonly sha: string;
   readonly since: Date;
+  /** PBI 853: the repo's `ci_pending_minutes` this cell waits under, recorded on the ci_pending transition so the scheduler holds the item by the same cap. */
+  readonly capMinutes: number;
   constructor(sha: string, since: Date, capMinutes: number) {
     super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or reads CI once more and asks about it ${capMinutes} minutes after the stage began waiting on ${sha}.`);
     this.sha = sha;
     this.since = since;
+    this.capMinutes = capMinutes;
   }
 }
 
@@ -1162,7 +1165,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr };
+    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr };
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
   } | null = null;
@@ -3076,7 +3079,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       current.message = e.message;
       const pr = carriedPr();
-      current.ciPending = { sha: e.sha, since: e.since.toISOString(), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
+      current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
         ...(pr ? { pr } : {}) };
       await end("stopped");

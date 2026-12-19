@@ -785,7 +785,7 @@ describe("runCell", () => {
     assert.equal(await h.run(), "stopped");
     const last = stopReport(h, "open-pr");
     assert.equal(last.status, "stopped");
-    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z", pr: undefined });
+    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z", capMinutes: 60, pr: undefined });
     assert.match(last.message, /is still running, so the cell ended its claim/);
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
     assert.deepEqual(h.transitions(), []);
@@ -928,7 +928,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
-    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since });
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since, capMinutes: 60 });
     assert.deepEqual(h.agentCalls.filter((a) => a.stage === "address" && a.agent === "factory-pr-addresser"), []);
   });
 
@@ -1041,7 +1041,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 } } } });
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
-    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since, fixed: { t2: 1 } });
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since, capMinutes: 60, fixed: { t2: 1 } });
   });
 
   test("a next claim whose CI still runs 60 minutes after the stage began waiting asks the pending-CI question (PBI 515)", async () => {
@@ -1088,6 +1088,7 @@ describe("runCell", () => {
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
     assert.equal(await h.run(), "stopped");
     assert.match(stopReport(h, "open-pr").message, /90 minutes after the stage began waiting/);
+    assert.equal(stopReport(h, "open-pr").ciPending.capMinutes, 90, "the report names the cap the cell waited under, for the scheduler to hold the item by");
     assert.deepEqual(h.transitions(), []);
   });
 
@@ -1115,7 +1116,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
     failedWhileRunning(h);
     assert.equal(await h.run(), "stopped");
-    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since });
+    assert.deepEqual(stopReport(h, "address").ciPending, { sha: "abc1234", since, capMinutes: 60 });
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
     assert.ok(!h.started().includes("green"));
   });
@@ -1351,7 +1352,7 @@ describe("runCell", () => {
       assert.equal(git(h.origin, "rev-parse", BRANCH), head, "Green's commit is on origin");
       const stop = stopReport(h, "green");
       assert.equal(stop.status, "stopped");
-      assert.deepEqual(stop.ciPending, { sha: head, since: "2026-12-06T09:00:00.000Z" });
+      assert.deepEqual(stop.ciPending, { sha: head, since: "2026-12-06T09:00:00.000Z", capMinutes: 60 });
       assert.equal(stop.retryCarry, undefined);
       assert.deepEqual(h.transitions(), []);
       assert.ok(!h.calls.some((c) => c.route === "/policy-results"), "no DoD check before CI has judged the commit");

@@ -117,14 +117,21 @@ export function gateRunOf(v: unknown): GateRun {
  * A `since` later than the control plane's `now` is taken as `now`: the cell is untrusted and its clock may be skewed,
  * and a wait that began in the future would hold the item past the pending-CI cap (PBI 234) and never ask the pending-CI
  * question. An earlier `since` stays as given, since a wait carried over from an earlier claim began before this attempt.
+ * PBI 853: `capMinutes`, when given, is the `ci_pending_minutes` the cell waited under, from the run's pinned config, a
+ * whole number of minutes above 0. The ci_pending transition records it, and the scheduler and Floor hold the item by it
+ * rather than by main's config, which may have changed since the run pinned its own.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr } {
-  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr } {
+  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
   }
   if (since > now) since.setTime(now.getTime());
+  if (r.capMinutes !== undefined && !(Number.isInteger(r.capMinutes) && (r.capMinutes as number) > 0)) {
+    throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
+  }
+  const cap = r.capMinutes === undefined ? {} : { capMinutes: r.capMinutes as number };
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const counts = (name: "fixed" | "seen") => {
     const x = r[name];
@@ -135,7 +142,7 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
     }
     return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
   };
-  return { sha: r.sha, since: since.toISOString(), ...counts("fixed"), ...counts("seen"), ...pr };
+  return { sha: r.sha, since: since.toISOString(), ...cap, ...counts("fixed"), ...counts("seen"), ...pr };
 }
 
 function carriedPrOf(v: unknown): CarriedPr {

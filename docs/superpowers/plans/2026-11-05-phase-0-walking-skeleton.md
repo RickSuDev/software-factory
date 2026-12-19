@@ -1583,7 +1583,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and the guard stops what is still recorded once that pipe closes,
   so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
   A watchdog keeps the run from hanging silently (#649, `src/bdd/watchdog.ts`).
-  `BDD_IDLE_SECONDS` sets its idle window, 300 seconds when unset, and a value that isn't a whole number above zero is refused before anything runs.
+  `BDD_IDLE_SECONDS` sets its idle window, 600 seconds when unset, and a value that isn't a whole number above zero is refused before anything runs.
   The run says at its start "the watchdog stops the run after an idle window of <n> seconds".
   It pipes cucumber-js's stdout and stderr through itself, and the plugin `src/bdd/watch-plugin.ts` appends the run's `pickle`, `testCase`, `testCaseStarted`, `testStepStarted` and `testCaseFinished` messages to a file the run names in `BDD_WATCH_FILE`.
   Output or a finished scenario starts the window again.

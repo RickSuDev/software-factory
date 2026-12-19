@@ -26,10 +26,11 @@ import { running as alive } from "./scenario-processes.ts";
 /** The idle window setting, in whole seconds. */
 export const IDLE_SETTING = "BDD_IDLE_SECONDS";
 /**
- * Five minutes: longer than any one step of the suite spends with no worker printing or finishing a scenario, and far
- * inside the 40 minutes a cell gives the command.
+ * Ten minutes: far inside the 40 minutes a cell gives the command, and well past the longest the suite goes quiet when
+ * nothing is wrong. Loading the suite prints nothing, and took nearly 2 minutes on a loaded machine, and a step that
+ * runs a nested copy of the suite may wait several minutes on it, printing nothing, while the other worker is idle.
  */
-export const DEFAULT_IDLE_SECONDS = 300;
+export const DEFAULT_IDLE_SECONDS = 600;
 /** The exit status of a run the watchdog stopped, as timeout(1) gives one it stopped. */
 export const STOPPED_EXIT = 124;
 /** What a stopped run's output says, before the seconds. Tests look for it to tell a stopped run. */
@@ -40,7 +41,7 @@ export function idleWindow(env: NodeJS.ProcessEnv): { seconds: number } | { erro
   const raw = env[IDLE_SETTING]?.trim();
   if (raw === undefined || raw === "") return { seconds: DEFAULT_IDLE_SECONDS };
   if (!/^\d+$/.test(raw) || Number(raw) < 1) {
-    return { error: `${IDLE_SETTING} is ${JSON.stringify(env[IDLE_SETTING])}: the idle window must be a whole number of seconds above zero. Set it to one, such as 300, or leave it unset for ${DEFAULT_IDLE_SECONDS}.` };
+    return { error: `${IDLE_SETTING} is ${JSON.stringify(env[IDLE_SETTING])}: the idle window must be a whole number of seconds above zero. Set it to one, such as 600, or leave it unset for ${DEFAULT_IDLE_SECONDS}.` };
   }
   return { seconds: Number(raw) };
 }

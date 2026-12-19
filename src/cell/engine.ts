@@ -2780,6 +2780,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             fenced(data, "json"), resumed("address"), retryNote(last)), "factory-pr-addresser");
           // #756: an addresser that ends saying it failed fails the attempt, its last message the reason. Nothing it
           // left is pushed or posted, and the next attempt's agent finds it in the checkout.
+          // A blank message is no detail, so the finding below, which only says so, isn't made the reason: the fallback is.
+          if (!r.ok && !r.text.trim() && current) current.failure = { ...current.failure, findings: [] };
           if (!r.ok) return [`The PR addresser ended its attempt saying it failed${r.text.trim() ? `: ${r.text.trim()}` : ", with no message"}`];
           said = r.text;
         }

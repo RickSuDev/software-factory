@@ -17,9 +17,10 @@ test("an exit code before any message names the code", () => {
   assert.equal(r, "the agent's process ended with exit code 137 before it sent any message");
 });
 
-test("a failed call's last message wins over the findings, and a blank one gives the fallback", () => {
+test("a failed call's last message wins over the findings, and a blank one falls through to them", () => {
   assert.equal(failureReason({ lastMessage: "Giving up", findings: ["bdd.run failed"], message: "Giving up" }), "Giving up");
-  assert.equal(failureReason({ lastMessage: " ", findings: ["the addresser failed"], message: " " }), FALLBACK_REASON);
+  assert.equal(failureReason({ lastMessage: "", findings: ["commands.lint failed"], message: "" }), "commands.lint failed");
+  assert.equal(failureReason({ lastMessage: " ", message: " " }), FALLBACK_REASON);
 });
 
 test("a gate's findings are the reason over the agent's reply, which passed", () => {

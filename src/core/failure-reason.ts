@@ -15,8 +15,8 @@ export type FailureDetail = {
   /** The exit code of an agent process that exited non-zero before it said anything. */
   exitCode?: number;
   /**
-   * The last message of a stage's own agent call that ended without success, as one that says it failed. Set, even
-   * empty, it's the reason over any findings, and blank space gives the fallback.
+   * The last message of a stage's own agent call that ended without success, as one that says it failed. It's the
+   * reason over any findings, and a blank one falls through to them.
    */
   lastMessage?: string;
   /** What the attempt's gate found, when it failed on them. */
@@ -48,7 +48,7 @@ export function failureReason(d: FailureDetail): string {
   if (d.timeoutMinutes !== undefined) return `timed out: the attempt was still running at its time limit of ${limitText(d.timeoutMinutes)}`;
   if (has(d.error)) return cut(d.error);
   if (d.exitCode !== undefined) return cut(`the agent's process ended with exit code ${d.exitCode} before it sent any message`);
-  if (d.lastMessage !== undefined) return has(d.lastMessage) ? cut(d.lastMessage) : FALLBACK_REASON;
+  if (has(d.lastMessage)) return cut(d.lastMessage);
   const found = (d.findings ?? []).filter(has);
   if (found.length) return cut(found.join("\n"));
   if (has(d.message)) return cut(d.message);

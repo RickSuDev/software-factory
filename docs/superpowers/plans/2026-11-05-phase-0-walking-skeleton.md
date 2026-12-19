@@ -596,8 +596,9 @@ A task that touches one of them follows this section and does not restate it.
    Since PBI 515 the first read of CI on a commit open-pr,
    pr-review or address pushed doesn't wait while it answers `pending`.
    The stage ends its claim,
-   reporting its attempt `stopped` with `ciPending: { sha, since }`,
-   the commit and when the stage began waiting on it.
+   reporting its attempt `stopped` with `ciPending: { sha, since, capMinutes }`,
+   the commit, when the stage began waiting on it,
+   and the `ci_pending_minutes` it waits under, from the run's pinned config (PBI 853).
    The next claim's `GET /context` hands it back as `ciWait: { stageId, sha, since }`,
    and the stage goes on from that read without its agent running again:
    open-pr opens no PR,
@@ -4021,7 +4022,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The readiness check's reason for an invalid config carries the error's text after "No valid .factory/config.yml in this repo: ",
     so it names the setting that's wrong.
     `ciPendingCapMs(yamlText)` reads that key alone, in milliseconds, 60 minutes for a null text or a wrong value,
-    for the scheduler and Floor, which read it from each waiting repo's config.yml on `main` through `RepoHost.readFile`.
+    for the scheduler and Floor, which read it from a waiting repo's config.yml on `main` through `RepoHost.readFile`
+    only for a wait whose ci_pending transition recorded no `capMinutes`.
+    A wait that recorded one is held by that cap, the one its cell waited under.
   - `loadSop(yamlText: string): Sop`,
     which validates stage ids,
     `models.coding` and `models.triage`.
@@ -5410,7 +5413,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     through `ci_pending`,
     whose payload names the stage,
     the attempt,
-    the commit and `since`,
+    the commit, `since`,
+    and `capMinutes` when the report gave it,
     and sets `run.next_stage` to the stage,
     pr-review included.
     `GET /context` offers no `resume` for such an attempt either,
@@ -5422,6 +5426,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a cell with a skewed clock can't hold the item past the pending-CI cap,
     and keeps an earlier `since` as given,
     since a wait carried over from an earlier claim began before this attempt.
+    It turns down a `capMinutes` that isn't a whole number above zero with a 400 (PBI 853).
     It keeps at most 100 `fixed` threads and 100 `seen` ones,
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,
@@ -5433,9 +5438,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     So a `stopped` report with `ciPending` ends the claim through `ci_pending` under any of those too,
     unless a stop-run override is on the item.
     The scheduler's claim skips a Queued item whose last transition is `ci_pending`,
-    while the repo's `ci_pending_minutes` (60 when the key is missing, PBI 853) hasn't passed since `since` and `checksOnSha` on that commit answers `pending`,
+    while its cap hasn't passed since `since` and `checksOnSha` on that commit answers `pending`,
     or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
     as `GET checks` reads no checks yet as pending that long.
+    The cap is the `capMinutes` the ci_pending transition recorded,
+    the `ci_pending_minutes` the cell waited under,
+    so the scheduler frees the item when the cell would ask,
+    even when `main`'s config.yml has changed since the run pinned its own.
+    `withinCap` uses it first.
+    Only a wait whose transition recorded no cap, one from before PBI 853,
+    is held by the repo's `ci_pending_minutes` on `main` through `capsOf`,
+    60 when the key is missing (PBI 853).
     It skips one whose `checksOnSha` answers `failure` too,
     when `ciChecksOnSha` on the commit still has a check `pending`,
     since the item's claim would count that as CI still running.

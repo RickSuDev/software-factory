@@ -455,6 +455,15 @@ const stoppedAt = (what: string, command: string, minutes: number) =>
   `the cell stopped ${what} \`${command}\` at its time limit of ${minutes} minute${minutes === 1 ? "" : "s"}`;
 
 /**
+ * The command Red runs (PBI 961): the repo's bdd.run with a filter on the item's tag added. cucumber-js ANDs every
+ * `--tags` it's given, so bdd.run's own filter, such as `not @local`, still holds, and no scenario without the item's
+ * tag runs in the cell. CI runs the rest of the suite on the pushed commit.
+ */
+export function itemRun(bddRun: string, tag: string): string {
+  return `${bddRun.trimEnd()} --tags "${tag}"`;
+}
+
+/**
  * Green's and Red's finding for bdd.run's report when the run didn't finish, or null when it did (PBI 399): one for
  * the whole run, naming the scenarios that were running, in place of each unfinished scenario's crash or failure.
  */
@@ -1108,6 +1117,12 @@ export function suitePassedAt(head: string, gateRuns: GateRun[], dod: Policy, ch
  */
 export async function checkDefinitionOfDone(d: {
   dir: string; head: string; dod: Policy;
+  /**
+   * PBI 960: the PR body's summary as the cell will open the PR with it, or undefined while the cell holds none. A line
+   * that requires a section of the PR body fails when the body lacks it. While there's no body it passes, saying Open
+   * PR checks it, and Open PR always checks it again.
+   */
+  prBody?: string;
   ciChecks: ((sha: string) => Promise<CiCheck[] | null>) | null;
   gate?: GateRun | null;
   /** Judges lines. `earlier`, given on the second ask about one line, is what the judge answered for it the first time. */
@@ -1140,6 +1155,17 @@ export async function checkDefinitionOfDone(d: {
       }
       rest.push(c);
     }
+  }
+  // PBI 960: a line requiring a section of the PR body is checked against the body: a body without it fails the line.
+  for (const c of [...rest]) {
+    const section = c.run ? null : prBodySection(c.text);
+    if (section === null) continue;
+    const held = d.prBody === undefined ? null : hasSection(d.prBody, section);
+    if (held === true) continue;
+    rest.splice(rest.indexOf(c), 1);
+    verdicts.push(held === null
+      ? { index: c.index, criterion: c.text, status: "passed", reason: `The cell holds no PR body yet, so Open PR checks this line against the "${section}" section of the body it writes.` }
+      : { index: c.index, criterion: c.text, status: "failed", reason: `The PR body has no "${section}" section: it's missing, and this line requires it.` });
   }
   const gate = d.gate && d.gate.sha === head ? d.gate : null;
   for (const c of rest.filter((x) => x.run)) {
@@ -1186,6 +1212,24 @@ export async function checkDefinitionOfDone(d: {
   verdicts.sort((a, b) => a.index - b.index);
   await d.store(head, verdicts);
   return { verdicts, findings: [...dodFindings(verdicts), ...missing], missing, checkedSha: head };
+}
+
+/**
+ * PBI 960: the section of the PR body a Definition of Done line requires, as the line quotes it, such as "Live
+ * evidence" in `The PR body's "Live evidence" section names ...`. Null for a line that requires none.
+ */
+export function prBodySection(line: string): string | null {
+  if (!/\bPR body\b/i.test(line)) return null;
+  return /["“`]([^"”`]+)["”`] section\b/i.exec(line)?.[1]?.trim() ?? null;
+}
+
+/** Whether `body` has a Markdown heading named `section`, at any level. */
+export function hasSection(body: string, section: string): boolean {
+  const want = section.trim().toLowerCase();
+  return body.split(/\r?\n/).some((l) => {
+    const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(l.trim());
+    return m !== null && m[1]!.trim().toLowerCase() === want;
+  });
 }
 
 const plain = (v: Verdict | Judged): Verdict => ({ index: v.index, criterion: v.criterion, status: v.status, reason: v.reason });
@@ -1292,6 +1336,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** Notes the factory adds, such as a missing CI check (PBI 229). They go before the message, since the cell API
      *  keeps only its first 500 characters, and a later `say` doesn't replace them. */
     notes?: string[];
+    /** PBI 634, PBI 961: the message goes before the notes, as a failed push's error does, so the cell API's cut to 500
+     *  characters still keeps why the attempt failed. */
+    messageFirst?: boolean;
     /** PBI 315: the CI failure this attempt found, on its failed report, so a later claim of the run knows the head
      *  failed even when this claim ends before Green starts. */
     ciFailure?: CiFailure;
@@ -1421,7 +1468,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     };
     if (uploadsFirst) await uploads();
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
-      costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: [...(c.notes ?? []), c.message].filter(Boolean).join("\n\n") }),
+      costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(c.notes ?? [])] : [...(c.notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
@@ -1737,6 +1784,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   // PBI 807: the head Open PR pushed and read CI on before its Definition of Done check, so a `ci:` line is judged by CI.
   let ciReadAt: string | null = null;
+  // PBI 960: the summary Open PR's agent wrote, which the Definition of Done's PR body lines are checked against.
+  let prSummary: string | undefined;
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
@@ -1750,13 +1799,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const sharedIdx = new Set<number>();
     let baseSha = "";
     const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks ? api.ciChecks.bind(api) : null;
+    const prBody = prSummary ?? opened?.summary ?? undefined;
     const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
-      dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes,
+      dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
       judge: async (judged, earlier) => {
         const r = await ask(stageId, brief(
           "# Definition of Done",
           "Judge whether this branch meets each line of the team's Definition of Done, which follows whole.",
           fenced(dod.text, "markdown"),
+          // PBI 960: a line about the PR body is judged on the body the cell will open the PR with.
+          prBody !== undefined && judged.some((c) => prBodySection(c.text) !== null)
+            ? `The summary part of the PR body, as the cell will open the PR with it:\n\n${fenced(prBody, "markdown")}` : "",
           "The lines to judge, one JSON line each:",
           judged.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n"),
           // PBI 382: the second ask about a failed line names what the judge answered the first time.
@@ -1796,8 +1849,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return verdicts;
   };
   // Fresh DoD (Run contract 11): checked again unless the verdicts at this very commit all held.
+  // PBI 960: the sections of the PR body the Definition of Done requires, each with its line, for Open PR's agent.
+  const sectionsNote = () => {
+    const lines = policies.dod.criteria.flatMap((c) => {
+      const section = c.run ? null : prBodySection(c.text);
+      return section === null ? [] : [`- \`## ${section}\`: ${c.text}`];
+    });
+    return lines.length ? ["The team's Definition of Done requires these sections in the PR body. Add each to the summary as a section with that heading, saying what its line asks:", ...lines].join("\n") : "";
+  };
+  // PBI 960: Open PR checks again a line about the PR body, which an earlier check had no body for.
+  const bodyLines = () => policies.dod.criteria.some((c) => !c.run && prBodySection(c.text) !== null);
   const freshDod = async (stageId: StageId, attempt: number) =>
-    (await git.head()) === dodSha && dodFindings(dodVerdicts).length === 0 ? [] : dodFindings(await checkDod(stageId, attempt));
+    (await git.head()) === dodSha && dodFindings(dodVerdicts).length === 0 && !(stageId === "open-pr" && bodyLines())
+      ? [] : dodFindings(await checkDod(stageId, attempt));
   // The DoD judge runs with every tool, so a commit it made fails the attempt, and the push that follows carries the
   // head the verdicts and the lock check saw. Only HEAD counts: output the checks leave uncommitted, such as a report
   // or a coverage file, is pushed only after the next keepLock, and the next freshDod checks it.
@@ -2088,11 +2152,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const dry = await selected("Red");
       if ("findings" in dry) return dry.findings;
       const expected = [...dry.results.values()].filter((r) => r.tags.includes(tag)).map((r) => r.name);
-      const run = await bdd("run");
-      if (current) current.report = run.report;
+      // PBI 961: only the item's own scenarios run, so another item's scenario that fails or hangs on main can't sway Red.
+      const command = itemRun(config.bdd.run, tag);
+      const run = { ...(await exec(command)), report: await readReport() };
+      if (current) {
+        current.report = run.report;
+        current.notes = [...(current.notes ?? []), `Red ran \`${command}\`: the repo's bdd.run with the item's tag filter added, so only the item's own scenarios ran, and CI runs the rest of the suite.`];
+      }
       keep(redResults, run.report);
       // A run that didn't finish proves nothing red: its unfinished scenarios neither failed nor crashed (PBI 399).
-      const cut = bddRunUnfinished(run, config.bdd.run, limitMinutes);
+      const cut = bddRunUnfinished(run, command, limitMinutes);
       if (cut) return [cut];
       return redGate(classify(run.report), tag, expected, listed).findings;
     });
@@ -2486,10 +2555,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const tries = retriesOf("open-pr") + 1;
     let text = "";
     for (let tried = from.spent + 1, last: string[] = from.findings; ; tried++) {
-      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
+      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       const clean = summaryOf(reply);
-      if ("body" in clean) { text = clean.body; break; }
+      if ("body" in clean) { text = clean.body; prSummary = text; break; }
       if (current) current.message = clean.finding;
       if (tried >= tries) throw new Blocked(`Open-pr failed after ${tries} attempt${tries === 1 ? "" : "s"}:\n- ${clean.finding}`);
       last = [clean.finding];
@@ -3331,7 +3400,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // rather than when the lease runs out. The cell still exits on the push's error. A report that can't reach the cell
     // API leaves the claim to the lease, as before.
     if (e instanceof PushFailed) {
-      if (current) await end("failed", true).catch((again) => console.error("reporting the failed attempt failed:", again));
+      if (current) {
+        current.messageFirst = true;
+        await end("failed", true).catch((again) => console.error("reporting the failed attempt failed:", again));
+      }
       throw e.error;
     }
     if (e instanceof AlreadyMerged || e instanceof ClosedUnmerged) {

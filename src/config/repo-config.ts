@@ -20,6 +20,12 @@ export type RepoConfig = {
    */
   commandTimeoutMinutes?: number;
   /**
+   * PBI 960: `live_evidence_hours`, how many hours after the running factory began running a commit with an item's
+   * merge the factory waits for the item's live evidence before it lists the item under Floor's Waiting on you,
+   * DEFAULT_LIVE_EVIDENCE_HOURS when the key is missing.
+   */
+  liveEvidenceHours?: number;
+  /**
    * PBI 853: `ci_pending_minutes`, how many minutes the factory waits on CI still running on a commit a stage pushed
    * before it asks the pending-CI question, DEFAULT_CI_PENDING_MINUTES when the key is missing.
    */
@@ -31,6 +37,9 @@ export const DEFAULT_FAILED_RECHECK_HOURS = 8;
 
 /** `command_timeout_minutes` when the key is missing (PBI 399). */
 export const DEFAULT_COMMAND_TIMEOUT_MINUTES = 15;
+
+/** `live_evidence_hours` when the key is missing (PBI 960). */
+export const DEFAULT_LIVE_EVIDENCE_HOURS = 24;
 
 /** `ci_pending_minutes` when the key is missing (PBI 853): the 60 minutes every repo waited before the key. */
 export const DEFAULT_CI_PENDING_MINUTES = 60;
@@ -99,6 +108,16 @@ function commandTimeout(doc: Record<string, unknown>): number {
   return v;
 }
 
+/** 24 when the key is missing (PBI 960). A value that isn't a whole number above zero makes the config invalid. */
+function liveEvidence(doc: Record<string, unknown>): number {
+  if (!("live_evidence_hours" in doc)) return DEFAULT_LIVE_EVIDENCE_HOURS;
+  const v = doc.live_evidence_hours;
+  if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) {
+    throw new ConfigError("live_evidence_hours", `live_evidence_hours must be a whole number of hours above zero, not ${JSON.stringify(v)}`);
+  }
+  return v;
+}
+
 /**
  * DEFAULT_CI_PENDING_MINUTES when the key is missing (PBI 853). As with `command_timeout_minutes`, a wrong value makes
  * the config invalid, so a typo can't leave the factory asking about CI sooner, or later, than the repo said.
@@ -108,6 +127,18 @@ function ciPending(doc: Record<string, unknown>): number {
   const v = doc.ci_pending_minutes;
   if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) throw new ConfigError("ci_pending_minutes");
   return v;
+}
+
+/**
+ * Only `live_evidence_hours` from config.yml (PBI 960), 24 when it's missing or wrong or the repo has no config. The
+ * live evidence check reads it alone: the readiness check already turns down a config where it's wrong.
+ */
+export function liveEvidenceHours(yamlText: string | null): number {
+  try {
+    return liveEvidence(parseYaml(yamlText));
+  } catch {
+    return DEFAULT_LIVE_EVIDENCE_HOURS;
+  }
 }
 
 /**
@@ -156,6 +187,7 @@ export function parseRepoConfig(yamlText: string | null): RepoConfig {
     commands: { ...section(d, "commands", ["test", "lint"] as const), ...setup(d) },
     failedRecheckHours: recheckHours(d),
     commandTimeoutMinutes: commandTimeout(d),
+    liveEvidenceHours: liveEvidence(d),
     ciPendingMinutes: ciPending(d),
   };
 }

@@ -7,6 +7,10 @@
 // Each scheduler tick records the worker's heartbeat, the time it started, in worker_heartbeat (PBI 158). It builds the
 // cell image from `main`'s fetched commit before the egress proxy, which runs from it, and then keeps it current with
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
+// PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
+import "./process-output.ts";
+import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
+import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
 import { loadAppKey } from "../adapters/github/app-key.ts";
@@ -17,7 +21,8 @@ import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
-import { githubSources, missing, sop, type Source } from "../sources.ts";
+import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
+import { viewerApi } from "../api/main.ts";
 import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
@@ -75,6 +80,8 @@ export type WorkerDeps = {
   pollMs?: number;
   /** How often a standby tries for the worker lock again. LOCK_RETRY_MS by default. */
   lockRetryMs?: number;
+  /** PBI 960: the factory as it runs now, which the tick's live evidence check reads. Absent, none is checked. */
+  runningFactory?: RunningFactory;
   /** Where the worker's log lines go. The console by default. */
   log?: Pick<Console, "log" | "warn" | "error">;
   /**
@@ -534,6 +541,7 @@ function jobs(
   const ciMemo: CiMemo = new Map();
   const filesMemo: FilesMemo = new Map();
   const recheckHours: RecheckHoursMemo = new Map();
+  const liveEvidence = liveEvidenceMemo();
   const slow = { clock };
   // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
@@ -545,8 +553,8 @@ function jobs(
     try {
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
-        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours,
-        slow, claimTx,
+        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
+        slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -697,6 +705,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
+    // PBI 960: the live evidence check reads this process's output, its checkout's HEAD, and the API's answers from the
+    // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
+    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
   });
 }
 

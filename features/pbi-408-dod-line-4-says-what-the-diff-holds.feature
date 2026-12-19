@@ -7,9 +7,11 @@ Feature: Line 4 of this repo's Definition of Done says what the diff holds, so i
   With this item, line 4 says what the diff holds instead:
   "The diff holds no real credential: any secret, token or connection string in it is a test placeholder."
   Every other line of the file stays as it is on `main`.
+  A later item may add lines to the file, as #960 adds one asking for the PR body's "Live evidence" section,
+  so these scenarios check the lines `main` had and lines 1 to 4, not the file's length.
   The line is still judged, so the cell's Definition of Done check sends the new text to the judge as before.
 
-  Rule: Line 4 reads the new text, and every other line of the file is as it is on main
+  Rule: Line 4 reads the new text, and every other line main had is as it is on main
 
     @ac-1
     Scenario: Line 4 of this repo's Definition of Done reads the new text
@@ -22,17 +24,17 @@ Feature: Line 4 of this repo's Definition of Done says what the diff holds, so i
       Then no Definition of Done line reads "No secret, token or connection string appears in the diff."
 
     @ac-1
-    Scenario: Line 4 is the only line of the file that differs from main
+    Scenario: Line 4 is the only line main had that differs
       When this repo's ".factory/dod.md" is compared with its copy on `main`
-      Then exactly one line of the file differs
-      And the line that differs is Definition of Done line 4
+      Then exactly one of the lines main had differs
+      And the line that replaces it is Definition of Done line 4
 
-  Rule: The Definition of Done still loads with four lines, and line 4 is still judged
+  Rule: The Definition of Done still loads lines 1 to 4, and line 4 is still judged
 
     @ac-2 @regression
-    Scenario: This repo's Definition of Done still loads with four lines, and lines 1 and 2 keep their commands
+    Scenario: This repo's Definition of Done still loads lines 1 to 4, and lines 1 and 2 keep their commands
       When the factory reads this repo's ".factory/dod.md"
-      Then the Definition of Done has 4 lines
+      Then the Definition of Done has at least 4 lines
       And Definition of Done line 1 still has the command "npm run typecheck && npm test && npm run bdd -- --tags \"not @local\""
       And Definition of Done line 1 names the CI check "ci"
       And Definition of Done line 2 still has the command "node scripts/prose-lint.mjs $(git ls-files '*.md' '*.html')"
@@ -40,7 +42,7 @@ Feature: Line 4 of this repo's Definition of Done says what the diff holds, so i
     @ac-2
     Scenario: The new line 4 loads with no command and no CI check
       When the factory reads this repo's ".factory/dod.md"
-      Then the Definition of Done has 4 lines
+      Then the Definition of Done has at least 4 lines
       And Definition of Done line 4 reads "The diff holds no real credential: any secret, token or connection string in it is a test placeholder."
       And Definition of Done line 4 has no command
       And Definition of Done line 4 names no CI check

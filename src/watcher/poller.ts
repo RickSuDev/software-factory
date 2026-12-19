@@ -74,7 +74,7 @@ type Row = {
 };
 
 type Readiness = {
-  sha: string; head: string; dor: Policy | null; policyErrors: string[]; dodExists: boolean; configValid: boolean; repoKnown: boolean;
+  sha: string; head: string; dor: Policy | null; policyErrors: string[]; dodExists: boolean; configValid: boolean; configError?: string; repoKnown: boolean;
   /** Each permission the App lacks on the repo (PBI 264). */
   missingPermissions: string[];
 };
@@ -239,10 +239,12 @@ async function readiness(
     }
   }
   let configValid = true;
+  let configError: string | undefined;
   try {
     parseRepoConfig(texts.config);
-  } catch {
+  } catch (e) {
     configValid = false;
+    configError = (e as Error).message;
   }
   // A permission the owner grants later changes the sha, so a NotReady item it failed is gated again (PBI 264). A
   // repo missing none keeps the sha over its files and the logic alone.
@@ -250,7 +252,7 @@ async function readiness(
   const sha = readinessSha(texts, logic);
   return {
     sha: missingPermissions.length > 0 ? `${sha}:missing:${missingPermissions.join(",")}` : sha, head, dor: loaded.get("dor") ?? null, policyErrors,
-    dodExists: (loaded.get("dod") ?? null) !== null, configValid, repoKnown: true, missingPermissions,
+    dodExists: (loaded.get("dod") ?? null) !== null, configValid, configError, repoKnown: true, missingPermissions,
   };
 }
 
@@ -554,7 +556,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     if (!fi || !eligible(fi)) return;
     const r = await readinessOf(fi);
     const out = await gate(fi, {
-      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
+      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
       missingPermissions: r.missingPermissions,
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).

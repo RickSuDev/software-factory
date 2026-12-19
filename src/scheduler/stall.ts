@@ -134,10 +134,14 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   if (item.rows[0]?.state !== "InProgress") return false;
   const message = stallMessage(reason, d.stallTimeoutMs, a.progress_at);
   const tried = await triesSpent(c, a.item_id, a.run_id, a.stage_id, a.attempt);
+  // The attempt's progress was read before the lock, and the cell API moves progress_at under this same item lock, so
+  // a stall is decided again here: an attempt that showed progress since the read is no longer silent and isn't failed.
+  const silentSince = reason === "stalled" ? new Date(d.now.getTime() - d.stallTimeoutMs) : null;
   const updated = await c.query(
     `update stage_run set status = 'failed', ended_at = $4, message = $5, retry_carry = $6::jsonb
-     where run_id = $1 and stage_id = $2 and attempt = $3 and status = 'started'`,
-    [a.run_id, a.stage_id, a.attempt, d.now, message, JSON.stringify({ tried, findings: [message] })],
+     where run_id = $1 and stage_id = $2 and attempt = $3 and status = 'started'
+       and ($7::timestamptz is null or progress_at <= $7::timestamptz)`,
+    [a.run_id, a.stage_id, a.attempt, d.now, message, JSON.stringify({ tried, findings: [message] }), silentSince],
   );
   if (updated.rowCount === 0) return false;
   // Any other attempt of the run still started goes with its cell, as when a lease runs out.

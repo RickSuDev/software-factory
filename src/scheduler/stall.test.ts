@@ -70,6 +70,22 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     assert.deepEqual([i.state, i.lease_owner, i.lease_expires, i.lease_generation], ["Queued", null, null, 4]);
   });
 
+  test("doesn't fail an attempt whose progress moved on after the check read it, before its transaction", async () => {
+    const a = await running("green");
+    const stalled = await checkStalls({
+      pool: db.pool, now: at(10), stallTimeoutMs: STALL_TIMEOUT_MS,
+      // The cell API takes a progress report while the check is still looking at the cells it read.
+      exited: async () => {
+        await db.pool.query("update stage_run set progress_at = $2 where run_id = $1", [a.run, at(9.5)]);
+        return false;
+      },
+    });
+    assert.deepEqual(stalled, []);
+    assert.equal((await attemptRow(a.run, 1)).status, "started");
+    const i = await itemRow(a.item);
+    assert.deepEqual([i.state, i.lease_owner], ["InProgress", "cell-a"]);
+  });
+
   test("fails an attempt whose cell exited at once, without waiting out the timeout", async () => {
     const a = await running("green");
     assert.equal((await check(at(1), true))[0]?.reason, "exited");

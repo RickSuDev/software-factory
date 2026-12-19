@@ -6480,6 +6480,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **Live evidence (PBI 960).**
     `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
     `src/worker/running-factory.ts` builds one for the worker process: its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `FACTORY_API_URL` for routes.
+    The AppHost sets `FACTORY_API_URL` to the API's endpoint.
+    The worker sends no bearer token, so a `/v1` route answers it 401.
     For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.

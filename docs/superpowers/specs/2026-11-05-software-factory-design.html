@@ -8159,6 +8159,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
 
+    The worker asks the route at the API's endpoint, which the AppHost hands it as <code>FACTORY_API_URL</code>, with no bearer token, so a <code>/v1</code> route answers it 401 and can't prove a change.
+
     When it shows, the item moves to Done, and its issue gets one comment quoting the line with its time, or the answer, and naming the commit the factory runs.
 
     When it hasn't shown <code>live_evidence_hours</code> after the factory first ran a commit with the merge, the item stays Accepted,

@@ -50,6 +50,7 @@ import { addRule, checksAt, ctx as ci292, install as install292, keyOf, settled,
 import { install as install423, nextClaim, pushWhileWaiting, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi550 } from "./pbi-550.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi947 } from "./pbi-947.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -142,6 +143,9 @@ function statusOf(answer: unknown): string {
   return typeof answer === "string" ? answer : String((answer as { status?: unknown })?.status);
 }
 
+/** #947's steps set checks running and read them on this file's CI. */
+export const pbi515 = { setRunning, runningOn, shaNow, personPush, RUNNING_URL };
+
 // ---- installing the clock and CI on the run ----
 
 function installMine(world: object) {
@@ -197,8 +201,8 @@ export function prepare(world: object) {
   Object.assign(run, mine(world).saved);
 }
 
-// PBI 809's and #808's next claims are this file's, so it prepares them too.
-BeforeStep({ tags: "@pbi-515 or @pbi-808 or @pbi-809" }, function ({ pickleStep }) {
+// PBI 809's, #808's and #947's next claims are this file's, so it prepares them too.
+BeforeStep({ tags: "@pbi-515 or @pbi-808 or @pbi-809 or @pbi-947" }, function ({ pickleStep }) {
   const w = this as { pbi18?: CellCtx; pbi128?: ReviewCtx };
   if (!w.pbi18) return;
   if (pickleStep.text === "the cell runs") return prepare(this);
@@ -305,6 +309,8 @@ Given("the PR addresser's fix is the commit {string}", function (label: string) 
 Given("CI has since passed on {string}", function (label: string) {
   const m = mine(this);
   const r = m.running.get(label);
+  // #947's person's commit runs CI the claim never waited on: with no check said to be running on it, it passes.
+  if (!r && pbi947.active(this)) return pbi947.passed(this, label);
   assert.ok(r, `no check was running on "${label}"`);
   const role = ci292(this).roles.get(label)!;
   for (const [name, url] of stillRunning(this, r)) addRule(this, role, { name, conclusion: "success", url, failingTests: [] });
@@ -313,6 +319,7 @@ Given("CI has since passed on {string}", function (label: string) {
 
 Given("CI has since reported the check {string} failed on {string} at {string}, failing the test {string}", function (check: string, label: string, url: string, test: string) {
   const r = mine(this).running.get(label);
+  if (!r && pbi947.active(this)) return pbi947.failed(this, check, label, url, test);
   assert.ok(r, `no check was running on "${label}"`);
   const role = ci292(this).roles.get(label)!;
   addRule(this, role, { name: check, conclusion: "failure", url, failingTests: [test] });
@@ -359,7 +366,12 @@ Given("before open-pr reads CI on {string}, a person pushes the commit {string} 
 });
 
 When("a person pushes the commit {string} to the item's branch", function (label: string) {
-  const run = cell(this);
+  personPush(this, label);
+});
+
+/** A person's commit lands on origin's item branch, and `label` names it. #947's steps push it too. */
+function personPush(world: object, label: string) {
+  const run = cell(world);
   const tmp = mkdtempSync(join(run.root, "person-"));
   git(run.root, "clone", "-q", "-b", BRANCH, run.origin, tmp);
   git(tmp, "config", "user.email", "person@example.com");
@@ -368,8 +380,8 @@ When("a person pushes the commit {string} to the item's branch", function (label
   git(tmp, "add", "-A");
   git(tmp, "commit", "-q", "-m", "a person's push");
   git(tmp, "push", "-q", "origin", BRANCH);
-  ci292(this).roles.set(label, { kind: "sha", sha: git(tmp, "rev-parse", "HEAD") });
-});
+  ci292(world).roles.set(label, { kind: "sha", sha: git(tmp, "rev-parse", "HEAD") });
+}
 
 // ---- the next claim ----
 
@@ -440,10 +452,10 @@ Then("the pr-review attempt doesn't count against the stage's retries", function
   assertUncharged(ended.at(-1)!, "pr-review");
 });
 
-Then("no address attempt counts against the stage's retries", function () {
-  const ended = endedReports(cell(this), "address");
-  assert.ok(ended.length > 0, "no address attempt ended");
-  for (const b of ended) assertUncharged(b, "address");
+Then(/^no (open-pr|address) attempt counts against the stage's retries$/, function (stage: string) {
+  const ended = endedReports(cell(this), stage);
+  assert.ok(ended.length > 0, `no ${stage} attempt ended`);
+  for (const b of ended) assertUncharged(b, stage);
 });
 
 Then("the item's event log holds a {string} transition for {string}", function (event: string, label: string) {

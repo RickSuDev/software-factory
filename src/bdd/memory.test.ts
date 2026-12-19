@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   budgetFrom, grewTooMuch, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
-  NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
+  NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, pssOf, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
   type ScenarioLine,
 } from "./memory.ts";
 
@@ -56,6 +56,8 @@ test("only the run's own test process, whose parent the setting names, writes to
 test("this process's tree holds it, and its resident memory reads above zero", () => {
   assert.ok(processTree(process.pid).includes(process.pid));
   assert.ok(rssOf(process.pid) > 0);
+  // Its proportional count can't be more than its whole resident memory, read at about the same time.
+  assert.ok(pssOf(process.pid) > 0 && pssOf(process.pid) <= rssOf(process.pid) * 1.1);
   const s = sample(process.pid);
   assert.ok(s.totalBytes >= s.testBytes && s.testBytes > 0);
 });

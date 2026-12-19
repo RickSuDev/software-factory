@@ -1666,7 +1666,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm run bdd` names a directory to cucumber-js in `BDD_RUN_MEMORY`, as `<its pid>:<directory>`,
   and only a process whose parent is that pid writes there, so a nested cucumber-js that inherits it writes nothing to the outer run's record.
   The After hook writes a line of each scenario there: its start and finish, its resident memory before and after, and its nested runs.
-  While cucumber-js runs, `npm run bdd` samples the resident memory of the cucumber-js process and every process under it from `/proc` every 200 ms.
+  While cucumber-js runs, `npm run bdd` samples the resident memory of the cucumber-js process and every process under it from `/proc` every 200 ms:
+  the cucumber-js process's `VmRSS`, and each process under it at its `Pss` from `smaps_rollup`,
+  so the node binary and libraries every nested run shares count once, as a cell's memory limit counts them, and not once per process.
   Once cucumber-js has ended, it writes the run's memory record to `reports/bdd-memory.json`:
   the budget, the processes counted ("test process" and "child processes"), the peak, the test process's own resident memory at the start and its peak,
   the scenarios running at the peak, the out-of-memory kills, and each scenario's record.
@@ -1674,7 +1676,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   A run whose peak reaches `MEMORY_BUDGET_BYTES` (3584 MiB), or the MiB `BDD_MEMORY_BUDGET_MIB` sets, exits non-zero,
   saying last that its peak went over its memory budget, with the budget, the peak and the scenarios running at the peak.
   A run under its budget says its peak and the budget.
-  `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run, and `src/bdd/memory.test.ts` checks each is a scenario of the suite.
+  `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run of the suite's own scenarios or of the factory's workers,
+  and `src/bdd/memory.test.ts` checks each is a scenario of the suite.
+  PBI 390's, PBI 419's, PBI 468's and PBI 486's nested runs, of small practice projects of their own, aren't listed.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.

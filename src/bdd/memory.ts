@@ -8,7 +8,9 @@
 //   as threads of that one process, so its resident memory is every worker's together. Its child processes are every
 //   process under it: each nested run's child, and anything that child starts.
 // - The run's peak is the highest resident memory of the test process and its child processes together, sampled every
-//   SAMPLE_MS from /proc while cucumber-js runs. A run whose peak reaches the budget, MEMORY_BUDGET_BYTES, fails.
+//   SAMPLE_MS from /proc while cucumber-js runs: the test process's whole resident memory, and each child process's
+//   proportional share of the pages it holds (sample below). A run whose peak reaches the budget, MEMORY_BUDGET_BYTES,
+//   fails.
 // - Each scenario's growth is the test process's resident memory just after the scenario less just before it, which
 //   features/support/memory.ts reads in a hook that runs before every other Before hook and one that runs after every
 //   other After hook.
@@ -49,10 +51,12 @@ export const NESTED_GROWTH_THRESHOLD_MIB: number = 384;
 export const NESTED_HEAP_CAP_MIB = 1536;
 
 /**
- * The names of the suite's scenarios that start a nested suite or factory run, each through src/bdd/nested-runs.ts:
- * those whose record in a full run's memory record holds a nested run, with a Scenario Outline's rows under the names
- * their examples give them. #661's own scenarios start practice runs to measure this harness, and aren't listed.
- * src/bdd/memory.test.ts checks that each name is a scenario of the suite.
+ * The names of the suite's scenarios that start a nested suite or factory run, each through src/bdd/nested-runs.ts: a
+ * run of the suite's own scenarios, or a run of the factory's workers. They're the scenarios whose record in a full run's
+ * memory record holds such a nested run, with a Scenario Outline's rows under the names their examples give them.
+ * #390's, #419's, #468's and #486's scenarios start nested runs too, through startNestedRun, but of small practice
+ * projects of their own rather than of the suite, and #661's own scenarios start practice runs to measure this harness,
+ * so none of those is listed. src/bdd/memory.test.ts checks that each name is a scenario of the suite.
  */
 export const NESTED_RUN_SCENARIOS: readonly string[] = [
   // #157: the workers of #157's own scenarios, in its worker host, and its worker run as a process of its own.
@@ -94,58 +98,8 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
   "The takeover scenario passes on each of 3 runs back to back",
   "The second worker scenario passes on each of 3 runs back to back",
   "The takeover scenario fails on every run when the standby never takes over",
-  // #390: practice suites run through `npm run bdd`.
-  "With no worker count set, the suite runs in more than one worker",
-  "The worker count setting decides how many workers run the suite",
-  "A different machine sets a different worker count with the same setting",
-  "A worker count of 1 runs the scenarios one at a time",
-  "The command cells and CI run uses several workers without naming a count",
-  "A worker count that isn't a whole number above zero is refused, and nothing runs",
-  "Two @serial scenarios never run at the same time, while untagged ones share the machine",
-  "No other scenario runs while a @serial scenario runs, and it starts only once the others have stopped",
-  "A @serial tag on a feature makes each of its scenarios run alone",
-  "Scenarios that would spoil each other's work both pass when they carry @serial",
-  "Two practice workers that each start a server both pass while another program holds port 7402",
-  "A practice suite gives the same results in several workers as serially, 3 runs in a row",
-  "`npm run bdd` writes one report, from several workers, that names each scenario and its result",
-  "Red passes on a report from several workers when each of the item's scenarios fails on its Then",
-  "Red on a report from several workers names an item's scenario that crashed",
-  "Green passes on a report from several workers when every scenario passed",
-  "Green on a report from several workers names the scenario that failed",
-  // #419: a nested cucumber-js run of practice scenarios.
-  "A worker that takes longer to stop than the end of its scenario used to wait has stopped before the next scenario starts",
-  "A worker that never stops when asked has stopped ticking before the next scenario starts",
-  "A slow-stopping worker in a scenario that failed has still stopped before the next scenario starts",
-  "While the next scenario runs, only its own step and its own worker write the heartbeat",
-  "PBI 284's Floor heartbeat scenario passes right after a scenario whose worker was slow to stop",
-  "The Floor answer gives another heartbeat time, so PBI 284's scenario fails",
-  "The Floor answer gives no heartbeat at all, so PBI 284's scenario fails",
   // #435: `npm run bdd:repeat` on #435's scenarios.
   "The takeover passes on each of 3 runs back to back when the first worker hears of its lost lock late",
-  // #468: `npm run bdd` runs that start BFFs.
-  "A scenario that started a BFF passes, and its BFF has exited before the next scenario begins",
-  "A scenario that started a BFF fails, and its BFF has exited before the next scenario begins",
-  "A BFF that ignores being asked to stop has still exited before the next scenario begins",
-  "A scenario whose step times out while its BFF runs still leaves no BFF for the next scenario",
-  "A scenario that fails while its BFF is still starting leaves no BFF for the next scenario",
-  "A scenario that starts two BFFs leaves neither for the next scenario",
-  "A BDD run ends, and none of the BFFs it started is still running",
-  "A BDD run stopped from outside leaves no BFF running",
-  "A BDD run whose cucumber worker dies leaves no BFF running",
-  "A BFF started outside the BDD run is left running when the run ends",
-  "A test starts a BFF in a scenario, ends the scenario, and finds the BFF gone and its port free",
-  "A test starts a stubborn BFF in a failing scenario, and still finds it gone and its port free",
-  // #486: `npm run bdd` runs that start Postgres servers.
-  "A scenario that passes without stopping its server leaves no server running after the run",
-  "A scenario that fails after starting its server leaves no server running after the run",
-  "A server a scenario started from a separate process that exited without stopping it doesn't outlive the run",
-  "Servers started in every one of the run's workers have all stopped after the run",
-  "A run stopped from outside while its servers run leaves no server running",
-  "A run whose worker crashes while its server runs leaves no server running",
-  "A server started outside the run keeps running when the run ends",
-  "Ending one run leaves another run's servers in the same cell running",
-  "A run that never stops its cell Postgres leaves no postmaster for that data directory",
-  "Two cell Postgres servers a run never stops leave no postmaster for either data directory",
   // #571: `npm run bdd:repeat`, and a dry run of the suite.
   "The takeover scenario fails on each of 3 runs when the first worker keeps working without the lock",
   "The takeover scenario fails on each of 3 runs under the fault in CI's conditions",
@@ -294,12 +248,31 @@ export function rssOf(pid: number): number {
   }
 }
 
-/** A sample of `testPid` and every process under it. */
+/**
+ * The proportional resident memory of `pid`, in bytes: its resident pages, each page it shares with other processes
+ * counted by its share. The resident memory of `pid` where the kernel gives no proportional count.
+ */
+export function pssOf(pid: number): number {
+  try {
+    const m = /^Pss:\s+(\d+)\s+kB/m.exec(readFileSync(`/proc/${pid}/smaps_rollup`, "utf8"));
+    if (m) return Number(m[1]) * 1024;
+  } catch {
+    // no proportional count here
+  }
+  return rssOf(pid);
+}
+
+/**
+ * A sample of `testPid` and every process under it. The test process counts its whole resident memory, and each child
+ * process its proportional resident memory. Every nested run is a Node process with the same binary and libraries, and
+ * summing their whole resident memory counted those shared pages once per process, where a cell's memory limit counts
+ * each page once. A page a child shares with the test process still counts in full on the test process's side.
+ */
 export function sample(testPid: number, at = Date.now()): Sample {
   const tree = processTree(testPid);
   const testBytes = rssOf(testPid);
   let totalBytes = testBytes;
-  for (const pid of tree) if (pid !== testPid) totalBytes += rssOf(pid);
+  for (const pid of tree) if (pid !== testPid) totalBytes += pssOf(pid);
   return { at, totalBytes, testBytes };
 }
 

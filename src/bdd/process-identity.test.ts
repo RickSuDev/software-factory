@@ -23,3 +23,15 @@ test("another process has an identity of its own", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.notEqual(r.stdout.trim(), processIdentity());
 });
+
+test("without /proc, every thread still has the same identity", async () => {
+  const w = new Worker(
+    `import { parentPort } from "node:worker_threads"; const { processIdentity } = await import(${JSON.stringify(new URL("./process-identity.ts", import.meta.url).href)}); parentPort.postMessage(processIdentity(process.pid, "/no-such-proc"));`,
+    { eval: true },
+  );
+  const theirs = await new Promise((resolve) => w.once("message", resolve));
+  await w.terminate();
+  const ours = processIdentity(process.pid, "/no-such-proc");
+  assert.match(ours, new RegExp(`^${process.pid}(-\\d+)?$`));
+  assert.equal(theirs, ours);
+});

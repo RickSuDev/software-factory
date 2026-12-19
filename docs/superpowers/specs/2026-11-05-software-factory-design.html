@@ -1021,7 +1021,13 @@ stateDiagram-v2
 
     While CI on the PR runs at PR review (PBI 735),
 
-    or while the item is InReview and its PR waits on a reviewer (PBI 897),
+    or at address or Green (#921),
+
+    while the item is InReview and its PR waits on a reviewer (PBI 897),
+
+    or while it waits on a person,
+
+    in NeedsInput with its question unanswered or in FeatureChangeRequest (#921),
 
     the item can't be claimed,
 
@@ -1053,6 +1059,10 @@ stateDiagram-v2
 
     such as address after the reviewer requests changes,
 
+    its question is answered,
+
+    or the Product Owner approves or turns down its feature change request,
+
     and no slot is free,
 
     the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
@@ -1075,11 +1085,13 @@ stateDiagram-v2
 
     at PR review, address or Green alike (PBI 899),
 
-    which lend theirs when they wait at PR review,
-
     then to those waiting on a person,
 
     each in claim order with the final-stage group left out.
+
+    Those waiting on CI or on a person lend the slots they take (#921),
+
+    so with ready and waiting PR work together the ready item takes a kept slot and no slot stays empty.
 
     An item a PR item depends on is PR work too:
 
@@ -1217,11 +1229,16 @@ stateDiagram-v2
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
 
-    until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
+    until that CI run finishes or the repo's <code>ci_pending_minutes</code>, 60 by default, have passed since the stage began waiting on the commit (PBI 853).
 
     The control plane takes a start of waiting later than its own clock as its own clock,
 
-    since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
+    since a cell's clock may be skewed and a wait that began in the future would never reach the cap.
+
+    The cap is the <code>ci_pending_minutes</code> the cell waited under, from the run's pinned config,
+    which the control plane reads itself when the cell ends its claim, rather than take the cell's word for it, and the <code>ci_pending</code> transition records,
+    so the scheduler frees the item when the cell would ask, even when <code>main</code>'s config has changed since the run began.
+    Only for a wait that recorded no cap does the scheduler read the repo's <code>ci_pending_minutes</code> from its <code>.factory/config.yml</code> on <code>main</code>, as §6 "Repo config" describes.
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
@@ -2157,6 +2174,10 @@ stateDiagram-v2
 
       and runs none of <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code>.
 
+      Green's brief tells its agent so: the agent runs the scenarios and unit tests its change touches,
+
+      and leaves the full suite, <code>commands.test</code> and <code>commands.lint</code> to CI, which names any scenario failing elsewhere on Green's next claim.
+
       CI still running on the commit ends the claim as at stage 7 (PBI 515):
 
       the attempt counts against no retries,
@@ -2186,9 +2207,13 @@ stateDiagram-v2
 
       and the next attempt's brief names each scenario CI failed, as the control plane reads them from the run's job log, and links the run.
 
-      CI still running 60 minutes after the push makes the item claimable,
+      CI still running <code>ci_pending_minutes</code> after the push, 60 by default, makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI on the commit once more before it asks the pending-CI question:
+
+      CI that passed by then goes on as after a pass, CI that failed goes back to Green with its failed checks as findings,
+
+      and only CI still running then is asked about.
 
       When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 
@@ -2412,7 +2437,7 @@ stateDiagram-v2
 
       for a re-run or a push,
 
-      and after 60 minutes asks a person instead.
+      and after a fixed hour, whatever the repo's <code>ci_pending_minutes</code>, asks a person instead.
 
       A pass on the re-run counts as green,
 
@@ -2591,9 +2616,9 @@ stateDiagram-v2
 
       then goes to Needs input (PBI 216).
 
-      CI still pending 60 minutes after the cell began waiting on a commit goes to Needs input,
+      CI still pending <code>ci_pending_minutes</code> after the cell began waiting on a commit, 60 by default, goes to Needs input,
 
-      with a question naming each check still pending.
+      with a question naming each check still pending, once a last read of CI on the commit finds it still running.
 
       While a break on main stands, as Red main in §10 describes,
 
@@ -2611,7 +2636,7 @@ stateDiagram-v2
 
       so it never goes back to stage 5 or uses up a retry,
 
-      and each commit gets its own 60 minutes (PBI 234).
+      and each commit gets its own <code>ci_pending_minutes</code> (PBI 234, PBI 853).
 
       A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
 
@@ -2648,6 +2673,20 @@ stateDiagram-v2
       address's resolving the threads its addresser marked fixed, unless a reviewer replied in one since,
 
       and a failure goes back to stage 5.
+
+      Address doesn't pass on that CI read while a trusted person's comment left since the attempt that pushed is unanswered (#808).
+
+      The stopped report names each open thread its attempt read and left open, with the thread's comment count,
+
+      so the next claim finds a thread open now that isn't among them, or that gained a comment since,
+
+      and its PR addresser answers those threads, by a fix or a reply, before address passes.
+
+      That claim leaves the run's reviews seen where the claim that began the address run marked them,
+
+      so an item that reaches InReview with such a comment still unanswered goes back to address on the next poll.
+
+      With no such comment the claim passes as above, without the PR addresser.
 
       A pass holds for that commit alone:
 
@@ -2707,11 +2746,17 @@ stateDiagram-v2
 
       so its next claim reads CI rather than run the stage's agent again on a commit already pushed.
 
-      The 60 minutes run from when the stage began waiting on the commit, across claims,
+      The repo's <code>ci_pending_minutes</code> run from when the stage began waiting on the commit, across claims,
 
       so CI still running then makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI on the commit once more before it asks the pending-CI question (PBI 853).
+
+      CI that passed by then goes on as after a pass,
+
+      and CI that failed goes back to Green with its failed checks as findings, with no pending-CI question asked.
+
+      Only CI still running at that last read is asked about, and the question names each check still pending then.
 
       A re-run's CI is still waited on inside the claim</td></tr>
 
@@ -2973,6 +3018,14 @@ stateDiagram-v2
 
       because address never read that comment and the poller sends the item back for it.
 
+      A claim that resumes address only to finish a CI read does not mark reviews and comments as seen:
+
+      the mark stays where the claim that began the address run set it,
+
+      so a trusted comment left while CI ran counts as seen only once this claim's address answers it, by resolving its thread,
+
+      and an item that reaches InReview with it still unanswered goes back to address on the next poll (#808).
+
       An address run with no trusted review text and no merge conflict asks nothing:
 
       it passes,
@@ -3059,11 +3112,11 @@ stateDiagram-v2
 
       as before.
 
-      CI still pending on a fix 60 minutes after the cell began waiting on it,
+      CI still pending on a fix <code>ci_pending_minutes</code> after the cell began waiting on it,
 
       here or in address,
 
-      goes to Needs input as at stage 7 (PBI 234).
+      goes to Needs input as at stage 7, after the same last read of CI (PBI 234).
 
       A finding still held after 2 replies,
 
@@ -3810,6 +3863,58 @@ Feature: Export invoices to CSV
     it logs the last step it reached,
 
     so a failed run shows where the standby stopped.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Starting the worker again after it exits.</b>
+
+    Under <code>aspire run</code>, the worker resource runs <code>src/worker/restart.ts</code>,
+
+    which runs <code>src/worker/main.ts</code> as a child process and starts it again after it exits with a non-zero code,
+
+    as it does when it loses the worker lock (PBI 377).
+
+    Published, the worker resource runs <code>src/worker/main.ts</code> itself, so a lost lock still exits its container with code 1 and the platform starts it again (PBI 157).
+
+    Before PBI 377 nothing started it again, so one database timeout long enough to end the lock connection stopped the factory.
+
+    The first wait before a new start is 5 seconds.
+
+    Each exit that comes within 10 minutes of its start doubles the next wait, up to 5 minutes,
+
+    so a database that stays down doesn't start the worker in a tight loop,
+
+    and the factory comes back on its own within 5 minutes of the database.
+
+    A worker that ran 10 minutes or more counts as well again, so its next wait is 5 seconds.
+
+    A started worker takes the worker lock, or stands by for it, as any worker does.
+
+    A worker that exits with code 0 isn't started again.
+
+    The worker exits with code 0 when it gets SIGTERM or SIGINT, or when the supervisor that started it goes away,
+
+    and it gives the lock back first.
+
+    A worker stuck on a database that stopped answering, in its start or its stop, still exits with code 0 15 seconds after the signal (<code>STOP_WAIT_MS</code>),
+
+    so the supervisor isn't left waiting on it; its lock connection closes with the process, which gives the lock back.
+
+    When <code>aspire run</code> ends, the supervisor clears any wait, stops the worker, and starts none after.
+
+    A worker still starting then is stopped once it's up.
+
+    The dashboard shows the <code>worker</code> resource as running throughout, since that resource is the supervisor.
+
+    The worker's exits, waits and new starts show in that resource's log.
+
+    A worker that loses the lock exits once its lock connection has closed and the job under way has ended, or 5 seconds after, whichever comes first,
+
+    so a tick that claimed an item records the cell it launched, where the kill switch finds it,
+
+    and a tick stuck on a database that stopped answering doesn't hold back its exit, nor the next start.
+
+    Each exit, each wait and each start is a line in the worker's console in the Aspire dashboard.
 
     <span class="tag call">My call</span></li>
 
@@ -5690,7 +5795,8 @@ commands:                       # what the SOP's cmd checks call
   test: npm test
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
-command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs</pre>
+command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
+ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks</pre>
 
   <ul>
 
@@ -5885,6 +5991,30 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
 
     This repo sets 40.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Pending-CI cap.</b>
+
+    <code>ci_pending_minutes</code> sets how many minutes the factory waits on CI still running on a commit a stage pushed before it asks the pending-CI question.
+
+    The scheduler passes the item over while that CI runs, until the cap has passed since the stage began waiting on the commit,
+    using the cap the cell read from the run's pinned config and recorded on its <code>ci_pending</code> transition,
+    and the config on <code>main</code> only for a wait that recorded none,
+
+    and a cell that waits on CI on a fix inside its claim, in PR review or address, waits that long too.
+
+    The claim made once the cap has passed reads CI once more first,
+
+    and asks only when CI is still running then.
+
+    It's 60 when the key is missing.
+
+    As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
+
+    and the readiness check's reason names <code>ci_pending_minutes</code>.
+
+    This repo sets 90, since its full suite in CI can run past an hour (PBI 853).
 
     <span class="tag call">My call</span></li>
 
@@ -8333,6 +8463,33 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    A stage attempt whose push fails ends its claim at once (PBI 634),
+    whether GitHub rejected the push,
+    a repository rule on GitHub declined it,
+    or the network still failed it after its retries.
+    The cell reports the attempt failed with the push's error as its message,
+    and that report ends the claim,
+    since the cell exits on the error next.
+    The item goes back to Queued at the same stage through the event <code>attempt_failed</code>,
+    which names the attempt and carries its message,
+    so its history says the push failed rather than that a lease ran out,
+    and its WIP slot is free at the next tick.
+    A push GitHub declines every time,
+    as a rule requiring signed commits does,
+    would otherwise loop through claim, stage and failed push.
+    So the third claim in a row of the run to end on a failed push at one stage
+    sends the item to Failed through <code>retries_exhausted</code> instead of to Queued,
+    with the number of failed pushes,
+    the run's attempts,
+    and a question that names the stage and carries the push's error,
+    so a person looks at it.
+    Any other end of a claim,
+    or a failed push at another stage,
+    breaks the row.
+    An operator's stop on the item keeps the claim, as it does for a stopped attempt.
+    A cell that can't reach the cell API to report the failure,
+    or that stops answering,
+    still has its claim ended by the expiry sweep once its lease runs out.
     When the cell API turns down an attempt's <code>started</code> stage report,
     or the one that ends it,
     with 400,

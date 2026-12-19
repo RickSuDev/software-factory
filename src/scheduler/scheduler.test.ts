@@ -284,7 +284,7 @@ describe("scheduler", dbTest, () => {
     assert.equal((await backlog.comments("1")).length, 2);
   });
 
-  test("an item in FeatureChangeRequest counts toward review capacity and keeps a slot only while its PR is open (PBI 711)", async () => {
+  test("an item in FeatureChangeRequest counts toward review capacity and keeps a slot only while its PR is open, lent while it waits (PBI 711, #921)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 1, current_wip = 1");
     await inFeatureChange("1", 3_600_000);
     const fresh = await item("2", "Queued");
@@ -293,9 +293,12 @@ describe("scheduler", dbTest, () => {
     await db.pool.query("update wip_policy set current_wip = 2");
     const withPr = await inFeatureChange("3", 3_600_000);
     await db.pool.query("update run set pr_number = 7 where id = $1", [withPr.runId]);
-    await item("4", "Queued");
+    const atOpenPr = await item("4", "Queued", "backlog_rank = 4");
+    await openRun(atOpenPr, "next_stage = 'open-pr'");
+    const behind = await item("5", "Queued", "backlog_rank = 5");
     await run();
-    assert.equal(started.length, 1, "its open PR fills a review capacity of 1, and keeps the one free slot");
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [fresh, behind], "its open PR fills a review capacity of 1, so its lent slot passes over open-pr");
+    assert.equal((await loan(behind)).lent_by, withPr.id, "it keeps the one free slot, and lends it");
   });
 
   // PBI 711: each item with an open factory PR keeps one slot until its PR closes. The scenarios cover the rest.
@@ -389,23 +392,27 @@ describe("scheduler", dbTest, () => {
     assert.equal((await loan(first)).loan_recalled, false);
   });
 
-  test("a lent slot is lent once: on the next tick the FeatureChangeRequest item's kept slot stays empty (PBI 735)", async () => {
+  test("a lent slot is lent once, and a FeatureChangeRequest item's kept slot is lent too (PBI 735, #921)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 2");
     const lender = await prOnCi("1", "c0ffee1");
-    const { runId: waitingRun } = await inFeatureChange("9", 3_600_000);
+    const { id: waiting, runId: waitingRun } = await inFeatureChange("9", 3_600_000);
     await db.pool.query("update run set pr_number = 9 where id = $1", [waitingRun]);
     const a = await item("2", "Queued", "backlog_rank = 2");
     const b = await item("3", "Queued", "backlog_rank = 3");
+    const c = await item("4", "Queued", "backlog_rank = 4");
     await run();
-    assert.deepEqual(started.map((e) => e.ITEM_ID), [a]);
-    assert.equal((await loan(a)).lent_by, lender);
+    assert.deepEqual(started.map((e) => e.ITEM_ID).sort(), [a, b].sort());
+    assert.deepEqual([(await loan(a)).lent_by, (await loan(b)).lent_by].sort(), [lender, waiting].sort());
     await run();
-    assert.deepEqual(started.map((e) => e.ITEM_ID), [a], "the free slot is the FeatureChangeRequest item's, and stays empty");
-    assert.equal((await state(b)).state, "Queued");
+    assert.equal(started.length, 2, "each slot is lent once, so the next tick claims nothing more");
+    assert.equal((await state(c)).state, "Queued");
     repoHost.checks.set(`${REPO}@c0ffee1`, "success");
     await run();
-    assert.deepEqual(started.map((e) => e.ITEM_ID), [a, lender], "the free slot claims the lender");
-    assert.equal((await loan(a)).loan_recalled, false, "a slot is free for the lender, so nothing is recalled");
+    assert.equal(started.length, 2, "no slot is free for the lender");
+    const borrower = (await loan(a)).lent_by === lender ? a : b;
+    const other = borrower === a ? b : a;
+    assert.equal((await loan(borrower)).loan_recalled, true, "the lender's loan is recalled");
+    assert.equal((await loan(other)).loan_recalled, false, "the FeatureChangeRequest item still waits, so its loan stands");
   });
 
   test("once CI finishes, a free slot claims the lender while its loan is still out (PBI 735)", async () => {
@@ -423,10 +430,20 @@ describe("scheduler", dbTest, () => {
     assert.equal((await loan(a)).loan_recalled, false);
   });
 
-  test("a PR item waiting on CI at address keeps its slot empty, since only a wait at pr-review lends it (PBI 735)", async () => {
+  test("a PR item waiting on CI at address lends its slot, as at pr-review (PBI 735, #921)", async () => {
     await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
     const lender = await prOnCi("1", "c0ffee1");
     await db.pool.query("update run set next_stage = 'address' where item_id = $1", [lender]);
+    const borrower = await item("2", "Queued", "backlog_rank = 2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [borrower]);
+    assert.equal((await loan(borrower)).lent_by, lender);
+  });
+
+  test("a PR item waiting on CI at self-review keeps its slot empty (PBI 735, #921)", async () => {
+    await db.pool.query("update wip_policy set review_capacity = 3, current_wip = 1");
+    const lender = await prOnCi("1", "c0ffee1");
+    await db.pool.query("update run set next_stage = 'self-review' where item_id = $1", [lender]);
     await item("2", "Queued", "backlog_rank = 2");
     await run();
     assert.deepEqual(started, []);

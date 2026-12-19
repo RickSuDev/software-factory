@@ -5414,7 +5414,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     whose payload names the stage,
     the attempt,
     the commit, `since`,
-    and `capMinutes` when the report gave it,
+    and `capMinutes`, the `ci_pending_minutes` the control plane reads from the run's pinned config at `config_sha`, not the report's, so an untrusted cell can't hold its item on CI as long as it likes,
     and sets `run.next_stage` to the stage,
     pr-review included.
     `GET /context` offers no `resume` for such an attempt either,
@@ -5426,7 +5426,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a cell with a skewed clock can't hold the item past the pending-CI cap,
     and keeps an earlier `since` as given,
     since a wait carried over from an earlier claim began before this attempt.
-    It turns down a `capMinutes` that isn't a whole number above zero with a 400 (PBI 853).
+    It turns down a report's `capMinutes` that isn't a whole number above zero with a 400, and keeps none (PBI 853).
     It keeps at most 100 `fixed` threads and 100 `seen` ones,
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,

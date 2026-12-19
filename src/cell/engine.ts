@@ -1666,7 +1666,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         lastRead = true;
         continue;
       }
-      const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited, ciCapMs) : await pendingCiQuestion(api, sha, waited, ciCapMs);
+      const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited, ciCapMs);
       if (question) throw new Blocked(question);
       if (first?.endClaim && running) throw new CiRunning(sha, new Date(began), ciCapMinutes);
       await sleep(CHECKS_POLL_MS);

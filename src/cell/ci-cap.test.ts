@@ -43,8 +43,6 @@ describe("pendingCiQuestion", () => {
     assert.ok(q);
     assert.match(q, /pending for 90 minutes/);
     assert.doesNotMatch(q, /60 minutes/);
-    assert.equal(cancelledCiQuestion(SHA, 61 * 60_000, cap), null);
-    assert.match(cancelledCiQuestion(SHA, cap, cap) ?? "", /after 90 minutes/);
   });
 
   test("still asks a person when the cell API names no pending check, and says so", async () => {

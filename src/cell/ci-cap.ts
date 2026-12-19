@@ -39,10 +39,11 @@ export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: num
 /**
  * PBI 423: called each time CI answers cancelled on `sha` while the run's branch still points at it, so no later push
  * cancelled the run: a person may have. A cancelled run neither failed nor passed, so the cell waits for a re-run or a
- * push under the same cap as pending CI, and then asks a person. Null while it should go on waiting.
+ * push for PENDING_CI_CAP_MS, and then asks a person. Null while it should go on waiting. This wait doesn't follow the
+ * repo's `ci_pending_minutes` (PBI 853): that sets how long CI may stay pending, not how long a cancelled run waits.
  */
-export function cancelledCiQuestion(sha: string, waitedMs: number, capMs = PENDING_CI_CAP_MS): string | null {
-  if (waitedMs < capMs) return null;
-  return `CI on ${sha} was cancelled, and nothing was pushed to the branch after it, so the cell stopped waiting after ${Math.round(capMs / 60_000)} minutes. `
+export function cancelledCiQuestion(sha: string, waitedMs: number): string | null {
+  if (waitedMs < PENDING_CI_CAP_MS) return null;
+  return `CI on ${sha} was cancelled, and nothing was pushed to the branch after it, so the cell stopped waiting after ${Math.round(PENDING_CI_CAP_MS / 60_000)} minutes. `
     + "A cancelled run neither failed nor passed. Rerun CI on the commit, or answer how the run should go on.";
 }

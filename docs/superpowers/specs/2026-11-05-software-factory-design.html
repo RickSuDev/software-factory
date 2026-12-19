@@ -1229,14 +1229,14 @@ stateDiagram-v2
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
 
-    until that CI run finishes or the repo's <code>ci_pending_minutes</code> has passed since the stage began waiting on the commit (PBI 853).
+    until that CI run finishes or the repo's <code>ci_pending_minutes</code>, 60 by default, have passed since the stage began waiting on the commit (PBI 853).
 
     The control plane takes a start of waiting later than its own clock as its own clock,
 
     since a cell's clock may be skewed and a wait that began in the future would never reach the cap.
 
     The cap is the <code>ci_pending_minutes</code> the cell waited under, from the run's pinned config,
-    which the cell names as <code>capMinutes</code> when it ends its claim and the <code>ci_pending</code> transition records,
+    which the control plane reads itself when the cell ends its claim, rather than take the cell's word for it, and the <code>ci_pending</code> transition records,
     so the scheduler frees the item when the cell would ask, even when <code>main</code>'s config has changed since the run began.
     Only for a wait that recorded no cap does the scheduler read the repo's <code>ci_pending_minutes</code> from its <code>.factory/config.yml</code> on <code>main</code>, as §6 "Repo config" describes.
 
@@ -2203,9 +2203,9 @@ stateDiagram-v2
 
       and the next attempt's brief names each scenario CI failed, as the control plane reads them from the run's job log, and links the run.
 
-      CI still running once the repo's <code>ci_pending_minutes</code> has passed since the push makes the item claimable,
+      CI still running <code>ci_pending_minutes</code> after the push, 60 by default, makes the item claimable,
 
-      and its claim reads CI on it a last time before it asks the pending-CI question, as at stage 7.
+      and its claim reads CI on the commit once more, going on from a pass or a failure as from any CI read, and asks the pending-CI question only when CI is still running.
 
       When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 
@@ -2429,7 +2429,7 @@ stateDiagram-v2
 
       for a re-run or a push,
 
-      and once the repo's <code>ci_pending_minutes</code> has passed asks a person instead.
+      and after 60 minutes asks a person instead.
 
       A pass on the re-run counts as green,
 
@@ -2608,9 +2608,9 @@ stateDiagram-v2
 
       then goes to Needs input (PBI 216).
 
-      CI still pending once the repo's <code>ci_pending_minutes</code> has passed since the cell began waiting on a commit goes to Needs input,
+      CI still pending <code>ci_pending_minutes</code> after the cell began waiting on a commit, 60 by default, goes to Needs input,
 
-      with a question naming each check still pending.
+      with a question naming each check still pending, once a last read of CI on the commit finds it still running.
 
       While a break on main stands, as Red main in §10 describes,
 
@@ -3104,11 +3104,11 @@ stateDiagram-v2
 
       as before.
 
-      CI still pending on a fix once the repo's <code>ci_pending_minutes</code> has passed since the cell began waiting on it,
+      CI still pending on a fix <code>ci_pending_minutes</code> after the cell began waiting on it,
 
       here or in address,
 
-      goes to Needs input as at stage 7 (PBI 234).
+      goes to Needs input as at stage 7, after the same last read of CI (PBI 234).
 
       A finding still held after 2 replies,
 

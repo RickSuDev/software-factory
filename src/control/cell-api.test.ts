@@ -593,9 +593,22 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.retry, null);
   });
 
+  // PBI 853: the cell is untrusted, so the cap it names isn't the one the item is held by.
+  test("a stopped attempt's ci_pending records the pinned config's ci_pending_minutes, not the cell's capMinutes", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    const ciPending = { sha: "c0ffee1", since: "2026-11-06T09:55:00.000Z", capMinutes: 1_000_000_000 };
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending })).status, 200);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'ci_pending'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => r.payload.capMinutes), [60], "cfg1 sets no ci_pending_minutes, so the default holds");
+  });
+
   // PBI 515: the stage pushed a commit and CI on it is still running.
   test("a stopped attempt that found CI still running ends the claim through ci_pending, at its own stage, and the next claim gets the wait", async () => {
-    const cell = await claimed("open-pr");
+    const cell = await claimed("open-pr", "cfg-90");
+    host.files.set(`${repo}@cfg-90:.factory/config.yml`, "ci_pending_minutes: 90\n");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
     const since = "2026-11-06T09:55:00.000Z";
@@ -607,7 +620,7 @@ describe("cell API", dbTest, () => {
     const e = await db.pool.query<{ payload: Record<string, unknown> }>(
       "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'ci_pending'", [cell.itemId]);
     assert.deepEqual(e.rows.map((r) => [r.payload.stageId, r.payload.attempt, r.payload.sha, r.payload.since, r.payload.to, r.payload.capMinutes]), [["pr-review", 1, "f1x0001", since, "Queued", 90]],
-      "the transition records the cap the cell waited under (PBI 853)");
+      "the transition records the cap from the run's pinned config (PBI 853)");
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
     assert.ok(next);
     const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;

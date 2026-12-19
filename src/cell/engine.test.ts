@@ -1359,6 +1359,51 @@ describe("runCell", () => {
       assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
     });
 
+    // PBI 928: an open-pr claim with no PR yet has no GitHub answer to read, so git says whether the base merges cleanly.
+    const noPrWait = (o: { conflict?: boolean; wait?: boolean } = {}) => {
+      const h = harness({ nextStage: "open-pr", conflict: o.conflict, ctx: { prNumber: null }, script: o.conflict ? (a, stage) => {
+        if (stage !== "merge") return;
+        writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+        git(a.cwd, "commit", "-q", "-am", "resolve");
+      } : undefined });
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const head = git(h.origin, "rev-parse", BRANCH);
+      if (o.wait ?? true) h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString() };
+      h.deps.repoHost.prState = async () => { throw new Error("there is no PR to ask GitHub about"); };
+      return { h, head };
+    };
+
+    test("an open-pr claim with no PR that resumes a CI wait on a base that merges cleanly pushes nothing, reads CI on the waited commit and names the unmerged base (PBI 928)", async () => {
+      const { h, head } = noPrWait();
+      const base = mainMoves(h);
+      assert.equal(await h.run(), "done");
+      assert.equal(git(h.origin, "rev-parse", BRANCH), head, "nothing was pushed");
+      assert.ok(!h.started().includes("merge"));
+      assert.deepEqual([...new Set(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha))], [head]);
+      const m = messages(h, "open-pr").join("\n");
+      assert.match(m, new RegExp(`CI[^.]*${head.slice(0, 7)}|${head.slice(0, 7)}[^.]*CI`));
+      assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+    });
+
+    test("an open-pr claim with no PR that resumes a CI wait merges a base that conflicts with the branch (PBI 928)", async () => {
+      const { h, head } = noPrWait({ conflict: true });
+      const base = git(h.origin, "rev-parse", "main");
+      assert.equal(await h.run(), "done");
+      assert.ok(h.started().includes("merge"));
+      const now = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(now, head);
+      git(h.origin, "merge-base", "--is-ancestor", base, now);
+    });
+
+    test("an open-pr claim with no PR that resumes no CI wait merges a base that merges cleanly (PBI 928)", async () => {
+      const { h, head } = noPrWait({ wait: false });
+      const base = mainMoves(h);
+      assert.equal(await h.run(), "done");
+      const now = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(now, head);
+      git(h.origin, "merge-base", "--is-ancestor", base, now);
+    });
+
     // A claim that skipped the merge still holds its older base, so a failing `run:` line is re-run at that base, as
     // PBI 754 has it, not at the fetched `origin/<base>`. A failure the old base had and main has since fixed asks the
     // base question instead of being charged to the item.

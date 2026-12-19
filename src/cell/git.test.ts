@@ -220,6 +220,22 @@ describe("shellGit", () => {
     assert.deepEqual(await g.mergeAt("main", at), ["a.txt"]);
   });
 
+  test("mergesCleanly says whether the commit merges into HEAD without a conflict, and leaves the checkout as it was (PBI 928)", async () => {
+    const { pusher, work } = repos();
+    commit(pusher, "b.txt", "base\n");
+    git(pusher, "push", "-q", "origin", "main");
+    const g = shellGit(work, "feature");
+    const clean = await g.fetchBase("main");
+    const head = await g.head();
+    assert.equal(await g.mergesCleanly(clean), true);
+    commit(pusher, "a.txt", "base moved on\n");
+    git(pusher, "push", "-q", "origin", "main");
+    const conflicting = await g.fetchBase("main");
+    assert.equal(await g.mergesCleanly(conflicting), false);
+    assert.equal(await g.head(), head);
+    assert.equal(git(work, "status", "--porcelain"), "");
+  });
+
   test("mergeAt finds nothing to merge once the commit is merged", async () => {
     const { pusher, work } = repos();
     commit(pusher, "b.txt", "base\n");

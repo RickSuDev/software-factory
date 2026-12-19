@@ -45,6 +45,7 @@ import { addRule, ctx as ci292, settled, shaOf } from "./pbi-292.steps.ts";
 import { nextClaim } from "./pbi-423.steps.ts";
 import { mine as mine515, prepare } from "./pbi-515.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 import { pbi958 } from "./pbi-958.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
@@ -261,11 +262,14 @@ function mainGains(world: object, label: string, conflictsIn: string | null) {
 
 Given(/^"main" has (?:since gained the commit "([^"]+)"|gained the commit "([^"]+)" since the branch last merged it), which doesn't conflict with the branch$/,
   function (a: string | undefined, b: string | undefined) {
+    // PBI 928's main gains the commit once its run's earlier claims are on origin, just before the claim.
+    if (pbi928.active(this)) return pbi928.mainGains(this, (a ?? b)!, null);
     mainGains(this, (a ?? b)!, null);
   });
 
 Given(/^"main" has (?:since gained the commit "([^"]+)"|gained the commit "([^"]+)" since the branch last merged it), which conflicts with the branch in "([^"]+)"$/,
   function (a: string | undefined, b: string | undefined, path: string) {
+    if (pbi928.active(this)) return pbi928.mainGains(this, (a ?? b)!, path);
     mainGains(this, (a ?? b)!, path);
   });
 
@@ -521,14 +525,14 @@ Then("an address attempt says CI failed on {string}", function (label: string) {
 
 const sentences = (m: string) => m.split(/(?<=[.!?])\s+|\n+/);
 
-Then(/^(the next claim's |the )(address|pr-review) attempt's message names "([^"]+)" as the commit CI was read on$/, function (which: string, stage: string, label: string) {
+Then(/^(the next claim's |the )(address|pr-review|open-pr) attempt's message names "([^"]+)" as the commit CI was read on$/, function (which: string, stage: string, label: string) {
   const s = short(sha(this, label));
   const messages = endedMessages(this, stage, which.startsWith("the next"));
   assert.ok(messages.some((m) => sentences(m).some((x) => x.includes(s) && /\bCI\b/.test(x))),
     `no ${stage} attempt's message names ${label} (${s}) as the commit CI was read on: ${JSON.stringify(messages)}`);
 });
 
-Then(/^(the next claim's |the )(address|pr-review) attempt's message names "([^"]+)" as the base commit that wasn't merged$/, function (which: string, stage: string, label: string) {
+Then(/^(the next claim's |the )(address|pr-review|open-pr) attempt's message names "([^"]+)" as the base commit that wasn't merged$/, function (which: string, stage: string, label: string) {
   const s = short(sha(this, label));
   const messages = endedMessages(this, stage, which.startsWith("the next"));
   assert.ok(messages.some((m) => sentences(m).some((x) => x.includes(s) && /merg/i.test(x))),

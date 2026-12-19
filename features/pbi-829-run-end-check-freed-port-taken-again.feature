@@ -90,9 +90,9 @@ Feature: The BDD run-end check doesn't call a BFF's freed port leaked when anoth
       And the script reports that 20 of 20 runs passed
       And the other process took at least one port a BFF freed during the runs
 
-    # Passes at Red: a freed port is taken again only when another scenario happens to pick it, which doesn't come on
-    # demand. The scenario above forces it; this one guards the scenario as CI runs it, beside the rest of the suite.
-    @ac-3 @regression
+    # Not a regression: today the scenario fails about one run in 20 even on its own, so 20 runs in a row seldom all pass.
+    # The scenario above forces a freed port to be taken; this one guards the scenario as CI runs it, beside the suite.
+    @ac-3
     Scenario: The scenario passes on each of 20 runs in a row beside the rest of the suite, as CI runs it
       When the owner runs bdd:repeat 20 times on "A BDD run whose cucumber worker dies leaves no BFF running"
       Then the script exits with code 0

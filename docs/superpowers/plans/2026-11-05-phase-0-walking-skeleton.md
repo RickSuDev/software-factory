@@ -1641,6 +1641,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The run says at its start "the watchdog stops the run after an idle window of <n> seconds".
   It pipes cucumber-js's stdout and stderr through itself, and the plugin `src/bdd/watch-plugin.ts` appends the run's `pickle`, `testCase`, `testCaseStarted`, `testStepStarted` and `testCaseFinished` messages to a file the run names in `BDD_WATCH_FILE`.
   Output or a finished scenario starts the window again.
+  Until the first `testCaseStarted`, the window is the loading window instead, 600 seconds or the idle window when that is longer, since loading the suite prints nothing and took longer than a 3-second window on a loaded CI runner.
+  The start line goes on to say that loading window, and a run stopped while loading says "no scenario had started yet, so the run was blocked loading the suite".
   Once it passes with neither, the run sends cucumber-js SIGUSR2, which `--report-on-signal` turns into a Node diagnostic report holding every worker thread's JavaScript stack, a thread blocked in `Atomics.wait` included.
   It prints "stopped the run because no worker produced output and no scenario finished for <n> seconds",
   then a "blocked worker <id>" section for each worker running a scenario, with the scenario, "step <i> of <n>" and its text, and the thread's stack,

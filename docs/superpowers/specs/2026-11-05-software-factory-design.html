@@ -4061,6 +4061,10 @@ Feature: Export invoices to CSV
 
     Each time cucumber-js prints or a scenario finishes, the window starts again.
 
+    Until the first scenario starts, a loading window of 600 seconds applies instead, or the idle window when that is longer,
+
+    since loading the suite prints nothing and can take far longer than a short idle window.
+
     Once it passes with neither,
 
     the run says it was stopped because no worker produced output and no scenario finished for that long,

@@ -3,7 +3,9 @@
 // was waiting on.
 //
 // The run has an idle window, BDD_IDLE_SECONDS seconds, DEFAULT_IDLE_SECONDS when unset or empty. Each time cucumber-js
-// writes to stdout or stderr, or a scenario finishes, the window starts again. Once it passes with neither, the runner
+// writes to stdout or stderr, or a scenario finishes, the window starts again. Until the run's first scenario starts,
+// the window is loadingWindow's instead, at least DEFAULT_IDLE_SECONDS, since loading the suite prints nothing and can
+// take far longer than a short idle window. Once the window passes with neither, the runner
 // (src/bdd/run.ts) says the run was stopped and why, names each worker that was running a scenario, with the scenario,
 // the step it was in and its thread's JavaScript stack, then kills cucumber-js and every process under it, and exits
 // non-zero. A run whose workers keep printing or finishing scenarios is never stopped, however long it takes.
@@ -46,13 +48,28 @@ export function idleWindow(env: NodeJS.ProcessEnv): { seconds: number } | { erro
   return { seconds: Number(raw) };
 }
 
-/** When the run last showed it was alive, and whether a whole window has passed since. */
+/**
+ * The window allowed before the run's first scenario starts, in seconds: the default idle window, or the idle window
+ * when that is longer. Loading the suite prints nothing, and on a loaded machine takes far longer than a short idle
+ * window, so a short one, such as a practice suite's few seconds, would stop a run that was only loading.
+ */
+export function loadingWindow(idleSeconds: number): number {
+  return Math.max(idleSeconds, DEFAULT_IDLE_SECONDS);
+}
+
+/**
+ * When the run last showed it was alive, and whether a whole window has passed since: the loading window until the
+ * first scenario starts, and the idle window from then on.
+ */
 export class IdleClock {
   private last: number;
-  private readonly windowMs: number;
+  private started = false;
+  private readonly idleMs: number;
+  private readonly loadingMs: number;
   private readonly now: () => number;
-  constructor(windowMs: number, now: () => number = Date.now) {
-    this.windowMs = windowMs;
+  constructor(idleMs: number, now: () => number = Date.now, loadingMs = idleMs) {
+    this.idleMs = idleMs;
+    this.loadingMs = Math.max(loadingMs, idleMs);
     this.now = now;
     this.last = now();
   }
@@ -61,8 +78,24 @@ export class IdleClock {
     this.last = this.now();
   }
 
+  /** A scenario started: the suite has loaded, so the idle window applies from now on. */
+  scenarioStarted(): void {
+    if (!this.started) this.activity();
+    this.started = true;
+  }
+
+  /** Whether no scenario has started yet. */
+  loading(): boolean {
+    return !this.started;
+  }
+
+  /** The window that applies now, in milliseconds. */
+  windowMs(): number {
+    return this.started ? this.idleMs : this.loadingMs;
+  }
+
   idle(): boolean {
-    return this.now() - this.last >= this.windowMs;
+    return this.now() - this.last >= this.windowMs();
   }
 }
 
@@ -139,9 +172,11 @@ const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seven
  * "blocked worker <id>" and names the scenario, the step it was in and its thread's stack. `threads` gives each
  * worker's thread id; a worker missing from it is taken to be thread id + 1.
  */
-export function stopReport(o: { seconds: number; running: Running[]; stacks: Map<number, string[]>; threads: Map<string, number>; why?: string }): string {
+export function stopReport(o: { seconds: number; running: Running[]; stacks: Map<number, string[]>; threads: Map<string, number>; why?: string; loading?: boolean }): string {
   const lines = [`npm run bdd: ${STOP_LINE} ${o.seconds} seconds.`];
-  if (o.running.length === 0) {
+  if (o.loading) {
+    lines.push("npm run bdd: no scenario had started yet, so the run was blocked loading the suite.");
+  } else if (o.running.length === 0) {
     lines.push("npm run bdd: no worker was running a scenario, so the run was blocked before, between or after its scenarios.");
   }
   for (const r of o.running) {

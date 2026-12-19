@@ -17,7 +17,8 @@
 // once cucumber-js has ended, however it ended, it kills any still running (PBI 468, src/bdd/scenario-processes.ts).
 //
 // A watchdog keeps the run from hanging (#649, src/bdd/watchdog.ts). The run says at its start the idle window it
-// watches for. It passes cucumber-js's output on, and reads the progress src/bdd/watch-plugin.ts writes. Once the window
+// watches for, and the longer window it allows while the suite loads, before its first scenario starts. It passes
+// cucumber-js's output on, and reads the progress src/bdd/watch-plugin.ts writes. Once the window
 // passes with no output and no scenario finished, it asks cucumber-js for a diagnostic report, says which worker was
 // blocked in which scenario and step and where its thread was waiting, kills cucumber-js and every process under it,
 // and exits STOPPED_EXIT.
@@ -29,7 +30,7 @@ import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
 import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
-import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, Progress, STOPPED_EXIT, stopReport, takeReport, workerStacks, type Envelope } from "./watchdog.ts";
+import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, loadingWindow, Progress, STOPPED_EXIT, stopReport, takeReport, workerStacks, type Envelope } from "./watchdog.ts";
 
 export { IDLE_SETTING };
 
@@ -79,7 +80,7 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     process.stderr.write(`npm run bdd: ${idle.error}\n`);
     return 2;
   }
-  process.stdout.write(`npm run bdd: the watchdog stops the run after an idle window of ${idle.seconds} seconds in which no worker produces output and no scenario finishes (${IDLE_SETTING}).\n`);
+  process.stdout.write(`npm run bdd: the watchdog stops the run after an idle window of ${idle.seconds} seconds in which no worker produces output and no scenario finishes (${IDLE_SETTING}), and after ${loadingWindow(idle.seconds)} seconds while the suite loads, before its first scenario starts.\n`);
   const registry = mkdtempSync(join(tmpdir(), "bdd-pg-"));
   const guard = startGuard(registry);
   const bin = join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
@@ -97,7 +98,7 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
       stdio: ["inherit", "pipe", "pipe"],
     },
   );
-  const clock = new IdleClock(idle.seconds * 1000);
+  const clock = new IdleClock(idle.seconds * 1000, Date.now, loadingWindow(idle.seconds) * 1000);
   const progress = new Progress();
   const threads = new Map<string, number>();
   const tail = new FileTail(progressFile);
@@ -110,7 +111,10 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
         continue;
       }
       if (m.thread) threads.set(m.thread.workerId, m.thread.threadId);
-      else if (progress.add(m)) clock.activity();
+      else {
+        if (m.testCaseStarted) clock.scenarioStarted();
+        if (progress.add(m)) clock.activity();
+      }
     }
   };
   for (const [from, to] of [[child.stdout!, process.stdout], [child.stderr!, process.stderr]] as const) {
@@ -128,7 +132,7 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     try {
       const report = await takeReport(child, reports).catch((e: unknown) => ({ report: undefined, why: `the diagnostic report couldn't be read: ${String(e)}` }));
       readProgress();
-      process.stderr.write(stopReport({ seconds: idle.seconds, running: progress.running(), stacks: workerStacks(report.report), threads, why: report.why }));
+      process.stderr.write(stopReport({ seconds: clock.windowMs() / 1000, running: progress.running(), stacks: workerStacks(report.report), threads, why: report.why, loading: clock.loading() }));
     } catch (e) {
       process.stderr.write(`npm run bdd: stopping the run, but couldn't say what it was waiting on: ${String(e)}\n`);
     }

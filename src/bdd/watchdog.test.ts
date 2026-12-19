@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_IDLE_SECONDS, IDLE_SETTING, idleWindow, IdleClock, Progress, stopReport, workerStacks } from "./watchdog.ts";
+import { DEFAULT_IDLE_SECONDS, IDLE_SETTING, idleWindow, IdleClock, loadingWindow, Progress, stopReport, workerStacks } from "./watchdog.ts";
 
 test("the idle window is the setting's whole seconds, and the default when it's unset or empty", () => {
   assert.deepEqual(idleWindow({}), { seconds: DEFAULT_IDLE_SECONDS });
@@ -31,6 +31,33 @@ test("the idle clock is idle once the window passes with no activity, and activi
   assert.equal(clock.idle(), false);
   now += 1;
   assert.equal(clock.idle(), true);
+});
+
+test("before the first scenario starts, the clock allows the loading window, and the idle window after", () => {
+  let now = 1_000;
+  const clock = new IdleClock(3_000, () => now, 600_000);
+  now += 3_000;
+  assert.equal(clock.idle(), false, "a suite still loading after the idle window isn't idle");
+  assert.equal(clock.windowMs(), 600_000);
+  now += 597_000;
+  assert.equal(clock.idle(), true, "a suite loading for the whole loading window is");
+  clock.scenarioStarted();
+  assert.equal(clock.windowMs(), 3_000);
+  now += 2_999;
+  assert.equal(clock.idle(), false);
+  now += 1;
+  assert.equal(clock.idle(), true);
+});
+
+test("the loading window is the default idle window, or the idle window when that is longer", () => {
+  assert.equal(loadingWindow(3), DEFAULT_IDLE_SECONDS);
+  assert.equal(loadingWindow(DEFAULT_IDLE_SECONDS + 60), DEFAULT_IDLE_SECONDS + 60);
+});
+
+test("a run stopped before any scenario started says it was blocked loading the suite", () => {
+  const text = stopReport({ seconds: 600, running: [], stacks: new Map(), threads: new Map(), loading: true });
+  assert.match(text, /for 600 seconds/);
+  assert.match(text, /no scenario had started yet, so the run was blocked loading the suite/);
 });
 
 const pickle = (id: string, name: string, steps: string[]) => ({ pickle: { id, name, uri: `features/${id}.feature`, steps: steps.map((text, i) => ({ id: `${id}-s${i}`, text })) } });

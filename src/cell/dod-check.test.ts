@@ -228,6 +228,10 @@ describe("ciGateBriefNote", () => {
     for (const c of cmds) assert.ok(p.includes(`\`${c}\``), p);
     assert.ok(p.includes(`"ci"`), p);
   });
+  test("says a scenario CI finds failing elsewhere comes back on Green's next claim, as CI reported it", () => {
+    const n = ciGateBriefNote(["ci"], cmds);
+    assert.ok(/failing elsewhere comes back on your next claim, named as CI reported it/.test(n), n);
+  });
   test("tells Green to run only the scenarios and unit tests its change touches, not the full suite", () => {
     const n = ciGateBriefNote(["ci", "build"], cmds);
     assert.ok(n.split("\n").some((l) => /Run only the scenarios and unit tests your change touches/.test(l) && /not the full suite/.test(l)), n);

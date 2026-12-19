@@ -212,13 +212,18 @@ Given(re(`a person has since closed PR (\\d+) without merging it`), function (n:
   pr.mergeSha = null;
 });
 
-Given(re(`GitHub fails every read of PR (\\d+)'s state`), function (n: string) {
+Given(re(`GitHub fails every read of PR (\\d+)'s state`), async function (n: string) {
+  // The failing read stands in for a PR the factory knows: the item's run records it.
+  prNumbered(this, Number(n));
+  const recorded = (await pool().query("select 1 from run where pr_number = $1 and ended_at is null", [Number(n)])).rowCount;
+  assert.equal(recorded, 1, `no open run records PR ${n}`);
   const h = host(this);
   const read = h.prState.bind(h);
   h.prState = async (repoName, number, ...rest) => {
     if (repoName === REPO && number === Number(n)) throw new Error(`GitHub answered 502 reading PR ${n}`);
     return read(repoName, number, ...rest);
   };
+  await assert.rejects(h.prState(REPO, Number(n), []), /502/, `reading PR ${n}'s state doesn't fail`);
 });
 
 Given(re(`the scheduler has ticked once`), long, async function () {

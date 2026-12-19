@@ -826,7 +826,7 @@ stateDiagram-v2
   Abandoned --> Eligible: label back or re-queued, after a withdrawal from Eligible or NotReady
   NotReady --> Split: split filed, last child filed and label off
   Abandoned --> Split: split filed before PBI 225, every child among its sub-issues
-  Split --> Done: every filed child Done
+  Split --> Done: every filed child Done, or closed as completed
   Eligible --> Queued: ready
   Queued --> Eligible: its rules section no longer reads as the owner approved it, as from InProgress, SignOff, NeedsInput and InReview
   Queued --> InProgress: WIP slot + claim
@@ -846,7 +846,7 @@ stateDiagram-v2
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
-  InProgress --> Failed: retry budget spent
+  InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
@@ -867,7 +867,11 @@ stateDiagram-v2
 
     After 5 missed renewals the lease expires and the item goes back to Queued,
 
-    branch intact.
+    branch intact,
+
+    unless that is the third time in a row its cell's lease ran out at the same stage,
+
+    when the item goes to Failed with a message saying its cell died three times at that stage.
 
     Every attempt of the item's run still marked started is then closed as stopped,
 
@@ -888,6 +892,28 @@ stateDiagram-v2
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
+
+    So a cell that keeps running out of memory at one stage can't send its item round for ever.
+
+    That move to Failed goes through <code>cell_died</code>,
+
+    whose payload names the stage.
+
+    A claim a restart or a drain ended doesn't count toward the three,
+
+    nor does one whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an operator's stop,
+
+    since that cell was alive to report.
+
+    A death at another stage counts from 1 again,
+
+    and so does an attempt that ends passed or failed (PBI 549).
+
+    A requeue from Failed or Abandoned is a fresh start,
+
+    so it sets the open run's count back to 0,
+
+    and an item that went to Failed through <code>cell_died</code> gets three more deaths before it fails again.
 
     When the cell of an item whose lease ran out has already exited, the attempt's message also gives the cell's exit code
 
@@ -1005,21 +1031,85 @@ stateDiagram-v2
 
     Each item with an open factory PR keeps one WIP slot until its PR closes,
 
-    whether a cell works on it right now or not,
-
-    so the slot goes to no other item while the PR waits on a reviewer or on CI.
+    whether a cell works on it right now or not.
 
     Once that item can be claimed,
 
     it takes its slot on the next tick.
 
+    While CI on the PR runs at PR review (PBI 735),
+
+    or at address or Green (#921),
+
+    while the item is InReview and its PR waits on a reviewer (PBI 897),
+
+    or while it waits on a person,
+
+    in NeedsInput with its question unanswered or in FeatureChangeRequest (#921),
+
+    the item can't be claimed,
+
+    so its kept slot is lent to the next item in claim order,
+
+    as a free slot would be,
+
+    even at or over <code>review_capacity</code>.
+
+    At or over it,
+
+    a lent slot never takes an item whose next stage is open-pr,
+
+    and an item working in a lent slot hands back its claim at the boundary before open-pr,
+
+    so no PR opens from a lent slot.
+
+    A lent slot never takes an item marked Start now either,
+
+    since a Start now item's cell isn't told to hand back (PBI 712):
+
+    the Start now claims take that item over the limit with no loan,
+
+    and the lent slot goes to the next item in claim order.
+
+    When CI on the lender's PR finishes,
+
+    or the review sends the item back to a stage that can be claimed,
+
+    such as address after the reviewer requests changes,
+
+    its question is answered,
+
+    or the Product Owner approves or turns down its feature change request,
+
+    and no slot is free,
+
+    the item in the lent slot is told on its lease renewal to end its claim at its next stage boundary,
+
+    as under a drain,
+
+    and the PR item is claimed on the next tick,
+
+    into the slot handed back.
+
+    A slot lent during a review goes back to its PR item even when a Start now cell over the limit still fills the count (PBI 897).
+
+    A slot lent while CI runs goes back only once fewer items are in flight than current WIP, as under PBI 735.
+
     With more open factory PRs than slots,
 
-    the slots go first to the PR items with work to do now or waiting only on CI,
+    the slots go first to the PR items with work to do now,
+
+    then to those waiting only on CI,
+
+    at PR review, address or Green alike (PBI 899),
 
     then to those waiting on a person,
 
     each in claim order with the final-stage group left out.
+
+    Those waiting on CI or on a person lend the slots they take (#921),
+
+    so with ready and waiting PR work together the ready item takes a kept slot and no slot stays empty.
 
     An item a PR item depends on is PR work too:
 
@@ -1049,7 +1139,9 @@ stateDiagram-v2
 
     A cell working on any other item is told on its lease renewal to finish its stage and end its claim at the next stage boundary,
 
-    as under a drain.
+    as under a drain,
+
+    save one in a lent slot before open-pr.
 
     A standing break's bug item is one exception (PBI 562):
 
@@ -1315,7 +1407,7 @@ stateDiagram-v2
 
     The claim merges the base,
 
-    as every claim does,
+    as every claim on an item with a PR open does,
 
     and Green's findings are the failed checks of the PR's head as it is now,
 
@@ -1447,7 +1539,9 @@ stateDiagram-v2
 
     Its one way out is to Done,
 
-    once every child the factory filed for it is Done (PBI 226).
+    once every child the factory filed for it is Done (PBI 226),
+
+    or has its issue closed as completed (PBI 426).
 
     A parent split before PBI 225 lost its label once its split was filed and was withdrawn to Abandoned.
 
@@ -1547,13 +1641,39 @@ stateDiagram-v2
 
     each question with its answer,
 
-    and each CI re-run.
+    each CI re-run,
 
-    Review findings with their verdicts,
+    each review round's findings, from the message its self-review or pr-review attempt ended with,
+
+    and each feature change request with its files, listed among the stage attempts by when it was made,
+
+    with the owner's decision on it: approved or turned down and when, or still waiting,
+
+    since only an approved one changed the feature files that merged (PBI 917).
+
+    Each review finding on its own with its verdict,
 
     base merges and the full transcripts aren't kept apart by the factory yet,
 
     so the call doesn't get them.
+
+    A later stage can change what an earlier one made,
+
+    as when a feature change rewrites a scenario Specify wrote,
+
+    or an address round changes code a review flagged.
+
+    So the call is asked to list only the problems in the item's feature files and code that the run's merged result still has,
+
+    and to leave out any a later record shows fixed,
+
+    since a retro PBI for one would ask for work <code>main</code> doesn't need.
+
+    It is asked to still list a problem in the factory's process,
+
+    such as a stage that cost a retry,
+
+    even when a later record shows the item's code fixed (PBI 917).
 
     It answers with one JSON object holding "What went well" and "What can be improved".
 
@@ -1564,6 +1684,12 @@ stateDiagram-v2
     the record that shows it,
 
     and whether it is about the factory's process or the PBI's own code (PBI 452).
+
+    A code problem also names its part,
+
+    the path of the feature file or code file it is about,
+
+    and, when it can, the lines of that file as merged, such as "138-146" (PBI 917).
 
     A reply missing a section,
 
@@ -1746,6 +1872,28 @@ stateDiagram-v2
     and a link to each closed <code>retro</code> issue that covered the problem,
 
     which stays closed.
+
+    A retro PBI or comment about a code problem quotes the part of the item's merged diff it names,
+
+    that file's hunks of the merged PR's diff in a fenced <code>diff</code> block.
+
+    When the Retro gave lines the diff holds, the quote keeps only those new-file lines, counted from each hunk's header,
+
+    with three lines of context around them, and otherwise it quotes the file's hunks from the top,
+
+    so a reader can see the problem on <code>main</code> (PBI 917).
+
+    The worker reads that diff from GitHub once per Retro,
+
+    for the PR of the item's latest run that merged.
+
+    A quote is cut at 60 lines and 8,000 characters, and each line in it at 300 characters,
+
+    with a note saying how many lines were cut short and how many more aren't shown.
+
+    A file the diff doesn't change is named as such,
+
+    and an item with no merged PR, or a process problem, quotes nothing.
 
     A repo without a <code>retro</code> label gets one just before the factory first files there,
 
@@ -1931,6 +2079,8 @@ stateDiagram-v2
 
       Every criterion has at least one tagged scenario,
 
+      and at least one the repo's <code>bdd.run</code> selects (PBI 367),
+
       the files parse in the runner,
 
       and the scenarios are posted on the PBI.
@@ -2015,13 +2165,21 @@ stateDiagram-v2
 
       then refactor.
 
-      Exits when every scenario and the full unit suite pass,
+      Exits only when every scenario and the full unit suite pass,
 
       lint and type check are clean,
 
       the feature files still match the lock,
 
-      and no <code>dod.md</code> line failed.
+      no <code>dod.md</code> line failed,
+
+      and the item's working tree is clean when the attempt ends (PBI 535).
+
+      A modified, staged, deleted or untracked file that git doesn't ignore fails the attempt, and its finding lists every uncommitted path.
+
+      The engine leaves those changes in the worktree as they are, neither committed nor stashed.
+
+      A file the engine's own commands left uncommitted before Green's agent began, such as <code>bdd.run</code>'s report, counts only when the agent changed it.
 
       When a <code>dod.md</code> line names a CI check, CI runs Green's gate instead of the cell (PBI 550).
 
@@ -2521,6 +2679,20 @@ stateDiagram-v2
 
       and a failure goes back to stage 5.
 
+      Address doesn't pass on that CI read while a trusted person's comment left since the attempt that pushed is unanswered (#808).
+
+      The stopped report names each open thread its attempt read and left open, with the thread's comment count,
+
+      so the next claim finds a thread open now that isn't among them, or that gained a comment since,
+
+      and its PR addresser answers those threads, by a fix or a reply, before address passes.
+
+      That claim leaves the run's reviews seen where the claim that began the address run marked them,
+
+      so an item that reaches InReview with such a comment still unanswered goes back to address on the next poll.
+
+      With no such comment the claim passes as above, without the PR addresser.
+
       A pass holds for that commit alone:
 
       when the claim's merge of the base moved the head on from it,
@@ -2530,6 +2702,30 @@ stateDiagram-v2
       so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds,
 
       and CI still running on that head ends the claim again.
+
+      A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,
+
+      or can't yet say whether it does (PBI 809).
+
+      When GitHub reports that the PR merges cleanly,
+
+      the claim leaves the branch as it is on GitHub,
+
+      reads CI on the commit it waited on and acts on that result,
+
+      so a busy main can't keep an item pushing base merges and waiting on CI again.
+
+      A claim at address that resumes no wait does the same,
+
+      and builds the addresser's fix on the PR's head.
+
+      A claim that resumes no wait and isn't at address,
+
+      such as a claim at PR review that a restart cut short,
+
+      merges the base as before.
+
+      The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
 
       Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.
 
@@ -2820,6 +3016,14 @@ stateDiagram-v2
       stays unresolved too,
 
       because address never read that comment and the poller sends the item back for it.
+
+      A claim that resumes address only to finish a CI read does not mark reviews and comments as seen:
+
+      the mark stays where the claim that began the address run set it,
+
+      so a trusted comment left while CI ran counts as seen only once this claim's address answers it, by resolving its thread,
+
+      and an item that reaches InReview with it still unanswered goes back to address on the next poll (#808).
 
       An address run with no trusted review text and no merge conflict asks nothing:
 
@@ -3429,6 +3633,32 @@ Feature: Export invoices to CSV
 
     filtered or not.
 
+    Since PBI 367,
+
+    Specify makes Red's check before sign-off,
+
+    from the same dry run,
+
+    while the agent can still change the scenarios.
+
+    It fails its attempt when <code>bdd.run</code> leaves out every scenario of the item that isn't <code>@regression</code>,
+
+    with the finding Red gives,
+
+    "no scenario carrying &lt;tag&gt; runs in the cell: bdd.run's tag filter leaves out all &lt;n&gt;".
+
+    It also fails when <code>bdd.run</code> leaves out every scenario of one criterion,
+
+    with the same finding naming that <code>@ac-N</code>.
+
+    A criterion with one scenario the cell runs passes,
+
+    even if its other scenarios are <code>@local</code>.
+
+    The retry's brief holds these findings,
+
+    so the agent can move a check the cell can make out of <code>@local</code>.
+
     Green treats <code>@regression</code> like any other scenario.</li>
 
     <li><b>Runners.</b>
@@ -3549,9 +3779,17 @@ Feature: Export invoices to CSV
 
     and a takeover scenario no longer waits 15 real seconds.
 
-    A Then that gives the workers some seconds still counts real ones,
+    A Then that gives the workers some seconds moves their clocks on no further than those seconds,
 
     so it fails when the behaviour doesn't happen.
+
+    A takeover Then counts its seconds on the workers' clocks alone and keeps a real deadline of 2 minutes only against a run that hangs (PBI 798).
+
+    A real deadline of the same seconds ran out first on a loaded machine, before the standby's retry came due.
+
+    When the takeover Then gives up, its message says whether a session other than the standby's still held the worker lock in Postgres,
+
+    and whether the standby asked Postgres for the lock again once standing by.
 
     <span class="tag call">My call</span></li>
 
@@ -3624,6 +3862,58 @@ Feature: Export invoices to CSV
     it logs the last step it reached,
 
     so a failed run shows where the standby stopped.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Starting the worker again after it exits.</b>
+
+    Under <code>aspire run</code>, the worker resource runs <code>src/worker/restart.ts</code>,
+
+    which runs <code>src/worker/main.ts</code> as a child process and starts it again after it exits with a non-zero code,
+
+    as it does when it loses the worker lock (PBI 377).
+
+    Published, the worker resource runs <code>src/worker/main.ts</code> itself, so a lost lock still exits its container with code 1 and the platform starts it again (PBI 157).
+
+    Before PBI 377 nothing started it again, so one database timeout long enough to end the lock connection stopped the factory.
+
+    The first wait before a new start is 5 seconds.
+
+    Each exit that comes within 10 minutes of its start doubles the next wait, up to 5 minutes,
+
+    so a database that stays down doesn't start the worker in a tight loop,
+
+    and the factory comes back on its own within 5 minutes of the database.
+
+    A worker that ran 10 minutes or more counts as well again, so its next wait is 5 seconds.
+
+    A started worker takes the worker lock, or stands by for it, as any worker does.
+
+    A worker that exits with code 0 isn't started again.
+
+    The worker exits with code 0 when it gets SIGTERM or SIGINT, or when the supervisor that started it goes away,
+
+    and it gives the lock back first.
+
+    A worker stuck on a database that stopped answering, in its start or its stop, still exits with code 0 15 seconds after the signal (<code>STOP_WAIT_MS</code>),
+
+    so the supervisor isn't left waiting on it; its lock connection closes with the process, which gives the lock back.
+
+    When <code>aspire run</code> ends, the supervisor clears any wait, stops the worker, and starts none after.
+
+    A worker still starting then is stopped once it's up.
+
+    The dashboard shows the <code>worker</code> resource as running throughout, since that resource is the supervisor.
+
+    The worker's exits, waits and new starts show in that resource's log.
+
+    A worker that loses the lock exits once its lock connection has closed and the job under way has ended, or 5 seconds after, whichever comes first,
+
+    so a tick that claimed an item records the cell it launched, where the kill switch finds it,
+
+    and a tick stuck on a database that stopped answering doesn't hold back its exit, nor the next start.
+
+    Each exit, each wait and each start is a line in the worker's console in the Aspire dashboard.
 
     <span class="tag call">My call</span></li>
 
@@ -4270,6 +4560,12 @@ Feature: Export invoices to CSV
 
     <code>origin/&lt;base&gt;</code>,
 
+    or, on a claim that hasn't merged the base,
+
+    on the newest base commit the branch holds,
+
+    so a failure the branch inherited from an older base isn't charged to the item (PBI 754),
+
     in a worktree of its own,
 
     before it charges the failure to the item.
@@ -4341,7 +4637,7 @@ Feature: Export invoices to CSV
 
     and that claim merges the base,
 
-    as every claim does,
+    as every claim after a wait on a red base does,
 
     so a conflict that arose while it waited is resolved then.
 
@@ -4931,7 +5227,7 @@ Feature: Export invoices to CSV
 
     so the parent itself never runs (PBI 225).
 
-    Once every child the factory filed for the parent is Done,
+    Once every child the factory filed for the parent is Done, or its issue is closed as completed,
 
     the next poll moves the parent from Split to Done through <code>children_done</code>.
 
@@ -4947,11 +5243,39 @@ Feature: Export invoices to CSV
 
     A child that's Failed or withdrawn before it was Queued,
 
-    one that hasn't entered the factory,
+    and one that hasn't entered the factory,
 
-    and one a person closed before the factory took it up all keep the parent Split,
+    keep the parent Split,
 
-    open and without that comment.
+    open and without that comment,
+
+    while the child's issue is open.
+
+    A child whose issue a person closed as completed counts as Done,
+
+    whatever state the factory holds it in,
+
+    one it never held included (PBI 426).
+
+    The poller reads the issue of each child the factory doesn't hold in Done to tell.
+
+    The comment lists such a child as closed by hand,
+
+    with no PR link.
+
+    A child whose issue was closed as not planned or as a duplicate counts only as the factory holds it,
+
+    so one the factory never held keeps the parent Split.
+
+    A child whose issue GitHub no longer shows,
+
+    answering 404 or 410 Gone,
+
+    counts as the factory holds it too.
+
+    Any other failed read of a child's issue leaves the parent Split,
+
+    and the next poll reads it again.
 
     A child that closed as Not Done counts as closed (PBI 451):
 
@@ -5392,6 +5716,10 @@ Feature: Export invoices to CSV
 
     so a newer check that raises none clears them, and each one it raises shows (PBI 339).
 
+    A line the policy file no longer has shows no result once a newer check has judged the file's current lines.
+
+    The newest check that judged a line sets how many lines show, so a check that judged none, such as one that only raised a flag, leaves each line's newest result (PBI 478).
+
     Floor's "Waiting on you" shows the <code>dor.md</code> lines a Not ready item failed.
 
     The PR body carries the <code>dod.md</code> checklist with the cell's results,
@@ -5593,6 +5921,14 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
     so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.
+
+    An agent the cell interrupts for this hears first, in its next message, that the cell interrupted it to hand over the run's result,
+
+    that no person asked it to stop, and that it carries on with its stage,
+
+    whether the interrupt landed between tool calls or during one.
+
+    A call that ended on its own gets the result with no such note (PBI 517).
 
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 
@@ -5924,7 +6260,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so once the factory is over the cap,
 
-    no item without Start now is claimed until fewer items are in flight than current WIP.</li>
+    no item without Start now is claimed until fewer items are in flight than current WIP,
+
+    save one: a PR item taking back the slot it lent during a review, which a borrower handed back (PBI 897).
+
+    The Start now cell never hands back, so without that the PR item would wait on it.</li>
 
     <li><b>Cold start.</b>
 
@@ -6200,7 +6540,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       CI failed on its merge to main (<code>dod_failed</code>),
 
-      or a stage ran out of retries (<code>retries_exhausted</code>).
+      a stage ran out of retries (<code>retries_exhausted</code>),
+
+      or its cell died three times in a row at the stage it names (<code>cell_died</code>, PBI 549).
 
       An item leaves the list once it leaves Failed,
 
@@ -7534,13 +7876,39 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <li><b>Stale branches.</b>
 
-    At every claim,
-
-    before the next stage runs,
+    Before the next stage runs,
 
     the cell merges the base branch into the item's branch,
 
     because other items may have merged while this one waited.
+
+    It does so only when the branch will need the base soon:
+
+    at a claim at Open PR,
+
+    at any claim on an item with a PR open,
+
+    and at a claim that follows a wait on a red base,
+
+    whether the factory or a person answered the question.
+
+    Any other claim leaves the branch on the base it has,
+
+    making no merge commit and pushing nothing,
+
+    so a move of the base doesn't restart CI on every branch.
+
+    If that claim reaches Open PR,
+
+    the cell merges the base then,
+
+    before the PR opens (PBI 754).
+
+    Even then, a claim that resumes a wait on CI, at any stage,
+
+    or a claim at address,
+
+    skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
 
     A conflict the agent can't resolve goes to Needs input.
 
@@ -7981,6 +8349,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and nor is a git failure that isn't the network's,
 
     such as a rejected push.
+
+    Because the 400 for a commit that isn't on the run's branch is never retried,
+
+    the cell API asks again before it gives one on <code>/checks</code> (PBI 617).
+
+    GitHub can take a few seconds to show a commit that was just pushed,
+
+    so when it says the branch doesn't hold the commit,
+
+    the cell API waits and asks again,
+
+    after 1,
+
+    2,
+
+    3 and 4 seconds and then 5 seconds four times,
+
+    30 seconds in all.
+
+    A commit that shows up in that time is answered with its checks,
+
+    and one that never does gets the 400 naming the commit and the branch.
+
+    A commit the branch already holds is answered at once.
 
     A call still failing after its tries ends the attempt as any other error does,
 

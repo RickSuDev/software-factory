@@ -81,7 +81,7 @@ type Mine = {
   before: { reviewer: number; addresser: number; origin: string; prs: number } | null;
 };
 
-function mine(world: object): Mine {
+export function mine(world: object): Mine {
   const w = world as { pbi515?: Mine };
   w.pbi515 ??= { t: T0, running: new Map(), answers: [], runningReads: new Map(), claim: 1, installedOn: null, saved: null, before: null };
   return w.pbi515;
@@ -185,7 +185,7 @@ function installMine(world: object) {
  * and this file's clock and running checks on the run, once. A step between claims that installs another feature's
  * fakes again, as PBI 234's "CI passes after Green's fix" does, is undone, so every claim runs on the same CI and clock.
  */
-function prepare(world: object) {
+export function prepare(world: object) {
   const w = world as { pbi128Later?: boolean; pbi128?: unknown; pbi18?: unknown };
   if (w.pbi128Later && !w.pbi128 && w.pbi18) pr128(world);
   ci292(world);
@@ -197,7 +197,8 @@ function prepare(world: object) {
   Object.assign(run, mine(world).saved);
 }
 
-BeforeStep({ tags: "@pbi-515" }, function ({ pickleStep }) {
+// PBI 809's and #808's next claims are this file's, so it prepares them too.
+BeforeStep({ tags: "@pbi-515 or @pbi-808 or @pbi-809" }, function ({ pickleStep }) {
   const w = this as { pbi18?: CellCtx; pbi128?: ReviewCtx };
   if (!w.pbi18) return;
   if (pickleStep.text === "the cell runs") return prepare(this);
@@ -240,9 +241,11 @@ function addressPushes(world: object, label: string) {
   git(tmp, "add", "-A");
   git(tmp, "commit", "-q", "-m", "main moves on");
   git(tmp, "push", "-q", "origin", "main");
-  // The PR addresser answers the person's thread with a reply, so address has nothing but the base merge to push.
-  assert.ok(pr128(world).personThreads.length > 0, "no person's thread was set up");
-  ci292(world).replyToPerson = true;
+  // The PR addresser answers the person's thread with a reply, so address has nothing but the base merge to push, unless
+  // a step already said how it answers that thread, as #808's "fixes the person's thread with the commit" does.
+  const c = pr128(world);
+  assert.ok(c.personThreads.length > 0, "no person's thread was set up");
+  if (!c.addresses.some((a) => a.actions.has(c.personThreads[0].body))) ci292(world).replyToPerson = true;
 }
 
 function addresserFixIs(world: object, label: string) {

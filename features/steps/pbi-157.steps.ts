@@ -17,12 +17,17 @@
 //
 // PBI 158's steps run these hooks and workers too, so the hooks run for @pbi-158, and its steps reach this file's context.
 // PBI 435's do as well, so they run for @pbi-435 too, and PBI 582's, for @pbi-582, and for PBI 581's scenarios that run
-// PBI 435's workers in this process, its @ac-1 and @ac-3.
+// PBI 435's workers in this process, its @ac-1 and @ac-3, and for PBI 798's @ac-3, which run this file's workers, and for
+// PBI 377's scenarios but its @local ones, whose supervised worker runs on this file's single worker's pool, log and clock.
 //
 // Every worker these steps start in this process, PBI 156's single worker too, runs on a fake clock of its own
 // (PBI 396), made by features/support/worker-clocks.ts. A step that waited on the real clock for a tick, a poll or a
-// lock retry moves all of them on together instead. A Then that gives the workers some seconds counts real seconds
-// still, and moves the clocks on while it waits, so a standby that doesn't take over still fails it once they're up.
+// lock retry moves all of them on together instead. A Then that gives the workers some seconds moves the clocks on
+// while it waits, so a standby that doesn't take over still fails it once they're up. The takeover Then counts its
+// seconds on the clocks alone, as PBI 435's does, and keeps a real deadline of TAKEOVER_GUARD_MS only to end a run that
+// hangs (PBI 798): a real deadline of the same seconds ran out first on a loaded machine, before the standby's retry.
+// When it fails, its message says whether a session other than the standby's still held the worker lock in Postgres,
+// and whether the standby asked Postgres for the lock again after standing by, which each worker's proxy counts.
 //
 // Tick intervals differ by worker, and a step that starts a worker returns just after the worker already running has
 // ticked. So until the lock keeps a second worker idle, the newest worker is the one that claims the next queued item,
@@ -37,9 +42,10 @@ import type { BacklogAdapter, FactoryItem } from "../../src/adapters/types.ts";
 import type { Policy } from "../../src/policy/policy.ts";
 import { createPool } from "../../src/store/db.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
+import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { startedWorker } from "../support/started-workers.ts";
-import { moved, pass, passUntil, workerClock } from "../support/worker-clocks.ts";
+import { moved, onFakeClocks, pass, passUntil, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running, startWorker as startWorker156 } from "./pbi-156.steps.ts";
 
@@ -48,10 +54,20 @@ const REPO = "ricksu978/software-factory";
 const TICK_MS = [3_000, 1_500, 300];
 const SLOWEST_TICK_MS = Math.max(...TICK_MS);
 const POLL_MS = 1_000;
+/**
+ * The real time the takeover Then may take from the lock loss before it gives up, however few of its seconds the fake
+ * clocks have moved on: a guard against a hung run, not the scenario's limit. As PBI 435's own takeover step allows.
+ */
+const TAKEOVER_GUARD_MS = 120_000;
 /** How long a step waits for a worker that loses its lock connection to exit. */
 const EXIT_WITHIN_MS = 15_000;
 
-export type Proxy = { port: number; cut(): void; refuse(): void; close(): Promise<void> };
+/**
+ * stall() makes the database stop answering, as a hung server would: the connections stay open, but the bytes each way
+ * are held, and so are those of each connection opened meanwhile, until answer() lets them all through (PBI 377).
+ * accept() undoes refuse(), as a database that comes back up does.
+ */
+export type Proxy = { port: number; cut(): void; refuse(): void; accept(): void; stall(): void; answer(): void; close(): Promise<void> };
 /** What a proxy is handed for each connection it accepts: the bytes each way, and the connection's close. */
 export type Tap = () => { client(b: Buffer): void; server(b: Buffer): void; close(): void };
 /** `at` holds, for each line, the time its worker's clock read as it was logged, when the logger was given that clock (PBI 435). */
@@ -80,6 +96,11 @@ export type Worker = {
   polledBefore?: number;
   /** Stopped or dead, so no step waits for its ticks. */
   stopped?: boolean;
+  /**
+   * How many times it asked Postgres for the worker lock, counted at its proxy, so an ask answered short of Postgres
+   * isn't one (PBI 798). Only this file's workers count them.
+   */
+  lockAsks?: { n: number };
 };
 
 type Ctx = {
@@ -164,6 +185,13 @@ function upstream(url: string): net.NetConnectOpts {
 export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
   const pairs = new Set<[net.Socket, net.Socket]>();
   let refusing = false;
+  let stalled = false;
+  /** The bytes held while stalled, each with the socket it's bound for, in the order they came. */
+  const held: [net.Socket, Buffer][] = [];
+  const forward = (to: net.Socket) => (b: Buffer) => {
+    if (stalled) held.push([to, b]);
+    else if (!to.destroyed) to.write(b);
+  };
   const server = net.createServer((client) => {
     if (refusing) return void client.resetAndDestroy();
     const up = net.connect(upstream(url));
@@ -186,8 +214,8 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
       s.on("error", close);
       s.on("close", close);
     }
-    client.pipe(up);
-    up.pipe(client);
+    client.on("data", forward(up));
+    up.on("data", forward(client));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as net.AddressInfo).port;
@@ -203,8 +231,20 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
     refuse() {
       refusing = true;
     },
+    accept() {
+      refusing = false;
+    },
+    stall() {
+      stalled = true;
+    },
+    answer() {
+      stalled = false;
+      for (const [to, b] of held.splice(0)) if (!to.destroyed) to.write(b);
+    },
     async close() {
       refusing = true;
+      stalled = false;
+      held.length = 0;
       cut();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
@@ -235,16 +275,44 @@ export function logger(name: string, now?: () => Date): Log {
   return { lines, at, sink: { log: line("log"), warn: line("warn"), error: line("error") } };
 }
 
-export async function ownPool(name: string): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
+export async function ownPool(name: string, tap?: Tap): Promise<{ app: string; pool: pg.Pool; proxy: Proxy }> {
   const url = await dbUrl();
   const app = `pbi157-${name.replaceAll(" ", "-")}-${crypto.randomUUID().slice(0, 8)}`;
   // Read before the proxy listens, so a URL this file can't read leaves no proxy behind.
   parts(url);
-  const proxy = await startProxy(url);
+  const proxy = await startProxy(url, tap);
   return { app, pool: createPool(proxied(url, proxy.port, app)), proxy };
 }
 
 const pool = () => need().pool;
+
+const TRY_LOCK = "pg_try_advisory_lock";
+
+/**
+ * A tap that counts each ask for the worker lock a worker's connections send Postgres: each query that holds
+ * pg_try_advisory_lock. A query split across two reads is counted once, from the end of the read before it.
+ */
+function countLockAsks(into: { n: number }): Tap {
+  return () => {
+    let carry = "";
+    return {
+      client(b: Buffer) {
+        const text = carry + b.toString("latin1");
+        into.n += text.split(TRY_LOCK).length - 1;
+        carry = text.slice(-(TRY_LOCK.length - 1));
+      },
+      server() {},
+      close() {},
+    };
+  };
+}
+
+/** The pids of the sessions that hold the worker lock, read from pg_locks as src/worker/main.ts reads it. */
+async function workerLockHolders(): Promise<number[]> {
+  return (await pool().query<{ pid: number }>(
+    `select pid from pg_locks where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())
+       and classid = 0 and objid = $1 and objsubid = 1 and granted`, [WORKER_LOCK_KEY])).rows.map((r) => r.pid);
+}
 
 /** The pids of `app`'s sessions that hold a granted advisory lock: its lock session, once it holds the worker lock. */
 export async function lockSessions(app: string): Promise<number[]> {
@@ -331,9 +399,10 @@ async function startOne(world: object): Promise<Worker> {
   // Its place is taken before the first await, so workers started together each get their own.
   const i = c.reserved = (c.reserved ?? 0) + 1;
   const name = ordinal[i - 1];
-  const own = await ownPool(name);
+  const lockAsks = { n: 0 };
+  const own = await ownPool(name, countLockAsks(lockAsks));
   const w: Worker = {
-    name, ...own, log: logger(`${name} worker`), launched: [], polls: 0, judged: [], tickMs: TICK_MS[i - 1], clock: workerClock(world),
+    name, ...own, log: logger(`${name} worker`), launched: [], polls: 0, judged: [], tickMs: TICK_MS[i - 1], clock: workerClock(world), lockAsks,
   };
   c.workers.push(w);
   c.workers.sort((a, b) => ordinal.indexOf(a.name) - ordinal.indexOf(b.name));
@@ -413,7 +482,7 @@ function started(c: Ctx): void {
 
 // ---- Hooks ----
 
-Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3))", ...long }, async function () {
+Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3) or (@pbi-377 and not @local)", ...long }, async function () {
   const c = ctx(this);
   const own = await ownPool("the worker");
   c.single = { ...own, log: logger("the worker") };
@@ -427,7 +496,7 @@ Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@
 
 const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
 
-After({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3))", ...long }, async function () {
+After({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3) or (@pbi-377 and not @local)", ...long }, async function () {
   const c = ctx(this);
   const single = w156(this).worker;
   if (single && c.single) watch(single, c.single);
@@ -624,6 +693,9 @@ When("the worker's lock connection is ended by Postgres on an administrator's or
 });
 
 When("the worker's lock connection is ended by Postgres", long, async function () {
+  // PBI 377's @local scenarios end the lock session of the worker their real `aspire run` started.
+  const p377 = await import("./pbi-377.steps.ts");
+  if (p377.isPbi377Local(this)) return p377.endLockLocal(this);
   await singleLost(this);
   await endLock(this, ctx(this).single!.app, "worker");
 });
@@ -745,17 +817,45 @@ export function sinceStop(world: object, s: number): number {
   return Math.max(s * 1_000 - (moved(world) - (c.stoppedMoved ?? moved(world))), 0);
 }
 
-/** That the second worker launched item `name`'s cell within `s` seconds of the first stopping, holding the worker lock. */
-async function takesOver(world: object, s: number, name: string): Promise<void> {
+/**
+ * Why the second worker has launched no cell yet, read as the takeover check gives up (PBI 798): whether a session
+ * other than the standby's still held the worker lock in Postgres, and whether the standby asked Postgres for the lock
+ * again after the ask that found it held, and took it.
+ */
+async function whyNoTakeover(w: Worker): Promise<string> {
+  const holders = await workerLockHolders();
+  const own = await lockSessions(w.app);
+  const others = holders.filter((pid) => !own.includes(pid));
+  const lock = others.length
+    ? `The worker lock was still held in Postgres when the check gave up, by session ${others.join(", ")}.`
+    : "The worker lock was free in Postgres when the check gave up.";
+  if (!w.lockAsks) return `${lock} The standby's asks for the worker lock weren't counted.`;
+  const retries = Math.max(w.lockAsks.n - 1, 0);
+  const times = `${retries} time${retries === 1 ? "" : "s"}`;
+  const standby = retries === 0
+    ? "The standby made no retry of the worker lock: it never asked Postgres for it again once standing by."
+    : own.length
+      ? `The standby retried the worker lock and took it, after asking Postgres ${times} more, but launched no cell for the item.`
+      : `The standby retried the worker lock, asking Postgres ${times} more, and never took it.`;
+  return `${lock} ${standby}`;
+}
+
+/**
+ * That the second worker launched item `name`'s cell within `s` seconds of the first stopping, holding the worker lock.
+ * The seconds are the workers' own, on their fake clocks (PBI 396); real time bounds the wait only past TAKEOVER_GUARD_MS.
+ */
+export async function takesOver(world: object, s: number, name: string): Promise<void> {
   const c = ctx(world);
   started(c);
   const w = worker(world, "second");
   assert.deepEqual(w.launchedBefore ?? [], [], "the second worker launched a cell before the first one stopped");
-  const deadline = c.stoppedAt! + s * 1_000;
-  await passUntil(world, `the second worker launches item ${name}'s cell`, async () => {
+  // With no fake clock, real seconds are the workers' own, so they stay the limit.
+  const guard = c.stoppedAt! + (onFakeClocks(world) ? Math.max(TAKEOVER_GUARD_MS, s * 1_000) : s * 1_000);
+  const launched = await passWithin(world, Math.max(guard - Date.now(), 0), async () => {
     await rehome(world);
     return w.launched.includes(p17(world).items[name]);
-  }, Math.max(deadline - Date.now(), 0), sinceStop(world, s));
+  }, sinceStop(world, s));
+  if (!launched) assert.fail(`timed out waiting until the second worker launches item ${name}'s cell. ${await whyNoTakeover(w)}`);
   await learnItems(world);
   assert.ok((await lockSessions(w.app)).length, "the second worker launched a cell without holding the worker lock");
 }

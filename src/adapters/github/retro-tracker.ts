@@ -76,3 +76,21 @@ export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "req
     },
   };
 }
+
+/**
+ * PBI 917: the unified diff of pull request `number` in `repo`, what it put on its base once merged, or null when GitHub
+ * has no diff to give: the PR is gone, or its diff is too large for GitHub to render.
+ */
+export function githubPullDiff(client: () => Promise<Pick<GitHubClient, "request">>): (repo: string, number: number) => Promise<string | null> {
+  return async (repo, number) => {
+    try {
+      const { data } = await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
+        ...parts(repo), pull_number: number, mediaType: { format: "diff" },
+      });
+      return typeof data === "string" ? data : null;
+    } catch (e) {
+      if (status(e) === 404 || status(e) === 406 || status(e) === 422) return null;
+      throw e;
+    }
+  };
+}

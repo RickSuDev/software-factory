@@ -17,6 +17,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
 import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
+import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -44,6 +45,11 @@ export type CellApiDeps = {
   /** True while the kill switch's env flag is on. Defaults to reading FACTORY_KILL=1. */
   killSwitch?: () => boolean;
   now?: () => Date;
+  /**
+   * Waits `ms` before the cell API asks the repo host again whether a just-pushed commit is on the run's branch
+   * (PBI 617). Defaults to a real timer; a test passes one that moves its own clock.
+   */
+  sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
 };
@@ -103,28 +109,33 @@ export function gateRunOf(v: unknown): GateRun {
  * Reads a stopped `/stage` report's `ciPending` (PBI 515): the commit whose CI was still running when the stage ended
  * its claim, and when the stage began waiting on it, an ISO time, given back as one. Address's also names `fixed`, each
  * thread its addresser marked fixed, by id, with the thread's comment count when it did, so the next claim resolves
- * them once CI passes on the fix (PBI 258). At most 100 are kept. `pr` is what the claim that opened the PR wrote its
+ * them once CI passes on the fix (PBI 258). Its `seen` names each open thread its attempt read and didn't reply to, with
+ * the thread's comment count then, so the next claim tells a comment left since from one address already had (#808).
+ * At most 100 of each are kept. `pr` is what the claim that opened the PR wrote its
  * body from, which the next claim writes it again from: its summary, cut to 60,000 characters, its tier and reasons,
  * its self-review rounds and at most 500 scenarios, each string cut to 500 characters.
  * A `since` later than the control plane's `now` is taken as `now`: the cell is untrusted and its clock may be skewed,
  * and a wait that began in the future would hold the item past the 60-minute cap (PBI 234) and never ask the pending-CI
  * question. An earlier `since` stays as given, since a wait carried over from an earlier claim began before this attempt.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr } {
-  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; pr?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr } {
+  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
   }
   if (since > now) since.setTime(now.getTime());
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
-  if (r.fixed === undefined) return { sha: r.sha, since: since.toISOString(), ...pr };
-  const f = r.fixed as Record<string, unknown> | null;
-  const entries = f && typeof f === "object" && !Array.isArray(f) ? Object.entries(f) : null;
-  if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
-    throw new BadRequest("ciPending.fixed must map each thread id to its comment count");
-  }
-  return { sha: r.sha, since: since.toISOString(), fixed: Object.fromEntries(entries.slice(0, 100)) as Record<string, number>, ...pr };
+  const counts = (name: "fixed" | "seen") => {
+    const x = r[name];
+    if (x === undefined) return {};
+    const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
+    if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
+      throw new BadRequest(`ciPending.${name} must map each thread id to its comment count`);
+    }
+    return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
+  };
+  return { sha: r.sha, since: since.toISOString(), ...counts("fixed"), ...counts("seen"), ...pr };
 }
 
 function carriedPrOf(v: unknown): CarriedPr {
@@ -181,13 +192,14 @@ type Call = { c: pg.PoolClient; run: Run; body: Record<string, unknown>; query: 
 type Route = (deps: CellApiDeps, call: Call) => Promise<unknown>;
 
 /** A decided question of the run, as GET /context reads it. */
-export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null };
+export type Decided = { decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null; base_failure?: boolean };
 
 /**
  * The decision a claim carries. `answer` comes only with `changes` or `unlocked`: the Product Owner's newest answer to a
- * question asked since that request.
+ * question asked since that request. `baseFailure` (PBI 754) is true when the decision answered a question saying the
+ * base fails in the cell, whoever answered it, so the claim merges the base and the fix reaches the branch.
  */
-export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string } | null;
+export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked"; text: string; answer?: string; baseFailure?: true } | null;
 
 /**
  * The decision a claim carries, from the run's decided questions and its newest unlock. PBI 358: an unlock newer than
@@ -213,7 +225,7 @@ export function decisionOf(decided: Decided[], unlock?: { reason: string; create
     return { kind: request.kind, text: request.text, ...(answer ? { answer: answer.answer ?? "" } : {}) };
   }
   const last = rows[0];
-  return last ? { kind: last.decision, text: last.answer ?? "" } : null;
+  return last ? { kind: last.decision, text: last.answer ?? "", ...(last.base_failure ? { baseFailure: true as const } : {}) } : null;
 }
 
 function same(a: string, b: string): boolean {
@@ -299,21 +311,43 @@ function shaOf(query: URLSearchParams): string {
   return sha;
 }
 
-/** Why `sha` isn't one of the run's own commits, or null when it is. */
-async function notOwnCommit(deps: CellApiDeps, run: Run, sha: string): Promise<string | null> {
+/**
+ * The waits, in ms, between asks about a commit the run's branch doesn't show yet, 30 seconds in all (PBI 617). GitHub
+ * can take a few seconds to show a commit that was just pushed, and a 400 is never retried.
+ */
+export const ON_BRANCH_WAITS_MS = [1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000];
+
+const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Why `sha` isn't one of the run's own commits, or null when it is. With `wait`, a sha the branch doesn't show yet is
+ * asked about again after each of ON_BRANCH_WAITS_MS before it's refused (PBI 617). A sha the branch shows is answered at
+ * once. The run's row stays locked while it waits, which holds up the cell's lease renewal by 30 seconds at most, well
+ * inside the renewal's 3 minutes of tolerance.
+ */
+async function notOwnCommit(deps: CellApiDeps, run: Run, sha: string, wait = false): Promise<string | null> {
   const repo = repoOf(run);
   const branch = runBranch({ branch: run.branch, externalId: run.external_id, runNumber: run.run_number });
-  if (!(await deps.repoHost.onBranch(repo, branch, sha))) return `${sha} isn't on ${branch}`;
+  let onBranch = await deps.repoHost.onBranch(repo, branch, sha);
+  for (const ms of wait ? ON_BRANCH_WAITS_MS : []) {
+    if (onBranch) break;
+    await (deps.sleep ?? realSleep)(ms);
+    onBranch = await deps.repoHost.onBranch(repo, branch, sha);
+  }
+  if (!onBranch) return `${sha} isn't on ${branch}`;
   // The branch starts from main, so main's commits are its ancestors too. Only the branch's own commits pass, or a
   // cell could ask about main's green head instead of its own push.
   if (await deps.repoHost.onBranch(repo, BASE, sha)) return `${sha} is on ${BASE}, not only on ${branch}`;
   return null;
 }
 
-/** The `sha` a cell asks about, which must be one of its branch's own commits, with the run's repo. */
-async function ownCommit(deps: CellApiDeps, run: Run, query: URLSearchParams): Promise<{ repo: string; sha: string }> {
+/**
+ * The `sha` a cell asks about, which must be one of its branch's own commits, with the run's repo. With `wait`, a sha
+ * the branch doesn't show yet is asked about again for up to 30 seconds first (PBI 617).
+ */
+async function ownCommit(deps: CellApiDeps, run: Run, query: URLSearchParams, wait = false): Promise<{ repo: string; sha: string }> {
   const sha = shaOf(query);
-  const notOwn = await notOwnCommit(deps, run, sha);
+  const notOwn = await notOwnCommit(deps, run, sha, wait);
   if (notOwn) throw new BadRequest(notOwn);
   return { repo: repoOf(run), sha };
 }
@@ -358,7 +392,8 @@ export type LeaseOverrides = { kill: boolean; pause: boolean; restart: boolean; 
   /**
    * PBI 711: the open factory PRs are at review_capacity and the cell's item isn't PR work, an item with an open
    * factory PR or one such an item depends on, nor a standing break's bug item. It ends the cell's claim at the next
-   * stage boundary, as a drain does.
+   * stage boundary, as a drain does. PBI 735: an item in a slot lent by a PR item waiting on CI or a reviewer is exempt until its next
+   * stage would be open-pr, and one whose loan the scheduler recalled hands back below review_capacity too.
    */
   reviewCapped?: boolean };
 
@@ -382,6 +417,15 @@ const leaseReply = (a: { stop: boolean; restarting: boolean; mainRed: boolean })
   ({ ok: true, stop: a.stop, ...(a.restarting ? { restarting: true } : {}), ...(a.mainRed ? { mainRed: true } : {}) });
 
 /**
+ * PBI 549: marks the run's current claim as one whose cell stopped and said so. expireLeases counts no cell death when
+ * that claim's lease runs out, as it does under a pause or the kill switch. The mark names the lease generation, so the
+ * next claim starts unmarked.
+ */
+async function markCellStopped(c: pg.PoolClient, run: Run): Promise<void> {
+  await c.query("update run set cell_stopped_generation = $2 where id = $1", [run.run_id, run.generation]);
+}
+
+/**
  * Ends the claim of a cell that stopped under a restart being prepared (PBI 140), or that ended at a stage boundary
  * under a restart being prepared (PBI 301) or a drain (PBI 379): the item goes back to Queued at its run's next stage.
  * `boundary` is the latter: a stopped cell's claim ends only for a restart, since the stop came from a pause, the kill
@@ -401,13 +445,30 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
   // stopped at Open PR, address or PR review and pushed its work in progress. An operator's stop on its run keeps the claim, as above.
   const red = !stop_run && (await redFor(c, run.item_id));
   // PBI 711: at review capacity, a cell whose item has no open factory PR ends its claim at a stage boundary too.
-  const capped = boundary && !restart && !drain && !red && (await reviewCappedFor(c, run.item_id));
-  if (!restart && !(boundary && drain) && !red && !capped) return false;
+  // PBI 735: so does one whose lent slot the scheduler took back.
+  const back = boundary && !restart && !drain && !red ? await handBackFor(c, run.item_id) : null;
+  if (!restart && !(boundary && drain) && !red && !back) return false;
   // Any attempt still started belongs to a cell that died before this one (PBI 239). The cell's own attempt is reported by now.
   await closeStartedAttempts(c, run.item_id, now);
   await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id },
-    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : "review_capacity", ...(drain ? { drain: true } : {}) });
+    { reason: restart ? "restart" : drain && boundary ? "drain" : red ? "main_red" : back, ...(drain ? { drain: true } : {}) });
   return true;
+}
+
+/**
+ * Why the item's cell hands back its claim at its next stage boundary, if it does. PBI 735: `loan_recalled` when the
+ * slot it holds on loan was taken back for its lender. PBI 711: `review_capacity` when reviewCappedFor holds, save for
+ * an item in a slot lent by a PR item that's still idle, which carries on until its next stage would be open-pr.
+ */
+async function handBackFor(c: pg.PoolClient, itemId: string): Promise<"loan_recalled" | "review_capacity" | null> {
+  const loan = await loanOf(c, itemId);
+  if (loan?.recalled) return "loan_recalled";
+  const work = await prWork(c);
+  if (!(await reviewCappedFor(c, itemId, work))) return null;
+  if (!loan || !work.some((w) => w.id === loan.lender && w.pr && w.keeps)) return "review_capacity";
+  const next = (await c.query<{ next_stage: string | null }>(
+    "select next_stage from run where item_id = $1 and ended_at is null order by started_at desc limit 1", [itemId])).rows[0]?.next_stage;
+  return next === "open-pr" ? "review_capacity" : null;
 }
 
 /**
@@ -415,8 +476,8 @@ async function endClaimForWrapUp(c: pg.PoolClient, run: Run, now: Date, boundary
  * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
  * brake (PBI 562), nor an item marked Start now, which is claimed past review_capacity (PBI 712).
  */
-async function reviewCappedFor(c: pg.PoolClient, itemId: string): Promise<boolean> {
-  const work = await prWork(c);
+async function reviewCappedFor(c: pg.PoolClient, itemId: string, work?: Awaited<ReturnType<typeof prWork>>): Promise<boolean> {
+  work ??= await prWork(c);
   if (work.some((w) => w.id === itemId)) return false;
   return (await c.query<{ capped: boolean }>(
     `select $2::int >= (select review_capacity from wip_policy limit 1)
@@ -453,7 +514,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
   const mainRed = await redFor(c, run.item_id);
   const atCiStage = mainRed && (await c.query(
     "select 1 from stage_run where run_id = $1 and stage_id in ('open-pr', 'address', 'pr-review') and status = 'started' limit 1", [run.run_id])).rowCount === 1;
-  const reviewCapped = await reviewCappedFor(c, run.item_id);
+  const reviewCapped = (await handBackFor(c, run.item_id)) !== null;
   return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage, reviewCapped };
 }
 
@@ -468,11 +529,16 @@ const routes: Record<string, Route> = {
   "GET context": async (deps, { c, run }) => {
     const repo = repoOf(run);
     const item = await deps.backlogFor(run.source_id).getItem(run.external_id);
-    const decided = await c.query<{ decision: "approve" | "changes" | "answer"; answer: string | null; answered_at: Date | null }>(
+    const decided = await c.query<Decided>(
       // Only this run's questions: a run that criteria_changed started never sees the last run's decision (Run contract 7).
-      `select decision, answer, answered_at from question where item_id = $1 and decision is not null and asked_at >= $2
+      // PBI 754: an answer to a base-fails question merges the base on the first claim after it only. Once a stage of
+      // the run has started since the answer, that claim has merged, and a later claim leaves the branch on its base.
+      `select decision, answer, answered_at,
+              base_failure is not null and not exists (
+                select from stage_run s where s.run_id = $3 and s.started_at > q.answered_at) as base_failure
+       from question q where item_id = $1 and decision is not null and asked_at >= $2
        order by answered_at desc nulls last`,
-      [run.item_id, run.started_at],
+      [run.item_id, run.started_at, run.run_id],
     );
     // PBI 358: an unlock newer than the last decision is what Specify must answer, so it gets the operator's reason in
     // place of the old sign-off's approve, and must change a feature file as it must after /changes.
@@ -525,9 +591,9 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the 60-minute cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; pr: CarriedPr | null } | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'pr', e.payload->'pr') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -543,9 +609,11 @@ const routes: Record<string, Route> = {
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
       x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
-    // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes.
+    // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
+    // threads its attempt read and left open, so the next claim answers a comment left since (#808).
     const ciWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
+        ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : null;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
@@ -656,7 +724,8 @@ const routes: Record<string, Route> = {
   },
 
   "GET checks": async (deps, { c, run, query, now }) => {
-    const { repo, sha } = await ownCommit(deps, run, query);
+    // PBI 617: the cell asks about a commit it has just pushed, which GitHub can take a few seconds to show on the branch.
+    const { repo, sha } = await ownCommit(deps, run, query, true);
     const watch = await c.query<{ first_asked_at: Date }>(
       `insert into check_watch (run_id, sha, first_asked_at) values ($1, $2, $3)
        on conflict (run_id, sha) do update set sha = excluded.sha returning first_asked_at`,
@@ -772,6 +841,10 @@ const routes: Record<string, Route> = {
         values,
       );
     }
+    // PBI 549: an attempt that ends passed or failed shows the cell lived to report it, so its deaths in a row start again.
+    if (status === "passed" || status === "failed") {
+      await c.query("update run set cell_deaths = 0, cell_death_stage = null where id = $1", [run.run_id]);
+    }
     // PBI 152: a passed self-review's scenario notes stay with the run, so an open-pr in a later claim still has them.
     if (status === "passed" && stageId === "self-review") {
       const notes = Array.isArray(body.scenarioNotes) ? body.scenarioNotes.filter((n): n is string => typeof n === "string") : [];
@@ -795,6 +868,9 @@ const routes: Record<string, Route> = {
     // through lease_expired, so the next claim would find no wait and run the stage's agent again on a pushed commit.
     const supersededBy = status === "stopped" && body.supersededBy !== undefined ? str(body.supersededBy, "supersededBy") : null;
     if (status === "stopped") {
+      // PBI 549: a cell that reported its attempt stopped was alive to report it, so this claim's lease running out,
+      // should a pause, the kill switch or an operator's stop keep the claim, isn't a cell death.
+      await markCellStopped(c, run);
       const ciStop = (supersededBy !== null || ciPending !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
       if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);
@@ -821,6 +897,7 @@ const routes: Record<string, Route> = {
   // A cell also releases when a pause, the kill switch or an operator's stop caught it between stages. The route can't
   // tell that from a boundary, so a drain ends the claim only while none of those is set: their handling keeps it.
   "POST release": async (deps, { c, run, now }) => {
+    await markCellStopped(c, run);
     await endClaimForWrapUp(c, run, now, !leaseAnswer(await overridesOver(deps, c, run, now)).stop);
     return { ok: true };
   },

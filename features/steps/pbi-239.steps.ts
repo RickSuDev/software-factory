@@ -25,7 +25,7 @@ import { withTx } from "../../src/store/db.ts";
 import { expireLeases } from "../../src/store/items.ts";
 import { ctx as p8, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as p17, newItem, tick } from "./pbi-17.steps.ts";
-import { setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
+import { commitWork, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { CELL_SECRET, ctx as p89 } from "./pbi-89.steps.ts";
 import { pageText, serveCells, stageRows } from "./pbi-140.steps.ts";
 
@@ -413,6 +413,7 @@ async function tickAndRun(world: object, name: string, mode: Engine["mode"]): Pr
     let text = "done";
     if (e.stage === "green") {
       writeFileSync(join(a.cwd, "app.txt"), `green's change ${++edits}\n`);
+      commitWork(a.cwd, `green: change ${edits}`);
       const red = readFileSync(join(c.fixtures, "parse.ndjson"), "utf8");
       if (mode === "fail") copyFileSync(join(c.fixtures, "parse.ndjson"), join(c.fixtures, "run.ndjson"));
       else writeFileSync(join(c.fixtures, "run.ndjson"), red.replace(/\{"status":"FAILED","message":"AssertionError"\}/g, '{"status":"PASSED"}'));

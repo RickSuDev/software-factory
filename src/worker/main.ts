@@ -30,8 +30,8 @@ import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
-import { agentCovering, fileDueRetros, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
-import { githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
+import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import { takeoverWatch } from "./takeover.ts";
 import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
@@ -122,27 +122,42 @@ export async function attempt(what: string, fn: () => Promise<unknown>, log: Pic
 /**
  * Runs `fn` now and then `ms` after each run ends, on `clock`, so two runs never overlap. A failure is logged and the
  * next run goes ahead. Each run is counted in `runs`. Returns the call that stops it, which waits for a run under way,
- * with `first`, the first run, which settles once that run ends.
+ * with `first`, the first run, which settles once that run ends, and `abandon`, which stops it without waiting for a run
+ * under way (PBI 377), and `busy`, which says whether a run is under way. A run under way still counts once it ends.
  */
-function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void> } {
+function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown>, runs: Map<string, number>, log: Pick<Console, "error">): Stop & { first: Promise<void>; abandon(): void; busy(): boolean } {
   let stopped = false;
+  let running = false;
   let timer: unknown;
   let current = Promise.resolve();
-  // Returns the run, so a fake clock waits for it before it fires the next timer.
+  let abandoned!: () => void;
+  const gone = new Promise<void>((resolve) => void (abandoned = resolve));
+  // Returns the run, so a fake clock waits for it before it fires the next timer. Once abandoned, a run stuck on a
+  // database that stopped answering no longer holds the clock, so the clock can still pass a failed worker's exit limit.
   const run = () => {
     current = (async () => {
+      running = true;
       await attempt(what, fn, log);
+      running = false;
       runs.set(what, (runs.get(what) ?? 0) + 1);
       if (!stopped) timer = clock.setTimeout(run, ms);
     })();
-    return current;
+    return Promise.race([current, gone]);
   };
   const first = run();
   return Object.assign(async () => {
     stopped = true;
     clock.clearTimeout(timer);
     await current;
-  }, { first });
+  }, {
+    first,
+    abandon() {
+      stopped = true;
+      clock.clearTimeout(timer);
+      abandoned();
+    },
+    busy: () => running,
+  });
 }
 
 type Stop = () => Promise<void>;
@@ -156,6 +171,13 @@ export const WORKER_LOCK_KEY = 7401;
 export const LOCK_RETRY_MS = 15_000;
 /** How often the holder checks its lock connection with a query, so a connection that died silently is caught too. */
 export const LOCK_CHECK_MS = 5_000;
+/** How long a worker that failed waits for the job under way before it exits anyway (PBI 377). */
+export const FAIL_WAIT_MS = 5_000;
+/**
+ * How long a worker process told to stop, by SIGTERM, SIGINT or its supervisor going away, waits for its worker to stop
+ * before it exits anyway (PBI 377). Longer than FAIL_WAIT_MS, so a cell launch under way has time to return and be recorded.
+ */
+export const STOP_WAIT_MS = 15_000;
 
 /**
  * How a worker heard that its lock connection closed (PBI 571): an error on the connection, a query on it that failed
@@ -328,7 +350,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // runProcess and the caller read done. Marked handled here, so a worker nobody watches can't crash its process.
   done.catch(() => {});
   let state: "standby" | "holding" | "stopped" = "standby";
-  let stopJobs: (Stop & { firstTick: Promise<void> }) | undefined;
+  let stopJobs: (Stop & { firstTick: Promise<void>; abandon(): void; busy(): boolean }) | undefined;
   let retry: unknown;
   let check: unknown;
   let pending = Promise.resolve();
@@ -348,11 +370,48 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     stopJobs = undefined;
     await lock?.close();
   };
+  /** The cell launches under way. A failed worker waits for each before its exit limit starts. */
+  const launching = new Set<Promise<unknown>>();
+  // PBI 377: a worker that failed, as one that lost its lock does, exits once its lock connection has closed and the job
+  // under way has ended, or FAIL_WAIT_MS after, whichever comes first. A cell launch under way isn't cut short: the limit
+  // starts only once each launch has returned, so the tick that launched a cell has FAIL_WAIT_MS to record it, and the
+  // kill switch can find it. A worker that failed starts no cell after, so none can begin unseen. The limit keeps a job stuck on a database that stopped
+  // answering from holding the exit back until the database answers again, as the worker resource starts no new worker
+  // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
+  // the worker's clock, as every other timer of the worker does. Abandoning the jobs lets a fake clock move on past a
+  // run stuck on the database, as every() says, so the limit still passes as the clock moves on. A fake clock that
+  // stands still never passes it, though, and a run every() started at once, not on a timer, holds no clock back, so
+  // when a run is under way the limit also runs on the real clock. A worker that fails with no run under way has
+  // nothing to wait for and sets no timer on the real clock, as PBI 396 has a worker on a fake clock do.
+  let failed = false;
   const fail = (e: Error) => {
     if (state === "stopped") return;
     state = "stopped";
+    failed = true;
     log.error(e.message);
-    void halt().then(() => settle.reject(e), () => settle.reject(e));
+    clock.clearTimeout(retry);
+    clock.clearTimeout(check);
+    stopJobs?.abandon();
+    const closed = (lock?.close() ?? Promise.resolve()).catch(() => {});
+    const busy = stopJobs?.busy() ?? false;
+    const halted = halt().catch(() => {});
+    let limit: unknown;
+    let real: NodeJS.Timeout | undefined;
+    let exited = false;
+    const capped = Promise.allSettled([...launching]).then(() => new Promise<void>((resolve) => {
+      if (exited) return resolve();
+      limit = clock.setTimeout(resolve, FAIL_WAIT_MS);
+      if (busy && clock !== realClock) {
+        real = setTimeout(resolve, FAIL_WAIT_MS);
+        real.unref();
+      }
+    }));
+    void closed.then(() => Promise.race([halted, capped])).then(() => {
+      exited = true;
+      clock.clearTimeout(limit);
+      clearTimeout(real);
+      settle.reject(e);
+    });
   };
   const lost = (why: string, by: LockNews) => fail(state === "holding"
     ? new LostLock(`the worker lost the worker lock: its lock connection closed (${why}), so it stops ticking and exits`, by)
@@ -368,7 +427,13 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   };
   const launcher: Launcher = {
     async start(env) {
-      const name = await d.launcher.start(env);
+      // A tick that claimed just as the worker failed starts no cell its exit could cut short (PBI 377). The tick's
+      // failed start hands the item back, as any failed start does.
+      if (failed) throw new Error("the worker has failed, as one that lost its lock does, so it starts no cell");
+      const launch = d.launcher.start(env);
+      launching.add(launch);
+      void launch.then(() => launching.delete(launch), () => launching.delete(launch));
+      const name = await launch;
       watch.launched(env.ITEM_ID);
       return name;
     },
@@ -464,7 +529,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
 function jobs(
   d: WorkerDeps, clock: Clock, runs: Map<string, number>, log: Pick<Console, "log" | "warn" | "error">, holding: () => Promise<boolean>,
   claimTx: NonNullable<TickDeps["claimTx"]>,
-): Stop & { firstTick: Promise<void> } {
+): Stop & { firstTick: Promise<void>; abandon(): void; busy(): boolean } {
   const backlogFor = (id: string) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`);
   let ticked = false;
   const ciMemo: CiMemo = new Map();
@@ -498,19 +563,27 @@ function jobs(
     ticked = true;
   }, runs, log);
   const loops: Stop[] = [schedulerTick];
+  /** The jobs run by every(), which abandon() stops without waiting for a run under way. */
+  const timed: { abandon(): void; busy(): boolean }[] = [schedulerTick];
+  let abandoned = false;
+  const timedLoop = (...a: Parameters<typeof every>) => {
+    const loop = every(...a);
+    timed.push(loop);
+    return loop;
+  };
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
     const retro = d.retro;
     const now = () => (d.now ? d.now() : clock.now());
     const filing = d.retroFiling;
-    loops.push(every(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
+    loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
       await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId) });
       // PBI 452: each recorded Retro's improvements become retro PBIs, or comments on open ones that cover them.
       // Each goes on the board that maps the repo it's filed in, so the factory picks it up there.
       if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
     }, runs, log));
   }
-  loops.push(every(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
+  loops.push(timedLoop(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
   // Each rule an item says it changes is held to the factory's spec and policy files on that same fetched main (PBI 395).
   const factoryRepo = d.cellImage && factoryRepoAt(d.cellImage);
   // Each board files its splits as child issues on itself (PBI 144). One board's polls run one at a time, so a recheck
@@ -524,7 +597,7 @@ function jobs(
       ...(factoryRepo ? { factoryRepo } : {}),
     })));
     polls.set(s.id, poll);
-    loops.push(every(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
+    loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
   }
   // PBI 439: a rewrite the owner accepted on the dashboard is checked again at once: its rewrite_accepted event wakes
   // the worker. The tick runs the same recheck too, for an acceptance whose notification was missed. Rechecks run one
@@ -532,8 +605,9 @@ function jobs(
   const RECHECK = "rechecking accepted rewrites";
   let rechecking: Promise<unknown> = Promise.resolve();
   const recheck = () => (rechecking = rechecking.catch(() => undefined).then(() => recheckAccepted(d.pool, polls, log)));
-  loops.push(every(clock, d.tickMs ?? TICK_MS, RECHECK, recheck, runs, log));
+  loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, RECHECK, recheck, runs, log));
   const listening = onRewriteAccepted(d.pool, () => {
+    if (abandoned) return;
     void attempt(RECHECK, recheck, log).then(() => runs.set(RECHECK, (runs.get(RECHECK) ?? 0) + 1));
   }, log).catch((e: Error) => {
     log.error("The worker couldn't listen for accepted rewrites, so they're rechecked on its tick:", e.message);
@@ -557,11 +631,20 @@ function jobs(
   }
   if (d.cellImage) {
     const cellImage = { ...d.cellImage, pool: d.pool, log };
-    loops.push(every(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
+    loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
   }
   return Object.assign(async () => {
     await Promise.all(loops.map((stop) => stop()));
-  }, { firstTick: schedulerTick.first });
+  }, {
+    firstTick: schedulerTick.first,
+    /** Stops each job from running again, without waiting for a run under way (PBI 377). */
+    abandon() {
+      abandoned = true;
+      for (const loop of timed) loop.abandon();
+    },
+    /** Whether a run of a job run by every() is under way. */
+    busy: () => timed.some((loop) => loop.busy()),
+  });
 }
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
@@ -593,6 +676,11 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
       factoryRepo, optInLabel: "factory", model: sop.models.coding, writer: (a) => runAgent(a),
       tracker: githubRetroTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
       covering: agentCovering(runAgent, sop.models.coding, pool),
+      // PBI 917: a code problem's retro PBI quotes the part of the item's merged PR diff it is about.
+      mergedDiff: async (itemId) => {
+        const pr = await mergedPullOf(pool, itemId);
+        return pr ? githubPullDiff(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>)(pr.repo, pr.number) : null;
+      },
     }
     : undefined;
   return startWorker({
@@ -615,10 +703,29 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
 
 /**
  * Runs the worker as this process: a worker that fails to start, or that stops with an error, as one that lost the worker
- * lock does, exits it with code 1, and the platform restarts it.
+ * lock does, exits it with code 1, and the platform restarts it: under `aspire run`, src/worker/restart.ts (PBI 377).
+ * SIGTERM, SIGINT, or the supervisor that started it going away, stops the worker, giving the lock back, and exits it
+ * with code 0, so it isn't started again.
  */
-export function runProcess(start: () => Promise<Worker>): void {
-  start().then((w) => w.done).catch((e) => {
+export function runProcess(start: () => Promise<Worker>, stopWaitMs = STOP_WAIT_MS): void {
+  const started = start();
+  let ending = false;
+  const end = () => {
+    if (ending) return;
+    ending = true;
+    // A worker stuck on a database that stopped answering, in its start or its stop, would never exit on the signal, and
+    // its supervisor would wait on it for ever. So it exits stopWaitMs after the signal anyway: its lock connection
+    // closes with the process, which gives the lock back.
+    setTimeout(() => process.exit(0), stopWaitMs);
+    void started.then((w) => w.stop()).then(() => process.exit(0), () => process.exit(0));
+  };
+  process.once("SIGTERM", end);
+  process.once("SIGINT", end);
+  if (process.send) process.once("disconnect", end);
+  started.then((w) => w.done).then(() => {
+    if (ending) process.exit(0);
+  }, (e) => {
+    if (ending) return process.exit(0);
     console.error(e instanceof Error ? e.message : e);
     process.exit(1);
   });

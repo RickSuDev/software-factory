@@ -39,6 +39,7 @@ import { ctx as pollCtx, poll, polled, REPO, setup, type Ctx as PollCtx } from "
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as dashCtx, escapeRe, get, text } from "./pbi-175.steps.ts";
 import { db as baseFailDb, prepare } from "./pbi-215.steps.ts";
+import { pbi754 } from "./pbi-754.steps.ts";
 
 /** The kind of the event that logs a re-queue after CI passed on the base. */
 const REQUEUED = "requeued_after_base_passed";
@@ -252,6 +253,8 @@ process.exit(fails.length ? 1 : 0);
 }
 
 Given("commit {string} of {string} fixes the test {string}", function (label: string, base: string, test: string) {
+  // PBI 754's claims fix the test on main in their own cells' origins.
+  if (pbi754.active(this)) return pbi754.fixesTest(this, label, base, test);
   assert.equal(base, "main", "the cell's repo has only main");
   const cell = cellOf(this);
   const m = ctx(this);
@@ -282,6 +285,7 @@ function ci(world: object, sha: string, base: string, status: "success" | "failu
 }
 
 Given("CI passes on commit {string} of {string}", function (sha: string, base: string) {
+  if (pbi754.active(this)) return pbi754.ciPasses(this, sha, base);
   ci(this, sha, base, "success");
 });
 
@@ -376,6 +380,12 @@ When("the scheduler claims the item and its cell runs", { timeout: 300_000 }, as
   if (!env) return;
   const cell = cellOf(this);
   cell.nextStage = env.RESUME_FROM;
+  // The claim carries the run's newest decision, as the cell API's /context hands it: here the poller's answer to a
+  // question saying the base fails, which makes a claim with no PR open merge the base (PBI 754).
+  const decided = (await pool().query<{ decision: string | null; answer: string | null; base_failure: boolean }>(
+    "select decision, answer, base_failure is not null as base_failure from question where item_id = $1 and answer is not null order by answered_at desc nulls last, asked_at desc limit 1", [id],
+  )).rows[0];
+  cell.decision = decided ? { kind: decided.decision ?? "answer", text: decided.answer ?? "", ...(decided.base_failure ? { baseFailure: true } : {}) } : null;
   await runTheCell(this);
 });
 

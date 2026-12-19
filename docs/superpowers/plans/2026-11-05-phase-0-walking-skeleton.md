@@ -1479,6 +1479,16 @@ A task that touches one of them follows this section and does not restate it.
       the message as stored.
       The run's `next_stage` is left as it is,
       so the next claim runs the stage again.
+      `PUSH_FAILURES_TO_FAIL` in `src/control/cell-api.ts` is 3, and bounds a push GitHub declines every time:
+      when the run's latest claims ended through `attempt_failed` at the same stage,
+      and this report makes `PUSH_FAILURES_TO_FAIL` of them in a row,
+      the item goes from InProgress to Failed through `retries_exhausted` instead,
+      whose payload is `{ stageId, attempt, pushFailures, attempts, question }`,
+      `attempts` being the run's stage attempts
+      and `question` naming the stage with the stored message after it.
+      Any other end of a claim from InProgress,
+      one at another stage,
+      or one by another run breaks the row.
       A report that never reaches the cell API leaves the claim to the expiry sweep, as before.
     - **The lease fence.**
       `withRetries` takes a `RetryFence`,
@@ -2257,7 +2267,9 @@ Azure comes in Task 19.
     never the factory's own re-check.
     `rule_change_approved` moves a NotReady item to Eligible once the owner approves its rule changes,
     and `rules_edited` moves a Queued, InProgress, SignOff, NeedsInput, InReview or FeatureChangeRequest item to Eligible when its rules section no longer reads as approved (PBI 395).
-    `attempt_failed` moves an InProgress item to Queued when a stage attempt failed on its push and its failed report ends the claim (PBI 634).
+    `attempt_failed` moves an InProgress item to Queued when a stage attempt failed on its push and its failed report ends the claim (PBI 634),
+    unless the report makes `PUSH_FAILURES_TO_FAIL` such claims in a row at one stage,
+    when `retries_exhausted` moves the item to Failed instead.
     `feature_change_requested` moves an InProgress item to FeatureChangeRequest when a stage after sign-off asks to change a locked feature file (PBI 364).
     An item waiting there takes `withdrawn` to Abandoned,
     `criteria_changed` to Queued,

@@ -28,8 +28,9 @@
 //   program. The memory they hold, in the test process or in a nested run's child, is filled, so it is resident.
 // - On the suite's own scenarios: the scratch directory links every top-level entry of the repo but reports, so the run
 //   reads the suite as it stands and writes its report and memory record to the scratch directory's own reports.
-// Each practice run takes one of the suite's nested-run slots (features/support/nested-runs.ts), and it is killed, with
-// every process under it, if it outlives its time. The After here kills whatever a run left running.
+// Each practice run takes one of the suite's nested-run slots (features/support/nested-runs.ts), and a run of the
+// suite's own scenarios, which start nested runs of their own, takes every slot. A run of one suite scenario runs in one
+// worker. A practice run is killed, with every process under it, if it outlives its time. The After here kills whatever a run left running.
 //
 // The @local scenarios start their cell through PBI 798's startCell, with a memory cap of 4 GiB in place of the
 // launcher's, and run the suite through PBI 798's "the cell runs `npm run bdd -- --tags {string}` on this checkout".
@@ -46,7 +47,7 @@ import { MEMORY_BUDGET_ENV, MEMORY_RECORD, type MemoryRecord, type ScenarioMemor
 import { exactName } from "../../src/bdd/repeat.ts";
 import { REGISTRY_ENV } from "../../src/store/test-db-registry.ts";
 import { RUN_PROCESSES } from "../../src/bdd/scenario-processes.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { inAllNestedSlots, inNestedSlot } from "../support/nested-runs.ts";
 import { ctx as p390 } from "./pbi-390.steps.ts";
 import { cellRun, removeCells, startCell } from "./pbi-798.steps.ts";
 
@@ -389,10 +390,13 @@ function recordedPids(dir: string): number[] {
   });
 }
 
-/** Runs `node scripts/bdd.ts <args>` from `dir`, in a nested-run slot, killing it with everything under it after `ms`. */
-async function bddIn(world: object, dir: string, args: string[], env: NodeJS.ProcessEnv, ms: number): Promise<Run> {
+/**
+ * Runs `node scripts/bdd.ts <args>` from `dir`, killing it with everything under it after `ms`. It takes one nested-run
+ * slot, or, with `allSlots`, every one, for a run of the suite's own scenarios, which start nested runs of their own.
+ */
+async function bddIn(world: object, dir: string, args: string[], env: NodeJS.ProcessEnv, ms: number, allSlots = false): Promise<Run> {
   const c = ctx(world);
-  return inNestedSlot(async () => {
+  return (allSlots ? inAllNestedSlots : inNestedSlot)(async () => {
     const child = spawn(process.execPath, [join(repo, "scripts", "bdd.ts"), ...args], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
     c.children.push(child);
     const out: string[] = [];
@@ -461,7 +465,10 @@ async function suiteRun(world: object, names: string[]): Promise<Run> {
   for (const e of readdirSync(repo)) if (e !== "reports") symlinkSync(join(repo, e), join(dir, e));
   mkdirSync(join(dir, "reports"));
   const args = ["--tags", "not @local", ...names.flatMap((n) => ["--name", exactName(n)])];
-  return bddIn(world, dir, args, practiceEnv(world), SUITE_RUN_MS);
+  const env = practiceEnv(world);
+  // One scenario runs in one worker: a second would load the whole suite and wait idle.
+  if (names.length === 1) env.BDD_WORKERS = "1";
+  return bddIn(world, dir, args, env, SUITE_RUN_MS, true);
 }
 
 // ---- reading what a run left ----

@@ -36,3 +36,32 @@ export async function inNestedSlot<T>(run: () => Promise<T>): Promise<T> {
     await new Promise((r) => setTimeout(r, 250));
   }
 }
+
+/**
+ * Runs `run` once it holds every one of the NESTED_SLOTS slots, holding them until `run` settles (#661). A nested run
+ * that starts nested runs of its own, as #661's practice runs of the suite's own scenarios do, loads the whole suite
+ * two levels deep, and two of them at once took the full suite's peak past its memory budget. The slots are taken in
+ * order, so two steps waiting for all of them can't each hold one the other waits for.
+ */
+export async function inAllNestedSlots<T>(run: () => Promise<T>): Promise<T> {
+  mkdirSync(SLOTS, { recursive: true });
+  const held: string[] = [];
+  try {
+    for (let i = 0; i < NESTED_SLOTS; i++) {
+      const slot = join(SLOTS, String(i));
+      for (;;) {
+        try {
+          mkdirSync(slot);
+          held.push(slot);
+          break;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+    }
+    return await run();
+  } finally {
+    for (const slot of held) rmSync(slot, { recursive: true, force: true });
+  }
+}

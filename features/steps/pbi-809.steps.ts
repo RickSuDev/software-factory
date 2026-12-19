@@ -44,6 +44,7 @@ import { ctx as pr128, newPass, raise, type Ctx as ReviewCtx } from "./pbi-128.s
 import { addRule, ctx as ci292, settled, shaOf } from "./pbi-292.steps.ts";
 import { nextClaim } from "./pbi-423.steps.ts";
 import { mine as mine515, prepare } from "./pbi-515.steps.ts";
+import { pbi754 } from "./pbi-754.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -133,6 +134,13 @@ export const pbi809 = {
   readCi(world: object, label: string) {
     readCi(world, label);
   },
+  /** #941's next claim: where things stood when it began, and CI still running on what it pushes when a step says so. */
+  beginClaim(world: object) {
+    begin(world);
+    installPushedRunning(world);
+  },
+  /** PBI 128's fake PR, as "GitHub reports" sets it. */
+  thePr,
 };
 
 // ---- the claim the Thens read ----
@@ -261,6 +269,8 @@ Given(/^"main" has (?:since gained the commit "([^"]+)"|gained the commit "([^"]
   });
 
 Given("GitHub reports that PR {int} merges cleanly with its base", function (pr: number) {
+  // #941's item answered on a question that blamed the base is PBI 754's claim.
+  if (pbi754.active(this)) return pbi754.mergesCleanly(this, pr);
   assert.equal(pr, PR);
   thePr(this).mergeable = true;
 });

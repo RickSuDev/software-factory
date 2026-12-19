@@ -50,6 +50,7 @@ import { addRule, checksAt, ctx as ci292, install as install292, keyOf, settled,
 import { install as install423, nextClaim, pushWhileWaiting, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi550 } from "./pbi-550.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi941 } from "./pbi-941.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -374,6 +375,8 @@ When("a person pushes the commit {string} to the item's branch", function (label
 // ---- the next claim ----
 
 When("the next claim's cell runs from pr-review", LONG, async function () {
+  // #941's next claim comes after a person answered the pending-CI question.
+  if (pbi941.active(this)) return pbi941.nextClaim(this, "pr-review");
   await runNextClaim(this, "pr-review");
 });
 

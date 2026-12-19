@@ -62,6 +62,7 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { ctx as dashCtx, dashboard, escapeRe, get, text } from "./pbi-175.steps.ts";
 import { db as db215 } from "./pbi-215.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 
 const repo = process.cwd();
 const ADDRESSER = "factory-pr-addresser";
@@ -331,7 +332,7 @@ const BRIEF = "Green's (|first |second |third )brief";
 
 Then(new RegExp(`^${BRIEF} says CI failed on "([^"]+)"$`), function (which: string, label: string) {
   const b = brief(this, which);
-  const sha = shaOf(this, label);
+  const sha = pbi928.active(this) ? pbi928.sha(this, label) : shaOf(this, label);
   assert.ok(saysFailedOn(b, sha), `Green's brief doesn't say CI failed on ${sha.slice(0, 7)}:\n${b}`);
 });
 

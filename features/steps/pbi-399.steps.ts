@@ -35,6 +35,7 @@ import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi437 } from "./pbi-437.steps.ts";
+import { pbi960 } from "./pbi-960.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 180_000 };
@@ -494,6 +495,8 @@ When("the cell starts the run", long, async function () {
 // The poller reads a repo's config as valid when parseRepoConfig takes it (src/watcher/poller.ts's readiness), and
 // hands that to the readiness gate.
 When("the factory checks the repo's readiness for item {int}", async function (item: number) {
+  // PBI 960's feature shares this step, for its `live_evidence_hours`.
+  if (pbi960.active(this)) return pbi960.checkReadiness(this, item);
   const m = mine(this);
   let configValid = true;
   let configError: string | undefined;
@@ -685,7 +688,7 @@ Then("the cell ran none of the repo's commands", function () {
 });
 
 Then("the readiness check reports the repo's config as invalid", function () {
-  const r = mine(this).readiness;
+  const r = pbi960.active(this) ? pbi960.readiness(this) : mine(this).readiness;
   assert.ok(r, "the readiness check didn't run");
   assert.equal(r.ready, false, "the readiness check passed the item");
   assert.ok(r.results.some((v) => /\.factory\/config\.yml/.test(v.reason) && /valid/i.test(v.reason)),

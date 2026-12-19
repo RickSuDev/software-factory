@@ -4060,6 +4060,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `commandTimeoutMinutes` is the YAML key `command_timeout_minutes`,
     15 (`DEFAULT_COMMAND_TIMEOUT_MINUTES`) when it's missing.
     A value that isn't a whole number above zero throws `ConfigError` naming it (PBI 399).
+    `liveEvidenceHours` is the YAML key `live_evidence_hours`,
+    24 (`DEFAULT_LIVE_EVIDENCE_HOURS`) when it's missing.
+    A value that isn't a whole number above zero throws `ConfigError` naming it,
+    and the readiness gate's failed config line quotes that error, so it names the key (PBI 960).
+    `liveEvidenceHours(yamlText)` reads that key alone, 24 when it's missing or wrong.
     `ciPendingMinutes` is the YAML key `ci_pending_minutes`,
     60 (`DEFAULT_CI_PENDING_MINUTES`) when it's missing,
     and a value that isn't a whole number above zero throws `ConfigError` naming it too (PBI 853).
@@ -6553,11 +6558,25 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **CI poll.**
     Each `tick` runs `pollMergedCi`,
     which reads the checks on every Accepted item's `merge_sha` through the App's `RepoHost`.
-    `success` moves the item to Done through `dod_verified`.
+    `success` moves the item to Done through `dod_verified`,
+    unless the merged PR's body (`mergeView`) has a "Live evidence" section naming a worker log line or a route and what its answer holds.
+    Then `run.live_evidence` records it, and the item stays Accepted (PBI 960).
     A merge commit with no checks reported 60 minutes after the merge moves the item to Failed through `dod_failed`,
     with a comment that CI didn't run on main.
     Open PR heads need no poll,
     because Task 12's `/checks` asks `RepoHost` live on every call.
+  - **Live evidence (PBI 960).**
+    `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
+    `src/worker/running-factory.ts` builds one for the worker process: the factory's repo (`FACTORY_REPO` or the checkout's remote), its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `viewerApi` from `src/api/main.ts` for routes.
+    The lines come from `src/worker/process-output.ts`, which `src/worker/main.ts` imports first, so a line a module prints as it loads counts, and the worker's start is the process's (`performance.timeOrigin`).
+    `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
+    `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
+    For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
+    The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
+    Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
+    A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
+    Past `live_evidence_hours` without it, `run.live_evidence_overdue` holds the check, what was found and the commit, and Floor lists the item under Waiting on you with `why: "live-evidence"`.
+    Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
   - **A red main (PBI 255).**
     On `failure`,
     `pollMergedCi` compares the merge commit's `checkRuns` with its `firstParent`'s,
@@ -9304,6 +9323,10 @@ from spec §6 rows 1 to 7:
     as in the API process,
     which holds no GitHub client,
     the delivery is only recorded and the next poll reads the failure.
+
+- Stage 10's live evidence check (PBI 960) runs after the CI poll:
+  an item whose PR body names live evidence stays Accepted until the running factory shows it,
+  as Task 13's "Live evidence" bullet describes.
 
 **Interfaces:**
 - Consumes everything above,

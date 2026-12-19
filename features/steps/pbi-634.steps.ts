@@ -21,7 +21,7 @@
 // that ends it "because <stage>'s attempt <n> failed" carries that attempt in its payload as `stageId`, `attempt` and
 // `status: "failed"`, with the attempt's `message`, as a ci_pending move carries its attempt (PBI 515). A lease that ran
 // out ends it with the event lease_expired (PBI 239).
-import { After, Before, Given, Then, When } from "@cucumber/cucumber";
+import { After, Before, Given, Status, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
@@ -69,6 +69,10 @@ type Ctx = {
   server?: Server;
   reports: Report[];
   pushes: Push[];
+  /** The lease renewals the cell API took, by their place among the reports and pushes. */
+  leases: number[];
+  /** Set by "the cell renews its lease while it retries the push": the scenario checks a renewal came between pushes. */
+  renews: boolean;
   /** Once a push fails, the cell API stops answering the cell. */
   downAfterPush: boolean;
   down: boolean;
@@ -76,7 +80,7 @@ type Ctx = {
 
 function ctx(world: object): Ctx {
   const w = world as { pbi634?: Ctx };
-  w.pbi634 ??= { t: Date.now(), seq: 0, reports: [], pushes: [], downAfterPush: false, down: false };
+  w.pbi634 ??= { t: Date.now(), seq: 0, reports: [], pushes: [], leases: [], renews: false, downAfterPush: false, down: false };
   return w.pbi634;
 }
 
@@ -94,6 +98,17 @@ Before({ tags: "@pbi-634 and @db", ...long }, async function () {
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set mode = 'fixed', current_wip = 1, review_capacity = 3, usage_paused_until = null");
+});
+
+// "The cell renews its lease while it retries the push": once the scenario's steps pass, the cell API took a renewal
+// of the lease after the cell's first push and before its last.
+After({ tags: "@pbi-634" }, function ({ result }) {
+  const c = (this as { pbi634?: Ctx }).pbi634;
+  if (!c?.renews || result?.status !== Status.PASSED) return;
+  const first = c.pushes.at(0)?.seq;
+  const last = c.pushes.at(-1)?.seq;
+  assert.ok(first !== undefined && last !== undefined && first < last, `the cell ran git push ${c.pushes.length} times, so it never retried the push`);
+  assert.ok(c.leases.some((l) => l > first && l < last), "the cell API took no renewal of the lease while the cell retried the push");
 });
 
 After({ tags: "@pbi-634" }, async function () {
@@ -169,6 +184,7 @@ function cellFetch(c: Ctx, r: Pbi18): typeof fetch {
     const res = await fetch(input, init);
     if ((init?.method ?? "GET").toUpperCase() === "POST") {
       r.calls.push({ route, body, at: c.t });
+      if (route === "/lease" && res.status === 200) c.leases.push(c.seq++);
       if (route === "/stage") {
         c.reports.push({ body, status: res.status, wall: Date.now(), seq: c.seq++ });
         if (res.status === 200 && body.status === "started") r.stage = body.stageId;
@@ -254,9 +270,13 @@ Given("the cell's git push is declined by a rule on GitHub's side of the repo", 
   chmodSync(hook, 0o755);
 });
 
-// PBI 259's cell checks its lease before each try of a push, which renews it. Nothing here changes that.
+// PBI 259's cell checks its lease before each try of a push, which renews it. Nothing here changes that: the step checks
+// the run is set up to retry the push, and an After hook checks a renewal came between the tries.
 Given("the cell renews its lease while it retries the push", function () {
-  assert.ok(ctx(this).runId, "no run was set up");
+  const c = ctx(this);
+  assert.ok(c.runId, "no run was set up");
+  assert.ok((this as { pbi259?: unknown }).pbi259 !== undefined, "no step planned the push's faults, so the cell won't retry it");
+  c.renews = true;
 });
 
 Given("the cell API stops answering the cell before it reports green's attempt {int}", function (_n: number) {

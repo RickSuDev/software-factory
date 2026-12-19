@@ -1464,6 +1464,36 @@ A task that touches one of them follows this section and does not restate it.
       such as `RenewalFailed`,
       so `finish` acts on the fence and makes no further control-plane calls.
       The clone in `src/cell/main.ts` isn't retried.
+    - **A failed push ends the claim (PBI 634).**
+      The engine's `push` wraps a failure of `git.push` in `PushFailed`,
+      whose message is the push's own error's:
+      a rejected or declined push,
+      or a `NetworkError` once its retries are spent.
+      A lease check before a retry that throws,
+      and a fence that fired,
+      are rethrown as they are.
+      `finish` reports the open attempt `failed` with `endsClaim: true`,
+      best effort,
+      then rethrows the push's error,
+      so the cell still exits 1.
+      The cell API's `/stage` route takes a `failed` report with `endsClaim: true` as the claim's end:
+      unless an operator's `stop_run` is set on the item,
+      it closes any other started attempt and sends the item from InProgress to Queued through `attempt_failed`,
+      whose payload is `{ stageId, attempt, status: "failed", message }`,
+      the message as stored.
+      The run's `next_stage` is left as it is,
+      so the next claim runs the stage again.
+      `PUSH_FAILURES_TO_FAIL` in `src/control/cell-api.ts` is 3, and bounds a push GitHub declines every time:
+      when the run's latest claims ended through `attempt_failed` at the same stage,
+      and this report makes `PUSH_FAILURES_TO_FAIL` of them in a row,
+      the item goes from InProgress to Failed through `retries_exhausted` instead,
+      whose payload is `{ stageId, attempt, pushFailures, attempts, question }`,
+      `attempts` being the run's stage attempts
+      and `question` naming the stage with the stored message after it.
+      Any other end of a claim from InProgress,
+      one at another stage,
+      or one by another run breaks the row.
+      A report that never reaches the cell API leaves the claim to the expiry sweep, as before.
     - **The lease fence.**
       `withRetries` takes a `RetryFence`,
       `{ signal?, beforeRetry? }`.
@@ -2231,7 +2261,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "cell_died"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2241,6 +2271,9 @@ Azure comes in Task 19.
     never the factory's own re-check.
     `rule_change_approved` moves a NotReady item to Eligible once the owner approves its rule changes,
     and `rules_edited` moves a Queued, InProgress, SignOff, NeedsInput, InReview or FeatureChangeRequest item to Eligible when its rules section no longer reads as approved (PBI 395).
+    `attempt_failed` moves an InProgress item to Queued when a stage attempt failed on its push and its failed report ends the claim (PBI 634),
+    unless the report makes `PUSH_FAILURES_TO_FAIL` such claims in a row at one stage,
+    when `retries_exhausted` moves the item to Failed instead.
     `feature_change_requested` moves an InProgress item to FeatureChangeRequest when a stage after sign-off asks to change a locked feature file (PBI 364).
     An item waiting there takes `withdrawn` to Abandoned,
     `criteria_changed` to Queued,
@@ -2276,6 +2309,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
+  ["InProgress", "attempt_failed", "Queued"],
   ["InProgress", "cell_died", "Failed"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],

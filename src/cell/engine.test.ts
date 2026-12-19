@@ -533,6 +533,59 @@ describe("runCell", () => {
     assert.equal(stages.at(-1).message, boom.message);
   });
 
+  // PBI 634: the cell exits on a failed push, so its failed report ends the claim instead of leaving it to the lease.
+  for (const [why, boom] of [
+    ["GitHub rejects it", Object.assign(new Error("Command failed: git push -q origin HEAD:refs/heads/x\n ! [rejected]        HEAD -> x (fetch first)"), { stderr: " ! [rejected]" })],
+    ["the network fails it past its retries", new Error("git push failed on a network or GitHub error after 5 tries: Connection reset by peer")],
+  ] as const) {
+    test(`an attempt whose push fails because ${why} ends the claim with its failed report`, async () => {
+      const h = harness({ nextStage: "green" });
+      h.deps.git = { ...h.deps.git, push: async () => { throw boom; } };
+      await assert.rejects(h.run(), (e) => e === boom);
+      const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
+      assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["green started", "green failed"]);
+      assert.equal(stages.at(-1).message, boom.message);
+      assert.equal(stages.at(-1).endsClaim, true);
+      assert.deepEqual(h.transitions(), []);
+      // The report that ends the claim goes last: the cell API turns down an upload once the item has left InProgress.
+      const green = h.calls.filter((c) => (c.route === "/stage" || c.route === "/upload-url") && c.body.stageId === "green");
+      const ending = green.findIndex((c) => c.route === "/stage" && c.body.endsClaim);
+      assert.ok(green.slice(0, ending).some((c) => c.route === "/upload-url"), "no upload came before the report that ends the claim");
+      assert.equal(ending, green.length - 1, "an upload came after the report that ends the claim");
+    });
+  }
+
+  // PBI 634, PBI 741: a push the cell refuses, since it would rewrite the branch's history, fails the attempt as one
+  // GitHub rejected does, so its failed report ends the claim too.
+  test("an attempt whose push is refused because it would rewrite the pushed branch ends the claim with its failed report", async () => {
+    const h = harness({ nextStage: "green" });
+    h.deps.git = { ...h.deps.git, pushedTip: async () => "0000000000000000000000000000000000000001", historyFrom: async () => "rewrites" as const, onTopOf: async () => [] };
+    await assert.rejects(h.run(), /history was rewritten/);
+    const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
+    assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["green started", "green failed"]);
+    assert.match(stages.at(-1).message, /^The branch's history was rewritten/);
+    assert.equal(stages.at(-1).endsClaim, true);
+  });
+
+  test("an attempt that fails on anything but its push leaves the claim to its lease, as before", async () => {
+    const h = harness();
+    const boom = new Error("git fetch failed on a network or GitHub error after 5 tries: HTTP 503");
+    h.deps.git = { ...h.deps.git, fetchBase: async () => { throw boom; } };
+    await assert.rejects(h.run(), (e) => e === boom);
+    assert.equal(h.calls.filter((c) => c.route === "/stage").at(-1)?.body.endsClaim, undefined);
+  });
+
+  test("a push whose retry finds the lease lost ends the run as fenced, with no failed report ending the claim", async () => {
+    let checks = 0;
+    const h = harness({ nextStage: "green", lease: async () => {
+      if (++checks > 1) throw new LeaseLost("fenced");
+      return { stop: false };
+    } });
+    h.deps.git = { ...h.deps.git, push: async (fence) => { await fence?.beforeRetry?.(); throw new Error("unreachable"); } };
+    assert.equal(await h.run(), "stopped");
+    assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.endsClaim), "a fenced cell ended the claim");
+  });
+
   test("a base merge whose fetch retries outlast the lease renewal opens no attempt and ends on the renewal (PBI 259)", async () => {
     mock.timers.enable({ apis: ["setInterval"] });
     const h = harness({ lease: async () => { throw new Error("control plane unreachable"); } });

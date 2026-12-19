@@ -1642,6 +1642,39 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
+  #661 runs every nested suite or factory run through `startNestedRun` in `src/bdd/nested-runs.ts`:
+  PBI 376's `bdd:repeat`, PBI 390's, PBI 396's, PBI 419's, PBI 468's and PBI 486's nested runs of cucumber-js or `npm run bdd`, PBI 571's dry run,
+  and PBI 157's workers.
+  The child process starts with `--max-old-space-size` in its `NODE_OPTIONS`, `NESTED_HEAP_CAP_MIB` (1536) or the cap a step asks for,
+  in place of any cap the test process's own `NODE_OPTIONS` set.
+  A nested run that exits, with any code, resolves with its code and output.
+  One that V8 says ran out of heap rejects, saying it ran out of heap.
+  One that ends on a signal the step didn't send through the nested run's `kill` rejects, saying it was killed,
+  and a SIGKILL counts as an out-of-memory kill in the run's memory record.
+  `features/support/memory.ts` loads first of the support files, so its Before hook runs before every other Before hook and its After hook after every other After hook.
+  The Before hook reads the test process's resident memory and names the scenario that nested runs started from then on belong to.
+  The After hook kills, with every process under it, each of the scenario's nested runs still running,
+  and fails the scenario, saying the nested run was still running when the scenario finished and naming its process id.
+  It then reads the resident memory again, and fails a scenario that started a nested run and grew it by more than `NESTED_GROWTH_THRESHOLD_MIB` (384),
+  naming the threshold, the increase and the scenario.
+  PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
+  Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.
+  Each worker's fake clock in the test process is a stand-in that moves the host's clock on, then its own timers.
+  PBI 376's "first-keeps-working" fault, `features/fixtures/pbi-376-first-keeps-working.ts`, is set in the host.
+  Other features' scenarios that run PBI 157's steps reach into a worker's own objects, so their workers still run in the test process.
+  PBI 376's first @ac-4 scenario still starts the three faults' runs ahead, and now waits for all three before it finishes, so no nested run outlives the scenario that started it.
+  `npm run bdd` names a directory to cucumber-js in `BDD_RUN_MEMORY`, as `<its pid>:<directory>`,
+  and only a process whose parent is that pid writes there, so a nested cucumber-js that inherits it writes nothing to the outer run's record.
+  The After hook writes a line of each scenario there: its start and finish, its resident memory before and after, and its nested runs.
+  While cucumber-js runs, `npm run bdd` samples the resident memory of the cucumber-js process and every process under it from `/proc` every 200 ms.
+  Once cucumber-js has ended, it writes the run's memory record to `reports/bdd-memory.json`:
+  the budget, the processes counted ("test process" and "child processes"), the peak, the test process's own resident memory at the start and its peak,
+  the scenarios running at the peak, the out-of-memory kills, and each scenario's record.
+  The scenarios at the peak are those running in at least half of the samples within 5% of the peak, or, when none is, those running at the highest sample.
+  A run whose peak reaches `MEMORY_BUDGET_BYTES` (3584 MiB), or the MiB `BDD_MEMORY_BUDGET_MIB` sets, exits non-zero,
+  saying last that its peak went over its memory budget, with the budget, the peak and the scenarios running at the peak.
+  A run under its budget says its peak and the budget.
+  `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run, and `src/bdd/memory.test.ts` checks each is a scenario of the suite.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.

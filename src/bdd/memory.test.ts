@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  budgetFrom, grewTooMuch, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
+  NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
+  type ScenarioLine,
+} from "./memory.ts";
+
+const MIB = 1024 ** 2;
+const GIB = 1024 ** 3;
+const features = join(import.meta.dirname, "..", "..", "features");
+
+test("the budget is one constant below a cell's 4 GiB, and a nested run's heap cap is below that", () => {
+  assert.ok(MEMORY_BUDGET_BYTES < 4 * GIB);
+  assert.ok(NESTED_HEAP_CAP_MIB * MIB < MEMORY_BUDGET_BYTES);
+});
+
+test("the growth threshold is below what a nested run left in the test process would grow it by, 512 MiB", () => {
+  assert.ok(NESTED_GROWTH_THRESHOLD_MIB > 0 && NESTED_GROWTH_THRESHOLD_MIB < 512);
+});
+
+test("each scenario the harness lists as starting a nested run is a scenario of the suite", () => {
+  const names = new Set(readdirSync(features).filter((f) => f.endsWith(".feature"))
+    .flatMap((f) => [...readFileSync(join(features, f), "utf8").matchAll(/^\s*Scenario(?: Outline)?:\s*(.+?)\s*$/gm)].map((m) => m[1])));
+  for (const n of NESTED_RUN_SCENARIOS) assert.ok(names.has(n), `no scenario is named "${n}"`);
+  assert.equal(new Set(NESTED_RUN_SCENARIOS).size, NESTED_RUN_SCENARIOS.length);
+});
+
+test("sizes are written in MiB, whole ones without a decimal", () => {
+  assert.equal(size(64 * MIB), "64 MiB");
+  assert.equal(size(2 * GIB), "2048 MiB");
+  assert.equal(size(100.25 * MIB), "100.3 MiB");
+});
+
+test("the budget is the constant unless BDD_MEMORY_BUDGET_MIB sets one, in MiB", () => {
+  assert.deepEqual(budgetFrom({}), { bytes: MEMORY_BUDGET_BYTES });
+  assert.deepEqual(budgetFrom({ [MEMORY_BUDGET_ENV]: "" }), { bytes: MEMORY_BUDGET_BYTES });
+  assert.deepEqual(budgetFrom({ [MEMORY_BUDGET_ENV]: "64" }), { bytes: 64 * MIB });
+  for (const bad of ["0", "-1", "lots", "2g"]) {
+    const r = budgetFrom({ [MEMORY_BUDGET_ENV]: bad });
+    assert.ok("error" in r, bad);
+    assert.match(r.error, /BDD_MEMORY_BUDGET_MIB/);
+  }
+});
+
+test("only the run's own test process, whose parent the setting names, writes to the run's directory", () => {
+  assert.equal(runMemoryDir({ [RUN_MEMORY]: "42:/tmp/x" }, 42), "/tmp/x");
+  assert.equal(runMemoryDir({ [RUN_MEMORY]: "42:/tmp/x" }, 43), undefined);
+  assert.equal(runMemoryDir({}, 42), undefined);
+});
+
+test("this process's tree holds it, and its resident memory reads above zero", () => {
+  assert.ok(processTree(process.pid).includes(process.pid));
+  assert.ok(rssOf(process.pid) > 0);
+  const s = sample(process.pid);
+  assert.ok(s.totalBytes >= s.testBytes && s.testBytes > 0);
+});
+
+const samples = (...points: [number, number][]): Sample[] => points.map(([at, mib]) => ({ at, totalBytes: mib * MIB, testBytes: 100 * MIB }));
+
+test("the scenario holding memory through a plateau is the one at the peak, not one that ran briefly at its start", () => {
+  const s = samples([0, 100], [100, 356], [200, 360], [300, 357], [400, 356], [500, 358], [600, 357], [700, 100]);
+  const at = peakScenarios(s, [
+    { name: "holds", startedAt: 0, finishedAt: 650 },
+    { name: "light one", startedAt: 0, finishedAt: 210 },
+    { name: "light two", startedAt: 0, finishedAt: 210 },
+  ]);
+  assert.deepEqual(at, ["holds"]);
+});
+
+test("two scenarios holding memory together are both at the peak", () => {
+  const s = samples([0, 100], [100, 600], [200, 610], [300, 605], [400, 100]);
+  assert.deepEqual(peakScenarios(s, [{ name: "one", startedAt: 0, finishedAt: 350 }, { name: "two", startedAt: 50, finishedAt: 340 }]).sort(), ["one", "two"]);
+});
+
+test("a run with no scenario running at any sample names none at its peak", () => {
+  assert.deepEqual(peakScenarios(samples([0, 100]), []), []);
+});
+
+const finish = (name: string, startedAt: number, finishedAt: number, extra: Partial<Extract<ScenarioLine, { event: "finish" }>> = {}): ScenarioLine => ({
+  event: "finish", id: name, oomKills: [],
+  scenario: { name, startedAt, finishedAt, rssBeforeBytes: 200 * MIB, rssAfterBytes: 210 * MIB, nestedRuns: [] },
+  ...extra,
+});
+
+test("the record counts the test process and its child processes together, with its peak, budget and scenarios", () => {
+  const r = memoryRecord({
+    budgetBytes: 64 * MIB, testPid: 7,
+    samples: [{ at: 10, totalBytes: 300 * MIB, testBytes: 250 * MIB }, { at: 20, totalBytes: 500 * MIB, testBytes: 260 * MIB }],
+    lines: [{ event: "start", id: "a", name: "a", startedAt: 5 }, finish("a", 5, 30)],
+  });
+  assert.deepEqual(r.counted, ["test process", "child processes"]);
+  assert.equal(r.peakBytes, 500 * MIB);
+  assert.equal(r.testProcessPeakBytes, 260 * MIB);
+  assert.equal(r.testProcessStartBytes, 200 * MIB);
+  assert.deepEqual(r.peakScenarios, ["a"]);
+  assert.equal(r.scenarios.length, 1);
+  assert.deepEqual(r.oomKills, []);
+});
+
+test("a test process killed outright is recorded as an out-of-memory kill, with the scenario running", () => {
+  const r = memoryRecord({
+    budgetBytes: GIB, testPid: 7, testKilled: true,
+    samples: [{ at: 10, totalBytes: 300 * MIB, testBytes: 250 * MIB }],
+    lines: [{ event: "start", id: "a", name: "a", startedAt: 5 }],
+  });
+  assert.deepEqual(r.oomKills, [{ pid: 7, scenario: "a" }]);
+});
+
+test("a run whose peak reached its budget says so, naming the budget, the peak and the scenarios at the peak", () => {
+  const r = memoryRecord({
+    budgetBytes: 64 * MIB, testPid: 7,
+    samples: [{ at: 10, totalBytes: 300 * MIB, testBytes: 250 * MIB }],
+    lines: [{ event: "start", id: "a", name: "Holds 256", startedAt: 5 }, finish("Holds 256", 5, 30)],
+  });
+  const said = overBudget(r);
+  assert.ok(said);
+  assert.match(said, /went over its memory budget of 64 MiB/);
+  assert.match(said, /peak[^\n]*300 MiB/);
+  assert.match(said, /"Holds 256"/);
+});
+
+test("a run under its budget says nothing of going over it", () => {
+  const r = memoryRecord({ budgetBytes: 2 * GIB, testPid: 7, samples: [{ at: 10, totalBytes: 300 * MIB, testBytes: 250 * MIB }], lines: [] });
+  assert.equal(overBudget(r), undefined);
+  assert.doesNotMatch(underBudget(r), /\b(over|exceed|reach)/i);
+  assert.match(underBudget(r), /2048 MiB/);
+});
+
+test("a nested-run scenario that grows the test process by more than the threshold fails, naming the threshold, the increase and the scenario", () => {
+  assert.equal(grewTooMuch("s", 100 * MIB, 100 * MIB + NESTED_GROWTH_THRESHOLD_MIB * MIB), undefined);
+  const why = grewTooMuch("Keeps 512", 100 * MIB, 612 * MIB);
+  assert.ok(why);
+  assert.match(why, new RegExp(`\\b${NESTED_GROWTH_THRESHOLD_MIB} MiB\\b`));
+  assert.match(why, /\b512 MiB\b/);
+  assert.match(why, /"Keeps 512"/);
+});

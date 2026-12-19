@@ -15,13 +15,20 @@
 //
 // The run lists the processes its scenarios start in a directory of its own, named to cucumber-js in RUN_PROCESSES, and
 // once cucumber-js has ended, however it ended, it kills any still running (PBI 468, src/bdd/scenario-processes.ts).
+//
+// The run holds to a memory budget (#661, src/bdd/memory.ts). While cucumber-js runs, the run samples the resident
+// memory of the test process, cucumber-js's own, and every process under it, and the test process writes a line of each
+// scenario to a directory the run names in RUN_MEMORY (features/support/memory.ts). Once cucumber-js has ended, the run
+// writes its memory record to MEMORY_RECORD. A run whose peak reached the budget exits non-zero, saying so last, with
+// the budget, the peak and the scenarios running at the peak.
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
+import { budgetFrom, MEMORY_RECORD, memoryRecord, overBudget, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
 const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
@@ -59,24 +66,40 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     process.stderr.write(`npm run bdd: ${count.error}\n`);
     return 2;
   }
+  const budget = budgetFrom(env);
+  if ("error" in budget) {
+    process.stderr.write(`npm run bdd: ${budget.error}\n`);
+    return 2;
+  }
   const registry = mkdtempSync(join(tmpdir(), "bdd-pg-"));
   const guard = startGuard(registry);
   const bin = join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
   const listed = mkdtempSync(join(tmpdir(), "bdd-run-processes-"));
+  const memory = mkdtempSync(join(tmpdir(), "bdd-run-memory-"));
   const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], {
     cwd,
-    env: { ...env, [REGISTRY_ENV]: registry, [RUN_PROCESSES]: listed },
+    env: { ...env, [REGISTRY_ENV]: registry, [RUN_PROCESSES]: listed, [RUN_MEMORY]: `${process.pid}:${memory}` },
     stdio: "inherit",
   });
+  const samples: Sample[] = [];
+  const sampler = setInterval(() => {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) samples.push(sample(child.pid));
+  }, SAMPLE_MS);
+  let killed = false;
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
   const handlers = (["SIGINT", "SIGTERM"] as const).map((s) => [s, forward(s)] as const);
   for (const [s, h] of handlers) process.on(s, h);
+  let code: number;
   try {
-    return await new Promise<number>((resolve, reject) => {
+    code = await new Promise<number>((resolve, reject) => {
       child.on("error", reject);
-      child.on("close", (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+      child.on("close", (c, signal) => {
+        killed = signal === "SIGKILL";
+        resolve(c ?? (signal ? 1 : 0));
+      });
     });
   } finally {
+    clearInterval(sampler);
     await stopRegistered(registry);
     // The guard finds the registry empty, removes it, and exits. One that never started leaves it to this process.
     if (guard.pid === undefined) rmSync(registry, { recursive: true, force: true });
@@ -85,6 +108,37 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     const left = await endRunProcesses(listed);
     if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
   }
+  const record = writeRecord(cwd, memoryRecord({ budgetBytes: budget.bytes, testPid: child.pid ?? -1, samples, lines: readLines(memory), testKilled: killed }));
+  rmSync(memory, { recursive: true, force: true });
+  const over = overBudget(record);
+  // Said last, so the budget's message is the last thing the run says.
+  process.stderr.write(`${over ?? underBudget(record)}\n`);
+  return over ? code || 1 : code;
+}
+
+/** The lines the test process wrote of its scenarios in the run's directory `dir`. */
+function readLines(dir: string): ScenarioLine[] {
+  const file = join(dir, SCENARIO_LINES);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => {
+    try {
+      return [JSON.parse(l) as ScenarioLine];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Writes `record` to MEMORY_RECORD under `cwd`, and gives it back. */
+function writeRecord(cwd: string, record: MemoryRecord): MemoryRecord {
+  const file = join(cwd, MEMORY_RECORD);
+  try {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  } catch (e) {
+    process.stderr.write(`npm run bdd: couldn't write the run's memory record to ${MEMORY_RECORD}: ${String(e)}\n`);
+  }
+  return record;
 }
 
 /** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own, reading a pipe this process holds until it ends. */

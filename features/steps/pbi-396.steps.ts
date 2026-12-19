@@ -26,8 +26,8 @@
 // its message report. The runs of PBI 157 and PBI 158 record every real timer the factory's code sets in their
 // processes, through PBI396_REAL_TIMERS, so a worker of theirs that wasn't started on a fake clock shows up there.
 import { After, Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
+import { startNestedRun } from "../../src/bdd/nested-runs.ts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -669,10 +669,11 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   const env = { ...process.env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
   let out = "";
   // Each nested run loads the whole suite, so it takes one of the suite's few nested-run slots (features/support/nested-runs.ts).
-  const code = await inNestedSlot(() => {
-    const child = spawn(process.execPath, [bin, ...args], { cwd: process.cwd(), env, stdio: ["ignore", "pipe", "pipe"] });
-    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => void (out += b.toString()));
-    return new Promise<number | null>((resolve) => child.on("close", (c) => resolve(c)));
+  // A nested suite run, so it runs in a child process with the harness's heap cap (#661).
+  const code = await inNestedSlot(async () => {
+    const r = await startNestedRun({ command: process.execPath, args: [bin, ...args], cwd: process.cwd(), env }).ended.catch((e: Error & { out?: string }) => ({ code: null, out: `${e.out ?? ""}\n${e.message}` }));
+    out = r.out;
+    return r.code;
   });
   const suite: Suite = { code, out, cases: [], pickles: 0 };
   if (existsSync(report)) {

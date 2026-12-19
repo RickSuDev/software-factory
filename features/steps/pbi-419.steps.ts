@@ -22,8 +22,8 @@
 // @ac-4 runs `npm run bdd -- --tags "not @local"` in a scratch copy of the repo, as PBI 390's owner runs do. The @local
 // scenarios are left out because this scenario is one, and it would run itself.
 import { After, Given, Then, When } from "@cucumber/cucumber";
+import { startNestedRun } from "../../src/bdd/nested-runs.ts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -355,20 +355,17 @@ async function runInner(world: object, pbi284Name?: string): Promise<Inner> {
   ];
   // The inner run loads the whole suite, so it takes one of the suite's few nested-run slots
   // (features/support/nested-runs.ts), and its own timeout starts once it has one.
-  const out = await inNestedSlot(() => new Promise<{ status: number | null; out: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: string[] = [];
-    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => chunks.push(b.toString()));
-    const timer = setTimeout(() => child.kill("SIGKILL"), INNER_TIMEOUT_MS);
-    child.on("error", (e) => {
+  // A nested suite run, so it runs in a child process with the harness's heap cap (#661).
+  const out = await inNestedSlot(async () => {
+    const nested = startNestedRun({ command: process.execPath, args, cwd: repo, env });
+    const timer = setTimeout(() => nested.kill("SIGKILL"), INNER_TIMEOUT_MS);
+    try {
+      const { code, out } = await nested.ended;
+      return { status: code, out };
+    } finally {
       clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (status) => {
-      clearTimeout(timer);
-      resolve({ status, out: chunks.join("") });
-    });
-  }));
+    }
+  });
   const lines = existsSync(records) ? readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   for (const l of lines) if (l.event === "pid") c.pids.push(l.pid);
   const report = existsSync(reportFile) ? readFileSync(reportFile, "utf8") : "";

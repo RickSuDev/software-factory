@@ -22,8 +22,8 @@
 // "CI picks the BDD scenarios it runs" reads the tag expression CI's workflow hands `npm run bdd -- --tags`, and has
 // cucumber-js list, in a dry run with the suite's step definitions, the scenarios that expression selects.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
+import { startNestedRun } from "../../src/bdd/nested-runs.ts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -176,17 +176,15 @@ function ciTags(): string {
 function dryRun(tags: string, name: string): Promise<string> {
   const bin = join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
   const args = [bin, "--dry-run", "--import", "features/support/**/*.ts", "--import", "features/steps/**/*.ts", "--tags", tags, "--name", exactName(name), "--format", "message"];
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout.on("data", (b: Buffer) => out.push(b));
-    child.stderr.on("data", (b: Buffer) => err.push(b));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code !== 0) reject(new Error(`cucumber-js couldn't list CI's scenarios (code ${code}):\n${Buffer.concat(err).toString()}`));
-      else resolve(Buffer.concat(out).toString());
-    });
+  // It loads the whole suite, so it runs as a nested run, in a child process with the harness's heap cap (#661).
+  const nested = startNestedRun({ command: process.execPath, args, cwd: repo });
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  nested.child.stdout!.on("data", (b: Buffer) => out.push(b));
+  nested.child.stderr!.on("data", (b: Buffer) => err.push(b));
+  return nested.ended.then(({ code }) => {
+    if (code !== 0) throw new Error(`cucumber-js couldn't list CI's scenarios (code ${code}):\n${Buffer.concat(err).toString()}`);
+    return Buffer.concat(out).toString();
   });
 }
 

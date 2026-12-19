@@ -4034,6 +4034,36 @@ Feature: Export invoices to CSV
 
     A server another run, or no run, started is in no registry of this run's, so it keeps running.
 
+    The full suite stays under a cell's 4 GiB (#661).
+
+    A scenario that starts a nested suite or factory run,
+
+    such as a run of <code>bdd:repeat</code> or the workers of a standby takeover,
+
+    runs it in a child process of its own,
+
+    started with an explicit heap cap of 1536 MiB, below 4 GiB,
+
+    whatever cap the test process itself was started with.
+
+    That process has exited by the time its scenario finishes:
+
+    one still running then is killed, and its scenario fails, naming it.
+
+    A nested run killed by a signal, as the out-of-memory killer kills a process, or one that runs out of heap,
+
+    fails only its own scenario.
+
+    The harness reads the test process's resident memory just before and just after each scenario,
+
+    and a scenario that started a nested run and grew it by more than 384 MiB fails, naming the threshold, the increase and the scenario.
+
+    The run samples the resident memory of the test process and its child processes together while it runs,
+
+    and records the peak, the scenarios running at the peak, and each scenario's growth and nested runs in <code>reports/bdd-memory.json</code>.
+
+    A run whose peak reaches the suite's memory budget, 3584 MiB, fails, naming the budget, the peak and the scenarios at the peak.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Reading runner results.</b>

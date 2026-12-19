@@ -1247,11 +1247,16 @@ stateDiagram-v2
 
     A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
 
-    until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
+    until that CI run finishes or the repo's <code>ci_pending_minutes</code>, 60 by default, have passed since the stage began waiting on the commit (PBI 853).
 
     The control plane takes a start of waiting later than its own clock as its own clock,
 
-    since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
+    since a cell's clock may be skewed and a wait that began in the future would never reach the cap.
+
+    The cap is the <code>ci_pending_minutes</code> the cell waited under, from the run's pinned config,
+    which the control plane reads itself when the cell ends its claim, rather than take the cell's word for it, and the <code>ci_pending</code> transition records,
+    so the scheduler frees the item when the cell would ask, even when <code>main</code>'s config has changed since the run began.
+    Only for a wait that recorded no cap does the scheduler read the repo's <code>ci_pending_minutes</code> from its <code>.factory/config.yml</code> on <code>main</code>, as §6 "Repo config" describes.
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
@@ -2187,6 +2192,10 @@ stateDiagram-v2
 
       and runs none of <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code>.
 
+      Green's brief tells its agent so: the agent runs the scenarios and unit tests its change touches,
+
+      and leaves the full suite, <code>commands.test</code> and <code>commands.lint</code> to CI, which names any scenario failing elsewhere on Green's next claim.
+
       CI still running on the commit ends the claim as at stage 7 (PBI 515):
 
       the attempt counts against no retries,
@@ -2216,9 +2225,13 @@ stateDiagram-v2
 
       and the next attempt's brief names each scenario CI failed, as the control plane reads them from the run's job log, and links the run.
 
-      CI still running 60 minutes after the push makes the item claimable,
+      CI still running <code>ci_pending_minutes</code> after the push, 60 by default, makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI on the commit once more before it asks the pending-CI question:
+
+      CI that passed by then goes on as after a pass, CI that failed goes back to Green with its failed checks as findings,
+
+      and only CI still running then is asked about.
 
       When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 
@@ -2442,7 +2455,7 @@ stateDiagram-v2
 
       for a re-run or a push,
 
-      and after 60 minutes asks a person instead.
+      and after a fixed hour, whatever the repo's <code>ci_pending_minutes</code>, asks a person instead.
 
       A pass on the re-run counts as green,
 
@@ -2621,9 +2634,9 @@ stateDiagram-v2
 
       then goes to Needs input (PBI 216).
 
-      CI still pending 60 minutes after the cell began waiting on a commit goes to Needs input,
+      CI still pending <code>ci_pending_minutes</code> after the cell began waiting on a commit, 60 by default, goes to Needs input,
 
-      with a question naming each check still pending.
+      with a question naming each check still pending, once a last read of CI on the commit finds it still running.
 
       While a break on main stands, as Red main in §10 describes,
 
@@ -2641,7 +2654,7 @@ stateDiagram-v2
 
       so it never goes back to stage 5 or uses up a retry,
 
-      and each commit gets its own 60 minutes (PBI 234).
+      and each commit gets its own <code>ci_pending_minutes</code> (PBI 234, PBI 853).
 
       A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
 
@@ -2751,11 +2764,17 @@ stateDiagram-v2
 
       so its next claim reads CI rather than run the stage's agent again on a commit already pushed.
 
-      The 60 minutes run from when the stage began waiting on the commit, across claims,
+      The repo's <code>ci_pending_minutes</code> run from when the stage began waiting on the commit, across claims,
 
       so CI still running then makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI on the commit once more before it asks the pending-CI question (PBI 853).
+
+      CI that passed by then goes on as after a pass,
+
+      and CI that failed goes back to Green with its failed checks as findings, with no pending-CI question asked.
+
+      Only CI still running at that last read is asked about, and the question names each check still pending then.
 
       A re-run's CI is still waited on inside the claim</td></tr>
 
@@ -3111,11 +3130,11 @@ stateDiagram-v2
 
       as before.
 
-      CI still pending on a fix 60 minutes after the cell began waiting on it,
+      CI still pending on a fix <code>ci_pending_minutes</code> after the cell began waiting on it,
 
       here or in address,
 
-      goes to Needs input as at stage 7 (PBI 234).
+      goes to Needs input as at stage 7, after the same last read of CI (PBI 234).
 
       A finding still held after 2 replies,
 
@@ -5756,7 +5775,8 @@ commands:                       # what the SOP's cmd checks call
   test: npm test
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
-command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs</pre>
+command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
+ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks</pre>
 
   <ul>
 
@@ -5951,6 +5971,30 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
 
     This repo sets 40.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Pending-CI cap.</b>
+
+    <code>ci_pending_minutes</code> sets how many minutes the factory waits on CI still running on a commit a stage pushed before it asks the pending-CI question.
+
+    The scheduler passes the item over while that CI runs, until the cap has passed since the stage began waiting on the commit,
+    using the cap the cell read from the run's pinned config and recorded on its <code>ci_pending</code> transition,
+    and the config on <code>main</code> only for a wait that recorded none,
+
+    and a cell that waits on CI on a fix inside its claim, in PR review or address, waits that long too.
+
+    The claim made once the cap has passed reads CI once more first,
+
+    and asks only when CI is still running then.
+
+    It's 60 when the key is missing.
+
+    As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
+
+    and the readiness check's reason names <code>ci_pending_minutes</code>.
+
+    This repo sets 90, since its full suite in CI can run past an hour (PBI 853).
 
     <span class="tag call">My call</span></li>
 
@@ -8399,6 +8443,33 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    A stage attempt whose push fails ends its claim at once (PBI 634),
+    whether GitHub rejected the push,
+    a repository rule on GitHub declined it,
+    or the network still failed it after its retries.
+    The cell reports the attempt failed with the push's error as its message,
+    and that report ends the claim,
+    since the cell exits on the error next.
+    The item goes back to Queued at the same stage through the event <code>attempt_failed</code>,
+    which names the attempt and carries its message,
+    so its history says the push failed rather than that a lease ran out,
+    and its WIP slot is free at the next tick.
+    A push GitHub declines every time,
+    as a rule requiring signed commits does,
+    would otherwise loop through claim, stage and failed push.
+    So the third claim in a row of the run to end on a failed push at one stage
+    sends the item to Failed through <code>retries_exhausted</code> instead of to Queued,
+    with the number of failed pushes,
+    the run's attempts,
+    and a question that names the stage and carries the push's error,
+    so a person looks at it.
+    Any other end of a claim,
+    or a failed push at another stage,
+    breaks the row.
+    An operator's stop on the item keeps the claim, as it does for a stopped attempt.
+    A cell that can't reach the cell API to report the failure,
+    or that stops answering,
+    still has its claim ended by the expiry sweep once its lease runs out.
     When the cell API turns down an attempt's <code>started</code> stage report,
     or the one that ends it,
     with 400,

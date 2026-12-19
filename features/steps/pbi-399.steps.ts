@@ -52,6 +52,8 @@ type Ctx = {
   parse: string; bddRun: string; test: string; lint: string;
   /** The raw YAML of `command_timeout_minutes`, or null when the config has no such key. */
   timeout: string | null;
+  /** More lines of the config, as PBI 853's `ci_pending_minutes`. */
+  extra: string[];
   plans: Map<string, Behaviour[]>;
   /** The scenarios bdd.run's whole report holds, all passing, unless a step sets its runs. */
   scenarios: Row[];
@@ -212,18 +214,24 @@ function configYaml(m: Ctx): string {
     "bdd:", `  parse: ${JSON.stringify(m.parse)}`, `  run: ${JSON.stringify(m.bddRun)}`, "  report: reports/bdd.ndjson",
     "commands:", `  test: ${JSON.stringify(m.test)}`, `  lint: ${JSON.stringify(m.lint)}`,
     ...(m.timeout === null ? [] : [`command_timeout_minutes: ${m.timeout}`]),
+    ...m.extra,
   ].join("\n") + "\n";
 }
 
 Before({ tags: "@pbi-399" }, function () {
-  const c = setUp(this, "green", true);
+  begin(this);
+});
+
+/** This file's run, clock and repo, which PBI 853's config scenarios use too. */
+function begin(world: object): void {
+  const c = setUp(world, "green", true);
   const m: Ctx = {
-    parse: "npm run bdd -- --dry-run", bddRun: "npm run bdd", test: "npm test", lint: "npm run lint", timeout: null,
+    parse: "npm run bdd -- --dry-run", bddRun: "npm run bdd", test: "npm test", lint: "npm run lint", timeout: null, extra: [],
     plans: new Map(), scenarios: c.scenarios.map((s) => ({ name: s.name, tags: s.tags, state: "passed" as State })),
     bin: join(c.root, "pbi399-bin"), planFile: join(c.root, "pbi399-plan.json"), logFile: join(c.root, "pbi399-runs.jsonl"),
     clockFile: join(c.root, "pbi399-clock"), ran: null, blocked: null, started: false, readiness: null, read: null,
   };
-  (this as { pbi399?: Ctx }).pbi399 = m;
+  (world as { pbi399?: Ctx }).pbi399 = m;
   mkdirSync(m.bin);
   writeFileSync(join(m.bin, "npm"), fakeNpm(m.planFile, m.logFile, m.clockFile));
   chmodSync(join(m.bin, "npm"), 0o755);
@@ -237,7 +245,7 @@ Before({ tags: "@pbi-399" }, function () {
   // The config the cell runs with is the repo's config.yml as the factory parses it.
   c.editConfig = (config) => Object.assign(config, parseRepoConfig(configYaml(m)));
   c.deps = { shell: timedShell(m) };
-});
+}
 
 async function runStage(world: object, stage: "red" | "green"): Promise<void> {
   const m = mine(world);
@@ -342,6 +350,22 @@ function runsOf(world: object, cmd: string): Entry[] {
 
 export const pbi399 = {
   active: (world: object) => (world as { pbi399?: Ctx }).pbi399 !== undefined,
+  /** PBI 853: sets up this file's run, so its readiness check and config reads run in another feature's scenario. */
+  begin,
+  /** PBI 853: adds a line to the repo's config.yml, such as `ci_pending_minutes: 90`. */
+  addLine(world: object, line: string) { mine(world).extra.push(line); },
+  /** PBI 853: sets `command_timeout_minutes` to the raw YAML `value`. */
+  setTimeout(world: object, value: string) { mine(world).timeout = value; },
+  /** The repo's config.yml as the scenario has it so far. */
+  configYaml: (world: object) => configYaml(mine(world)),
+  /** The reasons the readiness check gave, once it ran. */
+  reasons(world: object): string[] {
+    const r = mine(world).readiness;
+    assert.ok(r, "the readiness check didn't run");
+    return r.results.map((v) => v.reason);
+  },
+  /** The config the factory read, or why it's invalid. */
+  read(world: object) { return mine(world).read; },
   readConfig(world: object, path: string) {
     const m = mine(world);
     const file = join(repo, path);
@@ -470,10 +494,12 @@ When("the cell starts the run", long, async function () {
 When("the factory checks the repo's readiness for item {int}", async function (item: number) {
   const m = mine(this);
   let configValid = true;
+  let configError: string | undefined;
   try {
     parseRepoConfig(configYaml(m));
-  } catch {
+  } catch (e) {
     configValid = false;
+    configError = (e as Error).message;
   }
   const backlog = fakeBacklog();
   const id = await backlog.seed({ externalId: String(item), title: `Item ${item}`, acceptanceCriteria: ["Totals add up"] });
@@ -482,7 +508,7 @@ When("the factory checks the repo's readiness for item {int}", async function (i
   const dor = await loadPolicy(async () => null, "dor");
   const judge = async (_i: unknown, d: { criteria: { index: number }[] }) =>
     [...d.criteria.map((cr) => JSON.stringify({ index: cr.index, status: "passed", reason: "ok" })), JSON.stringify({ flags: [] })].join("\n");
-  m.readiness = await gate(found, { readinessSha: "pbi-399", dor, dodExists: true, configValid, repoKnown: true, judge, adapter: backlog.adapter });
+  m.readiness = await gate(found, { readinessSha: "pbi-399", dor, dodExists: true, configValid, configError, repoKnown: true, judge, adapter: backlog.adapter });
 });
 
 // ---- Then: the stage ----

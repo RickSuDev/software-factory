@@ -364,6 +364,24 @@ function prUrlFor(run: Run, prNumber: number, sent: unknown): string {
   return url;
 }
 
+/** PBI 634: the number of claims in a row of one run that may end on a failed push at one stage. The last sends the item to Failed. */
+export const PUSH_FAILURES_TO_FAIL = 3;
+
+/** PBI 634: how many of the run's latest claims, in a row, ended through attempt_failed at `stageId`. Any other end of
+ *  a claim, or one at another stage, breaks the row. */
+async function pushFailuresInARow(c: pg.PoolClient, run: { run_id: string; item_id: string }, stageId: string): Promise<number> {
+  const ends = await c.query<{ event: string; stage: string | null; actor_id: string }>(
+    `select payload->>'event' as event, payload->>'stageId' as stage, actor_id from event
+     where item_id = $1 and kind = 'transition' and payload->>'from' = 'InProgress' order by at desc limit $2`,
+    [run.item_id, PUSH_FAILURES_TO_FAIL]);
+  let n = 0;
+  for (const e of ends.rows) {
+    if (e.event !== "attempt_failed" || e.stage !== stageId || e.actor_id !== run.run_id) break;
+    n++;
+  }
+  return n;
+}
+
 function question(v: unknown, kind: "sign_off" | "needs_input"): string {
   const q = v as { kind?: unknown; body?: unknown } | undefined;
   oneOf(q?.kind, "question.kind", [kind]);
@@ -881,6 +899,31 @@ const routes: Record<string, Route> = {
       } else if (!(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
         await closeStartedAttempts(c, run.item_id, now);
         await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
+      }
+    }
+    // PBI 634: a failed attempt whose push failed, GitHub rejecting it or the network failing it past its retries, ends
+    // the claim with its report, since its cell exits next. The item goes back to Queued at once, its run's next stage
+    // left as a lease running out leaves it, so the next claim runs the stage again. The event names the attempt and
+    // carries its message as stored. An operator's stop_run on the item keeps the claim, as a stopped attempt's does,
+    // so the scheduler's stop handling holds.
+    // A push GitHub declines every time, as a rule requiring signed commits does, would otherwise loop: claim, run the
+    // stage's agent, push declined, back to Queued, claimed again within seconds. So the PUSH_FAILURES_TO_FAIL'th claim
+    // in a row of the run to end this way at one stage sends the item to Failed through retries_exhausted instead,
+    // with the push's error as what the stage failed on, so a person looks at it.
+    if (status === "failed" && body.endsClaim === true && !(await overridesOver(deps, c, run, now)).stopRun) {
+      const stored = (await c.query<{ message: string | null }>(
+        "select message from stage_run where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt])).rows[0];
+      const inARow = await pushFailuresInARow(c, run, stageId);
+      await closeStartedAttempts(c, run.item_id, now);
+      if (inARow + 1 >= PUSH_FAILURES_TO_FAIL) {
+        const attempts = await c.query("select stage_id, attempt, status from stage_run where run_id = $1 order by started_at, attempt", [run.run_id]);
+        const why = `The ${stageId} stage's push failed on ${inARow + 1} claims in a row, so the item stops here for a person to look at.` +
+          (stored.message ? `\n\n${stored.message}` : "");
+        await transitionItem(c, run.item_id, "retries_exhausted", { actor: "agent", actorId: run.run_id },
+          { stageId, attempt, pushFailures: inARow + 1, attempts: attempts.rows, question: why });
+      } else {
+        await transitionItem(c, run.item_id, "attempt_failed", { actor: "agent", actorId: run.run_id },
+          { stageId, attempt, status: "failed", message: stored.message });
       }
     }
     const usage = body.usage as { utilization?: unknown; resetsAt?: unknown } | undefined;

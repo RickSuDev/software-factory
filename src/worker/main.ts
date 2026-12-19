@@ -7,7 +7,9 @@
 // Each scheduler tick records the worker's heartbeat, the time it started, in worker_heartbeat (PBI 158). It builds the
 // cell image from `main`'s fetched commit before the egress proxy, which runs from it, and then keeps it current with
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
-import type { RunningFactory } from "../scheduler/live-evidence.ts";
+// PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
+import "./process-output.ts";
+import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
 import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
@@ -537,6 +539,7 @@ function jobs(
   const ciMemo: CiMemo = new Map();
   const filesMemo: FilesMemo = new Map();
   const recheckHours: RecheckHoursMemo = new Map();
+  const liveEvidence = liveEvidenceMemo();
   const slow = { clock };
   // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
@@ -548,7 +551,7 @@ function jobs(
     try {
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
-        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours,
+        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
       });
     } finally {

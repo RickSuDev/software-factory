@@ -22,7 +22,7 @@ import type { Launcher } from "./launcher.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
-import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type RunningFactory } from "./live-evidence.ts";
+import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
 const DAY_MS = 86_400_000;
@@ -52,6 +52,8 @@ export type TickDeps = {
   filesMemo?: FilesMemo;
   /** PBI 369: each repo's `failed_recheck_hours` kept across ticks. Absent, each pass reads config.yml afresh. */
   recheckHours?: RecheckHoursMemo;
+  /** PBI 960: what the live evidence check read from GitHub, kept across ticks. Absent, each pass reads afresh. */
+  liveEvidence?: LiveEvidenceMemo;
   /**
    * The transaction each claim runs in, its pick, lease and pins (PBI 582). The worker runs it on its lock connection,
    * so a claim holds an item's row lock only while the worker's lock session lives, and can't commit once that session
@@ -112,7 +114,10 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   await pollMergedCi(d);
   if (d.factory) {
     w.step("checking live evidence");
-    await checkLiveEvidence({ pool: d.pool, repoHost: d.repoHost, backlogFor: d.backlogFor, now: d.now, factory: d.factory });
+    await checkLiveEvidence({
+      pool: d.pool, repoHost: d.repoHost, backlogFor: d.backlogFor, now: d.now, factory: d.factory,
+      ...(d.liveEvidence ? { memo: d.liveEvidence } : {}),
+    });
   }
   w.step("re-checking Failed items");
   await recheckFailed(d);

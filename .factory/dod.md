@@ -6,7 +6,7 @@ An Increment of the software factory is done when every line below holds. The fa
 - [ ] Prose rules hold in every Markdown and HTML file. `run: node scripts/prose-lint.mjs $(git ls-files '*.md' '*.html')`
 - [ ] The spec and the Phase 0 plan describe any behaviour this change adds or alters, in the same PR.
 - [ ] The diff holds no real credential: any secret, token or connection string in it is a test placeholder.
-- [ ] The PR body's "Live evidence" section names a log line the worker prints, or an API route and what its answer holds, that proves the change in the running factory. A change that shows nothing at run time says so there, naming nothing in backticks.
+- [ ] The PR body's "Live evidence" section names one check that proves the change in the running factory: a log line the worker prints, or an API route and what its answer holds. A change that acts only on a rare event logs a line when its code loads, and names that line. A change to no file the factory runs, such as docs or tests alone, says so there, naming nothing in backticks.
 
 No line asks the PR body to name its plan task or spec section. `dor.md` already requires that of every item before the factory takes it, and the PR links its item with `Refs #n`. The cell checks these lines in a container without `gh`, mostly before the PR opens, so such a line was usually left for the person who merges, and the factory then waited for a person to tick it before it merged.
 

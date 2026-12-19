@@ -47,7 +47,25 @@ export type LiveEvidenceDeps = {
   backlogFor: (sourceId: string) => BacklogAdapter;
   now: Date;
   factory: RunningFactory;
+  /** What GitHub said, kept across ticks so a held item doesn't cost GitHub calls on every one. Absent, each pass reads afresh. */
+  memo?: LiveEvidenceMemo;
 };
+
+/** How long a repo's `live_evidence_hours`, or a running commit found not to contain a merge, is trusted before it's read again. */
+export const LIVE_EVIDENCE_REREAD_MS = 10 * 60_000;
+
+/**
+ * What the live evidence check read from GitHub, kept for the worker's life. `contains` is keyed by the running commit
+ * and the merge: a running commit found to contain the merge always does, so it's never asked again, and one found not
+ * to is asked again after LIVE_EVIDENCE_REREAD_MS, in case GitHub's view of main was behind. `hours` is each repo's
+ * `live_evidence_hours`, with when it was read.
+ */
+export type LiveEvidenceMemo = {
+  contains: Map<string, { contains: boolean; at: number }>;
+  hours: Map<string, { hours: number; at: number }>;
+};
+
+export const liveEvidenceMemo = (): LiveEvidenceMemo => ({ contains: new Map(), hours: new Map() });
 
 /** What Floor's Waiting on you row says of an item whose evidence is overdue: the check, what was found, the commit. */
 export type LiveEvidenceOverdue = { check: string; found: string; commit: string };
@@ -77,7 +95,7 @@ export function liveEvidenceSection(body: string): string | null {
 /**
  * What the PR body's "Live evidence" section names. A route is written `GET /route` in backticks, followed by what its
  * answer holds in backticks. A log line is the first text in backticks. Null when there's no section, or it names
- * neither, as a section saying the change shows nothing at run time does: such an item is Done when CI passes on main.
+ * neither, as a section saying the change touches no file the factory runs does: such an item is Done when CI passes on main.
  */
 export function parseLiveEvidence(body: string): LiveEvidence | null {
   const section = liveEvidenceSection(body);
@@ -149,8 +167,7 @@ async function checkOne(d: LiveEvidenceDeps, row: Row, current: { sha: string; s
     await withTx(d.pool, (c) => transitionItem(c, row.item_id, "dod_verified", system));
     return;
   }
-  const contains = current.sha === row.merge_sha || (await d.repoHost.commitsAfter(repo, BASE, row.merge_sha)).includes(current.sha);
-  if (!contains) return;
+  if (!(await containsMerge(d, repo, current.sha, row.merge_sha))) return;
   // The hours count from when the factory was first seen running a commit with the merge.
   const since = row.live_evidence_since && row.live_evidence_since < current.since ? row.live_evidence_since : current.since;
   const shown = await show(d, row.live_evidence, current.sha, workerOutput);
@@ -192,14 +209,32 @@ async function show(d: LiveEvidenceDeps, e: LiveEvidence, sha: string, workerOut
   };
 }
 
+/** Whether the running commit `sha` is the merge or after it on main, asking GitHub only when the memo can't say. */
+async function containsMerge(d: LiveEvidenceDeps, repo: string, sha: string, merge: string): Promise<boolean> {
+  if (sha === merge) return true;
+  const key = `${repo.toLowerCase()} ${sha} ${merge}`;
+  const now = d.now.getTime();
+  const kept = d.memo?.contains.get(key);
+  if (kept && (kept.contains || now - kept.at < LIVE_EVIDENCE_REREAD_MS)) return kept.contains;
+  const contains = (await d.repoHost.commitsAfter(repo, BASE, merge)).includes(sha);
+  d.memo?.contains.set(key, { contains, at: now });
+  return contains;
+}
+
 /** The repo's `live_evidence_hours` from config.yml on main, 24 when it's missing or wrong or can't be read. */
 async function hoursOf(d: LiveEvidenceDeps, repo: string): Promise<number> {
+  const key = repo.toLowerCase();
+  const now = d.now.getTime();
+  const kept = d.memo?.hours.get(key);
+  if (kept && now - kept.at < LIVE_EVIDENCE_REREAD_MS) return kept.hours;
+  let hours = DEFAULT_LIVE_EVIDENCE_HOURS;
   try {
-    return liveEvidenceHours(await d.repoHost.readFile(repo, BASE, ".factory/config.yml"));
+    hours = liveEvidenceHours(await d.repoHost.readFile(repo, BASE, ".factory/config.yml"));
   } catch (e) {
     console.error(`live evidence: reading live_evidence_hours for ${repo} failed, so it waits ${DEFAULT_LIVE_EVIDENCE_HOURS} hours:`, e);
-    return DEFAULT_LIVE_EVIDENCE_HOURS;
   }
+  d.memo?.hours.set(key, { hours, at: now });
+  return hours;
 }
 
 /**

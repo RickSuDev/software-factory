@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { describeCheck, isFactoryRepo, liveEvidenceSection, parseLiveEvidence } from "./live-evidence.ts";
+import type pg from "pg";
+import type { RepoHost } from "../adapters/types.ts";
+import {
+  checkLiveEvidence, describeCheck, isFactoryRepo, LIVE_EVIDENCE_REREAD_MS, liveEvidenceMemo, liveEvidenceSection, parseLiveEvidence,
+  type LiveEvidenceMemo, type RunningFactory,
+} from "./live-evidence.ts";
 
 const body = (section: string) => `## Problem\n\nIt asked.\n\n## Live evidence\n\n${section}\n\n## Review focus\n\nThe \`x\` file.`;
 
@@ -54,5 +59,48 @@ describe("isFactoryRepo", () => {
     assert.equal(isFactoryRepo({ repo: "acme/factory" }, "acme/widgets"), false);
     assert.equal(isFactoryRepo({ repo: null }, "acme/factory"), false);
     assert.equal(isFactoryRepo(undefined, "acme/factory"), false);
+  });
+});
+
+describe("checkLiveEvidence's GitHub reads", () => {
+  const row = {
+    item_id: "i1", run_id: "r1", merge_sha: "m3rge01", repo_url: "https://github.com/acme/factory", source_id: "s1", external_id: "482",
+    live_evidence: { kind: "log", line: "never printed" }, live_evidence_since: null, live_evidence_overdue: null,
+  };
+  const setup = (after: string[]) => {
+    const calls: string[] = [];
+    const pool = { query: async (sql: string) => ({ rows: /^\s*select/i.test(sql) ? [row] : [] }) } as unknown as pg.Pool;
+    const repoHost = {
+      commitsAfter: async () => { calls.push("compare"); return after; },
+      readFile: async () => { calls.push("readFile config.yml"); return "live_evidence_hours: 24\n"; },
+    } as unknown as RepoHost;
+    const factory: RunningFactory = {
+      repo: "acme/factory",
+      commit: async () => ({ sha: "n3wer01", since: new Date("2026-12-20T00:00:00Z") }),
+      workerOutput: async () => ({ startedAt: new Date("2026-12-20T00:00:00Z"), lines: [] }),
+      answer: async () => ({ status: 0, body: "" }),
+    };
+    return { calls, deps: (now: Date, memo?: LiveEvidenceMemo) => ({ pool, repoHost, backlogFor: () => ({}) as never, now, factory, ...(memo ? { memo } : {}) }) };
+  };
+
+  test("with a memo, asks GitHub once whether the running commit contains the merge and once for the hours, over many ticks", async () => {
+    const { calls, deps } = setup(["n3wer01"]);
+    const memo = liveEvidenceMemo();
+    for (let t = 0; t < 4; t++) await checkLiveEvidence(deps(new Date(Date.parse("2026-12-20T01:00:00Z") + t * 15_000), memo));
+    assert.deepEqual(calls, ["compare", "readFile config.yml"]);
+    // Long after, the hours are read again, but a commit that contains the merge always does.
+    await checkLiveEvidence(deps(new Date(Date.parse("2026-12-20T01:00:00Z") + LIVE_EVIDENCE_REREAD_MS), memo));
+    assert.deepEqual(calls, ["compare", "readFile config.yml", "readFile config.yml"]);
+  });
+
+  test("asks again whether a running commit contains the merge once a no is LIVE_EVIDENCE_REREAD_MS old", async () => {
+    const { calls, deps } = setup([]);
+    const memo = liveEvidenceMemo();
+    const at = Date.parse("2026-12-20T01:00:00Z");
+    await checkLiveEvidence(deps(new Date(at), memo));
+    await checkLiveEvidence(deps(new Date(at + 15_000), memo));
+    assert.deepEqual(calls, ["compare"]);
+    await checkLiveEvidence(deps(new Date(at + LIVE_EVIDENCE_REREAD_MS), memo));
+    assert.deepEqual(calls, ["compare", "compare"]);
   });
 });

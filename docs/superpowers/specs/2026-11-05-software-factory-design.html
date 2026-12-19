@@ -439,7 +439,9 @@ mermaid.initialize({ startOnLoad: true, theme: dark ? "dark" : "neutral" });
 
       the factory merges only once every one is ticked (PBI 181),
 
-      and stage 10 confirms the factory's own line on main.
+      and stage 10 confirms the factory's own line on main
+
+      and, when the PR names live evidence, that the running factory shows it.
 
       <span class="tag yours">Yours</span></td></tr>
 
@@ -845,7 +847,7 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
+  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
@@ -3185,6 +3187,20 @@ stateDiagram-v2
       CI green on main and every scenario passing on main,
 
       which is the factory's own DoD line.
+
+      When the PR body has a Live evidence section,
+
+      the item stays Accepted until the running factory runs a commit that contains the merge and shows that evidence,
+
+      a log line in the named resource's output or the named route's answer,
+
+      and the factory quotes it on the item's issue.
+
+      Evidence not shown live_evidence_hours after the factory began running such a commit,
+
+      24 by default,
+
+      lists the item under Waiting on you.
 
       The cell recorded its <code>dod.md</code> verdicts before the PR opened.
 

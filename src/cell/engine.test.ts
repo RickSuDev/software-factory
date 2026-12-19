@@ -1053,6 +1053,8 @@ describe("runCell", () => {
     // The next claim: t1 is resolved, so it's gone from the comments.
     const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments.filter((c) => c.threadId !== "t1"),
       threadCommentCounts: { t2: 1, t3: 1 }, ciWait: { stageId: "address", ...report.ciPending } } });
+    // Its own origin's head stands for the commit the earlier claim waited on, as nobody pushed since (#947).
+    waitOnHead(next);
     assert.equal(await next.run(), "done");
     assert.deepEqual(next.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
     assert.deepEqual(next.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t2"], "the fixed thread, once CI passed, not t3");
@@ -1067,9 +1069,9 @@ describe("runCell", () => {
       ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1, t3: 1 } } },
       script: (a, stage) => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
-    const waited = waitOnHead(h);
         if (stage === "address" && file) writeFileSync(file, '{"threadId":"t4","body":"rounded"}\n');
       } });
+    waitOnHead(h);
     h.deps.repoHost.openReviewComments = async () => [thread("t2", "split bar"), thread("t3", "name baz"), thread("t4", "round the total"), thread("t4", "rounded")];
     assert.equal(await h.run(), "done");
     const runs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
@@ -1087,7 +1089,7 @@ describe("runCell", () => {
     // only that comment. t2 was fixed and has gained a comment since.
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t1", "It does now"), thread("t2", "split bar"), thread("t2", "Not split")],
       threadCommentCounts: { t1: 1, t2: 2 }, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1 } } } });
-    const waited = waitOnHead(h);
+    waitOnHead(h);
     assert.equal(await h.run(), "done");
     const runs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
     assert.equal(runs.length, 1);
@@ -1100,7 +1102,7 @@ describe("runCell", () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t3", "name baz"), { threadId: "r1", path: null, line: null, author: "owner", body: "summary" }],
       threadCommentCounts: { t3: 1 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t3: 1 } } } });
-    const waited = waitOnHead(h);
+    waitOnHead(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
   });
@@ -1110,7 +1112,7 @@ describe("runCell", () => {
     // A stranger replied in t3 while CI ran: every author's count grew, the trusted comments didn't.
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t3", "name baz")],
       threadCommentCounts: { t3: 2 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t3: 1 } } } });
-    const waited = waitOnHead(h);
+    waitOnHead(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), [], "a stranger's reply runs no addresser");
   });
@@ -1121,7 +1123,7 @@ describe("runCell", () => {
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedBot: "factory[bot]",
       trustedComments: [thread("t1", "rename foo"), { ...thread("t1", "renamed"), author: "factory[bot]" }],
       threadCommentCounts: { t1: 2 }, ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: { t1: 2 } } } });
-    const waited = waitOnHead(h);
+    waitOnHead(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
     assert.ok(!h.routes().includes("/repo/replyToThread"), "no second reply");
@@ -1132,12 +1134,14 @@ describe("runCell", () => {
     const since = new Date().toISOString();
     const failed = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t2", "split bar")], threadCommentCounts: { t2: 1 },
       ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 } } } });
+    waitOnHead(failed);
     failed.deps.api.checks = async () => ({ status: "failure", failedChecks: [{ name: "ci", url: "https://ci/1", log: "boom" }] });
     await failed.run();
     assert.ok(!failed.routes().includes("/repo/resolveThread"));
     // The reviewer's reply came between the claims, so this claim's count already holds it; the earlier count doesn't.
     const replied = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [thread("t2", "split bar"), thread("t2", "Not fixed")],
       threadCommentCounts: { t2: 2 }, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 } } } });
+    waitOnHead(replied);
     assert.equal(await replied.run(), "done");
     assert.ok(!replied.routes().includes("/repo/resolveThread"));
   });
@@ -1154,7 +1158,7 @@ describe("runCell", () => {
   test("a next claim whose CI still runs 60 minutes after the stage began waiting asks the pending-CI question (PBI 515)", async () => {
     const since = new Date(Date.now() - 60 * 60_000).toISOString();
     const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });
-    const waited = waitOnHead(h);
+    waitOnHead(h);
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     h.deps.api.pendingChecks = async () => ["ci"];
     assert.equal(await h.run(), "waiting");
@@ -1186,7 +1190,7 @@ describe("runCell", () => {
   test("a failed check beside one still running 60 minutes after the stage began waiting asks the pending-CI question at once (PBI 515)", async () => {
     const since = new Date(Date.now() - 60 * 60_000).toISOString();
     const h = harness({ nextStage: "address", ctx: { ciWait: { stageId: "address", sha: "abc1234", since } } });
-    const waited = waitOnHead(h);
+    waitOnHead(h);
     failedWhileRunning(h);
     assert.equal(await h.run(), "waiting");
     const [blocked] = h.transitions();

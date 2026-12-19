@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { cucumberArgs, DEFAULT_WORKERS, main, workerCount } from "./run.ts";
 import { running } from "./scenario-processes.ts";
+import { WATCH_FILE } from "./watch-file.ts";
 import { IDLE_SETTING, STOPPED_EXIT } from "./watchdog.ts";
 
 test("with no worker count set, or an empty one, the suite runs in the default, which is more than one", () => {
@@ -101,11 +102,13 @@ test("an idle window that isn't a whole number of seconds above zero is refused 
   }
 });
 
-// #649: a stand-in that starts a process of its own, then prints nothing and never ends.
+// #649: a stand-in that starts a process of its own, says a scenario started, as src/bdd/watch-plugin.ts does, so the
+// idle window applies rather than the loading window, then prints nothing and never ends.
 const SILENT = `import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
 writeFileSync("started.pid", String(child.pid));
+appendFileSync(process.env.${WATCH_FILE}, JSON.stringify({ testCaseStarted: { id: "s1", testCaseId: "c1", workerId: "0" } }) + "\\n");
 setInterval(() => {}, 60000);
 `;
 
@@ -124,6 +127,15 @@ test("a run that goes quiet for the idle window is stopped, with every process u
 
 test("a run that keeps printing is never stopped, however long past the idle window it runs, and gives its own exit", async () => {
   const cwd = standIn(`let n = 0; const t = setInterval(() => { console.log("tick " + ++n); if (n === 8) { clearInterval(t); process.exitCode = 1; } }, 300);`);
+  try {
+    assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), 1);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("a run that is quiet for the idle window before its first scenario starts is still loading, and isn't stopped", async () => {
+  const cwd = standIn(`setTimeout(() => { process.exitCode = 1; }, 2500);`);
   try {
     assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), 1);
   } finally {

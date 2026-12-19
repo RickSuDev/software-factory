@@ -2132,7 +2132,17 @@ stateDiagram-v2
 
       The failing run is kept as evidence,
 
-      and the feature files match the lock.</td>
+      and the feature files match the lock.
+
+      Red runs <code>bdd.run</code> with the item's tag added to its filter,
+
+      such as <code>--tags "@pbi-N"</code>,
+
+      so only the item's own scenarios run in the cell,
+
+      its <code>@regression</code> ones among them.
+
+      CI's run of the full suite at Green checks every other scenario.</td>
       
       <td>Retry up to 2 times,
 
@@ -3635,6 +3645,26 @@ Feature: Export invoices to CSV
     An item none of whose scenarios <code>bdd.run</code> selects fails Red,
 
     since nothing then proves it red.
+
+    Red runs only the item's own scenarios (PBI 961).
+
+    Its command is <code>bdd.run</code> with <code>--tags "&lt;tag&gt;"</code> added,
+
+    such as <code>npm run bdd -- --tags "not @local" --tags "@pbi-482"</code>.
+
+    cucumber-js ANDs every <code>--tags</code> it gets,
+
+    so <code>bdd.run</code>'s own filter still holds,
+
+    and no scenario without the item's tag runs in the cell.
+
+    Another item's scenario that fails or hangs on main then can't sway Red's verdict,
+
+    and doesn't hold a WIP slot while it runs.
+
+    CI runs the full suite on the pushed commit.
+
+    Red's stage on Run detail names the command it ran.
 
     Traceability still counts every scenario,
 
@@ -8478,6 +8508,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     a repository rule on GitHub declined it,
     or the network still failed it after its retries.
     The cell reports the attempt failed with the push's error as its message,
+    ahead of any note the stage made, such as the command Red ran,
+    since the cell API keeps only a message's first 500 characters,
     and that report ends the claim,
     since the cell exits on the error next.
     The item goes back to Queued at the same stage through the event <code>attempt_failed</code>,

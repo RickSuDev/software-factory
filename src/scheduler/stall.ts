@@ -79,22 +79,53 @@ export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
 /**
  * How many of the stage's tries the run has spent, this attempt's included: the failed attempts in a row before it,
  * counting back to a passed one, and the tries an earlier claim carried over (PBI 393). A stopped attempt spends none.
- * Green's budget is the run's, as the engine counts it: open-pr, pr-review or address sending the item back to green
- * spends the same tries, so every earlier green attempt counts, a passed one too.
+ * Green's budget is the claim's, as the engine counts it (src/cell/engine.ts `greenTries`): open-pr, pr-review or
+ * address sending the item back to green within the claim spends the same tries, so every earlier green attempt since
+ * the item's latest `claimed` transition counts, a passed one too. A green attempt from before that claim ends the
+ * count, unless it is the run's last attempt before the claim and holds a carry, which the cell API hands the claim.
  */
-async function triesSpent(c: pg.PoolClient, runId: string, stageId: string, attempt: number): Promise<number> {
-  const earlier = await c.query<{ status: string; retry_carry: { tried: number } | null }>(
-    "select status, retry_carry from stage_run where run_id = $1 and stage_id = $2 and attempt < $3 order by attempt desc",
+async function triesSpent(c: pg.PoolClient, itemId: string, runId: string, stageId: string, attempt: number): Promise<number> {
+  const earlier = await c.query<{ status: string; started_at: Date; retry_carry: { tried: number } | null }>(
+    "select status, started_at, retry_carry from stage_run where run_id = $1 and stage_id = $2 and attempt < $3 order by attempt desc",
     [runId, stageId, attempt],
   );
+  if (stageId !== "green") {
+    let spent = 1;
+    for (const e of earlier.rows) {
+      if (e.status === "stopped") continue;
+      if (e.status !== "failed") break;
+      if (e.retry_carry) return spent + e.retry_carry.tried;
+      spent++;
+    }
+    return spent;
+  }
+  const claim = await c.query<{ at: Date | null }>(
+    "select max(at) as at from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'claimed'",
+    [itemId],
+  );
+  const claimedAt = claim.rows[0]?.at ?? null;
   let spent = 1;
   for (const e of earlier.rows) {
+    if (claimedAt && e.started_at < claimedAt) return spent + (await carriedInto(c, runId, claimedAt));
     if (e.status === "stopped") continue;
-    if (e.status !== "failed" && stageId !== "green") break;
     if (e.retry_carry) return spent + e.retry_carry.tried;
     spent++;
   }
   return spent;
+}
+
+/**
+ * The green tries an earlier claim carried into the one claimed at `claimedAt`: the carry on the run's last attempt
+ * before it, a merge aside, when that attempt was green's and failed, or stopped on running CI, as the cell API reads it.
+ */
+async function carriedInto(c: pg.PoolClient, runId: string, claimedAt: Date): Promise<number> {
+  const last = await c.query<{ stage_id: string; status: string; retry_carry: { tried: number } | null }>(
+    `select stage_id, status, retry_carry from stage_run where run_id = $1 and stage_id <> 'merge' and started_at < $2
+     order by started_at desc, attempt desc limit 1`,
+    [runId, claimedAt],
+  );
+  const l = last.rows[0];
+  return l?.stage_id === "green" && (l.status === "failed" || l.status === "stopped") && l.retry_carry ? l.retry_carry.tried : 0;
 }
 
 /** Fails the attempt, if it's still started under the same claim, and moves the item on. False when it wasn't. */
@@ -102,7 +133,7 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   const item = await c.query<{ state: string }>("select state from item where id = $1 for update", [a.item_id]);
   if (item.rows[0]?.state !== "InProgress") return false;
   const message = stallMessage(reason, d.stallTimeoutMs, a.progress_at);
-  const tried = await triesSpent(c, a.run_id, a.stage_id, a.attempt);
+  const tried = await triesSpent(c, a.item_id, a.run_id, a.stage_id, a.attempt);
   const updated = await c.query(
     `update stage_run set status = 'failed', ended_at = $4, message = $5, retry_carry = $6::jsonb
      where run_id = $1 and stage_id = $2 and attempt = $3 and status = 'started'`,

@@ -3005,9 +3005,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and a `retry_carry` of the stage's tries spent.
     The tries spent are this attempt plus the failed attempts in a row before it, counting back to a passed one,
     plus any `retry_carry` an earlier claim left, and a stopped attempt spends none.
-    Green's tries are the run's, as the engine's `greenTries` counts them,
-    since open-pr, pr-review or address sending the item back to green spends the same budget:
-    every earlier green attempt in the run that wasn't stopped counts, a passed one too.
+    Green's tries are the claim's, as the engine's `greenTries` counts them,
+    since open-pr, pr-review or address sending the item back to green within the claim spends the same budget:
+    every earlier green attempt that wasn't stopped and started at or after the item's latest `claimed` transition counts, a passed one too.
+    A green attempt from before that claim ends the count, adding the `retry_carry` of the run's last attempt before the claim
+    when that was a failed green one, the only carry the cell API hands green across claims.
     With tries left under the SOP's `retries`, the item goes to Queued through `stalled`;
     with none, a stage whose `on_fail` is `needs_input` asks a question and goes to NeedsInput through `blocked`,
     and any other goes to Failed through `retries_exhausted`, with the stall message as the payload's `question`,

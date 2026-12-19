@@ -959,8 +959,9 @@ stateDiagram-v2
 
     without, the stage's <code>on_fail</code> applies, as for any failed attempt.
     A stall counts the stage's tries as a failed attempt does;
-    green's are the run's, so every earlier green attempt that wasn't stopped counts, a passed one too,
-    since a later stage sending the item back to green spends the same tries.
+    green's are the claim's, as the engine counts them, so every earlier green attempt that wasn't stopped and started in the current claim counts, a passed one too,
+    since a later stage sending the item back to green within the claim spends the same tries;
+    an attempt from an earlier claim counts only through the carry the run's last failed green attempt hands the claim.
     The stall check skips a claim the factory stopped, under the kill switch, a pause or an operator's stop:
     the kill switch marks each claim before it stops the cell,
     so that cell's exit costs no try, and the attempt is left to lease expiry, which spends none, even when the switch is cleared first.

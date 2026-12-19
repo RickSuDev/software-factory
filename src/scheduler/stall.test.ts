@@ -103,11 +103,40 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     assert.match(q.rows[0].body, /understand attempt 1 used up the stage's tries\. Stalled:/);
   });
 
-  test("green's stall counts every earlier green attempt in the run, a passed one too, as the engine's budget does", async () => {
-    // Green 1 passed, open-pr sent the item back, green 2 and 3 failed: green 4 is the last of 4 tries.
+  test("green's stall counts every earlier green attempt in the claim, a passed one too, as the engine's budget does", async () => {
+    // Green 1 passed, open-pr sent the item back in the same claim, green 2 and 3 failed: green 4 is the last of 4 tries.
     const a = await running("green", { earlier: [{ status: "passed" }, { status: "failed" }, { status: "failed" }] });
+    await claimAt(a, [-30, -5, -3, -1], -40);
     await check(at(10));
     assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 4);
+    assert.equal((await itemRow(a.item)).state, "Failed");
+  });
+
+  /** Sets each attempt's start, minutes from t0, and records the item's `claimed` transition at `claimed` minutes. */
+  async function claimAt(a: { item: string; run: string }, starts: number[], claimed: number) {
+    for (const [i, m] of starts.entries()) {
+      await db.pool.query("update stage_run set started_at = $3 where run_id = $1 and attempt = $2", [a.run, i + 1, at(m)]);
+    }
+    await db.pool.query(
+      "insert into event (at, actor, actor_id, item_id, kind, payload) values ($1, 'system', 't', $2, 'transition', '{\"event\":\"claimed\"}'::jsonb)",
+      [at(claimed), a.item]);
+  }
+
+  test("green's stall counts only the current claim's green attempts, so a pass in an ended claim spends none", async () => {
+    // Claim 1: green 1 passed. Claim 2: green 2 and 3 failed, green 4 stalls with one of the claim's 4 tries left.
+    const a = await running("green", { earlier: [{ status: "passed" }, { status: "failed" }, { status: "failed" }] });
+    await claimAt(a, [-30, -5, -3, -1], -10);
+    await check(at(10));
+    assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 3);
+    assert.equal((await itemRow(a.item)).state, "Queued");
+  });
+
+  test("green's stall adds the tries the run's last failed green attempt carried into this claim", async () => {
+    // Claim 1 ended on green 1 failed with 2 tries carried. Claim 2: green 2 failed, green 3 stalls on the last try.
+    const a = await running("green", { earlier: [{ status: "failed", carry: 2 }, { status: "failed" }] });
+    await claimAt(a, [-30, -5, -1], -10);
+    await check(at(10));
+    assert.equal((await attemptRow(a.run, 3)).retry_carry.tried, 4);
     assert.equal((await itemRow(a.item)).state, "Failed");
   });
 

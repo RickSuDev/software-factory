@@ -44,6 +44,13 @@ export type StageReport = {
   tokensIn: number; tokensOut: number; costUsd: number; usage?: { utilization: number; resetsAt: string | null };
   /** The text of the stage's own prompted agent call, for Floor. The cell API keeps the first 500 characters. */
   message?: string;
+  /**
+   * #756: on a failed report, why the attempt failed: the agent's last message when it said it failed, the exit code
+   * when its process died before it said anything, the time limit when the attempt timed out, or the text of the
+   * error the engine hit. Never empty: with none of those, "unknown: no message captured". Stored as
+   * stage_run.failure_reason.
+   */
+  failureReason?: string;
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
   /** PBI 190: each time in this attempt the PR reviewer was asked to restate an answer, by round, with why it couldn't be read. */
@@ -58,6 +65,11 @@ export type StageReport = {
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    */
   retryCarry?: { tried: number; findings: string[] };
+  /**
+   * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
+   * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.
+   */
+  endsClaim?: true;
   /**
    * PBI 680: set on Green's passed attempt whose gate passed: the commit, the gate's commands and the scenarios that
    * passed and failed. The next claim's context hands each back as `gateRuns`, for self-review's brief.
@@ -74,8 +86,10 @@ export type StageReport = {
    * commit, and when the stage began waiting on it. The report ends the claim without charging the attempt, and the
    * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,
    * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
+   * PBI 853: `capMinutes` is the `ci_pending_minutes` the cell waited under, from the run's pinned config, which the
+   * scheduler then holds the item by, so both sides use one cap.
    */
-  ciPending?: { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr };
+  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; pr?: CarriedPr };
   /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
@@ -116,7 +130,7 @@ export type CellApi = {
   policyResults(b: PolicyResults): Promise<void>;
   pr(b: { prNumber: number; prUrl: string }): Promise<void>;
   checks(sha: string): Promise<CheckAnswer>;
-  /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending for 60 minutes. */
+  /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending past the repo's `ci_pending_minutes`. */
   pendingChecks?(sha: string): Promise<string[]>;
   /**
    * The checks CI named on one of the run's own commits, or null when none has reported there (PBI 229). A cell API

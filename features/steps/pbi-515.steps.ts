@@ -50,12 +50,13 @@ import { addRule, checksAt, ctx as ci292, install as install292, keyOf, settled,
 import { install as install423, nextClaim, pushWhileWaiting, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi550 } from "./pbi-550.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
 const MIN = 60_000;
 const T0 = Date.parse("2026-12-06T09:00:00Z");
-const RUNNING_URL = "https://github.com/acme/widgets/actions/runs/7000";
+export const RUNNING_URL = "https://github.com/acme/widgets/actions/runs/7000";
 const MAX_RUNNING_READS = 300;
 
 type Running = {
@@ -79,11 +80,16 @@ type Mine = {
   saved: Saved | null;
   /** Where things stood when the next claim began. */
   before: { reviewer: number; addresser: number; origin: string; prs: number } | null;
+  /**
+   * PBI 853: how CI on a labelled commit has gone on by the next claim's later reads of it. Each is applied just before
+   * the next claim's second read of CI on the commit, its first read having answered as the checks stood before.
+   */
+  onceMore: { label: string; apply: () => void }[];
 };
 
 export function mine(world: object): Mine {
   const w = world as { pbi515?: Mine };
-  w.pbi515 ??= { t: T0, running: new Map(), answers: [], runningReads: new Map(), claim: 1, installedOn: null, saved: null, before: null };
+  w.pbi515 ??= { t: T0, running: new Map(), answers: [], runningReads: new Map(), claim: 1, installedOn: null, saved: null, before: null, onceMore: [] };
   return w.pbi515;
 }
 
@@ -131,7 +137,7 @@ function overlay(world: object, sha: string, list: CiCheck[]): CiCheck[] {
     ...[...running].map(([name, url]): CiCheck => ({ name, conclusion: "pending", url, failingTests: [] }))];
 }
 
-function setRunning(world: object, label: string, checks: [string, string][]) {
+export function setRunning(world: object, label: string, checks: [string, string][]) {
   const c = ci292(world);
   const role = c.roles.get(label);
   assert.ok(role, `no commit is labelled "${label}"`);
@@ -154,6 +160,7 @@ function installMine(world: object) {
   const prevChecks = run.checks!;
   run.checks = (async (sha: string) => {
     checksAt(world, sha); // gives the commit its role the first time CI is asked about it
+    readOnceMore(world, sha);
     const running = runningOn(world, sha);
     if (!running.size) {
       const answer = await prevChecks(sha);
@@ -181,6 +188,24 @@ function installMine(world: object) {
 }
 
 /**
+ * PBI 853: before the next claim reads CI on a commit a second time, CI on it goes on as the scenario said it had by
+ * then. The first read in the claim answers as the checks stood before.
+ */
+function readOnceMore(world: object, sha: string) {
+  const m = mine(world);
+  if (m.claim < 2 || !m.answers.some((a) => a.claim === m.claim && a.sha === sha)) return;
+  const due = m.onceMore.filter((x) => shaNow(world, x.label) === sha);
+  m.onceMore = m.onceMore.filter((x) => !due.includes(x));
+  for (const x of due) x.apply();
+}
+
+/** PBI 853: says how CI on the commit `label` names has gone on by the next claim's second read of it. */
+export function onceMore(world: object, label: string, apply: () => void) {
+  assert.ok(ci292(world).roles.get(label), `no commit is labelled "${label}"`);
+  mine(world).onceMore.push({ label, apply });
+}
+
+/**
  * Puts PBI 128's fakes (when a Background asked for them before the run was set up), PBI 292's, 233's and 423's CI,
  * and this file's clock and running checks on the run, once. A step between claims that installs another feature's
  * fakes again, as PBI 234's "CI passes after Green's fix" does, is undone, so every claim runs on the same CI and clock.
@@ -203,14 +228,21 @@ BeforeStep({ tags: "@pbi-515 or @pbi-808 or @pbi-809" }, function ({ pickleStep 
   if (!w.pbi18) return;
   if (pickleStep.text === "the cell runs") return prepare(this);
   if (!pickleStep.text.startsWith("the next claim's cell runs from")) return;
-  prepare(this);
-  const m = mine(this);
+  beginNextClaim(this);
+});
+
+/** Readies the next claim: this file's fakes on the run, and where things stood as it began. PBI 853's runs it too. */
+export function beginNextClaim(world: object) {
+  const w = world as { pbi18?: CellCtx; pbi128?: ReviewCtx };
+  if (!w.pbi18) return;
+  prepare(world);
+  const m = mine(world);
   m.claim = 2;
   m.before = {
     reviewer: w.pbi128?.reviewerCalls.length ?? 0, addresser: w.pbi128?.addresserCalls.length ?? 0,
     origin: originHead(w.pbi18), prs: w.pbi128?.host.prs.length ?? 0,
   };
-});
+}
 
 // ---- the first claim, ended while CI still ran ----
 
@@ -279,7 +311,7 @@ Given(/^the check "([^"]+)" is still running on "([^"]+)" when (?:open-pr|addres
   setRunning(this, label, [[check, RUNNING_URL]]);
 });
 
-function reportTable(world: object, label: string, table: DataTable): [string, string][] {
+export function reportTable(world: object, label: string, table: DataTable): [string, string][] {
   const role = ci292(world).roles.get(label);
   assert.ok(role, `no commit is labelled "${label}"`);
   const running: [string, string][] = [];
@@ -303,6 +335,7 @@ Given("the PR addresser's fix is the commit {string}", function (label: string) 
 });
 
 Given("CI has since passed on {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.ciPassed(this, label);
   const m = mine(this);
   const r = m.running.get(label);
   assert.ok(r, `no check was running on "${label}"`);
@@ -312,6 +345,7 @@ Given("CI has since passed on {string}", function (label: string) {
 });
 
 Given("CI has since reported the check {string} failed on {string} at {string}, failing the test {string}", function (check: string, label: string, url: string, test: string) {
+  if (pbi928.active(this)) return pbi928.ciFailed(this, check, label, url);
   const r = mine(this).running.get(label);
   assert.ok(r, `no check was running on "${label}"`);
   const role = ci292(this).roles.get(label)!;
@@ -326,7 +360,7 @@ function began(world: object, label: string): number {
   return first ? first.at : mine(world).t;
 }
 
-function minutesAfter(world: object, label: string, minutes: number) {
+export function minutesAfter(world: object, label: string, minutes: number) {
   const m = mine(world);
   m.t = Math.max(m.t, began(world, label) + minutes * MIN);
 }
@@ -511,6 +545,7 @@ Then("in the next claim the PR reviewer ran {int} times before Green", function 
 });
 
 Then("in the next claim the PR reviewer reviewed {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.reviewerReviewed(this, label);
   const sha = shaOf(this, label);
   const reviews = since(this, "reviewerCalls");
   assert.ok(reviews.length > 0, "the PR reviewer didn't run in the next claim");

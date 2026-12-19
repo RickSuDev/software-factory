@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
-import { ConfigError, parseRepoConfig } from "../config/repo-config.ts";
+import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
 import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
@@ -74,9 +74,7 @@ type Row = {
 };
 
 type Readiness = {
-  sha: string; head: string; dor: Policy | null; policyErrors: string[]; dodExists: boolean; configValid: boolean; repoKnown: boolean;
-  /** Why config.yml is invalid, as its ConfigError says (PBI 960). */
-  configError?: string;
+  sha: string; head: string; dor: Policy | null; policyErrors: string[]; dodExists: boolean; configValid: boolean; configError?: string; repoKnown: boolean;
   /** Each permission the App lacks on the repo (PBI 264). */
   missingPermissions: string[];
 };
@@ -246,7 +244,7 @@ async function readiness(
     parseRepoConfig(texts.config);
   } catch (e) {
     configValid = false;
-    if (e instanceof ConfigError) configError = e.message;
+    configError = (e as Error).message;
   }
   // A permission the owner grants later changes the sha, so a NotReady item it failed is gated again (PBI 264). A
   // repo missing none keeps the sha over its files and the logic alone.
@@ -254,8 +252,7 @@ async function readiness(
   const sha = readinessSha(texts, logic);
   return {
     sha: missingPermissions.length > 0 ? `${sha}:missing:${missingPermissions.join(",")}` : sha, head, dor: loaded.get("dor") ?? null, policyErrors,
-    dodExists: (loaded.get("dod") ?? null) !== null, configValid, repoKnown: true, missingPermissions,
-    ...(configError ? { configError } : {}),
+    dodExists: (loaded.get("dod") ?? null) !== null, configValid, configError, repoKnown: true, missingPermissions,
   };
 }
 
@@ -559,7 +556,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     if (!fi || !eligible(fi)) return;
     const r = await readinessOf(fi);
     const out = await gate(fi, {
-      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, ...(r.configError ? { configError: r.configError } : {}), repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
+      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
       missingPermissions: r.missingPermissions,
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).

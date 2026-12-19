@@ -69,7 +69,7 @@ export function tokenBanner(env: Record<string, string | undefined>, now = Date.
   return days <= 30 ? `The Claude token expires in ${Math.max(days, 0)} days. Make a new one with claude setup-token and update the secret.` : null;
 }
 
-export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">; now?: Date } = {}) {
+export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>; now?: Date } = {}) {
   // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3). The
   // question shown is that oldest one's.
   const asked = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date; question: string }>(
@@ -157,7 +157,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   const queue = await factoryQueue(pool);
   // PBI 515: the Queued items the scheduler passes over while CI on their stage's commit still runs. They aren't
   // claimable, as the scheduler skips them, and their rows say they wait on CI.
-  const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date());
+  const onCi = await waitingOnCi(pool, opts.repoHost, opts.now ?? new Date(), opts.repoHost);
   // PBI 562: while main is red the scheduler claims only a standing break's bug item, past the brake.
   const claimable = await nextUp(pool, PRODUCTION_LINE_ROWS,
     (await mainIsRed(pool)) ? { bugOnly: true, skip: onCi } : { skip: onCi, ...(prs >= capacity ? { only: work.map((w) => w.id) } : {}) });

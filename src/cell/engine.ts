@@ -911,8 +911,15 @@ export function gateNote(g: GateRun | null, tag: string): string {
  * `bdd.run`, `commands.test` and `commands.lint`, named as `commands` gives them, after Green hands over, so Green runs
  * only the scenarios and unit tests its change touches, not the full suite. Empty when `checks` names none.
  */
-export function ciGateBriefNote(_checks: string[], _commands: string[]): string {
-  return "";
+export function ciGateBriefNote(checks: string[], commands: string[]): string {
+  if (!checks.length) return "";
+  const named = commands.map((c) => `\`${c}\``);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named.join("");
+  const check = checks.map((n) => `"${n}"`).join(" or ");
+  return [
+    `CI runs ${list} on your commit after you hand over: the Definition of Done names the CI check ${check}, so Green's gate leaves them to CI and the cell doesn't run them. The suite must still pass there.`,
+    "Run only the scenarios and unit tests your change touches, not the full suite: CI runs it, and a full run in the cell holds a WIP slot for a run CI repeats.",
+  ].join("\n\n");
 }
 
 /**

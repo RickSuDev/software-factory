@@ -2169,6 +2169,12 @@ stateDiagram-v2
 
       and runs none of <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code>.
 
+      Green's brief then says CI runs those three commands after Green hands over, each named as <code>config.yml</code> gives it,
+
+      and tells Green to run only the scenarios and unit tests its change touches, not the full suite (PBI 958).
+
+      Without a CI check on any line, Green's brief carries no such note.
+
       CI still running on the commit ends the claim as at stage 7 (PBI 515):
 
       the attempt counts against no retries,

@@ -20,7 +20,8 @@
 //   "<n> GiB".
 //
 // "A practice run" is `node scripts/bdd.ts`, the program `npm run bdd` runs, in a scratch directory, so its report and
-// its memory record never land on the suite's own:
+// its memory record never land on the suite's own. It runs with the worker count cell/Dockerfile sets, as a cell runs
+// it, unless the scenario sets its own:
 // - On practice scenarios: the scratch directory holds features/support, a link to the suite's own, so its hooks are
 //   the very modules the suite runs, features/steps/practice.steps.ts, PRACTICE_STEPS below, and features/practice.feature.
 //   The practice steps start their nested runs through startNestedRun and runNested, each running `node -e` on a small
@@ -220,19 +221,24 @@ function outcomes(ndjson: string): Map<string, Outcome> {
   return byName;
 }
 
-/** The names of every scenario a report holds, run or not. */
+/**
+ * The names of every scenario a report selected, run or not: those it made a test case for. cucumber-js writes a pickle
+ * for every scenario of the suite, the ones its --name and --tags leave out included, so a pickle alone isn't one.
+ */
 function reportedNames(ndjson: string): string[] {
-  const names: string[] = [];
+  const pickles = new Map<string, string>();
+  const selected: string[] = [];
   for (const line of ndjson.split("\n")) {
-    if (!line.includes('"pickle"')) continue;
+    if (!line.includes('"pickle"') && !line.includes('"testCase"')) continue;
     try {
-      const m = JSON.parse(line) as { pickle?: { name: string } };
-      if (m.pickle) names.push(m.pickle.name);
+      const m = JSON.parse(line) as { pickle?: { id: string; name: string }; testCase?: { pickleId: string } };
+      if (m.pickle) pickles.set(m.pickle.id, m.pickle.name);
+      if (m.testCase) selected.push(m.testCase.pickleId);
     } catch {
       // cut short
     }
   }
-  return names;
+  return selected.flatMap((id) => (pickles.has(id) ? [pickles.get(id)!] : []));
 }
 
 // ---- the practice project ----
@@ -356,8 +362,18 @@ function practiceEnv(world: object): NodeJS.ProcessEnv {
   for (const k of Object.keys(env)) if (/^(CUCUMBER_|PBI\d+_)/.test(k)) delete env[k];
   for (const k of ["BDD_WORKERS", MEMORY_BUDGET_ENV, "NODE_OPTIONS", REGISTRY_ENV, RUN_PROCESSES]) delete env[k];
   const workers = (world as { pbi390?: unknown }).pbi390 ? p390(world).workers : undefined;
-  if (typeof workers === "string") env.BDD_WORKERS = workers;
+  // Run the way a cell runs it: with the worker count the cell image sets, unless the scenario sets its own. With
+  // cucumber-js's default of 4, each practice run of the suite's own scenarios loaded the whole suite in 4 threads, and
+  // two such runs at once took the full suite's peak over its memory budget.
+  env.BDD_WORKERS = typeof workers === "string" ? workers : cellWorkers();
   return { ...env, ...c.env };
+}
+
+/** The worker count cell/Dockerfile sets. */
+function cellWorkers(): string {
+  const set = /^ENV\s+BDD_WORKERS=(\S+)/m.exec(readFileSync(join(repo, "cell", "Dockerfile"), "utf8"))?.[1];
+  assert.ok(set, "cell/Dockerfile sets no BDD_WORKERS");
+  return set;
 }
 
 function recordedPids(dir: string): number[] {

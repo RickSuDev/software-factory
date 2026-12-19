@@ -49,19 +49,116 @@ export const NESTED_GROWTH_THRESHOLD_MIB: number = 384;
 export const NESTED_HEAP_CAP_MIB = 1536;
 
 /**
- * The names of the suite's scenarios that start a nested suite or factory run, each through src/bdd/nested-runs.ts.
- * #661's own scenarios start practice runs to measure this harness, and aren't listed. src/bdd/memory.test.ts checks
- * that each name is a scenario of the suite.
+ * The names of the suite's scenarios that start a nested suite or factory run, each through src/bdd/nested-runs.ts:
+ * those whose record in a full run's memory record holds a nested run, with a Scenario Outline's rows under the names
+ * their examples give them. #661's own scenarios start practice runs to measure this harness, and aren't listed.
+ * src/bdd/memory.test.ts checks that each name is a scenario of the suite.
  */
 export const NESTED_RUN_SCENARIOS: readonly string[] = [
-  // #157: the standby takeover's workers run in a worker host process of their own.
+  // #157: the workers of #157's own scenarios, in its worker host, and its worker run as a process of its own.
+  "A second worker claims no item while the first one runs",
+  "A second worker polls no board and asks the readiness judge nothing",
+  "The second worker's log says it is standing by for the running worker",
+  "A standby stays idle through several retries while the first worker keeps running",
+  "Three workers started together leave exactly one working",
+  "The standby starts work within 30 seconds of the first worker stopping",
+  "The standby polls the board within 30 seconds of the first worker stopping",
+  "The standby takes over when the first worker's session ends without a clean stop",
+  "After a takeover, a worker started later stands by for the new holder",
+  "The process exits with a failure code so the platform restarts it",
   "When the working worker loses its lock connection, the standby takes over within 30 seconds",
-  // #376: `npm run bdd:repeat` on #157's scenarios.
+  // #283: #396 runs of other items' scenarios.
+  "PBI 19's scenario \"A dashboard POST from another origin gets 403 and changes nothing\" signs in at the test sign-in provider, and passes",
+  "PBI 19's scenario \"A dashboard POST from the dashboard's own origin goes through\" signs in at the test sign-in provider, and passes",
+  "PBI 19's scenario \"A product owner's /approve comment signs off exactly as the dashboard button does\" signs in at the test sign-in provider, and passes",
+  "PBI 19's scenario \"Floor shows each not-ready item with the lines it failed\" signs in at the test sign-in provider, and passes",
+  "PBI 19's scenario \"Floor shows the next ten items the factory would take\" signs in at the test sign-in provider, and passes",
+  "PBI 19's scenario \"Floor shows what waits on the owner, oldest first\" signs in at the test sign-in provider, and passes",
+  "PBI 19's scenario \"Only allowlisted people get past sign-in\" signs in at the test sign-in provider, and passes",
+  "PBI 89's scenario \"/phase0 shows an item that merged twice as two rows\" signs in at the test sign-in provider, and passes",
+  "PBI 89's scenario \"An operator's hold from the dashboard takes effect on the scheduler's next tick\" signs in at the test sign-in provider, and passes",
+  "PBI 89's scenario \"An override with an empty reason gets 400\" signs in at the test sign-in provider, and passes",
+  "PBI 89's scenario \"Floor shows an in-flight item's last agent message, cut to 500 characters\" signs in at the test sign-in provider, and passes",
+  "PBI 89's scenario \"Re-queue needs a reason, and moves a Abandoned item back to Queued\" signs in at the test sign-in provider, and passes",
+  "PBI 89's scenario \"Re-queue needs a reason, and moves a Failed item back to Queued\" signs in at the test sign-in provider, and passes",
+  "PBI 89's scenario \"Run detail shows each scenario's red and green verdicts and links each stage's transcript\" signs in at the test sign-in provider, and passes",
+  "A stranger who signs in at the provider is still refused in PBI 19's scenarios",
+  "PBI 19 still checks that Azure's sign-in headers alone sign nobody in",
+  // #376: `npm run bdd:repeat`.
+  "Every run passes, so the script exits 0",
+  "Some runs fail, so the script exits non-zero and names each run that failed",
+  "A failed run doesn't stop the runs after it",
+  "Only the named scenario runs",
+  "A name that matches no scenario fails, because no run passed",
+  "A run count that isn't a whole number above zero is refused, and nothing runs",
   "The takeover scenario passes on each of 3 runs back to back",
   "The second worker scenario passes on each of 3 runs back to back",
   "The takeover scenario fails on every run when the standby never takes over",
-  "The takeover scenario fails when the standby takes over later than 30 seconds",
-  "The takeover scenario fails when the first worker keeps working without the lock",
+  // #390: practice suites run through `npm run bdd`.
+  "With no worker count set, the suite runs in more than one worker",
+  "The worker count setting decides how many workers run the suite",
+  "A different machine sets a different worker count with the same setting",
+  "A worker count of 1 runs the scenarios one at a time",
+  "The command cells and CI run uses several workers without naming a count",
+  "A worker count that isn't a whole number above zero is refused, and nothing runs",
+  "Two @serial scenarios never run at the same time, while untagged ones share the machine",
+  "No other scenario runs while a @serial scenario runs, and it starts only once the others have stopped",
+  "A @serial tag on a feature makes each of its scenarios run alone",
+  "Scenarios that would spoil each other's work both pass when they carry @serial",
+  "Two practice workers that each start a server both pass while another program holds port 7402",
+  "A practice suite gives the same results in several workers as serially, 3 runs in a row",
+  "`npm run bdd` writes one report, from several workers, that names each scenario and its result",
+  "Red passes on a report from several workers when each of the item's scenarios fails on its Then",
+  "Red on a report from several workers names an item's scenario that crashed",
+  "Green passes on a report from several workers when every scenario passed",
+  "Green on a report from several workers names the scenario that failed",
+  // #419: a nested cucumber-js run of practice scenarios.
+  "A worker that takes longer to stop than the end of its scenario used to wait has stopped before the next scenario starts",
+  "A worker that never stops when asked has stopped ticking before the next scenario starts",
+  "A slow-stopping worker in a scenario that failed has still stopped before the next scenario starts",
+  "While the next scenario runs, only its own step and its own worker write the heartbeat",
+  "PBI 284's Floor heartbeat scenario passes right after a scenario whose worker was slow to stop",
+  "The Floor answer gives another heartbeat time, so PBI 284's scenario fails",
+  "The Floor answer gives no heartbeat at all, so PBI 284's scenario fails",
+  // #435: `npm run bdd:repeat` on #435's scenarios.
+  "The takeover passes on each of 3 runs back to back when the first worker hears of its lost lock late",
+  // #468: `npm run bdd` runs that start BFFs.
+  "A scenario that started a BFF passes, and its BFF has exited before the next scenario begins",
+  "A scenario that started a BFF fails, and its BFF has exited before the next scenario begins",
+  "A BFF that ignores being asked to stop has still exited before the next scenario begins",
+  "A scenario whose step times out while its BFF runs still leaves no BFF for the next scenario",
+  "A scenario that fails while its BFF is still starting leaves no BFF for the next scenario",
+  "A scenario that starts two BFFs leaves neither for the next scenario",
+  "A BDD run ends, and none of the BFFs it started is still running",
+  "A BDD run stopped from outside leaves no BFF running",
+  "A BDD run whose cucumber worker dies leaves no BFF running",
+  "A BFF started outside the BDD run is left running when the run ends",
+  "A test starts a BFF in a scenario, ends the scenario, and finds the BFF gone and its port free",
+  "A test starts a stubborn BFF in a failing scenario, and still finds it gone and its port free",
+  // #486: `npm run bdd` runs that start Postgres servers.
+  "A scenario that passes without stopping its server leaves no server running after the run",
+  "A scenario that fails after starting its server leaves no server running after the run",
+  "A server a scenario started from a separate process that exited without stopping it doesn't outlive the run",
+  "Servers started in every one of the run's workers have all stopped after the run",
+  "A run stopped from outside while its servers run leaves no server running",
+  "A run whose worker crashes while its server runs leaves no server running",
+  "A server started outside the run keeps running when the run ends",
+  "Ending one run leaves another run's servers in the same cell running",
+  "A run that never stops its cell Postgres leaves no postmaster for that data directory",
+  "Two cell Postgres servers a run never stops leave no postmaster for either data directory",
+  // #571: `npm run bdd:repeat`, and a dry run of the suite.
+  "The takeover scenario fails on each of 3 runs when the first worker keeps working without the lock",
+  "The takeover scenario fails on each of 3 runs under the fault in CI's conditions",
+  "A run that passes because the news got through names the way it came",
+  "Only the run that passed names how the first worker heard",
+  "The first-keeps-working scenario is no longer kept out of CI",
+  // #581: `npm run bdd:repeat` in CI's conditions.
+  "The takeover log scenario passes on each of 3 runs back to back in CI's conditions",
+  "The takeover log scenario fails on every run when the standby never takes the lock",
+  "The takeover log scenario fails on every run when the standby takes the lock but its scheduler never claims H",
+  // #798: `npm run bdd:repeat` as CI runs it.
+  "The standby takeover scenario passes on each of 20 runs back to back, as CI runs it",
+  "A repeated run that fails because the lock was still held shows that reason in the script's report",
 ];
 
 /** Where `npm run bdd` writes the run's memory record, from the directory it runs in. */

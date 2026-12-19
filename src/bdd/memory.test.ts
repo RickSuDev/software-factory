@@ -22,9 +22,11 @@ test("the growth threshold is below what a nested run left in the test process w
 });
 
 test("each scenario the harness lists as starting a nested run is a scenario of the suite", () => {
-  const names = new Set(readdirSync(features).filter((f) => f.endsWith(".feature"))
-    .flatMap((f) => [...readFileSync(join(features, f), "utf8").matchAll(/^\s*Scenario(?: Outline)?:\s*(.+?)\s*$/gm)].map((m) => m[1])));
-  for (const n of NESTED_RUN_SCENARIOS) assert.ok(names.has(n), `no scenario is named "${n}"`);
+  const names = readdirSync(features).filter((f) => f.endsWith(".feature"))
+    .flatMap((f) => [...readFileSync(join(features, f), "utf8").matchAll(/^\s*Scenario(?: Outline)?:\s*(.+?)\s*$/gm)].map((m) => m[1]));
+  // An outline's rows are named from its template, each <name> filled in from its examples.
+  const template = (t: string) => new RegExp(`^${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/<[^>]+>/g, ".+")}$`);
+  for (const n of NESTED_RUN_SCENARIOS) assert.ok(names.some((t) => t === n || (t.includes("<") && template(t).test(n))), `no scenario is named "${n}"`);
   assert.equal(new Set(NESTED_RUN_SCENARIOS).size, NESTED_RUN_SCENARIOS.length);
 });
 

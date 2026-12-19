@@ -3,15 +3,20 @@
 // waited on the real clock before for a lock retry, a tick or a heartbeat. A scenario that made none waits on the real
 // clock as before, so PBI 156's steps, which PBI 157 and PBI 158 share, behave as they did for every other feature.
 //
-// Moving on goes a chunk at a time, every clock by the same amount at once, with a short real pause between chunks. The
-// pause lets the work a worker starts outside a timer, such as the first tick after a takeover, reach the database, and
-// lets a step's check see it before the clocks move further on.
+// Moving on goes a chunk at a time, every clock by the same amount at once. Each chunk ends at the next time a timer of
+// any of the scenario's clocks falls due, or at the end of the move, so a move of minutes costs real time for the
+// timers that fall due in it, not for the minutes it covers (PBI 944). After a chunk that fired a timer, and after the
+// last, comes a short real pause. The pause lets the work a worker starts outside a timer, such as the first tick
+// after a takeover, reach the database, and lets a step's check see it before the clocks move further on.
 import assert from "node:assert/strict";
 import { fakeClock, type FakeClock } from "../../src/clock.ts";
 
-/** How far each chunk moves the clocks on: under every interval PBI 157's and PBI 158's workers run at but PBI 156's tick. */
+/**
+ * How far a chunk of passWithin() moves the clocks on when none of them has a timer waiting, so its check still runs as
+ * the clocks move on.
+ */
 const CHUNK_MS = 250;
-/** The real pause between chunks. */
+/** The real pause after a chunk that fired a timer, and after the last. */
 const PAUSE_MS = 5;
 
 const clocks = new WeakMap<object, FakeClock[]>();
@@ -67,16 +72,41 @@ export const onFakeClocks = (world: object) => (clocks.get(world)?.length ?? 0) 
 /** How far the scenario's fake clocks have moved on since they were made, in milliseconds. */
 export const moved = (world: object) => movedBy.get(world) ?? 0;
 
-async function chunk(world: object, ms: number): Promise<void> {
+/** How far the scenario's clocks can move on before a timer of one of them falls due, or undefined when none waits. */
+function untilNextDue(world: object): number | undefined {
+  let soonest: number | undefined;
+  for (const c of clocks.get(world) ?? []) {
+    const due = c.nextDue();
+    if (due === undefined) continue;
+    const ms = Math.max(due - c.now().getTime(), 0);
+    if (soonest === undefined || ms < soonest) soonest = ms;
+  }
+  return soonest;
+}
+
+/** How far the next chunk moves the clocks on: to the next timer due, and no further than `left`. */
+function nextChunk(world: object, left: number, idle: number): number {
+  return Math.min(left, untilNextDue(world) ?? idle);
+}
+
+/** Moves every clock `ms` on together, then pauses on the real clock if a timer fired in it or `last` says so. */
+async function chunk(world: object, ms: number, last: boolean): Promise<void> {
+  const s = clockStats(world);
+  const fired = s.fired;
   await Promise.all((clocks.get(world) ?? []).map((c) => c.advance(ms)));
   movedBy.set(world, moved(world) + ms);
-  clockStats(world).pauses++;
+  if (!last && s.fired === fired) return;
+  s.pauses++;
   await sleep(PAUSE_MS);
 }
 
 /** Moves every fake clock of the scenario `ms` on, firing each timer that falls due and waiting for its work. */
 export async function pass(world: object, ms: number): Promise<void> {
-  for (let left = ms; left > 0; left -= CHUNK_MS) await chunk(world, Math.min(left, CHUNK_MS));
+  for (let left = ms; left > 0; ) {
+    const step = nextChunk(world, left, left);
+    left -= step;
+    await chunk(world, step, left <= 0);
+  }
 }
 
 /**
@@ -91,8 +121,8 @@ export async function passWithin(world: object, realMs: number, ok: () => boolea
     if (Date.now() >= end) return false;
     if (onFakeClocks(world)) {
       if (left <= 0) return false;
-      const ms = Math.min(left, CHUNK_MS);
-      await chunk(world, ms);
+      const ms = nextChunk(world, left, CHUNK_MS);
+      await chunk(world, ms, true);
       left -= ms;
     } else await sleep(25);
   }

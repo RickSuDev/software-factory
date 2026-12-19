@@ -407,8 +407,8 @@ Given("the database went down and the worker has been started again {int} times"
   assert.ok(ok, `the database went down, and the worker was started again ${restarts(c)} times, not ${n}, and then exited: ${history(c)}`);
 });
 
-// 600 s, not `long`: moving the fake clocks 20 minutes in 250 ms chunks ran past 300 s on loaded CI runners (#944).
-Given("the database came back and the worker has held the worker lock for {int} minutes since", { timeout: 600_000 }, async function (m: number) {
+// `long`: moving the fake clocks on costs real time for the timers that fall due, not for the minutes moved (#944).
+Given("the database came back and the worker has held the worker lock for {int} minutes since", long, async function (m: number) {
   const c = ctx(this);
   single(this).proxy.accept();
   const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && current(c)?.exitAt === undefined, 10 * 60_000);
@@ -754,7 +754,8 @@ Then("the worker's log records that `aspire run` ended and the worker won't be s
 // ---- @local: the owner runs these on their machine, and the PR records the run ----
 
 const APPHOST = "--apphost . --non-interactive --nologo";
-const local = { timeout: 600_000 };
+/** How long the owner's `aspire start` has to show the worker's first tick, inside the step's `long` timeout. */
+const FIRST_TICK_MS = 270_000;
 
 type Local = {
   started: boolean;
@@ -879,12 +880,13 @@ After({ tags: "@pbi-377 and @local" }, function () {
   if (l.started && l.stoppedAt === undefined) sh(`aspire stop ${APPHOST}`);
 });
 
-Given("the owner has started the factory with `aspire run`", local, async function () {
+Given("the owner has started the factory with `aspire run`", long, async function () {
   const l = lc(this);
   l.started = true;
+  const began = Date.now();
   const start = sh(`aspire start --isolated ${APPHOST}`);
   assert.equal(start.status, 0, `\`aspire start\` failed with status ${start.status}: ${start.stderr.trim()}`);
-  l.ticked = await within(300_000, async () => {
+  l.ticked = await within(Math.max(began + FIRST_TICK_MS - Date.now(), 0), async () => {
     await sleep(2_000);
     return /first scheduler tick/.test(sh(`aspire logs worker --search "first scheduler tick" ${APPHOST}`).stdout);
   });
@@ -894,7 +896,7 @@ Given("the owner has started the factory with `aspire run`", local, async functi
   assert.ok(l.dbUri, "Aspire gave the worker resource no FACTORY_DB_URI");
 });
 
-Given("the dashboard shows the worker as running", local, function () {
+Given("the dashboard shows the worker as running", long, function () {
   const l = lc(this);
   assert.ok(l.ticked, "the worker resource's console never showed its first scheduler tick");
   const s = workerState();
@@ -933,7 +935,7 @@ async function logShows(ms: number, ok: (log: string) => boolean): Promise<boole
 const EXIT_LINE = /The worker exited with a non-zero code/;
 const START_LINE = /The worker resource waited [\d.]+ seconds, so it starts the worker again/;
 
-Then("the worker's log in the dashboard records the worker's exit with a non-zero code", local, async function () {
+Then("the worker's log in the dashboard records the worker's exit with a non-zero code", long, async function () {
   const l = lc(this);
   assert.ok(l.lostAt, "the worker's lock connection was never ended");
   const ok = await logShows(60_000, (log) => EXIT_LINE.test(log));
@@ -942,7 +944,7 @@ Then("the worker's log in the dashboard records the worker's exit with a non-zer
 
 Then(
   "within {int} seconds the worker's log in the dashboard records that the worker was started again, and the dashboard shows the worker resource as running",
-  local,
+  long,
   async function (s: number) {
     const l = lc(this);
     assert.ok(l.lostAt, "the worker's lock connection was never ended");
@@ -957,7 +959,7 @@ Then(
   },
 );
 
-Then("the worker's log records that it took the worker lock", local, async function () {
+Then("the worker's log records that it took the worker lock", long, async function () {
   const l = lc(this);
   assert.ok(l.lostAt, "the worker's lock connection was never ended");
   const took = await within(60_000, async () => {
@@ -967,7 +969,7 @@ Then("the worker's log records that it took the worker lock", local, async funct
   assert.ok(took, "the worker's log doesn't show it took the worker lock again after it was started again");
 });
 
-When("the owner stops `aspire run`", local, async function () {
+When("the owner stops `aspire run`", long, async function () {
   const l = lc(this);
   l.pid ??= workerState().pid;
   // The AppHost's Postgres isn't persistent, so it goes with `aspire run`. The lock is read while the stop runs, so
@@ -978,7 +980,7 @@ When("the owner stops `aspire run`", local, async function () {
   assert.equal(stopped.status, 0, `\`aspire stop\` failed with status ${stopped.status}`);
 });
 
-Then("no worker process is left running on the machine", local, async function () {
+Then("no worker process is left running on the machine", long, async function () {
   const l = lc(this);
   assert.ok(l.stoppedAt, "`aspire run` was never stopped");
   const gone = await within(30_000, async () => {
@@ -1019,7 +1021,7 @@ Then("the worker lock is free", long, async function () {
   assert.ok(free, `sessions ${JSON.stringify(await workerLockHolders())} still hold the worker lock`);
 });
 
-Then("no worker starts in the {int} minutes after `aspire run` ended", { timeout: 900_000 }, async function (m: number) {
+Then("no worker starts in the {int} minutes after `aspire run` ended", long, async function (m: number) {
   const l = lc(this);
   assert.ok(l.stoppedAt, "`aspire run` was never stopped");
   const seen: string[] = [];

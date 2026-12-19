@@ -466,7 +466,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   const checkLater = () => {
     check = clock.setTimeout(() => held.check().then(() => {
       if (state === "holding") checkLater();
-    }, (e: Error) => lost(e.message, "error")), LOCK_CHECK_MS);
+    }, (e: Error) => lost(e.message, "error")), d.lockCheckMs ?? LOCK_CHECK_MS);
   };
   const tryAgain = () => {
     retry = clock.setTimeout(() => {

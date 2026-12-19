@@ -22,6 +22,8 @@ export type FakeClock = Clock & {
   overdue(): number;
   /** How many timers are still waiting, due or not. */
   pending(): number;
+  /** The time, in milliseconds since the epoch, at which the next waiting timer falls due, or undefined when none waits (PBI 944). */
+  nextDue(): number | undefined;
   /**
    * Calls `listener` as each timer fires, with the time it fell due and the time the clock read as it fired (PBI 944).
    * Returns a function that stops it.
@@ -80,6 +82,7 @@ export function fakeClock(start: Date = new Date(0)): FakeClock {
       timers.delete(handle as Timer);
     },
     pending: () => timers.size,
+    nextDue: () => next(Infinity)?.at,
     overdue: () => [...timers].filter((t) => t.at <= at).length,
     onFire(listener) {
       listeners.add(listener);

@@ -76,3 +76,18 @@ test("the real clock fires a timer on the process's own clock", async () => {
   realClock.clearTimeout(h);
   await new Promise((r) => setTimeout(r, 20));
 });
+
+test("a fake clock tells when its next timer falls due, and nothing once none is waiting (PBI 944)", async () => {
+  const c = fakeClock(new Date(0));
+  assert.equal(c.nextDue(), undefined);
+  c.setTimeout(() => {}, 2_000);
+  const first = c.setTimeout(() => {}, 1_000);
+  c.setTimeout(() => {}, 1_000);
+  assert.equal(c.nextDue(), 1_000);
+  c.clearTimeout(first);
+  assert.equal(c.nextDue(), 1_000);
+  await c.advance(1_000);
+  assert.equal(c.nextDue(), 2_000);
+  await c.advance(5_000);
+  assert.equal(c.nextDue(), undefined);
+});

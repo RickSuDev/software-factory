@@ -4,6 +4,7 @@
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
+import { ciPendingCapMs } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
@@ -115,16 +116,22 @@ export function gateRunOf(v: unknown): GateRun {
  * body from, which the next claim writes it again from: its summary, cut to 60,000 characters, its tier and reasons,
  * its self-review rounds and at most 500 scenarios, each string cut to 500 characters.
  * A `since` later than the control plane's `now` is taken as `now`: the cell is untrusted and its clock may be skewed,
- * and a wait that began in the future would hold the item past the 60-minute cap (PBI 234) and never ask the pending-CI
+ * and a wait that began in the future would hold the item past the pending-CI cap (PBI 234) and never ask the pending-CI
  * question. An earlier `since` stays as given, since a wait carried over from an earlier claim began before this attempt.
+ * PBI 853: `capMinutes`, when given, must be a whole number of minutes above 0, but it isn't kept: the cell is
+ * untrusted, and a huge one would hold the item on CI as long as the cell liked. `POST stage` records the cap from the
+ * run's pinned config itself (pinnedCiCapMinutes).
  */
 export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr } {
-  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown } | null;
+  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
   }
   if (since > now) since.setTime(now.getTime());
+  if (r.capMinutes !== undefined && !(Number.isInteger(r.capMinutes) && (r.capMinutes as number) > 0)) {
+    throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
+  }
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const counts = (name: "fixed" | "seen") => {
     const x = r[name];
@@ -136,6 +143,23 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
     return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
   };
   return { sha: r.sha, since: since.toISOString(), ...counts("fixed"), ...counts("seen"), ...pr };
+}
+
+/**
+ * PBI 853: the `ci_pending_minutes` the run waits under, read by the control plane from the run's pinned config, so the
+ * cell can't set how long its item is held on CI. The ci_pending transition records it, and the scheduler and Floor
+ * hold the item by it rather than by main's config, which may have changed since the run pinned its own. Undefined
+ * when the run has no pinned config or it can't be read, and the scheduler then holds the item by main's config.
+ */
+async function pinnedCiCapMinutes(deps: CellApiDeps, run: { config_sha: string | null; repo_url: string | null }): Promise<number | undefined> {
+  if (!run.config_sha || !run.repo_url) return undefined;
+  const repo = repoName(run.repo_url);
+  try {
+    return ciPendingCapMs(await deps.repoHost.readFile(repo, run.config_sha, ".factory/config.yml")) / 60_000;
+  } catch (e) {
+    console.error(`reading ci_pending_minutes from ${repo}@${run.config_sha} failed, so the CI wait records no cap:`, e);
+    return undefined;
+  }
 }
 
 function carriedPrOf(v: unknown): CarriedPr {
@@ -607,7 +631,7 @@ const routes: Record<string, Route> = {
     // the Product Owner signed them off again, so the next claim at that stage starts it afresh too.
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
-    // stage began waiting on it, so the 60-minute cap runs from then.
+    // stage began waiting on it, so the pending-CI cap runs from then.
     const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr') from event e
@@ -763,7 +787,7 @@ const routes: Record<string, Route> = {
   },
 
   // PBI 234: the names of the checks still pending on one of the run's own commits, for the question a cell asks when
-  // CI stays pending for 60 minutes.
+  // CI stays pending past the repo's `ci_pending_minutes`.
   "GET pending-checks": async (deps, { run, query }) => {
     const { repo, sha } = await ownCommit(deps, run, query);
     return { checks: await deps.repoHost.pendingChecksOnSha(repo, sha) };
@@ -833,6 +857,7 @@ const routes: Record<string, Route> = {
     const gateRun = kept === null ? null : JSON.stringify(kept);
     // PBI 515: read before anything is written, so a malformed one changes nothing.
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
+    const ciCap = ciPending === null ? undefined : await pinnedCiCapMinutes(deps, run);
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
@@ -892,7 +917,7 @@ const routes: Record<string, Route> = {
       if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);
         await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
-        await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending! });
+        await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending!, ...(ciCap === undefined ? {} : { capMinutes: ciCap }) });
       } else if (!(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
         await closeStartedAttempts(c, run.item_id, now);
         await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });

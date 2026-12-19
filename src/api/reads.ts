@@ -1,6 +1,7 @@
 // The API's reads of the factory's state (2026-11-07 design §05), from Postgres alone: the Floor, the parts of Run
 // detail src/api/items.ts builds on, the Phase 0 exit report and the activity log. They answer in the shapes of
 // src/api/shapes.ts.
+import type { LiveEvidenceOverdue } from "../scheduler/live-evidence.ts";
 import type pg from "pg";
 import type { RepoHost } from "../adapters/types.ts";
 import { classify, REGRESSION_TAG } from "../bdd/messages.ts";
@@ -99,6 +100,13 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
        and p.at = (select max(at) from policy_result where item_id = i.id and file = 'dor')
      where i.state = 'NotReady' group by i.id`,
   )).rows;
+  // PBI 960: an Accepted item whose live evidence hasn't shown live_evidence_hours after the running factory began running
+  // its merge waits on a person from then, with the check, what the factory found and the commit it runs.
+  const liveEvidence = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date | null; live_evidence: LiveEvidenceOverdue; pr_number: number | null; pr_url: string | null }>(
+    `select i.id, i.external_id, i.title, i.state, r.live_evidence_since as since, r.live_evidence_overdue as live_evidence, r.pr_number, r.pr_url
+     from item i join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
+     where i.state = 'Accepted' and r.live_evidence_overdue is not null`,
+  )).rows;
   // PBI 215: items waiting on a question that says the base fails in the cell, for Floor's notice.
   const baseFails = (await pool.query<{ id: string; external_id: string; title: string; sha: string; tests: string[] }>(
     `select i.id, i.external_id, i.title, q.base_failure->>'sha' as sha,
@@ -165,7 +173,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
     `select c.id as child, p.id, p.external_id from split_child sc join item p on p.id = sc.parent_id
      join item c on c.source_id = p.source_id and c.external_id = sc.external_id`,
   )).rows.map((r) => [r.child, { id: r.id, external_id: r.external_id }]));
-  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed, ...allFailed].map((r) => r.id));
+  const repos = await issueRepos(pool, [...asked, ...featureChanges, ...reviews, ...notReady, ...active, ...queue, ...baseFails, ...failed, ...allFailed, ...liveEvidence].map((r) => r.id));
   const withRepo = <T extends { id: string }>(rows: T[]) => rows.map((r) => ({ ...r, repo: repos.get(r.id) ?? null }));
   const part = (id: string) => parents.get(id) ?? null;
   const waiting: Omit<WaitingOnYouRow, "repo">[] = [
@@ -174,6 +182,7 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
     ...featureChanges.map((r) => ({ ...r, why: "feature-change" as const, partOf: part(r.id) })),
     ...notReady.map((r) => ({ ...r, why: "not-ready" as const, partOf: part(r.id) })),
     ...failed.map(({ failed_at, ...f }) => ({ ...f, state: "Failed", since: failed_at, why: "failed-on-main" as const, partOf: part(f.id) })),
+    ...liveEvidence.map((r) => ({ ...r, why: "live-evidence" as const, partOf: part(r.id) })),
   ];
   const queued = (r: (typeof queue)[number]): Omit<ProductionLineRow, "repo"> => ({
     id: r.id, external_id: r.external_id, title: r.title, state: r.state, stage: null, since: null, cost: null, message: null, ci_failure: null,

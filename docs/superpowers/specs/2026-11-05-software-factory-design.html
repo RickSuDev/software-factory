@@ -5742,7 +5742,8 @@ commands:                       # what the SOP's cmd checks call
   test: npm test
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
-command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs</pre>
+command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
+live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence</pre>
 
   <ul>
 
@@ -5937,6 +5938,20 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
 
     This repo sets 40.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Live evidence hours.</b>
+
+    <code>live_evidence_hours</code> sets how many hours after the running factory began running a commit with an item's merge
+
+    the factory waits for the item's live evidence before Floor lists it under Waiting on you.
+
+    It's 24 when the key is missing.
+
+    As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
+
+    and the readiness check's failed line names <code>live_evidence_hours</code> (PBI 960).
 
     <span class="tag call">My call</span></li>
 
@@ -8117,6 +8132,40 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a re-check that changes nothing makes no noise.
 
     Floor and Run detail show when each such item was last re-checked (PBI 369).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Live evidence before Done.</b>
+
+    CI passing on <code>main</code> proves a change passes its tests, not that the factory now running it behaves as the change meant.
+
+    So a repo's <code>dod.md</code> can require a section of the PR body: a line naming the PR body and a quoted section, such as this repo's <code>"Live evidence"</code> line.
+
+    The cell checks such a line against the summary Open PR's agent wrote, before the PR opens.
+
+    A summary without the section fails the line, naming the missing section, and no PR opens until a later attempt adds it.
+
+    One with the section goes to the judge with the summary.
+
+    Before Open PR the cell holds no summary, so the line passes there, saying Open PR checks it.
+
+    The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
+
+    When CI passes on <code>main</code> for an item whose merged PR names such evidence, the item stays Accepted, and the run records the evidence.
+
+    On each tick the factory then reads the commit it runs.
+
+    While that commit is older than the merge, nothing moves.
+
+    Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
+
+    When it shows, the item moves to Done, and its issue gets one comment quoting the line with its time, or the answer, and naming the commit the factory runs.
+
+    When it hasn't shown <code>live_evidence_hours</code> after the factory first ran a commit with the merge, the item stays Accepted,
+
+    and Floor lists it under Waiting on you, naming the check, what the factory found and the commit it runs.
+
+    A PR body with no such section, one naming nothing in backticks, or one the factory can't read moves the item to Done when CI passes, as before (PBI 960).
 
     <span class="tag call">My call</span></li>
 

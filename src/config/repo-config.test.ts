@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { ConfigError, failedRecheckHours, parseRepoConfig } from "./repo-config.ts";
+import { ConfigError, failedRecheckHours, liveEvidenceHours, parseRepoConfig } from "./repo-config.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -75,4 +75,24 @@ describe("parseRepoConfig", () => {
     const c = parseRepoConfig(readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8"));
     assert.equal(c.bdd.report, "reports/bdd.ndjson");
   });
+});
+
+describe("live_evidence_hours (PBI 960)", () => {
+  test("24 when the key is missing", () => {
+    assert.equal(parseRepoConfig(valid).liveEvidenceHours, 24);
+    assert.equal(liveEvidenceHours(null), 24);
+  });
+
+  test("a whole number above zero is taken", () => {
+    assert.equal(parseRepoConfig(`${valid}live_evidence_hours: 6\n`).liveEvidenceHours, 6);
+    assert.equal(liveEvidenceHours(`${valid}live_evidence_hours: 6\n`), 6);
+  });
+
+  for (const bad of ["0", "-3", "2.5", '"a day"']) {
+    test(`${bad} makes the config invalid, naming the key`, () => {
+      assert.throws(() => parseRepoConfig(`${valid}live_evidence_hours: ${bad}\n`),
+        (e: unknown) => e instanceof ConfigError && e.key === "live_evidence_hours" && e.message.includes("live_evidence_hours"));
+      assert.equal(liveEvidenceHours(`${valid}live_evidence_hours: ${bad}\n`), 24);
+    });
+  }
 });

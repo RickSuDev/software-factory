@@ -6,9 +6,14 @@
 // item under Floor's "Waiting on you", naming the check, what the factory found and the commit it runs.
 import type pg from "pg";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
+import { DEFAULT_LIVE_EVIDENCE_HOURS, liveEvidenceHours } from "../config/repo-config.ts";
+import { BASE } from "../control/cell-api.ts";
+import { withTx } from "../store/db.ts";
+import type { Actor } from "../store/events.ts";
+import { transitionItem } from "../store/items.ts";
+import { repoName } from "../store/runs.ts";
 
-/** `live_evidence_hours` when the key is missing. */
-export const DEFAULT_LIVE_EVIDENCE_HOURS = 24;
+export { DEFAULT_LIVE_EVIDENCE_HOURS };
 
 /** What a PR body's "Live evidence" section names. */
 export type LiveEvidence = { kind: "log"; line: string } | { kind: "route"; route: string; holds: string };
@@ -37,7 +42,159 @@ export type LiveEvidenceDeps = {
   factory: RunningFactory;
 };
 
-/** Checks the live evidence of each Accepted item whose merged PR names some. */
-export async function checkLiveEvidence(_d: LiveEvidenceDeps): Promise<void> {
-  // PBI 960: not built yet.
+/** What Floor's Waiting on you row says of an item whose evidence is overdue: the check, what was found, the commit. */
+export type LiveEvidenceOverdue = { check: string; found: string; commit: string };
+
+const system: Actor = { actor: "system", actorId: "live-evidence" };
+const HOUR_MS = 3_600_000;
+/** The most of an API answer a comment or Floor row quotes. */
+const QUOTE_MAX = 2_000;
+
+/**
+ * The PR body's "Live evidence" section: the text under a Markdown heading "Live evidence", up to the next heading of
+ * the same level or above. Null when the body has no such section.
+ */
+export function liveEvidenceSection(body: string): string | null {
+  const lines = body.split(/\r?\n/);
+  const start = lines.findIndex((l) => /^#{1,6}\s+Live evidence\s*#*\s*$/i.test(l.trim()));
+  if (start < 0) return null;
+  const level = /^#+/.exec(lines[start]!.trim())![0].length;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => {
+    const m = /^(#{1,6})\s/.exec(l.trim());
+    return m !== null && m[1]!.length <= level;
+  });
+  return (end < 0 ? rest : rest.slice(0, end)).join("\n").trim();
+}
+
+/**
+ * What the PR body's "Live evidence" section names. A route is written `GET /route` in backticks, followed by what its
+ * answer holds in backticks. A log line is the first text in backticks. Null when there's no section, or it names
+ * neither, as a section saying the change shows nothing at run time does: such an item is Done when CI passes on main.
+ */
+export function parseLiveEvidence(body: string): LiveEvidence | null {
+  const section = liveEvidenceSection(body);
+  if (section === null) return null;
+  const quoted = [...section.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).filter((q) => q !== "");
+  const at = quoted.findIndex((q) => /^GET\s+\/\S*$/i.test(q));
+  if (at >= 0) {
+    const route = quoted[at]!.replace(/^GET\s+/i, "");
+    const holds = quoted[at + 1];
+    return holds === undefined ? null : { kind: "route", route, holds };
+  }
+  return quoted.length ? { kind: "log", line: quoted[0]! } : null;
+}
+
+/** The check the evidence names, in words, as Floor and the comment say it. */
+export function describeCheck(e: LiveEvidence): string {
+  return e.kind === "log"
+    ? `the worker log line \`${e.line}\` in the worker's output since it started`
+    : `\`GET ${e.route}\` answering with a body that holds \`${e.holds}\``;
+}
+
+const quote = (s: string) => (s.length > QUOTE_MAX ? `${s.slice(0, QUOTE_MAX)}…` : s);
+
+type Row = {
+  item_id: string; run_id: string; merge_sha: string; repo_url: string; source_id: string; external_id: string;
+  live_evidence: LiveEvidence; live_evidence_since: Date | null; live_evidence_overdue: LiveEvidenceOverdue | null;
+};
+
+type Shown = { ok: true; comment: string } | { ok: false; found: string };
+
+/**
+ * Checks the live evidence of each Accepted item whose merged PR names some, which pollMergedCi recorded once CI passed
+ * on main. Nothing moves while the running factory runs a commit older than the merge, or the commit it runs can't be
+ * told. The worker's output is read once per pass, however many items ask about it, and only its lines since the
+ * current worker started count.
+ */
+export async function checkLiveEvidence(d: LiveEvidenceDeps): Promise<void> {
+  const rows = (await d.pool.query<Row>(
+    `select i.id as item_id, r.id as run_id, r.merge_sha, repo.url as repo_url, i.source_id, i.external_id,
+       r.live_evidence, r.live_evidence_since, r.live_evidence_overdue
+     from item i join run r on r.item_id = i.id and r.ended_at is null and r.live_evidence is not null join repo on repo.id = r.repo_id
+     where i.state = 'Accepted'
+     order by r.live_evidence_since nulls last`,
+  )).rows;
+  if (rows.length === 0) return;
+  const current = await d.factory.commit();
+  if (!current) return;
+  let output: Promise<{ startedAt: Date; lines: OutputLine[] }> | null = null;
+  const workerOutput = () => (output ??= d.factory.workerOutput());
+  for (const row of rows) {
+    try {
+      await checkOne(d, row, current, workerOutput);
+    } catch (e) {
+      console.error(`live evidence: checking item ${row.item_id} failed, so it's checked again on the next pass:`, e);
+    }
+  }
+}
+
+async function checkOne(d: LiveEvidenceDeps, row: Row, current: { sha: string; since: Date },
+  workerOutput: () => Promise<{ startedAt: Date; lines: OutputLine[] }>): Promise<void> {
+  const repo = repoName(row.repo_url);
+  const contains = current.sha === row.merge_sha || (await d.repoHost.commitsAfter(repo, BASE, row.merge_sha)).includes(current.sha);
+  if (!contains) return;
+  // The hours count from when the factory was first seen running a commit with the merge.
+  const since = row.live_evidence_since && row.live_evidence_since < current.since ? row.live_evidence_since : current.since;
+  const shown = await show(d, row.live_evidence, current.sha, workerOutput);
+  if (shown.ok) {
+    // The comment's key is the run's, so a pass that comments and then fails to move the item comments once.
+    await d.backlogFor(row.source_id).comment(row.external_id, shown.comment, `live-evidence:${row.run_id}`);
+    await withTx(d.pool, async (c) => {
+      await c.query("update run set live_evidence_since = $2, live_evidence_overdue = null where id = $1", [row.run_id, since]);
+      await transitionItem(c, row.item_id, "dod_verified", system);
+    });
+    return;
+  }
+  const hours = await hoursOf(d, repo);
+  const overdue: LiveEvidenceOverdue | null = d.now.getTime() - since.getTime() >= hours * HOUR_MS
+    ? { check: describeCheck(row.live_evidence), found: shown.found, commit: current.sha }
+    : null;
+  await d.pool.query("update run set live_evidence_since = $2, live_evidence_overdue = $3 where id = $1", [row.run_id, since, overdue ? JSON.stringify(overdue) : null]);
+}
+
+/** Whether the running factory shows the evidence, with the comment that quotes it, or what it found instead. */
+async function show(d: LiveEvidenceDeps, e: LiveEvidence, sha: string, workerOutput: () => Promise<{ startedAt: Date; lines: OutputLine[] }>): Promise<Shown> {
+  if (e.kind === "log") {
+    const out = await workerOutput();
+    const hit = out.lines.find((l) => l.at >= out.startedAt && l.text.includes(e.line));
+    if (!hit) return { ok: false, found: `The factory found no line holding \`${e.line}\` in the worker's output since the worker started at ${out.startedAt.toISOString()}.` };
+    return {
+      ok: true,
+      comment: `Live evidence: the running factory, at commit ${sha}, printed the worker log line the PR names at ${hit.at.toISOString()}:\n\n` +
+        `> ${hit.text}\n\nThe item is Done.`,
+    };
+  }
+  const a = await d.factory.answer(e.route);
+  const ok = a.status >= 200 && a.status < 300 && a.body.includes(e.holds);
+  if (!ok) return { ok: false, found: `\`GET ${e.route}\` answered ${a.status} with a body that doesn't hold \`${e.holds}\`: ${quote(a.body)}` };
+  return {
+    ok: true,
+    comment: `Live evidence: the running factory, at commit ${sha}, answered \`GET ${e.route}\` with ${a.status} and a body that holds \`${e.holds}\`:\n\n` +
+      "```json\n" + quote(a.body) + "\n```\n\nThe item is Done.",
+  };
+}
+
+/** The repo's `live_evidence_hours` from config.yml on main, 24 when it's missing or wrong or can't be read. */
+async function hoursOf(d: LiveEvidenceDeps, repo: string): Promise<number> {
+  try {
+    return liveEvidenceHours(await d.repoHost.readFile(repo, BASE, ".factory/config.yml"));
+  } catch (e) {
+    console.error(`live evidence: reading live_evidence_hours for ${repo} failed, so it waits ${DEFAULT_LIVE_EVIDENCE_HOURS} hours:`, e);
+    return DEFAULT_LIVE_EVIDENCE_HOURS;
+  }
+}
+
+/**
+ * The evidence the merged PR's body names, read when CI passes on main. Null when it names none, or the PR can't be
+ * read: an item whose PR can't be read is Done as it was before PBI 960, so it's never held for good.
+ */
+export async function evidenceOfPr(repoHost: RepoHost, repo: string, prNumber: number | null): Promise<LiveEvidence | null> {
+  if (prNumber === null) return null;
+  try {
+    return parseLiveEvidence((await repoHost.mergeView(repo, prNumber)).body);
+  } catch (e) {
+    console.error(`live evidence: reading PR ${repo}#${prNumber}'s body failed, so its item is Done without live evidence:`, e);
+    return null;
+  }
 }

@@ -4014,6 +4014,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `commandTimeoutMinutes` is the YAML key `command_timeout_minutes`,
     15 (`DEFAULT_COMMAND_TIMEOUT_MINUTES`) when it's missing.
     A value that isn't a whole number above zero throws `ConfigError` naming it (PBI 399).
+    `liveEvidenceHours` is the YAML key `live_evidence_hours`,
+    24 (`DEFAULT_LIVE_EVIDENCE_HOURS`) when it's missing.
+    A value that isn't a whole number above zero throws `ConfigError` naming it,
+    and the readiness gate's failed config line quotes that error, so it names the key (PBI 960).
+    `liveEvidenceHours(yamlText)` reads that key alone, 24 when it's missing or wrong.
   - `loadSop(yamlText: string): Sop`,
     which validates stage ids,
     `models.coding` and `models.triage`.
@@ -6465,11 +6470,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **CI poll.**
     Each `tick` runs `pollMergedCi`,
     which reads the checks on every Accepted item's `merge_sha` through the App's `RepoHost`.
-    `success` moves the item to Done through `dod_verified`.
+    `success` moves the item to Done through `dod_verified`,
+    unless the merged PR's body (`mergeView`) has a "Live evidence" section naming a worker log line or a route and what its answer holds.
+    Then `run.live_evidence` records it, and the item stays Accepted (PBI 960).
     A merge commit with no checks reported 60 minutes after the merge moves the item to Failed through `dod_failed`,
     with a comment that CI didn't run on main.
     Open PR heads need no poll,
     because Task 12's `/checks` asks `RepoHost` live on every call.
+  - **Live evidence (PBI 960).**
+    `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
+    `src/worker/running-factory.ts` builds one for the worker process: its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `FACTORY_API_URL` for routes.
+    For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
+    Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
+    A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
+    Past `live_evidence_hours` without it, `run.live_evidence_overdue` holds the check, what was found and the commit, and Floor lists the item under Waiting on you with `why: "live-evidence"`.
+    Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
   - **A red main (PBI 255).**
     On `failure`,
     `pollMergedCi` compares the merge commit's `checkRuns` with its `firstParent`'s,

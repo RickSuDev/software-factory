@@ -94,7 +94,7 @@ function engineRules(item: FactoryItem, ctx: GateContext): Verdict[] {
   for (const e of policyErrors) failed.push(engine(e));
   if (ctx.repoKnown && !ctx.dor && policyErrors.length === 0) failed.push(engine("dor.md couldn't be loaded"));
   if (!ctx.dodExists) failed.push(engine("No .factory/dod.md in this repo"));
-  if (!ctx.configValid) failed.push(engine("No valid .factory/config.yml in this repo"));
+  if (!ctx.configValid) failed.push(engine(`No valid .factory/config.yml in this repo${ctx.configError ? `: ${ctx.configError}` : ""}`));
   if (item.acceptanceCriteria.length === 0) failed.push(engine("The item has no acceptance criteria"));
   for (const p of ctx.missingPermissions ?? []) failed.push(missingPermission(p));
   return failed;

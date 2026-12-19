@@ -7,6 +7,8 @@
 // Each scheduler tick records the worker's heartbeat, the time it started, in worker_heartbeat (PBI 158). It builds the
 // cell image from `main`'s fetched commit before the egress proxy, which runs from it, and then keeps it current with
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
+import type { RunningFactory } from "../scheduler/live-evidence.ts";
+import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
 import { loadAppKey } from "../adapters/github/app-key.ts";
@@ -75,6 +77,8 @@ export type WorkerDeps = {
   pollMs?: number;
   /** How often a standby tries for the worker lock again. LOCK_RETRY_MS by default. */
   lockRetryMs?: number;
+  /** PBI 960: the factory as it runs now, which the tick's live evidence check reads. Absent, none is checked. */
+  runningFactory?: RunningFactory;
   /** Where the worker's log lines go. The console by default. */
   log?: Pick<Console, "log" | "warn" | "error">;
   /**
@@ -544,7 +548,7 @@ function jobs(
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours,
-        slow, claimTx,
+        slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -695,6 +699,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
+    // PBI 960: the live evidence check reads this process's output, its checkout's HEAD and the API at FACTORY_API_URL.
+    runningFactory: processFactory({ checkout, ...(env.FACTORY_API_URL ? { apiUrl: env.FACTORY_API_URL } : {}) }),
   });
 }
 

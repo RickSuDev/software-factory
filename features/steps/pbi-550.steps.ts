@@ -352,6 +352,7 @@ Given("Green pushed {string} and ended its claim while CI on it was still runnin
 });
 
 Given("CI has since reported the check {string} passed on {string} at {string}", function (check: string, label: string, url: string) {
+  if (pbi807.active(this)) return pbi807.ciReported(this, check, label, url, "passed");
   setCi(this, label, { check, status: "passed", url });
 });
 

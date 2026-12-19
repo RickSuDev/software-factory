@@ -3002,9 +3002,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or whose cell the launcher's `exited` says has exited.
     The attempt ends `failed` at `now`, with a message that gives a stall and names the timeout,
     or says the cell exited without reporting a result,
-    and a `retry_carry` of the stage's tries spent.
-    The tries spent are this attempt plus the failed attempts in a row before it, counting back to a passed one,
-    plus any `retry_carry` an earlier claim left, and a stopped attempt spends none.
+    and, when the stage has tries left, a `retry_carry` of the tries spent; an attempt that used up the stage's tries carries none, as the engine's doesn't,
+    so a re-queue of the Failed item, or a NeedsInput item resumed, gives the next claim the stage's full tries.
+    The tries spent are the claim's, as the engine counts them from the carry `/context` hands the claim:
+    this attempt plus the failed attempts in a row before it in the claim, counting back to a passed one, and a stopped attempt spends none.
+    An attempt from before the item's latest `claimed` transition ends the count,
+    adding the `retry_carry` of the stage's last attempt before the claim, when it holds one.
     Green's tries are the claim's, as the engine's `greenTries` counts them,
     since open-pr, pr-review or address sending the item back to green within the claim spends the same budget:
     every earlier green attempt that wasn't stopped and started at or after the item's latest `claimed` transition counts, a passed one too.

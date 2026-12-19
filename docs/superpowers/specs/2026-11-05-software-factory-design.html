@@ -958,7 +958,9 @@ stateDiagram-v2
     With tries left, the item goes back to Queued through <code>stalled</code> and the next claim tries again;
 
     without, the stage's <code>on_fail</code> applies, as for any failed attempt.
-    A stall counts the stage's tries as a failed attempt does;
+    A stall counts the stage's tries as a failed attempt does, the claim's, as the engine counts them:
+    the failed attempts in a row in the current claim, plus what the stage's last attempt before the claim carried into it,
+    and an attempt that used up the stage's tries carries none, so a re-queue or an answered question gives the next claim the stage's full tries;
     green's are the claim's, as the engine counts them, so every earlier green attempt that wasn't stopped and started in the current claim counts, a passed one too,
     since a later stage sending the item back to green within the claim spends the same tries;
     an attempt from an earlier claim counts only through the carry the run's last failed green attempt hands the claim.

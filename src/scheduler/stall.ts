@@ -77,21 +77,33 @@ export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
 }
 
 /**
- * How many of the stage's tries the run has spent, this attempt's included: the failed attempts in a row before it,
- * counting back to a passed one, and the tries an earlier claim carried over (PBI 393). A stopped attempt spends none.
- * Green's budget is the claim's, as the engine counts it (src/cell/engine.ts `greenTries`): open-pr, pr-review or
- * address sending the item back to green within the claim spends the same tries, so every earlier green attempt since
- * the item's latest `claimed` transition counts, a passed one too. A green attempt from before that claim ends the
- * count, unless it is the run's last attempt before the claim and holds a carry, which the cell API hands the claim.
+ * How many of the stage's tries the item's claim has spent, this attempt's included, as the engine counts them: it
+ * counts a claim's tries only from the carry `/context` hands it (src/cell/engine.ts `carriedOver`). So the count stops
+ * at the item's latest `claimed` transition, and adds the tries the stage's last attempt before that claim carried
+ * over, if it holds a carry (PBI 393). A re-queue of a Failed item, or a NeedsInput item resumed, keeps the run, but its
+ * claim gets the stage's full tries, since an exhausted attempt carries none. A stopped attempt spends none.
+ * For a stage other than green, the failed attempts in a row before this one in the claim count, back to a passed one.
+ * Green's budget is the claim's (src/cell/engine.ts `greenTries`): open-pr, pr-review or address sending the item back
+ * to green within the claim spends the same tries, so every earlier green attempt in the claim counts, a passed one too.
+ * Green's carry is the run's last attempt before the claim, as the cell API reads it for a pass back to green.
  */
 async function triesSpent(c: pg.PoolClient, itemId: string, runId: string, stageId: string, attempt: number): Promise<number> {
   const earlier = await c.query<{ status: string; started_at: Date; retry_carry: { tried: number } | null }>(
     "select status, started_at, retry_carry from stage_run where run_id = $1 and stage_id = $2 and attempt < $3 order by attempt desc",
     [runId, stageId, attempt],
   );
+  const claim = await c.query<{ at: Date | null }>(
+    "select max(at) as at from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'claimed'",
+    [itemId],
+  );
+  const claimedAt = claim.rows[0]?.at ?? null;
+  let spent = 1;
   if (stageId !== "green") {
-    let spent = 1;
     for (const e of earlier.rows) {
+      // The stage's last attempt before the claim: `/context` hands the claim its carry, if it holds one, and no more.
+      if (claimedAt && e.started_at < claimedAt) {
+        return spent + ((e.status === "failed" || e.status === "stopped") && e.retry_carry ? e.retry_carry.tried : 0);
+      }
       if (e.status === "stopped") continue;
       if (e.status !== "failed") break;
       if (e.retry_carry) return spent + e.retry_carry.tried;
@@ -99,12 +111,6 @@ async function triesSpent(c: pg.PoolClient, itemId: string, runId: string, stage
     }
     return spent;
   }
-  const claim = await c.query<{ at: Date | null }>(
-    "select max(at) as at from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'claimed'",
-    [itemId],
-  );
-  const claimedAt = claim.rows[0]?.at ?? null;
-  let spent = 1;
   for (const e of earlier.rows) {
     if (claimedAt && e.started_at < claimedAt) return spent + (await carriedInto(c, runId, claimedAt));
     if (e.status === "stopped") continue;
@@ -134,6 +140,11 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   if (item.rows[0]?.state !== "InProgress") return false;
   const message = stallMessage(reason, d.stallTimeoutMs, a.progress_at);
   const tried = await triesSpent(c, a.item_id, a.run_id, a.stage_id, a.attempt);
+  const stage = sop.stages.find((s) => s.id === a.stage_id);
+  const tries = Number(stage?.retries ?? 0) + 1;
+  // As the engine does, only an attempt with tries left carries them and its findings to the next claim. An exhausted
+  // one carries none, so a re-queue, or an answered question, gives the next claim the stage's full tries.
+  const carry = tried < tries ? JSON.stringify({ tried, findings: [message] }) : null;
   // The attempt's progress was read before the lock, and the cell API moves progress_at under this same item lock, so
   // a stall is decided again here: an attempt that showed progress since the read is no longer silent and isn't failed.
   const silentSince = reason === "stalled" ? new Date(d.now.getTime() - d.stallTimeoutMs) : null;
@@ -141,13 +152,11 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
     `update stage_run set status = 'failed', ended_at = $4, message = $5, retry_carry = $6::jsonb
      where run_id = $1 and stage_id = $2 and attempt = $3 and status = 'started'
        and ($7::timestamptz is null or progress_at <= $7::timestamptz)`,
-    [a.run_id, a.stage_id, a.attempt, d.now, message, JSON.stringify({ tried, findings: [message] }), silentSince],
+    [a.run_id, a.stage_id, a.attempt, d.now, message, carry, silentSince],
   );
   if (updated.rowCount === 0) return false;
   // Any other attempt of the run still started goes with its cell, as when a lease runs out.
   await closeStartedAttempts(c, a.item_id, d.now);
-  const stage = sop.stages.find((s) => s.id === a.stage_id);
-  const tries = Number(stage?.retries ?? 0) + 1;
   const actor = { actor: "system" as const, actorId: "stall-check" };
   const detail = { stageId: a.stage_id, attempt: a.attempt, reason };
   // Leaving InProgress raises the lease generation and clears the lease, so the stalled cell's next renewal is "lost".

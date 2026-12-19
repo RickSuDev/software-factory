@@ -95,7 +95,8 @@ describe("checkStalls (PBI 739)", dbTest, () => {
   test("the stall that spends green's last try sends the item to Failed through retries_exhausted", async () => {
     const a = await running("green", { earlier: [{ status: "failed", carry: 2 }, { status: "stopped" }, { status: "failed" }] });
     await check(at(10));
-    assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 4);
+    // An exhausted attempt carries no tries, as the engine's doesn't, so a re-queue gives the next claim green's full tries.
+    assert.equal((await attemptRow(a.run, 4)).retry_carry, null);
     assert.equal((await itemRow(a.item)).state, "Failed");
     // The board's comment on the move to Failed carries the payload's question, so it says the attempt stalled.
     const ev = await db.pool.query("select payload from event where item_id = $1 order by at desc limit 1", [a.item]);
@@ -124,7 +125,7 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     const a = await running("green", { earlier: [{ status: "passed" }, { status: "failed" }, { status: "failed" }] });
     await claimAt(a, [-30, -5, -3, -1], -40);
     await check(at(10));
-    assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 4);
+    assert.equal((await attemptRow(a.run, 4)).retry_carry, null);
     assert.equal((await itemRow(a.item)).state, "Failed");
   });
 
@@ -152,14 +153,32 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     const a = await running("green", { earlier: [{ status: "failed", carry: 2 }, { status: "failed" }] });
     await claimAt(a, [-30, -5, -1], -10);
     await check(at(10));
-    assert.equal((await attemptRow(a.run, 3)).retry_carry.tried, 4);
+    assert.equal((await attemptRow(a.run, 3)).retry_carry, null);
     assert.equal((await itemRow(a.item)).state, "Failed");
   });
 
   test("another stage's tries still count back only to a passed attempt", async () => {
-    const a = await running("self-review", { earlier: [{ status: "failed" }, { status: "passed" }] });
+    const a = await running("red", { earlier: [{ status: "failed" }, { status: "passed" }] });
     await check(at(10));
     assert.equal((await attemptRow(a.run, 3)).retry_carry.tried, 1);
+  });
+
+  test("another stage's stall counts only the current claim's attempts, so a re-queue after its tries ran out gets them all", async () => {
+    // Claim 1: red 1 to 3 failed, the last exhausted with no carry, and a person re-queued the item. Claim 2: red 4 stalls.
+    const a = await running("red", { earlier: [{ status: "failed", carry: 1 }, { status: "failed", carry: 2 }, { status: "failed" }] });
+    await claimAt(a, [-50, -40, -30, -1], -10);
+    await check(at(10));
+    assert.equal((await attemptRow(a.run, 4)).retry_carry.tried, 1);
+    assert.equal((await itemRow(a.item)).state, "Queued");
+  });
+
+  test("another stage's stall adds the tries its last attempt before the claim carried into it", async () => {
+    // Claim 1 ended on red 1 failed with 1 try carried. Claim 2: red 2 failed, red 3 stalls on red's last try.
+    const a = await running("red", { earlier: [{ status: "failed", carry: 1 }, { status: "failed" }] });
+    await claimAt(a, [-30, -5, -1], -10);
+    await check(at(10));
+    assert.equal((await attemptRow(a.run, 3)).retry_carry, null);
+    assert.equal((await itemRow(a.item)).state, "NeedsInput");
   });
 
   test("a claim the factory stopped under the kill switch is left to lease expiry, its exit charged no try", async () => {

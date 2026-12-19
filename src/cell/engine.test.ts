@@ -555,6 +555,18 @@ describe("runCell", () => {
     });
   }
 
+  // PBI 634, PBI 741: a push the cell refuses, since it would rewrite the branch's history, fails the attempt as one
+  // GitHub rejected does, so its failed report ends the claim too.
+  test("an attempt whose push is refused because it would rewrite the pushed branch ends the claim with its failed report", async () => {
+    const h = harness({ nextStage: "green" });
+    h.deps.git = { ...h.deps.git, pushedTip: async () => "0000000000000000000000000000000000000001", historyFrom: async () => "rewrites" as const, onTopOf: async () => [] };
+    await assert.rejects(h.run(), /history was rewritten/);
+    const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
+    assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["green started", "green failed"]);
+    assert.match(stages.at(-1).message, /^The branch's history was rewritten/);
+    assert.equal(stages.at(-1).endsClaim, true);
+  });
+
   test("an attempt that fails on anything but its push leaves the claim to its lease, as before", async () => {
     const h = harness();
     const boom = new Error("git fetch failed on a network or GitHub error after 5 tries: HTTP 503");

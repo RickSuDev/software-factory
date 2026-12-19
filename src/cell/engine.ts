@@ -189,7 +189,8 @@ class BaseFails extends Blocked {
 }
 class Exhausted extends Error {}
 /**
- * PBI 634: the stage's push failed, GitHub rejecting it or the network failing it past its retries (PBI 259). The
+ * PBI 634: the stage's push failed, GitHub rejecting it, the network failing it past its retries (PBI 259), or the
+ * cell refusing it because it would rewrite the branch's history (PBI 741). The
  * attempt fails with the push's error as its message, and its failed report ends the claim, since the cell exits next.
  * `cause` is the push's own error, which the cell exits on.
  */
@@ -202,7 +203,8 @@ class PushFailed extends Error {
 }
 /**
  * PBI 741: the local branch no longer holds the branch's head on GitHub, so a push would rewrite the branch's history.
- * The cell pushes nothing, and the attempt fails with this message, as one whose push GitHub rejected does.
+ * The cell pushes nothing, and the attempt fails with this message, as one whose push GitHub rejected does: it's
+ * thrown inside a PushFailed, so its failed report ends the claim at once (PBI 634).
  */
 class HistoryRewritten extends Error {
   constructor(head: string, tip: string) {
@@ -1224,7 +1226,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const push = async () => {
     await guard();
     const head = await git.head();
-    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new HistoryRewritten(head, pushedTip);
+    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(head, pushedTip));
     // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
     // would anywhere else. Only the push's own failure is a PushFailed.
     let checked: unknown;
@@ -2160,7 +2162,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ));
       // PBI 741: a fix pass that reworded, squashed or dropped a pushed commit is never pushed, and its attempt fails.
       // One that folded its fix into a pushed commit, keeping the message, has its work put back on top (PBI 614).
-      if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new HistoryRewritten(await git.head(), pushedTip);
+      if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
       const rewrote = await keepPushed();
       if (rewrote) undone.push(rewrote);
       undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${r.text}\n${fix.text}`));

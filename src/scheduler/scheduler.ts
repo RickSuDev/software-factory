@@ -755,7 +755,7 @@ async function startNext(d: TickDeps, result: TickResult) {
   // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other, and so is one whose PR
   // merged or closed while it waited at address or pr-review (#596).
   if (await mainIsRed(d.pool)) {
-    const skip = new Set([...(await waitingOnCi(d.pool, d.repoHost, d.now)), ...(await prGone(d.pool, d.repoHost))]);
+    const skip = new Set([...(await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost)), ...(await prGone(d.pool, d.repoHost))]);
     while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
     return;
   }
@@ -781,8 +781,8 @@ async function claimFree(
   // back and no Start now item to claim stops here. It asks the repo host nothing.
   if (free <= 0 && returned.length === 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
-  // finishes or the 60-minute cap is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
-  const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+  // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
+  const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
   // #596: a Queued item at address or pr-review whose PR merged, or closed without a merge, has nothing left to do
   // there, so no cell starts for it and no attempt is recorded. It keeps no slot and lends none, so a free slot goes to
   // the next item in claim order. The poller moves it on: to Accepted when the PR merged. A PR whose state can't be
@@ -892,7 +892,7 @@ async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefin
   if (loans.length === 0) return;
   const running = (await d.pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress'")).rows[0].n;
   if (running < wip) return;
-  const waiting = skip ?? new Set([...(await waitingOnCi(d.pool, d.repoHost, d.now)), ...(await prGone(d.pool, d.repoHost))]);
+  const waiting = skip ?? new Set([...(await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost)), ...(await prGone(d.pool, d.repoHost))]);
   const claimable = new Set((await prWork(d.pool)).filter((w) => w.pr && w.keeps && w.ready && !waiting.has(w.id)).map((w) => w.id));
   for (const { borrower, lender } of loans) if (claimable.has(lender)) await recallLoan(d.pool, borrower);
 }

@@ -4,6 +4,7 @@
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
+import { ciPendingCapMs } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
@@ -109,28 +110,56 @@ export function gateRunOf(v: unknown): GateRun {
  * Reads a stopped `/stage` report's `ciPending` (PBI 515): the commit whose CI was still running when the stage ended
  * its claim, and when the stage began waiting on it, an ISO time, given back as one. Address's also names `fixed`, each
  * thread its addresser marked fixed, by id, with the thread's comment count when it did, so the next claim resolves
- * them once CI passes on the fix (PBI 258). At most 100 are kept. `pr` is what the claim that opened the PR wrote its
+ * them once CI passes on the fix (PBI 258). Its `seen` names each open thread its attempt read and didn't reply to, with
+ * the thread's comment count then, so the next claim tells a comment left since from one address already had (#808).
+ * At most 100 of each are kept. `pr` is what the claim that opened the PR wrote its
  * body from, which the next claim writes it again from: its summary, cut to 60,000 characters, its tier and reasons,
  * its self-review rounds and at most 500 scenarios, each string cut to 500 characters.
  * A `since` later than the control plane's `now` is taken as `now`: the cell is untrusted and its clock may be skewed,
- * and a wait that began in the future would hold the item past the 60-minute cap (PBI 234) and never ask the pending-CI
+ * and a wait that began in the future would hold the item past the pending-CI cap (PBI 234) and never ask the pending-CI
  * question. An earlier `since` stays as given, since a wait carried over from an earlier claim began before this attempt.
+ * PBI 853: `capMinutes`, when given, must be a whole number of minutes above 0, but it isn't kept: the cell is
+ * untrusted, and a huge one would hold the item on CI as long as the cell liked. `POST stage` records the cap from the
+ * run's pinned config itself (pinnedCiCapMinutes).
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; pr?: CarriedPr } {
-  const r = v as { sha?: unknown; since?: unknown; fixed?: unknown; pr?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr } {
+  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
   }
   if (since > now) since.setTime(now.getTime());
-  const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
-  if (r.fixed === undefined) return { sha: r.sha, since: since.toISOString(), ...pr };
-  const f = r.fixed as Record<string, unknown> | null;
-  const entries = f && typeof f === "object" && !Array.isArray(f) ? Object.entries(f) : null;
-  if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
-    throw new BadRequest("ciPending.fixed must map each thread id to its comment count");
+  if (r.capMinutes !== undefined && !(Number.isInteger(r.capMinutes) && (r.capMinutes as number) > 0)) {
+    throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
   }
-  return { sha: r.sha, since: since.toISOString(), fixed: Object.fromEntries(entries.slice(0, 100)) as Record<string, number>, ...pr };
+  const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
+  const counts = (name: "fixed" | "seen") => {
+    const x = r[name];
+    if (x === undefined) return {};
+    const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
+    if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
+      throw new BadRequest(`ciPending.${name} must map each thread id to its comment count`);
+    }
+    return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
+  };
+  return { sha: r.sha, since: since.toISOString(), ...counts("fixed"), ...counts("seen"), ...pr };
+}
+
+/**
+ * PBI 853: the `ci_pending_minutes` the run waits under, read by the control plane from the run's pinned config, so the
+ * cell can't set how long its item is held on CI. The ci_pending transition records it, and the scheduler and Floor
+ * hold the item by it rather than by main's config, which may have changed since the run pinned its own. Undefined
+ * when the run has no pinned config or it can't be read, and the scheduler then holds the item by main's config.
+ */
+async function pinnedCiCapMinutes(deps: CellApiDeps, run: { config_sha: string | null; repo_url: string | null }): Promise<number | undefined> {
+  if (!run.config_sha || !run.repo_url) return undefined;
+  const repo = repoName(run.repo_url);
+  try {
+    return ciPendingCapMs(await deps.repoHost.readFile(repo, run.config_sha, ".factory/config.yml")) / 60_000;
+  } catch (e) {
+    console.error(`reading ci_pending_minutes from ${repo}@${run.config_sha} failed, so the CI wait records no cap:`, e);
+    return undefined;
+  }
 }
 
 function carriedPrOf(v: unknown): CarriedPr {
@@ -356,6 +385,24 @@ function prUrlFor(run: Run, prNumber: number, sent: unknown): string {
   const url = `${run.repo_url.replace(/\/$/, "")}/pull/${prNumber}`;
   if (sent !== undefined && sent !== null && sent !== url) throw new BadRequest(`prUrl must be ${url}`);
   return url;
+}
+
+/** PBI 634: the number of claims in a row of one run that may end on a failed push at one stage. The last sends the item to Failed. */
+export const PUSH_FAILURES_TO_FAIL = 3;
+
+/** PBI 634: how many of the run's latest claims, in a row, ended through attempt_failed at `stageId`. Any other end of
+ *  a claim, or one at another stage, breaks the row. */
+async function pushFailuresInARow(c: pg.PoolClient, run: { run_id: string; item_id: string }, stageId: string): Promise<number> {
+  const ends = await c.query<{ event: string; stage: string | null; actor_id: string }>(
+    `select payload->>'event' as event, payload->>'stageId' as stage, actor_id from event
+     where item_id = $1 and kind = 'transition' and payload->>'from' = 'InProgress' order by at desc limit $2`,
+    [run.item_id, PUSH_FAILURES_TO_FAIL]);
+  let n = 0;
+  for (const e of ends.rows) {
+    if (e.event !== "attempt_failed" || e.stage !== stageId || e.actor_id !== run.run_id) break;
+    n++;
+  }
+  return n;
 }
 
 function question(v: unknown, kind: "sign_off" | "needs_input"): string {
@@ -584,10 +631,10 @@ const routes: Record<string, Route> = {
     // the Product Owner signed them off again, so the next claim at that stage starts it afresh too.
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
-    // stage began waiting on it, so the 60-minute cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; pr: CarriedPr | null } | null }>(
+    // stage began waiting on it, so the pending-CI cap runs from then.
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'pr', e.payload->'pr') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -603,9 +650,11 @@ const routes: Record<string, Route> = {
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
       x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (x.message !== LEASE_RAN_OUT || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
-    // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes.
+    // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
+    // threads its attempt read and left open, so the next claim answers a comment left since (#808).
     const ciWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
+        ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : null;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
@@ -738,7 +787,7 @@ const routes: Record<string, Route> = {
   },
 
   // PBI 234: the names of the checks still pending on one of the run's own commits, for the question a cell asks when
-  // CI stays pending for 60 minutes.
+  // CI stays pending past the repo's `ci_pending_minutes`.
   "GET pending-checks": async (deps, { run, query }) => {
     const { repo, sha } = await ownCommit(deps, run, query);
     return { checks: await deps.repoHost.pendingChecksOnSha(repo, sha) };
@@ -808,6 +857,7 @@ const routes: Record<string, Route> = {
     const gateRun = kept === null ? null : JSON.stringify(kept);
     // PBI 515: read before anything is written, so a malformed one changes nothing.
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
+    const ciCap = ciPending === null ? undefined : await pinnedCiCapMinutes(deps, run);
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
@@ -867,10 +917,35 @@ const routes: Record<string, Route> = {
       if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);
         await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
-        await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending! });
+        await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending!, ...(ciCap === undefined ? {} : { capMinutes: ciCap }) });
       } else if (!(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
         await closeStartedAttempts(c, run.item_id, now);
         await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
+      }
+    }
+    // PBI 634: a failed attempt whose push failed, GitHub rejecting it or the network failing it past its retries, ends
+    // the claim with its report, since its cell exits next. The item goes back to Queued at once, its run's next stage
+    // left as a lease running out leaves it, so the next claim runs the stage again. The event names the attempt and
+    // carries its message as stored. An operator's stop_run on the item keeps the claim, as a stopped attempt's does,
+    // so the scheduler's stop handling holds.
+    // A push GitHub declines every time, as a rule requiring signed commits does, would otherwise loop: claim, run the
+    // stage's agent, push declined, back to Queued, claimed again within seconds. So the PUSH_FAILURES_TO_FAIL'th claim
+    // in a row of the run to end this way at one stage sends the item to Failed through retries_exhausted instead,
+    // with the push's error as what the stage failed on, so a person looks at it.
+    if (status === "failed" && body.endsClaim === true && !(await overridesOver(deps, c, run, now)).stopRun) {
+      const stored = (await c.query<{ message: string | null }>(
+        "select message from stage_run where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt])).rows[0];
+      const inARow = await pushFailuresInARow(c, run, stageId);
+      await closeStartedAttempts(c, run.item_id, now);
+      if (inARow + 1 >= PUSH_FAILURES_TO_FAIL) {
+        const attempts = await c.query("select stage_id, attempt, status from stage_run where run_id = $1 order by started_at, attempt", [run.run_id]);
+        const why = `The ${stageId} stage's push failed on ${inARow + 1} claims in a row, so the item stops here for a person to look at.` +
+          (stored.message ? `\n\n${stored.message}` : "");
+        await transitionItem(c, run.item_id, "retries_exhausted", { actor: "agent", actorId: run.run_id },
+          { stageId, attempt, pushFailures: inARow + 1, attempts: attempts.rows, question: why });
+      } else {
+        await transitionItem(c, run.item_id, "attempt_failed", { actor: "agent", actorId: run.run_id },
+          { stageId, attempt, status: "failed", message: stored.message });
       }
     }
     const usage = body.usage as { utilization?: unknown; resetsAt?: unknown } | undefined;

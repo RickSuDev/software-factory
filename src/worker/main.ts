@@ -75,6 +75,8 @@ export type WorkerDeps = {
   pollMs?: number;
   /** How often a standby tries for the worker lock again. LOCK_RETRY_MS by default. */
   lockRetryMs?: number;
+  /** How often the holder checks its lock connection. LOCK_CHECK_MS by default (PBI 944). */
+  lockCheckMs?: number;
   /** Where the worker's log lines go. The console by default. */
   log?: Pick<Console, "log" | "warn" | "error">;
   /**

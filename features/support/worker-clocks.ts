@@ -15,6 +15,30 @@ const CHUNK_MS = 250;
 const PAUSE_MS = 5;
 
 const clocks = new WeakMap<object, FakeClock[]>();
+/**
+ * What the scenario's moves have cost and fired (PBI 944): the real pauses they made, the timers of the scenario's
+ * clocks that fired, and each firing that fell out of order on its clock or fired at a time other than its own.
+ */
+export type ClockStats = { pauses: number; fired: number; misfired: string[] };
+const stats = new WeakMap<object, ClockStats>();
+/** The scenario's moves so far: what they cost and fired. */
+export function clockStats(world: object): ClockStats {
+  let s = stats.get(world);
+  if (!s) stats.set(world, (s = { pauses: 0, fired: 0, misfired: [] }));
+  return s;
+}
+
+/** Counts each firing of `c`'s timers into the scenario's stats, and notes one out of order or at a time not its own. */
+function watchFirings(world: object, c: FakeClock): void {
+  let last = -Infinity;
+  c.onFire(({ due, at }) => {
+    const s = clockStats(world);
+    s.fired++;
+    if (at !== due) s.misfired.push(`a timer due at ${new Date(due).toISOString()} fired at ${new Date(at).toISOString()}`);
+    if (due < last) s.misfired.push(`a timer due at ${new Date(due).toISOString()} fired after one due at ${new Date(last).toISOString()}`);
+    last = Math.max(last, due);
+  });
+}
 /** How far the scenario's fake clocks have moved on in all, in milliseconds. */
 const movedBy = new WeakMap<object, number>();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,13 +47,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export function workerClock(world: object): FakeClock {
   const c = fakeClock(new Date());
   clocks.set(world, [...(clocks.get(world) ?? []), c]);
+  watchFirings(world, c);
   return c;
 }
 
 /** Moves `clock`, made elsewhere, on with the scenario's own, as PBI 435's second worker on a clock that reads a set time. */
 export function addClock(world: object, clock: FakeClock): void {
+  if (clocks.get(world)?.includes(clock)) return;
   clocks.set(world, [...(clocks.get(world) ?? []), clock]);
+  watchFirings(world, clock);
 }
+
+/** The scenario's fake clocks, in the order they were made or added. */
+export const clocksOf = (world: object): readonly FakeClock[] => clocks.get(world) ?? [];
 
 /** Whether the scenario has started any worker on a fake clock. */
 export const onFakeClocks = (world: object) => (clocks.get(world)?.length ?? 0) > 0;
@@ -40,6 +70,7 @@ export const moved = (world: object) => movedBy.get(world) ?? 0;
 async function chunk(world: object, ms: number): Promise<void> {
   await Promise.all((clocks.get(world) ?? []).map((c) => c.advance(ms)));
   movedBy.set(world, moved(world) + ms);
+  clockStats(world).pauses++;
   await sleep(PAUSE_MS);
 }
 

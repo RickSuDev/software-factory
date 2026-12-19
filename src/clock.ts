@@ -22,6 +22,11 @@ export type FakeClock = Clock & {
   overdue(): number;
   /** How many timers are still waiting, due or not. */
   pending(): number;
+  /**
+   * Calls `listener` as each timer fires, with the time it fell due and the time the clock read as it fired (PBI 944).
+   * Returns a function that stops it.
+   */
+  onFire(listener: (t: { due: number; at: number }) => void): () => void;
 };
 
 /** The process's own clock and timers. */
@@ -42,6 +47,7 @@ export function fakeClock(start: Date = new Date(0)): FakeClock {
   let at = start.getTime();
   let seq = 0;
   const timers = new Set<Timer>();
+  const listeners = new Set<(t: { due: number; at: number }) => void>();
   let moving = Promise.resolve();
   const next = (until: number) => {
     let first: Timer | undefined;
@@ -58,6 +64,7 @@ export function fakeClock(start: Date = new Date(0)): FakeClock {
       if (!t) break;
       timers.delete(t);
       at = Math.max(at, t.at);
+      for (const l of listeners) l({ due: t.at, at });
       await t.fn();
     }
     at = until;
@@ -74,6 +81,10 @@ export function fakeClock(start: Date = new Date(0)): FakeClock {
     },
     pending: () => timers.size,
     overdue: () => [...timers].filter((t) => t.at <= at).length,
+    onFire(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     advance(ms) {
       const done = moving.then(() => move(ms));
       moving = done.catch(() => {});

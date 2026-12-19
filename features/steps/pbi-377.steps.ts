@@ -31,7 +31,7 @@ import { pass, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running } from "./pbi-156.steps.ts";
-import { ctx as c157, dbUrl, handOver, lockSessions, logger, ownPool, proxied, terminate, watch, type Log, type Proxy } from "./pbi-157.steps.ts";
+import { ctx as c157, dbUrl, endWorkers, handOver, lockSessions, logger, ownPool, proxied, setUpSingle, terminate, watch, type Log, type Proxy } from "./pbi-157.steps.ts";
 
 /** One start of the worker, and its exit once it has one. Times are the fake clock's, in milliseconds. */
 type Start = {
@@ -306,12 +306,25 @@ function logLines(world: object, from = 0): string[] {
 
 // ---- Hooks ----
 
-Before({ tags: "@pbi-377 and not @local" }, function () {
+/**
+ * A PBI 944 scenario that runs this file's worker resource, which PBI 157's hooks don't cover, so these hooks give its
+ * worker what PBI 157's would, and stop it after the supervisor.
+ */
+const borrowed = (pickle: { tags: readonly { name: string }[]; steps: readonly { text: string }[] }) =>
+  pickle.tags.some((t) => t.name === "@pbi-944") && pickle.steps.some((s) => /^the worker resource is running under `aspire run`/.test(s.text));
+
+Before({ tags: "(@pbi-377 and not @local) or (@pbi-944 and @ac-3)", ...long }, async function ({ pickle }) {
   ctx(this);
+  if (borrowed(pickle)) await setUpSingle(this);
 });
 
-After({ tags: "@pbi-377 and not @local", ...long }, async function () {
-  const c = ctx(this);
+After({ tags: "(@pbi-377 and not @local) or (@pbi-944 and @ac-3)", ...long }, async function ({ pickle }) {
+  await endResource(this);
+  if (borrowed(pickle)) await endWorkers(this);
+});
+
+async function endResource(world: object): Promise<void> {
+  const c = ctx(world);
   // Before PBI 157's hook, which runs after this one, stops the worker it knows and closes its pool.
   await bounded(c.supervisor?.stop());
   for (const s of c.starts) await bounded(s.run?.stop(), 2_000);
@@ -320,7 +333,7 @@ After({ tags: "@pbi-377 and not @local", ...long }, async function () {
     await c.second.proxy.close();
     await bounded(c.second.pool.end());
   }
-});
+}
 
 // ---- Given ----
 

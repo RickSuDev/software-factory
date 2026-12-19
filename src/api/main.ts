@@ -71,19 +71,41 @@ const VIEWER_API_REFUSED = /^\/v1\/(blobs|events)(\/|$)/;
  * in the worker's process, so it answers as the code the worker runs, and it reads the same database. It never listens
  * on a port. Every /v1 request it gets reads as a viewer's, with no token, and it answers GET only. It won't answer
  * /v1/blobs/* or /v1/events, since the answer is quoted on the item's issue. A path the browser sends to the BFF,
- * /bff/v1/*, is asked as the API's /v1/*.
+ * /bff/v1/*, is asked as the API's /v1/*. A path with dot segments or escapes is refused before either check, and an
+ * answer that takes longer than `timeoutMs` fails.
  */
-export function viewerApi(d: Pick<ApiDeps, "pool" | "repoHost" | "readBlob" | "env" | "now">): (path: string) => Promise<{ status: number; body: string }> {
+export function viewerApi(
+  d: Pick<ApiDeps, "pool" | "repoHost" | "readBlob" | "env" | "now">,
+  timeoutMs = 10_000,
+): (path: string) => Promise<{ status: number; body: string }> {
   const { app } = apiApp({
     ...d, issuer: "", audience: "", webhookSecret: "", verify: async () => null,
     asViewer: { id: "00000000-0000-0000-0000-000000000000", role: "viewer", product_owner: false, github_login: null },
   });
   return async (path) => {
+    // The refusal below reads the path as given, and app.request would normalise dot segments and decode escapes
+    // first, so "/v1/x/../blobs/..." would pass it and reach a blob. Only a path already in its normal form is asked.
+    if (!cleanPath(path.split("?")[0]!)) return { status: 400, body: `The worker asks only a path in its normal form, with no dot segments or escapes, so it didn't ask ${JSON.stringify(path)}.` };
     const p = path.replace(/^\/bff\/v1\//, "/v1/");
     if (!p.startsWith("/v1/")) return { status: 404, body: `The API serves only /v1 routes, so ${JSON.stringify(path)} isn't one it answers.` };
     if (VIEWER_API_REFUSED.test(p.split("?")[0]!)) return { status: 403, body: `The worker doesn't ask ${JSON.stringify(path)} for live evidence: its answer would be quoted on the issue, or never end.` };
-    const r = await app.request(p, { method: "GET" });
-    return { status: r.status, body: await r.text() };
+    // A route that answers slowly, or streams without end, mustn't stall the worker's tick.
+    const signal = AbortSignal.timeout(timeoutMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`the API didn't answer ${JSON.stringify(path)} within ${timeoutMs / 1000} seconds`)), timeoutMs);
+    });
+    try {
+      return await Promise.race([
+        (async () => {
+          const r = await app.request(p, { method: "GET", signal });
+          return { status: r.status, body: await r.text() };
+        })(),
+        late,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }
 

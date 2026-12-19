@@ -89,6 +89,18 @@ describe("the API", dbTest, () => {
     assert.equal((await ask("/webhooks/github")).status, 404);
   });
 
+  test("viewerApi refuses a path whose dot segments or escapes would reach blobs or events", async () => {
+    const ask = viewerApi({ pool: db.pool, readBlob: async () => "a transcript", env: {} });
+    for (const path of [
+      "/v1/x/../blobs/transcripts/x.jsonl", "/bff/v1/a/../blobs/transcripts/x.jsonl", "/v1/x/../events", "/v1/./events",
+      "/v1/%62lobs/transcripts/x.jsonl", "/v1/x/%2e%2e/blobs/x.jsonl", "/v1/x%2f..%2fblobs/x.jsonl", "/v1/x/%2E%2E/events",
+    ]) {
+      const r = await ask(path);
+      assert.equal(r.status, 400, path);
+      assert.doesNotMatch(r.body, /a transcript/, path);
+    }
+  });
+
   const token = (sub: string) => {
     const now = Math.floor(Date.now() / 1000);
     return new SignJWT({}).setProtectedHeader({ alg: "RS256", kid: "k" }).setIssuer(issuer).setAudience("factory-api").setSubject(sub)

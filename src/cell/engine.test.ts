@@ -4436,10 +4436,18 @@ describe("a failed attempt's reason (#756)", () => {
 
   test("a process that exits before any message names its exit code, over the gate's findings", async () => {
     const h = harness({ nextStage: "green", ctx: { prNumber: null },
-      script: (a, stage) => (stage === "green" && a.mode === "cell" && !a.agent ? { ok: false, text: "Claude Code process exited with code 1" } : undefined) });
+      script: (a, stage) => (stage === "green" && a.mode === "cell" && !a.agent ? { ok: false, text: "Claude Code process exited with code 1", exitCode: 1 } : undefined) });
     h.deps.config.commands.lint = "false";
     await h.run();
     assert.equal(closing(h, "green")[0].failureReason, "the agent's process ended with exit code 1 before it sent any message");
+  });
+
+  test("an addresser whose last message quotes an exit code keeps that message as the reason", async () => {
+    const said = "Giving up: npm test failed, process exited with code 1";
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: said } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, said);
   });
 
   test("a gate that fails gives its findings as the reason, not the agent's reply", async () => {

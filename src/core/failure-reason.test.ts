@@ -48,6 +48,7 @@ test("a long reason keeps its start, cut at 2000 characters", () => {
 test("reads the exit code from the SDK's error text", () => {
   assert.equal(exitCodeOf("Claude Code process exited with code 1"), 1);
   assert.equal(exitCodeOf("something else"), undefined);
+  assert.equal(exitCodeOf("Giving up: npm test failed, process exited with code 1"), undefined);
 });
 
 test("names a time limit in minutes", () => {

@@ -19,7 +19,7 @@ import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from "../config/sop.ts";
-import { exitCodeOf, failureReason, limitText, type FailureDetail } from "../core/failure-reason.ts";
+import { failureReason, limitText, type FailureDetail } from "../core/failure-reason.ts";
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
 import { LeaseLost, Refused, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
@@ -1435,8 +1435,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     if (current) {
       current.message = r.text;
-      const exitCode = exitCodeOf(r.text);
-      current.failure = r.ok ? undefined : { lastMessage: r.text, ...(exitCode === undefined ? {} : { exitCode }) };
+      current.failure = r.ok ? undefined : { lastMessage: r.text, ...(r.exitCode === undefined ? {} : { exitCode: r.exitCode }) };
     }
     return r;
   };

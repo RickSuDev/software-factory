@@ -30,9 +30,12 @@ const cut = (s: string) => Array.from(s.trim()).slice(0, MAX).join("");
 
 export const limitText = (minutes: number) => `${minutes} minute${minutes === 1 ? "" : "s"}`;
 
-/** The exit code in the SDK's error for a Claude Code process that exited non-zero, if the text is that error. */
+/**
+ * The exit code in the SDK's error for a Claude Code process that exited non-zero, if the text is that error. Only the
+ * error's own start matches, so an agent's message that quotes an exit code isn't read as one.
+ */
 export function exitCodeOf(text: string): number | undefined {
-  const m = /process exited with code (-?\d+)/.exec(text);
+  const m = /^Claude Code process exited with code (-?\d+)/.exec(text);
   return m ? Number(m[1]) : undefined;
 }
 

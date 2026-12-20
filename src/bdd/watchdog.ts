@@ -15,7 +15,9 @@
 //   the Cucumber Messages that say so, as they happen, to a file of the run's own, and Progress reads them.
 // - Each worker thread's stack: cucumber-js runs with Node's --report-on-signal, so on SIGUSR2 it writes a diagnostic
 //   report. That report holds the JavaScript stack of every worker thread, even one blocked for good in Atomics.wait or
-//   a lock, since Node interrupts each thread to take it. workerStacks reads them by thread id.
+//   a lock, since Node interrupts each thread to take it. workerStacks reads them by thread id. A thread awaiting a
+//   promise or timer that never settles is idle in its event loop and has no stack; for it the report's libuv handles,
+//   such as its timers, are the dump.
 // - Which thread is which worker: features/support/watch-threads.ts, which each worker loads, writes its cucumber worker
 //   id beside its thread id to the same file. cucumber-js starts its workers in order, so worker n is thread n + 1 when
 //   that line is missing.
@@ -153,14 +155,52 @@ export class Progress {
   }
 }
 
-type Report = { workers?: { header?: { threadId?: number }; javascriptStack?: { stack?: string[] } }[] };
+type Handle = { type?: string; is_active?: boolean; [k: string]: unknown };
+type Report = { workers?: { header?: { threadId?: number }; javascriptStack?: { message?: string; stack?: string[] }; libuv?: Handle[] }[] };
 
-/** Each worker thread's JavaScript stack in a Node diagnostic report, by thread id. */
-export function workerStacks(report: unknown): Map<number, string[]> {
-  const out = new Map<number, string[]>();
+/**
+ * What a worker thread was doing when the report was taken: the JavaScript stack it was blocked in, or, for a thread
+ * idle in its event loop (awaiting a promise or a timer, so it has no stack), the event loop's active handles, one line
+ * each, which say what it may be waiting on.
+ */
+export type ThreadDump = { stack: string[] } | { idle: string[] };
+
+/** libuv handles every event loop holds, which say nothing of what the thread is waiting on. */
+const PLUMBING = new Set(["async", "check", "prepare", "idle"]);
+
+/** One line for an active libuv handle that says what a thread may be waiting on, or null for plumbing. */
+function handleLine(h: Handle): string | null {
+  const type = h.type ?? "handle";
+  if (PLUMBING.has(type) || h.is_active === false) return null;
+  if (type === "loop") {
+    return typeof h.loopIdleTimeSeconds === "number" ? `event loop, idle for ${h.loopIdleTimeSeconds.toFixed(1)} seconds in all` : null;
+  }
+  if (type === "timer") {
+    const ms = h.firesInMsFromNow;
+    return `timer${typeof ms === "number" ? `, fires in ${ms} ms` : ""}${h.repeat ? `, repeats every ${String(h.repeat)} ms` : ""}${h.is_referenced === false ? " (unreferenced)" : ""}`;
+  }
+  const detail = Object.entries(h)
+    .filter(([k]) => !["type", "is_active", "is_referenced", "address"].includes(k))
+    .map(([k, v]) => `${k} ${typeof v === "string" ? v : JSON.stringify(v)}`);
+  return `${type}${detail.length ? `: ${detail.join(", ")}` : ""}${h.is_referenced === false ? " (unreferenced)" : ""}`;
+}
+
+/**
+ * Each worker thread's state in a Node diagnostic report, by thread id. Node gives a thread idle in its event loop the
+ * stack ["Unavailable."] under the message "No stack.", which is no stack at all, so such a thread gets its active
+ * handles instead.
+ */
+export function workerStacks(report: unknown): Map<number, ThreadDump> {
+  const out = new Map<number, ThreadDump>();
   for (const w of (report as Report)?.workers ?? []) {
     const id = w.header?.threadId;
-    if (typeof id === "number") out.set(id, w.javascriptStack?.stack ?? []);
+    if (typeof id !== "number") continue;
+    const js = w.javascriptStack;
+    if (js?.message === "No stack.") {
+      out.set(id, { idle: (w.libuv ?? []).map(handleLine).filter((l): l is string => l !== null) });
+    } else {
+      out.set(id, { stack: js?.stack ?? [] });
+    }
   }
   return out;
 }
@@ -169,10 +209,11 @@ const ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seven
 
 /**
  * What a stopped run says: why it was stopped, then, for each worker running a scenario, a section that starts
- * "blocked worker <id>" and names the scenario, the step it was in and its thread's stack. `threads` gives each
+ * "blocked worker <id>" and names the scenario, the step it was in and its thread's stack, or, for a thread idle in
+ * its event loop, its active handles. `threads` gives each
  * worker's thread id; a worker missing from it is taken to be thread id + 1.
  */
-export function stopReport(o: { seconds: number; running: Running[]; stacks: Map<number, string[]>; threads: Map<string, number>; why?: string; loading?: boolean }): string {
+export function stopReport(o: { seconds: number; running: Running[]; stacks: Map<number, ThreadDump>; threads: Map<string, number>; why?: string; loading?: boolean }): string {
   const lines = [`npm run bdd: ${STOP_LINE} ${o.seconds} seconds.`];
   if (o.loading) {
     lines.push("npm run bdd: no scenario had started yet, so the run was blocked loading the suite.");
@@ -183,10 +224,18 @@ export function stopReport(o: { seconds: number; running: Running[]; stacks: Map
     lines.push("", `blocked worker ${r.workerId}: running "${r.scenario}"${r.uri ? ` (${r.uri})` : ""}`);
     lines.push(r.step ? `  in step ${r.step.index} of ${r.step.of} (its ${ORDINALS[r.step.index - 1] ?? `${r.step.index}th`} step): "${r.step.text}"` : "  in a hook, before or after its steps");
     const thread = o.threads.get(r.workerId) ?? Number(r.workerId) + 1;
-    const stack = o.stacks.get(thread);
-    if (stack && stack.length > 0) {
+    const dump = o.stacks.get(thread);
+    if (dump && "idle" in dump) {
+      lines.push(`  its thread (${thread}) had no JavaScript stack: it was idle in its event loop, awaiting a promise or a timer, so the step above is where it waits.`);
+      if (dump.idle.length > 0) {
+        lines.push("  its event loop's active handles:");
+        for (const h of dump.idle) lines.push(`    ${h}`);
+      } else {
+        lines.push("  its event loop had no active handles: it awaits a promise that nothing is left to settle.");
+      }
+    } else if (dump && dump.stack.length > 0) {
       lines.push(`  its thread (${thread}) was waiting here:`);
-      for (const f of stack) lines.push(`    ${f}`);
+      for (const f of dump.stack) lines.push(`    ${f}`);
     } else {
       lines.push(`  no stack could be taken from its thread (${thread})${o.why ? `: ${o.why}` : ""}`);
     }

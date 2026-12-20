@@ -115,8 +115,37 @@ test("a worker thread's own section of a diagnostic report gives its stack, keye
     ],
   };
   const stacks = workerStacks(report);
-  assert.deepEqual(stacks.get(1), ["at waitForTheDeskKey (file:///x.ts:2:5)"]);
-  assert.deepEqual(stacks.get(2), ["at waitForTheDoorKey (file:///x.ts:3:5)", "at step (file:///x.ts:9:1)"]);
+  assert.deepEqual(stacks.get(1), { stack: ["at waitForTheDeskKey (file:///x.ts:2:5)"] });
+  assert.deepEqual(stacks.get(2), { stack: ["at waitForTheDoorKey (file:///x.ts:3:5)", "at step (file:///x.ts:9:1)"] });
+});
+
+test("a worker idle in its event loop, with no stack, is dumped as its active handles, and the report says it was awaiting", () => {
+  const report = {
+    workers: [
+      {
+        header: { threadId: 1 },
+        javascriptStack: { message: "No stack.", stack: ["Unavailable."] },
+        libuv: [
+          { type: "async", is_active: true, is_referenced: false, address: "0x1" },
+          { type: "timer", is_active: true, is_referenced: true, address: "0x2", repeat: 0, firesInMsFromNow: 18, expired: false },
+          { type: "process", is_active: true, is_referenced: true, address: "0x3", pid: 4242 },
+          { type: "idle", is_active: false, is_referenced: true, address: "0x4" },
+          { type: "loop", is_active: true, address: "0x5", loopIdleTimeSeconds: 0.98 },
+        ],
+      },
+    ],
+  };
+  const stacks = workerStacks(report);
+  assert.deepEqual(stacks.get(1), { idle: ["timer, fires in 18 ms", "process: pid 4242", "event loop, idle for 1.0 seconds in all"] });
+  const text = stopReport({
+    seconds: 600,
+    running: [{ workerId: "0", scenario: "Takeover", uri: "features/p.feature", step: { index: 2, of: 3, text: "the owner runs it" } }],
+    stacks,
+    threads: new Map([["0", 1]]),
+  });
+  assert.doesNotMatch(text, /Unavailable|waiting here/);
+  assert.match(text, /idle in its event loop, awaiting a promise or a timer/);
+  assert.match(text, /active handles:\n {4}timer, fires in 18 ms\n {4}process: pid 4242/);
 });
 
 test("the stop report says why, then names each blocked worker with its scenario, step and stack", () => {
@@ -126,7 +155,7 @@ test("the stop report says why, then names each blocked worker with its scenario
       { workerId: "1", scenario: "Holds the desk", uri: "features/p2.feature", step: { index: 2, of: 3, text: "it waits for the desk key" } },
       { workerId: "0", scenario: "Holds the door", uri: "features/p3.feature", step: null },
     ],
-    stacks: new Map([[2, ["at waitForTheDeskKey (file:///x.ts:2:5)"]]]),
+    stacks: new Map([[2, { stack: ["at waitForTheDeskKey (file:///x.ts:2:5)"] }]]),
     threads: new Map([["1", 2], ["0", 1]]),
   });
   assert.match(text, /stopped the run because no worker produced output and no scenario finished for 3 seconds/);

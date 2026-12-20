@@ -439,7 +439,9 @@ mermaid.initialize({ startOnLoad: true, theme: dark ? "dark" : "neutral" });
 
       the factory merges only once every one is ticked (PBI 181),
 
-      and stage 10 confirms the factory's own line on main.
+      and stage 10 confirms the factory's own line on main
+
+      and, when the PR names live evidence, that the running factory shows it.
 
       <span class="tag yours">Yours</span></td></tr>
 
@@ -845,7 +847,7 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
+  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
@@ -2150,7 +2152,17 @@ stateDiagram-v2
 
       The failing run is kept as evidence,
 
-      and the feature files match the lock.</td>
+      and the feature files match the lock.
+
+      Red runs <code>bdd.run</code> with the item's tag added to its filter,
+
+      such as <code>--tags "@pbi-N"</code>,
+
+      so only the item's own scenarios run in the cell,
+
+      its <code>@regression</code> ones among them.
+
+      CI's run of the full suite at Green checks every other scenario.</td>
       
       <td>Retry up to 2 times,
 
@@ -2732,6 +2744,12 @@ stateDiagram-v2
 
       and builds the addresser's fix on the PR's head.
 
+      A claim at Open PR that resumes such a wait before any PR exists has no PR for GitHub to judge,
+
+      so the cell asks git whether the base merges cleanly into the branch, and merges it only when it conflicts (PBI 928).
+
+      A clean base stays unmerged, and a pass on the waited commit opens the PR from that commit.
+
       A claim that resumes no wait and isn't at address,
 
       such as a claim at PR review that a restart cut short,
@@ -3198,6 +3216,20 @@ stateDiagram-v2
 
       which is the factory's own DoD line.
 
+      When the PR body has a Live evidence section,
+
+      the item stays Accepted until the running factory runs a commit that contains the merge and shows that evidence,
+
+      a log line in the named resource's output or the named route's answer,
+
+      and the factory quotes it on the item's issue.
+
+      Evidence not shown live_evidence_hours after the factory began running such a commit,
+
+      24 by default,
+
+      lists the item under Waiting on you.
+
       The cell recorded its <code>dod.md</code> verdicts before the PR opened.
 
       A person ticks the lines left for them in the PR body.
@@ -3647,6 +3679,26 @@ Feature: Export invoices to CSV
     An item none of whose scenarios <code>bdd.run</code> selects fails Red,
 
     since nothing then proves it red.
+
+    Red runs only the item's own scenarios (PBI 961).
+
+    Its command is <code>bdd.run</code> with <code>--tags "&lt;tag&gt;"</code> added,
+
+    such as <code>npm run bdd -- --tags "not @local" --tags "@pbi-482"</code>.
+
+    cucumber-js ANDs every <code>--tags</code> it gets,
+
+    so <code>bdd.run</code>'s own filter still holds,
+
+    and no scenario without the item's tag runs in the cell.
+
+    Another item's scenario that fails or hangs on main then can't sway Red's verdict,
+
+    and doesn't hold a WIP slot while it runs.
+
+    CI runs the full suite on the pushed commit.
+
+    Red's stage on Run detail names the command it ran.
 
     Traceability still counts every scenario,
 
@@ -5776,6 +5828,7 @@ commands:                       # what the SOP's cmd checks call
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
 command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
+live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence
 ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks</pre>
 
   <ul>
@@ -5974,6 +6027,20 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Live evidence hours.</b>
+
+    <code>live_evidence_hours</code> sets how many hours after the running factory began running a commit with an item's merge
+
+    the factory waits for the item's live evidence before Floor lists it under Waiting on you.
+
+    It's 24 when the key is missing.
+
+    As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
+
+    and the readiness check's failed line names <code>live_evidence_hours</code> (PBI 960).
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Pending-CI cap.</b>
 
     <code>ci_pending_minutes</code> sets how many minutes the factory waits on CI still running on a commit a stage pushed before it asks the pending-CI question.
@@ -6103,6 +6170,46 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   And <code>wall_clock</code> counts each cell's own time from its start,
 
   because a clock across claims needs the control plane to keep it.
+
+  <span class="tag call">My call</span></p>
+
+  <p><b>Time limits and failure reasons.</b>
+
+  A stage's <code>timeout</code>, such as <code>90m</code> or <code>2h</code>, limits how long its own agent call may run (#756).
+
+  The limit counts from the call's start on the cell's clock.
+
+  A call still running at the limit is stopped,
+
+  and its attempt fails as timed out.
+
+  Within a stage's retries the next attempt runs,
+
+  and anywhere else the item is blocked with the reason.
+
+  Every attempt the engine reports failed carries a <code>failureReason</code>,
+
+  which the cell API keeps in <code>stage_run.failure_reason</code>.
+
+  The engine picks the first of these that it knows:
+
+  the time limit,
+
+  the text of an error it didn't expect,
+
+  the exit code of an agent process that died before it said anything,
+
+  the last message of an agent call that ended in failure,
+
+  what the attempt's gate found,
+
+  or the agent's last reply.
+
+  With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
+
+  An address attempt whose addresser ends by saying it failed now fails,
+
+  and nothing it left is pushed or posted.
 
   <span class="tag call">My call</span></p>
 
@@ -7954,6 +8061,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
 
+    A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
+
     A conflict the agent can't resolve goes to Needs input.
 
     The cell fetches the base once per claim,
@@ -8175,6 +8284,48 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a re-check that changes nothing makes no noise.
 
     Floor and Run detail show when each such item was last re-checked (PBI 369).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Live evidence before Done.</b>
+
+    CI passing on <code>main</code> proves a change passes its tests, not that the factory now running it behaves as the change meant.
+
+    So a repo's <code>dod.md</code> can require a section of the PR body: a line naming the PR body and a quoted section, such as this repo's <code>"Live evidence"</code> line.
+
+    The cell checks such a line against the summary Open PR's agent wrote, before the PR opens.
+
+    A summary without the section fails the line, naming the missing section, and no PR opens until a later attempt adds it.
+
+    One with the section goes to the judge with the summary.
+
+    Before Open PR the cell holds no summary, so the line passes there, saying Open PR checks it.
+
+    The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
+
+    When CI passes on <code>main</code> for an item whose merged PR names such evidence, the item stays Accepted, and the run records the evidence.
+
+    On each tick the factory then reads the commit it runs.
+
+    While that commit is older than the merge, nothing moves.
+
+    Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
+
+    The worker asks the route of the API's own app, which it builds in its own process, so the answer is the one the commit it runs gives.
+
+    That app reads the same database, never listens on a port, answers GET only, and reads every <code>/v1</code> request as a viewer's, with no token.
+
+    It won't answer <code>/v1/blobs/*</code>, whose transcripts mustn't be quoted on an issue, or <code>/v1/events</code>, which never ends, and it asks a BFF path <code>/bff/v1/*</code> as <code>/v1/*</code>.
+
+    Only items of the repo the factory runs are held: a change merged into another repo the factory serves never runs in the factory, so such an item is Done when CI passes on <code>main</code>, as before.
+
+    When it shows, the item moves to Done, and its issue gets one comment quoting the line with its time, or the answer, and naming the commit the factory runs.
+
+    When it hasn't shown <code>live_evidence_hours</code> after the factory first ran a commit with the merge, the item stays Accepted,
+
+    and Floor lists it under Waiting on you, naming the check, what the factory found and the commit it runs.
+
+    A PR body with no such section, one naming nothing in backticks, or one the factory can't read moves the item to Done when CI passes, as before (PBI 960).
 
     <span class="tag call">My call</span></li>
 
@@ -8448,6 +8599,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     a repository rule on GitHub declined it,
     or the network still failed it after its retries.
     The cell reports the attempt failed with the push's error as its message,
+    ahead of any note the stage made, such as the command Red ran,
+    since the cell API keeps only a message's first 500 characters,
     and that report ends the claim,
     since the cell exits on the error next.
     The item goes back to Queued at the same stage through the event <code>attempt_failed</code>,
@@ -9974,7 +10127,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       transcript_ref,
 
-      message</td></tr>
+      message,
+
+      failure_reason.
+
+      A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
+
+      Any other attempt's is null.</td></tr>
 
       <tr><td>readiness_check</td>
 

@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -294,6 +294,12 @@ describe("the findings for a command the cell stopped (PBI 399)", () => {
     assert.equal(bddRunUnfinished({ report: msgs({ testRunStarted: {} }, { testRunFinished: {} }) }, "npm run bdd", 40), null);
     assert.equal(bddRunUnfinished({ report: "" }, "npm run bdd", 40), null);
   });
+
+  test("Red's command is bdd.run with the item's tag filter added, whatever bdd.run filters already (PBI 961)", () => {
+    assert.equal(itemRun('npm run bdd -- --tags "not @local"', "@pbi-482"), 'npm run bdd -- --tags "not @local" --tags "@pbi-482"');
+    assert.equal(itemRun('npx cucumber-js --profile ci --tags "not @slow"', "@pbi-482"), 'npx cucumber-js --profile ci --tags "not @slow" --tags "@pbi-482"');
+    assert.equal(itemRun("npm run bdd --  ", "@pbi-482"), 'npm run bdd -- --tags "@pbi-482"');
+  });
 });
 
 describe("changedFiles", () => {
@@ -554,6 +560,19 @@ describe("runCell", () => {
       assert.equal(ending, green.length - 1, "an upload came after the report that ends the claim");
     });
   }
+
+  // PBI 634, PBI 961: the cell API keeps a message's first 500 characters, so a failed push's error goes before the
+  // stage's notes, such as Red's scoped command, and the record still says why the push failed.
+  test("a red attempt whose push fails leads its message with the push's error, then Red's scoped command", async () => {
+    const h = harness();
+    const boom = new Error("Command failed: git push -q origin HEAD:refs/heads/x\n ! [rejected]        HEAD -> x (fetch first)");
+    h.deps.git = { ...h.deps.git, push: async () => { throw boom; } };
+    await assert.rejects(h.run(), (e) => e === boom);
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.status === "failed").at(-1)?.body;
+    assert.equal(failed?.stageId, "red");
+    assert.ok(failed.message.startsWith(`${boom.message}\n\n`), `the message doesn't lead with the push's error: ${failed.message}`);
+    assert.match(failed.message, /Red ran `.*--tags "@pbi-\d+"`/);
+  });
 
   // PBI 634, PBI 741: a push the cell refuses, since it would rewrite the branch's history, fails the attempt as one
   // GitHub rejected does, so its failed report ends the claim too.
@@ -1337,6 +1356,51 @@ describe("runCell", () => {
       assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
     });
 
+    // PBI 928: an open-pr claim with no PR yet has no GitHub answer to read, so git says whether the base merges cleanly.
+    const noPrWait = (o: { conflict?: boolean; wait?: boolean } = {}) => {
+      const h = harness({ nextStage: "open-pr", conflict: o.conflict, ctx: { prNumber: null }, script: o.conflict ? (a, stage) => {
+        if (stage !== "merge") return;
+        writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+        git(a.cwd, "commit", "-q", "-am", "resolve");
+      } : undefined });
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const head = git(h.origin, "rev-parse", BRANCH);
+      if (o.wait ?? true) h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString() };
+      h.deps.repoHost.prState = async () => { throw new Error("there is no PR to ask GitHub about"); };
+      return { h, head };
+    };
+
+    test("an open-pr claim with no PR that resumes a CI wait on a base that merges cleanly pushes nothing, reads CI on the waited commit and names the unmerged base (PBI 928)", async () => {
+      const { h, head } = noPrWait();
+      const base = mainMoves(h);
+      assert.equal(await h.run(), "done");
+      assert.equal(git(h.origin, "rev-parse", BRANCH), head, "nothing was pushed");
+      assert.ok(!h.started().includes("merge"));
+      assert.deepEqual([...new Set(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha))], [head]);
+      const m = messages(h, "open-pr").join("\n");
+      assert.match(m, new RegExp(`CI[^.]*${head.slice(0, 7)}|${head.slice(0, 7)}[^.]*CI`));
+      assert.match(m, new RegExp(`${base.slice(0, 7)}[^.]*merg|merg[^.]*${base.slice(0, 7)}`));
+    });
+
+    test("an open-pr claim with no PR that resumes a CI wait merges a base that conflicts with the branch (PBI 928)", async () => {
+      const { h, head } = noPrWait({ conflict: true });
+      const base = git(h.origin, "rev-parse", "main");
+      assert.equal(await h.run(), "done");
+      assert.ok(h.started().includes("merge"));
+      const now = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(now, head);
+      git(h.origin, "merge-base", "--is-ancestor", base, now);
+    });
+
+    test("an open-pr claim with no PR that resumes no CI wait merges a base that merges cleanly (PBI 928)", async () => {
+      const { h, head } = noPrWait({ wait: false });
+      const base = mainMoves(h);
+      assert.equal(await h.run(), "done");
+      const now = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(now, head);
+      git(h.origin, "merge-base", "--is-ancestor", base, now);
+    });
+
     // A claim that skipped the merge still holds its older base, so a failing `run:` line is re-run at that base, as
     // PBI 754 has it, not at the fetched `origin/<base>`. A failure the old base had and main has since fixed asks the
     // base question instead of being charged to the item.
@@ -1594,7 +1658,9 @@ describe("runCell", () => {
     assert.equal(await h.run(), "done");
     const passed = h.calls.filter((c) => c.route === "/stage" && c.body.status === "passed").map((c) => [c.body.stageId, c.body.message]);
     assert.deepEqual(passed.map(([s]) => s), ["red", "green", "self-review", "open-pr", "pr-review"]);
-    assert.deepEqual(passed.filter(([s]) => !s.endsWith("review")), [["red", "said at red"], ["green", "said at green"], ["open-pr", "## Problem\n\nsaid at open-pr"]]);
+    // Red's message leads with the scoped command it ran (PBI 961), then its own prompted call's text.
+    assert.match(passed[0][1], /^Red ran `.* --tags "@pbi-482"`: [^\n]*\n\nsaid at red$/);
+    assert.deepEqual(passed.filter(([s]) => s !== "red" && !s.endsWith("review")), [["green", "said at green"], ["open-pr", "## Problem\n\nsaid at open-pr"]]);
     assert.match(passed[2][1], /APPROVED$/);
     assert.equal(passed[4][1], "APPROVED");
   });
@@ -4410,4 +4476,90 @@ describe("the base merge at open-pr on a claim that began with no PR open (PBI 7
       assert.equal(readFileSync(log, "utf8").trim().split("\n").length, moved ? 2 : 1);
     });
   }
+});
+
+describe("a failed attempt's reason (#756)", () => {
+  const closing = (h: ReturnType<typeof harness>, stageId: string) =>
+    h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stageId && c.body.status !== "started").map((c) => c.body);
+
+  test("an addresser that ends saying it failed fails the attempt, its last message the reason, and pushes and posts nothing", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: "Could not rebase" } : undefined) });
+    await h.run();
+    const reports = closing(h, "address");
+    assert.equal(reports.length, 3, "address's 3 attempts each failed");
+    for (const r of reports) assert.deepEqual([r.status, r.failureReason], ["failed", "Could not rebase"]);
+    assert.ok(!h.routes().includes("/repo/replyToThread"));
+    assert.match(h.transitions().at(-1)!.question.body, /The PR addresser ended its attempt saying it failed: Could not rebase/);
+  });
+
+  test("an addresser that fails with nothing said gets the fallback reason", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: "" } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
+  });
+
+  test("a process that exits before any message names its exit code, over the gate's findings", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null },
+      script: (a, stage) => (stage === "green" && a.mode === "cell" && !a.agent ? { ok: false, text: "Claude Code process exited with code 1", exitCode: 1 } : undefined) });
+    h.deps.config.commands.lint = "false";
+    await h.run();
+    assert.equal(closing(h, "green")[0].failureReason, "the agent's process ended with exit code 1 before it sent any message");
+  });
+
+  test("an addresser whose last message quotes an exit code keeps that message as the reason", async () => {
+    const said = "Giving up: npm test failed, process exited with code 1";
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: said } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, said);
+  });
+
+  test("a gate that fails gives its findings as the reason, not the agent's reply", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null } });
+    h.deps.config.commands.lint = "false";
+    await h.run();
+    const r = closing(h, "green")[0];
+    assert.equal(r.status, "failed");
+    assert.match(r.failureReason, /commands\.lint/);
+  });
+
+  test("an agent still working at its stage's time limit is stopped, and the attempt fails saying it timed out", async () => {
+    let clock = Date.parse("2026-12-18T09:00:00Z");
+    const sop = structuredClone(SOP);
+    sop.stages.find((s) => s.id === "green")!.timeout = "2m";
+    const h = harness({ nextStage: "green", ctx: { prNumber: null }, deps: { sop, now: () => new Date(clock) },
+      script: async (a, stage) => {
+        if (stage !== "green" || a.mode !== "cell" || a.agent) return;
+        clock += 2 * 60_000 + 1;
+        const aborted = await new Promise<boolean>((done) => {
+          const t = setTimeout(() => done(false), 2_000);
+          a.signal.addEventListener("abort", () => { clearTimeout(t); done(true); }, { once: true });
+        });
+        assert.ok(aborted, "the call was stopped at the time limit");
+        return { ok: false, text: "Reading the code" };
+      } });
+    await h.run();
+    const reports = closing(h, "green");
+    assert.ok(reports.length >= 1);
+    for (const r of reports) {
+      assert.equal(r.status, "failed");
+      assert.equal(r.failureReason, "timed out: the attempt was still running at its time limit of 2 minutes");
+    }
+  });
+
+  test("an error the engine didn't expect gives its text as the reason", async () => {
+    const h = harness({ nextStage: "red", script: (_a, stage) => { if (stage === "red") throw new Error("feature file could not be parsed"); } });
+    await assert.rejects(h.run(), /feature file could not be parsed/);
+    assert.deepEqual(closing(h, "red").map((r) => [r.status, r.failureReason]), [["failed", "feature file could not be parsed"]]);
+  });
+
+  test("a passed attempt carries no reason", async () => {
+    const h = harness({ nextStage: "green", ctx: { prNumber: null } });
+    await h.run();
+    const r = closing(h, "green")[0];
+    assert.equal(r.status, "passed");
+    assert.equal("failureReason" in r, false);
+  });
 });

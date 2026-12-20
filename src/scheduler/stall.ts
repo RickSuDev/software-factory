@@ -149,7 +149,7 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   // a stall is decided again here: an attempt that showed progress since the read is no longer silent and isn't failed.
   const silentSince = reason === "stalled" ? new Date(d.now.getTime() - d.stallTimeoutMs) : null;
   const updated = await c.query(
-    `update stage_run set status = 'failed', ended_at = $4, message = $5, retry_carry = $6::jsonb
+    `update stage_run set status = 'failed', ended_at = $4, message = $5, failure_reason = $5, retry_carry = $6::jsonb
      where run_id = $1 and stage_id = $2 and attempt = $3 and status = 'started'
        and ($7::timestamptz is null or progress_at <= $7::timestamptz)`,
     [a.run_id, a.stage_id, a.attempt, d.now, message, carry, silentSince],

@@ -47,7 +47,7 @@ describe("checkStalls (PBI 739)", dbTest, () => {
   const check = (now: Date, exited = false) =>
     checkStalls({ pool: db.pool, now, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => exited });
   const attemptRow = async (run: string, attempt: number) =>
-    (await db.pool.query("select status, ended_at, message, retry_carry from stage_run where run_id = $1 and attempt = $2", [run, attempt])).rows[0];
+    (await db.pool.query("select status, ended_at, message, failure_reason, retry_carry from stage_run where run_id = $1 and attempt = $2", [run, attempt])).rows[0];
   const itemRow = async (id: string) =>
     (await db.pool.query("select state, lease_owner, lease_expires, lease_generation from item where id = $1", [id])).rows[0];
 
@@ -65,6 +65,8 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     assert.equal(s.status, "failed");
     assert.equal(s.ended_at.toISOString(), at(10).toISOString());
     assert.match(s.message, /10-minute stall timeout/);
+    // #756: a failed attempt's reason is never empty, so the stall says why.
+    assert.equal(s.failure_reason, s.message);
     assert.equal(s.retry_carry.tried, 3);
     const i = await itemRow(a.item);
     assert.deepEqual([i.state, i.lease_owner, i.lease_expires, i.lease_generation], ["Queued", null, null, 4]);
@@ -89,7 +91,9 @@ describe("checkStalls (PBI 739)", dbTest, () => {
   test("fails an attempt whose cell exited at once, without waiting out the timeout", async () => {
     const a = await running("green");
     assert.equal((await check(at(1), true))[0]?.reason, "exited");
-    assert.match((await attemptRow(a.run, 1)).message, /exited without reporting a result/);
+    const s = await attemptRow(a.run, 1);
+    assert.match(s.message, /exited without reporting a result/);
+    assert.equal(s.failure_reason, s.message);
   });
 
   test("the stall that spends green's last try sends the item to Failed through retries_exhausted", async () => {

@@ -95,6 +95,20 @@ const TAIL_LINES = 100;
 /** The most characters a watch keeps of one line, the last ones, so a cell printing with no newline can't grow it. */
 const TAIL_LINE_CHARS = 32_000;
 
+/** How far into a line its `docker logs --timestamps` prefix may end. Docker's RFC 3339 timestamps run to 35 characters. */
+const STAMP_CHARS = 64;
+
+/**
+ * A line cut to the last TAIL_LINE_CHARS characters of its text, keeping the timestamp prefix before its first space,
+ * so mergeLogs still sorts it by its timestamp and keeps all its text's last characters.
+ */
+function clipLine(l: string): string {
+  if (l.length <= TAIL_LINE_CHARS) return l;
+  const space = l.slice(0, STAMP_CHARS).indexOf(" ");
+  if (space < 0) return l.slice(-TAIL_LINE_CHARS);
+  return l.slice(0, space + 1) + l.slice(space + 1).slice(-TAIL_LINE_CHARS);
+}
+
 /** The last TAIL_LINES whole lines of a stream fed in chunks, and the line still being printed. */
 function lineTail() {
   const lines: string[] = [];
@@ -102,9 +116,9 @@ function lineTail() {
   return {
     push(chunk: string) {
       const parts = (partial + chunk).split("\n");
-      partial = parts.pop()!.slice(-TAIL_LINE_CHARS);
+      partial = clipLine(parts.pop()!);
       for (const l of parts) {
-        lines.push(l.slice(-TAIL_LINE_CHARS));
+        lines.push(clipLine(l));
         if (lines.length > TAIL_LINES) lines.shift();
       }
     },

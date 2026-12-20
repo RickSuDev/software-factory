@@ -168,6 +168,21 @@ describe("watchCell (PBI 719)", () => {
     assert.deepEqual(await watchCell("abc123", ok.run, async () => { throw new Error("logs failed"); }), { code: 137, output: "" });
   });
 
+  test("a line longer than 32,000 characters keeps its timestamp, so it sorts by it, and its text's last 32,000 characters", async () => {
+    const { run } = stub(() => "1\n");
+    const blob = "x".repeat(40_000) + "end";
+    const follow: Follow = async (_args, onOut, onErr) => {
+      onOut(`2026-12-11T05:00:00.000000001Z first\n`);
+      onOut(`2026-12-11T05:00:00.000000002Z ${blob.slice(0, 20_000)}`);
+      onOut(`${blob.slice(20_000)}\n`);
+      onErr(`2026-12-11T05:00:00.000000003Z last\n`);
+    };
+    const lines = (await watchCell("abc123", run, follow))!.output.split("\n");
+    assert.equal(lines[0], "first");
+    assert.equal(lines[1], blob.slice(-32_000));
+    assert.equal(lines[2], "last");
+  });
+
   test("mergeLogs keeps a line's text after its timestamp, spaces and all", () => {
     assert.equal(mergeLogs("2026-12-11T05:00:00.000000001Z a  b\n", "2026-12-11T05:00:00.000000000Z \n"), "\na  b\n");
   });

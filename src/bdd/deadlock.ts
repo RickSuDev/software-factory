@@ -6,8 +6,8 @@
 //   regression test names at least one, and so does a file the fix changed;
 // - regressionTest: the repo-relative path of the regression test, a `*.test.ts` file under src/ that `npm test` runs,
 //   which drives the resource the way parallel workers did when they deadlocked;
-// - fixFiles: the repo-relative paths of the source files the fix changed, each of which is on main. Put back as they
-//   were on main, the regression test hangs or fails.
+// - fixFiles: the repo-relative paths of the source files the fix changed. Put back as they stood before the fix
+//   (FIX_COMMIT's parent), the regression test hangs or fails.
 //
 // contend(scenario) is what a practice scenario does to contend, across workers, for that resource.
 //
@@ -26,7 +26,13 @@
 //
 // This comes from reading the code and from the regression test, which hangs against the code as it was on main. No
 // stack dump from a cell's hung run was there to match it against; the watchdog now takes one if a run hangs again.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { inNestedSlot } from "../../features/support/nested-runs.ts";
+
+/** The commit that merged the fix (#971) to main. Its parent is the code before the fix, whatever main holds now. */
+export const FIX_COMMIT = "1ba833e";
 
 export type Deadlock = { resource: string; resourceNames: string[]; regressionTest: string; fixFiles: string[] };
 
@@ -44,4 +50,44 @@ export async function contend(scenario: string): Promise<void> {
     await inNestedSlot(() => new Promise((resolve) => setTimeout(resolve, 50 + Math.floor(Math.random() * 100))));
   }
   void scenario;
+}
+
+/** What putBackWithoutFix did: the files it put back, and why each file it didn't put back couldn't be. */
+export type WithoutFix = { putBack: string[]; problems: string[] };
+
+/**
+ * Makes the copy of the code at `dir` the code without the fix (#990): puts each of `files`, the files the fix changed,
+ * back in it as it stood before the fix changed it, read from the git repo at `root`, whatever main holds now. The
+ * regression test is kept as it is. A file it can't put back, such as one the fix never changed, is named in
+ * `problems`, and only such files are. `fix` is the fix's commit, FIX_COMMIT unless a test gives a repo of its own.
+ */
+export function putBackWithoutFix(root: string, dir: string, files: string[] = DEADLOCK.fixFiles, fix: string = FIX_COMMIT): WithoutFix {
+  const changed = new Set(git(root, ["diff", "--name-only", `${fix}^`, fix]).split("\n").filter(Boolean));
+  const putBack: string[] = [];
+  const problems: string[] = [];
+  for (const file of files) {
+    if (file === DEADLOCK.regressionTest) {
+      problems.push(`${file} is the regression test, which is kept as it is`);
+      continue;
+    }
+    if (!changed.has(file)) {
+      problems.push(`${file}: the fix (${fix}) never changed it`);
+      continue;
+    }
+    let old: string;
+    try {
+      old = git(root, ["show", `${fix}^:${file}`]);
+    } catch {
+      problems.push(`${file}: wasn't there before the fix (${fix}^)`);
+      continue;
+    }
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), old);
+    putBack.push(file);
+  }
+  return { putBack, problems };
+}
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 }

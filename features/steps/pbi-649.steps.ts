@@ -39,7 +39,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { classify } from "../../src/bdd/messages.ts";
 import { DEFAULT_WORKERS, IDLE_SETTING, SETTING, workerCount } from "../../src/bdd/run.ts";
-import { DEADLOCK } from "../../src/bdd/deadlock.ts";
+import { DEADLOCK, putBackWithoutFix } from "../../src/bdd/deadlock.ts";
 import {
   addFeature,
   blockerName,
@@ -69,7 +69,7 @@ const PRACTICE_RUN_LIMIT_MS = 2 * 60_000;
 const NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const ORDINALS = ["first", "second", "third"];
 
-type Outcome = { status: number | null; out: string; stopped?: boolean; ms?: number; report?: string };
+export type Outcome = { status: number | null; out: string; stopped?: boolean; ms?: number; report?: string };
 type Ctx = {
   marker: string;
   runs?: Outcome[];
@@ -131,7 +131,7 @@ function marked(marker: string): { pid: number; cmd: string }[] {
 }
 
 /** The worker count a cell's Green stage runs bdd.run with: cell/Dockerfile's BDD_WORKERS, or the default. */
-function greenWorkers(): number {
+export function greenWorkers(): number {
   const sets = envSettings(readFileSync(join(repo, "cell", "Dockerfile"), "utf8")).filter(([k]) => k === SETTING);
   if (sets.length === 0) return DEFAULT_WORKERS;
   const count = workerCount({ [SETTING]: sets.at(-1)![1] });
@@ -195,7 +195,7 @@ function assertDump(world: object, scenario: string, key: string): void {
 type Tally = { passed: number; failed: number; skipped: number; other: number };
 
 /** How many of a report's scenarios passed, failed, were skipped, or ended otherwise, by each one's last attempt. */
-function tally(report: string): Tally {
+export function tally(report: string): Tally {
   const testCases = new Map<string, string>();
   const started = new Map<string, string>();
   const statuses = new Map<string, string[]>();
@@ -269,26 +269,26 @@ function regressionEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function runRegression(root: string, limitMs: number): Promise<Outcome> {
+export async function runRegression(root: string, limitMs: number): Promise<Outcome> {
   const out = await run(process.execPath, ["--test", regressionPath()], root, regressionEnv(), limitMs);
   return out;
 }
 
-const testsRan = (out: string) => {
+export const testsRan = (out: string) => {
   const m = /^#?\s*(?:ℹ\s*)?tests (\d+)/m.exec(out);
   return m ? Number(m[1]) : 0;
 };
-const testsFailed = (out: string) => {
+export const testsFailed = (out: string) => {
   const m = /^#?\s*(?:ℹ\s*)?fail (\d+)/m.exec(out);
   return m ? Number(m[1]) : null;
 };
 
-function describeOutcome(o: Outcome): string {
+export function describeOutcome(o: Outcome): string {
   if (o.stopped) return `stopped after ${Math.round((o.ms ?? 0) / 1000)} seconds, still running`;
   return `exited ${o.status} after ${Math.round((o.ms ?? 0) / 1000)} seconds, ${testsRan(o.out)} tests, ${testsFailed(o.out) ?? "?"} failed`;
 }
 
-const passed = (o: Outcome) => !o.stopped && o.status === 0 && testsRan(o.out) > 0 && testsFailed(o.out) === 0;
+export const passed = (o: Outcome) => !o.stopped && o.status === 0 && testsRan(o.out) > 0 && testsFailed(o.out) === 0;
 
 // ---- Givens ----
 
@@ -344,28 +344,9 @@ Given(
   "a scratch copy of the code in which the source files this item's fix changed are put back as they were on main, and the regression test is kept",
   function () {
     const dir = scratchRepo(this);
-    const base = mainBase();
-    const putBack: string[] = [];
-    const problems: string[] = [];
-    for (const file of DEADLOCK.fixFiles) {
-      if (file === regressionPath()) {
-        problems.push(`${file} is the regression test, which is kept`);
-        continue;
-      }
-      const old = onMain(base, file);
-      if (old === null) {
-        problems.push(`${file} isn't on main`);
-        continue;
-      }
-      const now = existsSync(join(repo, file)) ? readFileSync(join(repo, file), "utf8") : null;
-      if (now === old) {
-        problems.push(`${file} is as it was on main`);
-        continue;
-      }
-      mkdirSync(dirname(join(dir, file)), { recursive: true });
-      writeFileSync(join(dir, file), old);
-      putBack.push(file);
-    }
+    const { putBack, problems } = putBackWithoutFix(repo, dir);
+    assert.ok(existsSync(dir), `the scratch copy at ${dir} wasn't made`);
+    assert.ok(putBack.length > 0, `putBackWithoutFix put back none of the fix's files: ${problems.join("; ")}`);
     ctx(this).scratch = { dir, putBack, problems };
   },
 );
@@ -511,8 +492,11 @@ Then("the regression test was found in the scratch copy", function () {
   assert.ok(c.scratch, "no scratch copy was made");
   const file = regressionPath();
   assert.ok(file && existsSync(join(c.scratch.dir, file)), `the scratch copy holds no regression test${file ? ` at ${file}` : ""}`);
-  assert.deepEqual(c.scratch.problems, [], "src/bdd/deadlock.ts's fixFiles name files that couldn't be put back as they were on main");
-  assert.ok(c.scratch.putBack.length > 0, "no source file of the fix was put back as it was on main, so the scratch copy is the fixed code");
+  assert.ok(
+    c.scratch.problems.length === 0,
+    `src/bdd/deadlock.ts's fixFiles name files that couldn't be put back as they stood before the fix:\n${c.scratch.problems.join("\n")}`,
+  );
+  assert.ok(c.scratch.putBack.length > 0, "no source file of the fix was put back as it stood before the fix, so the scratch copy is the fixed code");
   assert.ok(c.scratchRun, "the regression test didn't run against the scratch copy");
 });
 

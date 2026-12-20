@@ -1706,6 +1706,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   process ids come round again,
   and a later cucumber-js given that id found both slots taken for good, so each of its workers waited at its first nested run with no output.
   `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
+  #649's scenario that takes the fix out checks that.
+  `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.
+  It once put them back as they stood on main, which held the fix once it merged, so the copy was the fixed code and the scenario failed on main.
+  A file named as one the fix changed that `1ba833e` never changed fails the scenario, which names that file alone.
+  Its unit tests build a git repo of their own with a commit before a fix and the fix on top, since `npm test` also runs in copies of the code that hold no git history.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).

@@ -4147,6 +4147,10 @@ Feature: Export invoices to CSV
 
     and each of its workers waited at its first nested run until the cell's command timeout.
 
+    The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
+
+    since main holds the fix once it merges (#990).
+
     <span class="tag call">My call</span></li>
 
     <li><b>Reading runner results.</b>

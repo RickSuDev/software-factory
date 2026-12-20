@@ -738,7 +738,9 @@ describe("the worker's default policies", dbTest, () => {
       const [p] = await proposedRewrites(db.pool, itemId);
       await withTx(db.pool, (c) => acceptRewrite(c, { itemId, rewriteId: p.id, userId: owner, at: new Date(), issueBody: "old" }));
       const rechecked = async () => (await db.pool.query("select 1 from item_rewrite where id = $1 and rechecked_at is not null", [p.id])).rowCount === 1;
-      await until("the accepted rewrite is rechecked", rechecked, 5_000);
+      // Its tick and poll are 10 minutes off, so a minute still shows the acceptance woke it. A tighter bound failed
+      // under load when the BDD suite ran this file beside other workers (#990).
+      await until("the accepted rewrite is rechecked", rechecked, 60_000);
       assert.equal(lists, before + 1, "the acceptance runs one poll of its board");
       if (fails) assert.ok(lines.some((l) => /rechecking the rewrites accepted on source/.test(l) && /rate limited/.test(l)), lines.join("\n"));
       } finally {

@@ -685,6 +685,29 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, pr });
   });
 
+  test("a ciPending's re-run, with what the factory said about it, comes back in the next claim's wait (#974)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    const since = "2026-11-06T09:55:00.000Z";
+    const rerun = { checks: ["ci"], old: [{ name: "ci", url: "https://ci/1", completedAt: "2026-11-06T09:50:00Z" }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, rerun }, message: "The factory re-ran \"ci\"" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, rerun });
+  });
+
+  test("a ciPending whose re-run names no checks, or a malformed old run or note, is turned down (#974)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    for (const rerun of [{}, { checks: "ci" }, { checks: ["ci"], old: [{ url: "u" }] }, { checks: ["ci"], notes: [1] }, null]) {
+      const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", rerun } });
+      assert.equal(r.status, 400, JSON.stringify(rerun));
+    }
+  });
+
   test("a ciPending that names no commit or no time is turned down", async () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);

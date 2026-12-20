@@ -207,9 +207,10 @@ Given("GitHub refuses to re-run the check {string} on {string}", function (check
 
 function reruns(world: object, label: string, check: string): number {
   // PBI 394: in a poller scenario (PBI 12's harness, no cell), a re-run is one the fake repo host recorded on the commit.
+  // A cell scenario makes no poller context here, so steps that read one, such as "the item's run resumes from", still read the cell.
   const w = world as { pbi18?: CellCtx };
-  const poller = pollCtx(world);
-  if (!w.pbi18 && poller.host) {
+  const poller = w.pbi18 ? null : pollCtx(world);
+  if (poller?.host) {
     polled(poller);
     const sha = shaOf(world, label);
     return poller.host.reruns.filter((r) => r.key.endsWith(`@${sha}`) && r.checks.includes(check)).length;

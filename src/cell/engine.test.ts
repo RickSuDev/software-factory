@@ -11,6 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
+import type { CarriedRerun } from "../core/ci-wait.ts";
 import { backgroundRunResult, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
@@ -1173,6 +1174,114 @@ describe("runCell", () => {
     const [blocked] = h.transitions();
     assert.match(blocked.question.body, /stayed pending for 90 minutes[\s\S]*"ci"/);
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 2);
+  });
+
+  // #974: a re-run still running once CI is read again ends the claim as a first CI wait does, and the next claim acts
+  // on what the re-run left without asking for another.
+  test("a re-run still running once CI is read again ends the claim through ci_pending, carrying the re-run (#974)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), rerun ? { status: "pending", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" }];
+    const asked: string[][] = [];
+    h.deps.api.rerunFailedChecks = async (_sha, checks) => { asked.push(checks); rerun = true; };
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(asked, [["unit"]]);
+    const stop = stopReport(h, "open-pr");
+    assert.deepEqual(stop.ciPending.rerun, { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit" }] });
+    assert.match(stop.message, /re-ran "unit" on [0-9a-f]{40} once, and the re-run is still running/);
+    assert.doesNotMatch(stop.message, /CI failed/);
+    assert.deepEqual(h.transitions(), []);
+  });
+
+  test("a re-run that still shows its old failed run once CI is read again ends the claim too (#974)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+    assert.equal(await h.run(), "stopped");
+    assert.ok(rerun);
+    assert.deepEqual(stopReport(h, "open-pr").ciPending.rerun.checks, ["unit"]);
+  });
+
+  test("a refused check's note goes with the re-run the claim hands on (#974)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async () => (rerun ? { status: "pending", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [
+      { name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" },
+      { name: "e2e", conclusion: "failure", url: "https://ci/e2e" },
+    ];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; return { rerun: ["unit"], refused: [{ check: "e2e", reason: "GitHub answered 403" }] }; };
+    assert.equal(await h.run(), "stopped");
+    const r = stopReport(h, "open-pr").ciPending.rerun;
+    assert.deepEqual(r.checks, ["unit"]);
+    assert.equal(r.notes.length, 1);
+    assert.match(r.notes[0], /The check "e2e" failed on [0-9a-f]{7}, and the factory couldn't re-run it \(GitHub answered 403\)/);
+  });
+
+  const rerunWait = (rerun: CarriedRerun, since = new Date().toISOString()) =>
+    ({ stageId: "open-pr", sha: "abc1234", since, rerun });
+
+  test("the next claim after a re-run that failed again charges the failure without a second re-run, naming the re-run (#974)", async () => {
+    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], notes: [note] }) } });
+    h.deps.api.checks = async (sha) => (sha === "abc1234" ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async (sha) => sha === "abc1234" ? [
+      { name: "unit", conclusion: "failure", url: "https://ci/unit/2", failingTests: ["totals"] },
+      { name: "e2e", conclusion: "failure", url: "https://ci/e2e" },
+    ] : [];
+    let asked = 0;
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    await h.run();
+    assert.equal(asked, 0, "the next claim asked for a second re-run");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!;
+    assert.match(failed.body.message, /CI failed on abc1234/);
+    assert.match(failed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it failed again on the re-run\./);
+    assert.ok(failed.body.message.includes(note), "the refused check's note is in the message");
+    const retry = h.agentCalls.find((a) => a.stage === "green" && a.prompt.includes("## Your last attempt failed"))?.prompt ?? "";
+    assert.match(retry, /"unit" failed on abc1234, so the factory re-ran it once, and it failed again/);
+    assert.ok(retry.includes(note));
+  });
+
+  test("the next claim after a re-run that passed goes on as after a pass, without a second re-run (#974)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit" }] }) } });
+    h.deps.api.checks = async () => ({ status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "success", url: "https://ci/unit/2" }];
+    let asked = 0;
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    assert.equal(await h.run(), "done");
+    assert.equal(asked, 0);
+    assert.ok(!h.started().includes("green"));
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "passed")!;
+    assert.match(passed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it passed on the re-run\./);
+  });
+
+  test("the next claim whose re-run check still runs, while another check failed, ends its claim again with the re-run (#974)", async () => {
+    const since = new Date().toISOString();
+    const rerun = { checks: ["unit"], notes: ["The check \"e2e\" failed on abc1234, and the factory couldn't re-run it, so the failure stands."] };
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait(rerun, since) } });
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
+    let asked = 0;
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    assert.equal(await h.run(), "stopped");
+    assert.equal(asked, 0);
+    assert.deepEqual(stopReport(h, "open-pr").ciPending, { sha: "abc1234", since, capMinutes: 60, rerun });
+  });
+
+  test("the next claim whose re-run still runs past the cap asks the pending-CI question with what was said about the re-run (#974)", async () => {
+    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], notes: [note] }, new Date(Date.now() - 60 * 60_000).toISOString()) } });
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
+    h.deps.api.pendingChecks = async () => ["unit"];
+    h.deps.api.rerunFailedChecks = async () => { throw new Error("no second re-run"); };
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.match(blocked.question.body, /stayed pending for 60 minutes[\s\S]*"unit"/);
+    assert.ok(blocked.question.body.includes(note));
   });
 
   // `/checks` answers failure as soon as one check fails, while others may still run.
@@ -2463,10 +2572,11 @@ describe("runCell", () => {
     assert.doesNotMatch(openPr.body.message, /CI failed on/);
   });
 
+  // #974: without holdClaimOnPendingCi, a re-run not yet shown or still running ends the claim instead (tests below).
   test("CI read right after a re-run that still shows the old failed run is waited past until the re-run reports", async () => {
     let rerun = false;
     let readsSinceRerun = 0;
-    const h = harness({});
+    const h = harness({ deps: { holdClaimOnPendingCi: true } });
     // GitHub hasn't registered the re-run yet on the first two reads after it's asked for: the old failed run still shows.
     const fresh = () => rerun && readsSinceRerun > 2;
     h.deps.api.checks = async () => {
@@ -2514,7 +2624,7 @@ describe("runCell", () => {
     let greens = 0;
     let rerun = false;
     let readsSinceRerun = 0;
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
+    const h = harness({ deps: { holdClaimOnPendingCi: true }, script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     // After the re-run, "unit" fails again at once while "e2e" runs for three more reads, then fails too.
     const e2eDone = () => readsSinceRerun > 3;
     h.deps.api.checks = async () => {
@@ -2543,7 +2653,7 @@ describe("runCell", () => {
   test("a re-requested check that finishes again under the same URL counts as re-run once it finished after its old run", async () => {
     let rerun = false;
     let readsSinceRerun = 0;
-    const h = harness({});
+    const h = harness({ deps: { holdClaimOnPendingCi: true } });
     const fresh = () => rerun && readsSinceRerun > 1;
     h.deps.api.checks = async () => {
       if (rerun) readsSinceRerun++;

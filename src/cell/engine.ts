@@ -25,7 +25,7 @@ import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
 import { LeaseLost, Refused, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
-import type { CarriedPr } from "../core/ci-wait.ts";
+import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
@@ -83,9 +83,10 @@ export type CellContext = {
    * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each thread its attempt read and left open, with
    * the thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
    * the claim that opened the PR wrote its body from, so this claim writes the body again and hands the PR over with
-   * the tier the body shows, without classifying.
+   * the tier the body shows, without classifying. `rerun` is the re-run of failed checks the stage asked for just
+   * before it ended its claim (#974), which this claim waits on and asks for again nowhere.
    */
-  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -278,8 +279,11 @@ class CiRunning extends Error {
   readonly since: Date;
   /** PBI 853: the repo's `ci_pending_minutes` this cell waits under, recorded on the ci_pending transition so the scheduler holds the item by the same cap. */
   readonly capMinutes: number;
-  constructor(sha: string, since: Date, capMinutes: number) {
-    super(`CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or reads CI once more and asks about it ${capMinutes} minutes after the stage began waiting on ${sha}.`);
+  /** #974: the checks the stage just asked the repo host to re-run on `sha`, when that re-run is what still runs. */
+  constructor(sha: string, since: Date, capMinutes: number, rerun?: string[]) {
+    super(rerun?.length
+      ? `The factory re-ran ${rerun.map((n) => `"${n}"`).join(", ")} on ${sha} once, and the re-run is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from what the re-run left once it finishes, without a second re-run, or reads CI once more and asks about it ${capMinutes} minutes after the re-run was asked for.`
+      : `CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or reads CI once more and asks about it ${capMinutes} minutes after the stage began waiting on ${sha}.`);
     this.sha = sha;
     this.since = since;
     this.capMinutes = capMinutes;
@@ -1257,7 +1261,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr };
+    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
@@ -1822,7 +1826,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         continue;
       }
       const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited, ciCapMs);
-      if (question) throw new Blocked(question);
+      // #974: what the factory said about a re-run on the commit, in this claim or the one that asked for it, goes too.
+      if (question) throw new Blocked([question, ...(rerunSaid.get(sha) ?? [])].join(" "));
       if (first?.endClaim && running) throw new CiRunning(sha, new Date(began), ciCapMinutes);
       await sleep(CHECKS_POLL_MS);
       if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
@@ -1851,33 +1856,59 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // counts as green. Either way the stage's message says what was re-run and how it ended. A commit's checks are re-run
   // once at most, and only the ones that failed.
   // PBI 515: CI still running on the head ends the claim (CiRunning), unless `holdClaimOnPendingCi` is set. `since` is
-  // when the stage began waiting on it, which an earlier claim's ciWait names. A re-run's CI is waited on in the claim.
+  // when the stage began waiting on it, which an earlier claim's ciWait names.
+  // #974: a re-run ends the claim the same way once it's asked for (CiRunning with the re-run), unless
+  // `holdClaimOnPendingCi` is set, when it's waited on in the claim. The next claim's ciWait names the re-run: CI on the
+  // commit is read as the re-run leaves it, a re-run check still running or still showing its old run counts as CI
+  // still running, and no check is re-run again. Once it has finished, the stage's message says how each re-run ended.
   const readCi = async (sha: string, since?: string): Promise<CheckAnswer> => {
     if (failedHeads.has(sha)) throw new Blocked(askAboutCi());
+    const asked = rerunWaits.get(sha);
     // A failure while other checks still run is CI still running, as the re-run waits for every check to finish first.
-    const running = api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha)
-      ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
-    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim: !d.holdClaimOnPendingCi, running });
-    if (ci.status === "failure") ci = await rerunOnce(sha, ci);
+    const running = asked && api.ciChecks ? async () => rerunRunning(sha, asked)
+      : api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha) ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
+    const endClaim = !d.holdClaimOnPendingCi;
+    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim, running });
+    if (asked) {
+      rerunWaits.delete(sha);
+      if (current && asked.notes?.length) current.notes = [...(current.notes ?? []), ...asked.notes];
+      ciNotes(rerunNotes(sha, asked.checks, ci.status === "failure" ? "failure" : "success", api.ciChecks ? await orNull(api.ciChecks(sha)) : null), sha);
+    } else if (ci.status === "failure") ci = await rerunOnce(sha, ci, endClaim);
     if (ci.status === "failure") failedLogs.set(sha, ci.failedChecks);
     return ci;
   };
   const rerunShas = new Set<string>();
+  // #974: each re-run asked for whose CI this cell hasn't read since, by sha: the one this claim's ciWait names, then
+  // one this claim asks for, which its stopped report hands the next claim.
+  const rerunWaits = new Map<string, CarriedRerun>();
+  const rerunRunning = async (sha: string, asked: CarriedRerun) => {
+    const now = await orNull(api.ciChecks!(sha));
+    if (!now) return false;
+    if (now.some((c) => asked.checks.includes(c.name) && c.conclusion === "pending")) return true;
+    return (asked.old ?? []).some((old) => !now.some((c) => c.name === old.name && rerunShown(old, c)));
+  };
   const stillRunning = (checks: CiCheck[] | null) => !!checks && checks.some((c) => c.conclusion === "pending");
   // A re-run check shows its re-run once it reads at a new URL, or has finished again after its old run finished.
-  const rerunShown = (old: CiCheck, now: CiCheck) =>
+  const rerunShown = (old: { url?: string; completedAt?: string }, now: CiCheck) =>
     (!!old.url && now.url !== old.url) ||
     (now.conclusion !== "pending" && !!old.completedAt && !!now.completedAt && Date.parse(now.completedAt) > Date.parse(old.completedAt));
   // PBI 420: what the factory said about re-running each commit's checks, by sha, so the question asked when it gives up
   // on that commit's CI failure carries it too, such as a re-run GitHub refused and why.
   // A head CI failed on in an earlier claim brings the notes that claim made about it (PBI 315).
   const rerunSaid = new Map<string, string[]>([...failedHeads.values()].filter((f) => f.rerunNotes?.length).map((f) => [f.sha, [...f.rerunNotes!]]));
+  // #974: the re-run the claim this one goes on from asked for, with what the factory said about it then.
+  if (ctx.ciWait?.rerun && ctx.ciWait.stageId === ctx.nextStage) {
+    const { sha, rerun } = ctx.ciWait;
+    rerunShas.add(sha);
+    rerunWaits.set(sha, rerun);
+    if (rerun.notes?.length) rerunSaid.set(sha, [...(rerunSaid.get(sha) ?? []), ...rerun.notes]);
+  }
   const ciNotes = (lines: string[], sha: string) => {
     rerunSaid.set(sha, [...(rerunSaid.get(sha) ?? []), ...lines]);
     if (current) current.notes = [...(current.notes ?? []), ...lines];
   };
   const askAboutCi = () => ciQuestion(ciFailures, rerunSaid.get(ciFailures.at(-1)?.sha ?? "") ?? []);
-  const rerunOnce = async (sha: string, ci: CheckAnswer): Promise<CheckAnswer> => {
+  const rerunOnce = async (sha: string, ci: CheckAnswer, endClaim: boolean): Promise<CheckAnswer> => {
     if (!api.rerunFailedChecks || !api.ciChecks || rerunShas.has(sha)) return ci;
     rerunShas.add(sha);
     // `/checks` answers failure as soon as one check fails, while others may still run. GitHub won't re-run a job
@@ -1910,16 +1941,24 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // app re-runs through `/rerequest` may finish again under the same run and URL, so a later finish counts too.
     // A check with neither can't be told apart, so it's taken as it reads.
     const oldRuns = new Map((before ?? [] as CiCheck[]).filter((c) => rerun.includes(c.name) && (c.url || c.completedAt)).map((c) => [c.name, c]));
+    const old = [...oldRuns.values()].map((c) => ({ name: c.name, ...(c.url ? { url: c.url } : {}), ...(c.completedAt ? { completedAt: c.completedAt } : {}) }));
+    const said = rerunSaid.get(sha) ?? [];
+    const asked: CarriedRerun = { checks: rerun, ...(old.length ? { old } : {}), ...(said.length ? { notes: [...said] } : {}) };
     // CI that can't be read by name can't show the old runs, so it reads as it stands, as before the re-run.
     // `/checks` answers failure as soon as one check fails again, so CI is also waited on while any re-run check is
     // still pending: a check whose re-run hasn't finished must not read as passed, nor go missing from Green's logs.
-    const stale = async () => {
-      const now = await orNull(api.ciChecks!(sha));
-      if (!now) return false;
-      if (now.some((c) => rerun.includes(c.name) && c.conclusion === "pending")) return true;
-      return [...oldRuns].some(([name, old]) => !now.some((c) => c.name === name && rerunShown(old, c)));
-    };
-    const again = await waitForChecks(sha, stale);
+    const stale = () => rerunRunning(sha, asked);
+    // #974: CI is read once more at once, and a re-run that has finished by then is acted on in this claim. One still
+    // running, or still showing its old run, ends the claim as a first CI wait does (CiRunning), its stopped report
+    // handing the re-run to the next claim, and the pending-CI cap counts from now.
+    let again: CheckAnswer;
+    if (endClaim) {
+      rerunWaits.set(sha, asked);
+      again = await waitForChecks(sha, undefined, { since: d.now(), endClaim, running: stale }).catch((e: unknown) => {
+        throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun) : e;
+      });
+      rerunWaits.delete(sha);
+    } else again = await waitForChecks(sha, stale);
     const status = again.status === "failure" ? "failure" : "success";
     ciNotes(rerunNotes(sha, rerun, status, await orNull(api.ciChecks(sha))), sha);
     return again;
@@ -1955,12 +1994,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   };
 
   // Sends a CI failure back to Green to fix. Returns Green's findings, which the open attempt's message names first.
+  // #974: Green's findings also say what the factory said about re-running each failed check, which the attempt's
+  // message already holds, such as that it failed again on the re-run, or couldn't be re-run and why.
   const backToGreen = (f: CiFailure, what?: string): string[] => {
     ciFailures.push(f);
     toFix = f;
     const findings = failureFindings(f, what);
     if (current) current.notes = [...(current.notes ?? []), ...findings];
-    return findings;
+    const said = (f.rerunNotes ?? []).filter((n) => f.checks.some((c) => n.includes(`"${c.name}"`)));
+    return [...findings, ...said];
   };
 
   // ---- the stages ----
@@ -3260,9 +3302,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       current.message = e.message;
       const pr = carriedPr();
+      const rerun = rerunWaits.get(e.sha);
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
-        ...(pr ? { pr } : {}) };
+        ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}) };
       await end("stopped");
       return "stopped";
     }

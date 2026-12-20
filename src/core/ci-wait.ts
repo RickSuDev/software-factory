@@ -26,3 +26,16 @@ export type CarriedPr = {
   selfReviewRounds: number;
   scenarios: [string, string | null, string][];
 };
+
+/**
+ * #974: the re-run a stage asked for on the commit it pushed, carried on its `ciPending` when it ends its claim right
+ * after asking, as a first CI wait does. `checks` are the checks the repo host took to re-run. `old` is each one's run
+ * as CI showed it before the re-run, by its URL and when it finished, so the next claim reads CI again only once each
+ * shows a new run. `notes` are what the factory said about the re-run, such as a check GitHub refused and why (PBI
+ * 420), which the next claim's pending-CI question or charged failure carries. The next claim asks for no second re-run.
+ */
+export type CarriedRerun = {
+  checks: string[];
+  old?: { name: string; url?: string; completedAt?: string }[];
+  notes?: string[];
+};

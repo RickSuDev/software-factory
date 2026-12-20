@@ -676,7 +676,25 @@ A task that touches one of them follows this section and does not restate it.
    and once the cap has passed since `since`, and the read once more still finds a check running, it's `blocked` with the pending-CI question.
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
-   A re-run's CI is still waited on inside the claim.
+   Since #974 a re-run ends the claim the same way.
+   Once `POST /rerun-checks` takes some checks,
+   `rerunOnce` reads `/checks` on the commit once more, at once,
+   with `running` true while a re-run check reads `pending` in `ciChecks` or still shows its old run.
+   A re-run that has finished by then is acted on in the claim, as before.
+   One still running throws `CiRunning` with the re-run's checks, whose message says the factory re-ran them and the re-run still runs,
+   and the stage reports its attempt `stopped` with `ciPending.rerun: { checks, old?, notes? }`,
+   `since` being when the re-run was asked for.
+   `old` is each re-run check's run before the re-run, by `url` and `completedAt`,
+   and `notes` are what the factory said about the re-run, such as `refusedNotes` for a check GitHub refused.
+   The cell API checks its shape, keeps it on the `ci_pending` transition, and hands it back as `ciWait.rerun`.
+   A claim whose `ciWait` names a re-run counts that commit as re-run already, so it asks for none,
+   and its `readCi` treats a re-run check still `pending` or still at its old run as CI still running,
+   ending the claim again with the same `rerun`.
+   Once the re-run has finished, the open attempt's message gets the carried `notes` and one `rerunNotes` sentence per re-run check,
+   and a failure is charged as before.
+   `backToGreen` adds the re-run sentences that name a failed check to Green's findings,
+   and the pending-CI question adds every sentence the factory said about re-running the commit.
+   With `holdClaimOnPendingCi` a re-run's CI is still waited on inside the claim.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -1322,6 +1340,8 @@ A task that touches one of them follows this section and does not restate it.
       then waits on `GET /checks` again,
       with a fresh pending-CI cap,
       as for any push.
+      Since #974 that wait is one read unless the cell holds its claim on pending CI:
+      a re-run still running there ends the claim with `ciPending.rerun`, as PBI 515's entry says.
       GitHub may still report the old failed run right after the re-run is asked for,
       above all for a check another app re-runs through `/rerequest`,
       so the factory notes each failed check's URL and `completedAt` first and reads CI as pending,

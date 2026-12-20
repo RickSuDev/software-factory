@@ -2493,7 +2493,7 @@ stateDiagram-v2
 
       so a check that fails later is re-run too.
 
-      It waits until each re-run check shows a new run,
+      It reads a re-run check as finished only once it shows a new run,
 
       either at a new URL or finished later than its old run,
 
@@ -2776,7 +2776,35 @@ stateDiagram-v2
 
       Only CI still running at that last read is asked about, and the question names each check still pending then.
 
-      A re-run's CI is still waited on inside the claim</td></tr>
+      A re-run ends the claim the same way (#974).
+
+      Once the stage has asked for the re-run, it reads CI on the commit once more, at once.
+
+      A re-run that has finished by then is acted on in the claim.
+
+      One still running, or still showing its old run, ends the claim through <code>ci_pending</code>,
+
+      charging nothing,
+
+      and the repo's <code>ci_pending_minutes</code> run from when the re-run was asked for.
+
+      The stopped attempt's wait names the checks re-run, their old runs and what the factory said about the re-run,
+
+      such as a check GitHub refused and why,
+
+      and the next claim gets them back with the wait.
+
+      That claim reads CI on the commit as the re-run leaves it and asks for no second re-run.
+
+      A re-run that passed goes on as after a pass.
+
+      One that failed again is charged as before,
+
+      and the failure's message, Green's brief and any question asked about it say the check was re-run and failed again.
+
+      The pending-CI question asked while a re-run still runs carries what the factory said about the re-run too.
+
+      A cell that holds its claim on pending CI still waits on a re-run inside the claim</td></tr>
 
       <tr><td class="num">8</td>
 

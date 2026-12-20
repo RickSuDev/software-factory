@@ -51,7 +51,7 @@ Feature: main is green again after 1ba833e, and the deadlock check still takes t
 
   Rule: Every other check CI runs on main keeps passing
 
-    @ac-1 @regression
+    @ac-1 @local @regression
     Scenario: The type check, the build, the unit tests and the prose lint pass on main's code
       Given the code as main holds it now
       When the type check, the build, the unit tests and the prose lint each run, as CI runs them

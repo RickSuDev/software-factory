@@ -69,7 +69,7 @@ const PRACTICE_RUN_LIMIT_MS = 2 * 60_000;
 const NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const ORDINALS = ["first", "second", "third"];
 
-type Outcome = { status: number | null; out: string; stopped?: boolean; ms?: number; report?: string };
+export type Outcome = { status: number | null; out: string; stopped?: boolean; ms?: number; report?: string };
 type Ctx = {
   marker: string;
   runs?: Outcome[];
@@ -131,7 +131,7 @@ function marked(marker: string): { pid: number; cmd: string }[] {
 }
 
 /** The worker count a cell's Green stage runs bdd.run with: cell/Dockerfile's BDD_WORKERS, or the default. */
-function greenWorkers(): number {
+export function greenWorkers(): number {
   const sets = envSettings(readFileSync(join(repo, "cell", "Dockerfile"), "utf8")).filter(([k]) => k === SETTING);
   if (sets.length === 0) return DEFAULT_WORKERS;
   const count = workerCount({ [SETTING]: sets.at(-1)![1] });
@@ -195,7 +195,7 @@ function assertDump(world: object, scenario: string, key: string): void {
 type Tally = { passed: number; failed: number; skipped: number; other: number };
 
 /** How many of a report's scenarios passed, failed, were skipped, or ended otherwise, by each one's last attempt. */
-function tally(report: string): Tally {
+export function tally(report: string): Tally {
   const testCases = new Map<string, string>();
   const started = new Map<string, string>();
   const statuses = new Map<string, string[]>();
@@ -269,26 +269,26 @@ function regressionEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function runRegression(root: string, limitMs: number): Promise<Outcome> {
+export async function runRegression(root: string, limitMs: number): Promise<Outcome> {
   const out = await run(process.execPath, ["--test", regressionPath()], root, regressionEnv(), limitMs);
   return out;
 }
 
-const testsRan = (out: string) => {
+export const testsRan = (out: string) => {
   const m = /^#?\s*(?:ℹ\s*)?tests (\d+)/m.exec(out);
   return m ? Number(m[1]) : 0;
 };
-const testsFailed = (out: string) => {
+export const testsFailed = (out: string) => {
   const m = /^#?\s*(?:ℹ\s*)?fail (\d+)/m.exec(out);
   return m ? Number(m[1]) : null;
 };
 
-function describeOutcome(o: Outcome): string {
+export function describeOutcome(o: Outcome): string {
   if (o.stopped) return `stopped after ${Math.round((o.ms ?? 0) / 1000)} seconds, still running`;
   return `exited ${o.status} after ${Math.round((o.ms ?? 0) / 1000)} seconds, ${testsRan(o.out)} tests, ${testsFailed(o.out) ?? "?"} failed`;
 }
 
-const passed = (o: Outcome) => !o.stopped && o.status === 0 && testsRan(o.out) > 0 && testsFailed(o.out) === 0;
+export const passed = (o: Outcome) => !o.stopped && o.status === 0 && testsRan(o.out) > 0 && testsFailed(o.out) === 0;
 
 // ---- Givens ----
 

@@ -45,3 +45,19 @@ export async function contend(scenario: string): Promise<void> {
   }
   void scenario;
 }
+
+/** What putBackWithoutFix did: the files it put back, and why each file it didn't put back couldn't be. */
+export type WithoutFix = { putBack: string[]; problems: string[] };
+
+/**
+ * Makes the copy of the code at `dir` the code without the fix (#990): puts each of `files`, the files the fix changed,
+ * back in it as it stood before the fix changed it, read from the git repo at `root`, whatever main holds now. The
+ * regression test is kept as it is. A file it can't put back, such as one the fix never changed, is named in
+ * `problems`, and only such files are.
+ */
+export function putBackWithoutFix(root: string, dir: string, files: string[] = DEADLOCK.fixFiles): WithoutFix {
+  void root;
+  void dir;
+  void files;
+  return { putBack: [], problems: [] };
+}

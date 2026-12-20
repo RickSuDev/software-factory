@@ -345,6 +345,8 @@ Given(
   function () {
     const dir = scratchRepo(this);
     const { putBack, problems } = putBackWithoutFix(repo, dir);
+    assert.ok(existsSync(dir), `the scratch copy at ${dir} wasn't made`);
+    assert.ok(putBack.length > 0, `putBackWithoutFix put back none of the fix's files: ${problems.join("; ")}`);
     ctx(this).scratch = { dir, putBack, problems };
   },
 );

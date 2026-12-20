@@ -227,7 +227,10 @@ When("the suite runs the scenario {string} on that branch", nested, async functi
 
 When("the copy of the code without the fix is made, as that scenario makes it", function () {
   const dir = scratchRepo(this);
-  ctx(this).copy = { dir, made: putBackWithoutFix(repo, dir) };
+  const made = putBackWithoutFix(repo, dir);
+  assert.ok(existsSync(dir), `the copy at ${dir} wasn't made`);
+  assert.ok(made.putBack.length > 0, `putBackWithoutFix put back none of the fix's files: ${made.problems.join("; ")}`);
+  ctx(this).copy = { dir, made };
 });
 
 When("the deadlock's regression test runs against that copy, stopped after {int} minutes if it hasn't ended", { timeout: 15 * 60_000 }, async function (minutes: number) {
@@ -254,11 +257,17 @@ When("the type check, the build, the unit tests and the prose lint each run, as 
     console.log(`[pbi-990] ${name}: ${out.stopped ? "killed at its time limit" : `exit ${out.status}`} after ${Math.round((out.ms ?? 0) / 1000)} seconds`);
     checks.push({ name, out });
   }
+  for (const { name, out } of checks) {
+    assert.ok(out.stopped || out.status !== null, `${name} neither finished nor was stopped at its time limit`);
+  }
   ctx(this).checks = checks;
 });
 
 When("the owner runs `npm run bdd -- --tags \"not @local\"`, as CI runs it", { timeout: 6 * 60 * 60_000 }, async function () {
-  ctx(this).suite = await runInScratch(this, ["--tags", "not @local"], null);
+  const suite = await runInScratch(this, ["--tags", "not @local"], null);
+  assert.ok(suite.stopped || suite.status !== null, "the suite run neither finished nor was stopped at its time limit");
+  assert.ok(suite.report.length > 0, `the suite run wrote no report:\n${tail(suite.out)}`);
+  ctx(this).suite = suite;
 });
 
 // ---- Thens: the scenario that takes the fix out ----

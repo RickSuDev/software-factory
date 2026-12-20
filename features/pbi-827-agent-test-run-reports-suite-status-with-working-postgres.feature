@@ -61,21 +61,21 @@ Feature: A test run a stage's agent starts reports the suite's own exit status, 
 
   Rule: Each test run a stage's agent starts has FACTORY_PG_BIN and BDD_WORKERS as the cell image sets them
 
-    @ac-5
+    @ac-5 @regression
     Scenario: A test run the cell runs in the background for the agent holds both values
       Given Green's agent starts "npm test" in the background
       When the cell runs Green
       Then the environment of that test run holds FACTORY_PG_BIN as the cell image sets it
       And the environment of that test run holds BDD_WORKERS "2"
 
-    @ac-5
+    @ac-5 @regression
     Scenario: A test run the agent runs in its own shell holds both values
       Given Green's agent runs "npm test" in its own shell, in the foreground
       When the cell runs Green
       Then the environment of that test run holds FACTORY_PG_BIN as the cell image sets it
       And the environment of that test run holds BDD_WORKERS "2"
 
-    @ac-5
+    @ac-5 @regression
     Scenario Outline: The <stage> stage's agent's test runs hold both values
       Given <stage>'s agent starts "npm run bdd" in the background
       And <stage>'s agent runs "npm test" in its own shell, in the foreground
@@ -90,7 +90,7 @@ Feature: A test run a stage's agent starts reports the suite's own exit status, 
         | self-review |
         | PR review   |
 
-    @ac-5
+    @ac-5 @regression
     Scenario: A cell image that sets another worker count passes that count on
       Given the cell image sets BDD_WORKERS to "3"
       And Green's agent starts "npm run bdd" in the background
@@ -99,7 +99,7 @@ Feature: A test run a stage's agent starts reports the suite's own exit status, 
 
   Rule: A test that starts its own Postgres, in a test run a stage's agent starts, connects to it
 
-    @ac-5
+    @ac-5 @regression
     Scenario: A test that starts its own Postgres, in a run the cell runs in the background, connects without an ENOENT socket error
       Given Green's agent starts a test run in the background whose test starts its own Postgres and queries it
       When the cell runs Green
@@ -107,7 +107,7 @@ Feature: A test run a stage's agent starts reports the suite's own exit status, 
       And that test run's output holds no ENOENT socket error
       And Green's agent is told the test run exited 0
 
-    @ac-5
+    @ac-5 @regression
     Scenario: A test that starts its own Postgres, in a run the agent runs in its own shell, connects without an ENOENT socket error
       Given Green's agent runs a test run in its own shell, in the foreground, whose test starts its own Postgres and queries it
       When the cell runs Green

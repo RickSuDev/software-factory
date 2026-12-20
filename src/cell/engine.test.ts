@@ -11,7 +11,8 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { inBashPipefail } from "../core/pipefail.ts";
+import { backgroundRunResult, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -3426,6 +3427,50 @@ describe("readReview", () => {
   test("a thread the reviewer didn't judge counts as held, so OPEN with only that is readable", () => {
     assert.ok(!("unreadable" in readReview("OPEN: 1", [open("T1")])));
   });
+
+  test("an APPROVED the reviewer calls provisional for want of a full-suite result is unreadable, and says why (PBI 827)", () => {
+    for (const line of [
+      "Approval is provisional: no full-suite result was available, so I couldn't confirm it.",
+      "Provisionally approved, pending a full-suite run I couldn't get a result for.",
+      "This approval is provisional: no full suite result was available.",
+    ]) {
+      const r = readReview(`${line}\nAPPROVED`, []);
+      assert.ok("unreadable" in r, line);
+      assert.match(r.unreadable, /provisional/);
+      assert.match(r.unreadable, /full-suite result/);
+    }
+  });
+
+  test("an APPROVED that cites the full-suite result, or a finding that says provisional, still reads as clean (PBI 827)", () => {
+    assert.ok(!("unreadable" in readReview("The full suite passed in Green's gate at c0ffee1, so I ran only single scenarios.\nAPPROVED", [])));
+    const r = readReview('{"thread":"T1","settled":true,"reason":"The provisional full suite flag is gone."}\nAPPROVED', [open("T1")]);
+    assert.ok(!("unreadable" in r));
+  });
+});
+
+describe("prReviewSuiteNote (PBI 827)", () => {
+  const gate: GateRun = { sha: "c0ffee1".padEnd(40, "0"), commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 };
+
+  test("names a passing Green gate run at the head, with its command and counts, and says to run no full suite", () => {
+    const n = prReviewSuiteNote({ gate }, gate.sha, "npm run bdd", "@pbi-482");
+    assert.match(n, /The full suite passed in Green's gate at c0ffee1: `npm run bdd` reported 12 scenarios passed and 0 failed/);
+    assert.match(n, /Don't run the full suite\./);
+    assert.match(n, /run a single scenario .*`npm run bdd --tags "@pbi-482 and @ac-1"`/);
+    assert.match(n, /single test files to check a finding/);
+  });
+
+  test("names a passing CI check at the head with its URL", () => {
+    const n = prReviewSuiteNote({ check: { name: "ci", url: "https://ci/7001" }, line: 1 }, gate.sha, "npm run bdd", "@pbi-482");
+    assert.match(n, /The full suite passed in the CI check "ci" at c0ffee1, which Definition of Done line 1 names: https:\/\/ci\/7001/);
+    assert.match(n, /Don't run the full suite\./);
+  });
+
+  test("with no result on record, still says to run no full suite and not to call an approval provisional", () => {
+    const n = prReviewSuiteNote(null, gate.sha, "npm run bdd", "@pbi-482");
+    assert.match(n, /knows of no gate run or CI check where the full suite passed at c0ffee1/);
+    assert.match(n, /Don't run the full suite/);
+    assert.match(n, /provisional/);
+  });
 });
 
 describe("factoryThreadsOnPr (PBI 318)", () => {
@@ -3953,11 +3998,14 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.doesNotMatch(text, /say no more/);
   });
 
+  /** `npm test` as the cell runs it in the background: in bash, with pipefail (PBI 827). */
+  const NPM_TEST = inBashPipefail("npm test");
+
   /** A shell that runs every command at once, answering a background run with `run`, and records each run's limit. */
   const shellFor = (run: { code: number; all: string; stopped?: boolean }, limits: number[]) =>
     async (command: string, cwd: string, limitMs: number) => {
-      if (command === "npm test") limits.push(limitMs);
-      return command === "npm test" ? { ...run, out: run.all.slice(-2000) } : sh(command, cwd, limitMs);
+      if (command === NPM_TEST) limits.push(limitMs);
+      return command === NPM_TEST ? { ...run, out: run.all.slice(-2000) } : sh(command, cwd, limitMs);
     };
 
   /** Green's brief starts `npm test` and then waits on its log until the cell aborts the call. */
@@ -4015,7 +4063,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
       a.backgroundRun("npm run bdd");
       await new Promise((res) => (a.interrupt?.aborted ? res(null) : a.interrupt?.addEventListener("abort", res, { once: true })));
       return { ok: false, text: "[Request interrupted by user for tool use]", sessionId: "s-green" };
-    }, deps: { shell: async (command, cwd, limitMs) => command.startsWith("npm ") ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs) } });
+    }, deps: { shell: async (command, cwd, limitMs) => command.startsWith(inBashPipefail("npm ").slice(0, -1)) ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs) } });
     await h.run();
     const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
     const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
@@ -4061,7 +4109,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
   test("a call that ends abnormally stops its background runs and waits for them before the cell goes on", async () => {
     const seen: { aborted: boolean; settled: boolean }[] = [];
     const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
-      if (command !== "npm test") return sh(command, cwd, limitMs);
+      if (command !== NPM_TEST) return sh(command, cwd, limitMs);
       const run = { aborted: false, settled: false };
       seen.push(run);
       await new Promise((res) => signal?.addEventListener("abort", res, { once: true }));
@@ -4085,7 +4133,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     let over = false;
     const seen: boolean[] = [];
     const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
-      if (command !== "npm test") return sh(command, cwd, limitMs);
+      if (command !== NPM_TEST) return sh(command, cwd, limitMs);
       // The stop comes once the call is over, while the cell waits on the run.
       await new Promise((res) => setTimeout(res, 100));
       assert.ok(over, "the call wasn't over before the stop");
@@ -4114,7 +4162,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const cwds: string[] = [];
     let root = "";
     const shell = async (command: string, cwd: string, limitMs: number) => {
-      if (command !== "npm test") return sh(command, cwd, limitMs);
+      if (command !== NPM_TEST) return sh(command, cwd, limitMs);
       cwds.push(cwd);
       return { code: 0, out: "ok\n", all: "ok\n" };
     };

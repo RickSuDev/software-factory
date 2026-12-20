@@ -10,6 +10,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
+import { pipefailed } from "../core/pipefail.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
@@ -211,7 +212,14 @@ function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => vo
     const refused = shellBackgroundedTestRun(input.tool_input);
     if (refused !== null) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: SHELL_BACKGROUND_REFUSED(refused) } };
     const command = backgroundTestRun(input.tool_input);
-    if (command === null) return {};
+    if (command === null) {
+      // PBI 827: a test run in the agent's own shell reports the suite's own status, not that of a filter it pipes into.
+      const i = input.tool_input as { command?: unknown } | null;
+      if (i && typeof i.command === "string" && isTestRun(i.command)) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { ...i, command: pipefailed(i.command) } } };
+      }
+      return {};
+    }
     // The agent's Bash keeps its working directory between calls, so the run starts where the agent is.
     backgroundRun(command, input.cwd);
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command) } };

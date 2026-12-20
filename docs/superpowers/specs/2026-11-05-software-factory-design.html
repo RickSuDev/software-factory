@@ -5076,6 +5076,20 @@ Feature: Export invoices to CSV
 
     so Run detail shows the reviewer needed a second ask (PBI 190).
 
+    An <code>APPROVED</code> the reviewer calls provisional, for want of a full-suite result, isn't read as one:
+
+    it gets the same one restate, and one still provisional sends the item to NeedsInput.
+
+    Each round's brief names where the full suite passed at the head it reviews,
+
+    a passing Green gate run there, this claim's or an earlier one's, or else a passing CI check that a <code>dod.md</code> <code>ci:</code> line names, with its URL,
+
+    and tells the reviewer to run no full suite,
+
+    while it may run a single scenario with the repo's tag filter, or a single test file, to check a finding.
+
+    With no such result on record, the brief still tells it to run no full suite, since CI runs it on the PR's head (PBI 827).
+
     The repo host posts its findings as one review at that commit,
 
     with a body and line comments,
@@ -5988,6 +6002,16 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 
     and a run that sent its output to a file is told to read that file.
+
+    The cell runs it in bash with <code>pipefail</code> set and exported,
+
+    so a suite that fails reports its own exit status even when a filter later in the pipe, such as <code>grep</code>, exits 0,
+
+    and a <code>bash -c</code> call inside it does the same.
+
+    A test run the agent runs in its own shell gets the same <code>pipefail</code>,
+
+    and each test run, whichever shell runs it, has <code>FACTORY_PG_BIN</code> and <code>BDD_WORKERS</code> as the cell image sets them (PBI 827).
 
     When the cell stopped the run at its limit, the stage gets the message a gate command gets then (PBI 437).
 

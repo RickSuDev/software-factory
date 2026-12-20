@@ -363,10 +363,12 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
   // is resumed at that CI read: the cell API hands the next claim the commit and when the stage began waiting on it.
   const waited = first.calls.filter((x) => x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending).at(-1);
   // Address's wait also names the threads its addresser marked fixed and those its attempt left open, which the cell
-  // API hands on as `fixed` and `seen` (#808).
+  // API hands on as `fixed` and `seen` (#808). A stage that ended its claim on a re-run it asked for says what it re-ran
+  // and what the factory said about it, which the cell API hands on as `rerun` (#974).
   const ciWait = waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since),
     ...(waited.body.ciPending.fixed ? { fixed: waited.body.ciPending.fixed } : {}),
-    ...(waited.body.ciPending.seen ? { seen: waited.body.ciPending.seen } : {}) } : undefined;
+    ...(waited.body.ciPending.seen ? { seen: waited.body.ciPending.seen } : {}),
+    ...(waited.body.ciPending.rerun !== undefined ? { rerun: waited.body.ciPending.rerun } : {}) } : undefined;
   run.context = { ...run.context, stageAttempts: attempts, failedCiHeads, ...(ciWait ? { ciWait } : {}), ...commentsNow(world, stage) };
   m.claim = 2;
   m.startedOn = null;

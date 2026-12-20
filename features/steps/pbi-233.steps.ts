@@ -13,6 +13,7 @@
 //   fails again just as it did. A check that wasn't re-run reports as PBI 292's CI says. `checks` answers failure when
 //   any check failed, pending when any is still running, and success otherwise. `ciChecks` gives the same checks, with
 //   a running check's conclusion "pending", and isn't counted as a read. `pendingChecks` names the checks still running.
+//   #974's steps may lay their own word over a re-run check (overlayReruns): what it reports by the clock and the claim.
 //
 // What the Thens read:
 // - The factory "re-ran the check on a commit n times" when n accepted "/rerun-checks" calls on the commit name it. In
@@ -31,6 +32,7 @@ import type { CiCheck } from "../../src/adapters/types.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pollCtx, polled } from "./pbi-12.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
+import { pbi974 } from "./pbi-974.steps.ts";
 import {
   brief, checksAt, ctx as ci292, ended, install as install292, keyOf, namesWord, saysFailedOn, settled, shaOf, tddPrompt,
 } from "./pbi-292.steps.ts";
@@ -52,6 +54,8 @@ type Ctx = {
   rerun: Map<string, Set<string>>;
   reads: number;
   installedOn: CellCtx | null;
+  /** #974: another feature's word on what a re-run check reports now, laid over these rules when it gives one. */
+  overlay?: (sha: string, check: CiCheck) => CiCheck | null;
 };
 
 function ctx(world: object): Ctx {
@@ -108,6 +112,8 @@ export function checksNow(world: object, sha: string, read: boolean): CiCheck[] 
   return checksAt(world, sha).map((x): CiCheck => {
     const base: CiCheck = { name: x.name, conclusion: x.conclusion, url: x.url, failingTests: [...x.failingTests] };
     if (!rerun.has(x.name)) return base;
+    const o = c.overlay?.(sha, base);
+    if (o) return o;
     const r = rerunRule(world, sha, x.name);
     if (!r) return base;
     if (r.then === "failed") return { name: x.name, conclusion: "failure", url: r.url, failingTests: [...r.failingTests] };
@@ -118,6 +124,11 @@ export function checksNow(world: object, sha: string, read: boolean): CiCheck[] 
     const url = `${x.url}/rerun`;
     return n < r.runningReads ? { ...base, url, conclusion: "pending", failingTests: [] } : { ...base, url, conclusion: "success", failingTests: [] };
   });
+}
+
+/** #974's steps say what a re-run check reports by the clock and the claim, which this file's rules can't. */
+export function overlayReruns(world: object, fn: (sha: string, check: CiCheck) => CiCheck | null) {
+  ctx(world).overlay = fn;
 }
 
 /** PBI 423's steps put these re-runs on their runs too. */
@@ -206,7 +217,9 @@ function reruns(world: object, label: string, check: string): number {
   const run = cell(world);
   settled(run);
   const sha = shaOf(world, label);
-  return run.calls.filter((x) => x.route === RERUN && x.body.sha === sha && !x.body.refused && (x.body.checks as string[]).includes(check)).length;
+  // #974: a re-run asked for in an earlier claim of the run counts too, since a commit's checks are re-run once at most.
+  const calls = pbi974.active(world) ? [...(run.earlierCalls ?? []), ...run.calls] : run.calls;
+  return calls.filter((x) => x.route === RERUN && x.body.sha === sha && !x.body.refused && (x.body.checks as string[]).includes(check)).length;
 }
 
 Then("the factory re-ran the check {string} on {string} {int} time(s)", function (check: string, label: string, n: number) {
@@ -241,10 +254,10 @@ Then("Green's second brief doesn't name the check {string}", function (check: st
 
 // ---- the attempts' messages ----
 
-const sentences = (t: string) => t.split(/\n|(?<=[.!?;])\s+/);
-const RERUN_WORD = /re-?r[ua]n/i;
+export const sentences = (t: string) => t.split(/\n|(?<=[.!?;])\s+/);
+export const RERUN_WORD = /re-?r[ua]n/i;
 
-function says(message: string, what: string, check: string, test: (s: string) => boolean) {
+export function says(message: string, what: string, check: string, test: (s: string) => boolean) {
   assert.ok(sentences(message).some((s) => namesWord(s, check) && test(s)), `the message doesn't say the check "${check}" ${what}: ${message}`);
 }
 
@@ -261,7 +274,7 @@ function theFailingAttempt(world: object, label: string): string {
   return saying[0].message;
 }
 
-function saysRerunOn(world: object, message: string, check: string, label: string) {
+export function saysRerunOn(world: object, message: string, check: string, label: string) {
   const sha = shaOf(world, label).slice(0, 7);
   says(message, `was re-run on ${sha}`, check, (s) => RERUN_WORD.test(s) && s.includes(sha));
 }

@@ -82,7 +82,7 @@ Feature: Any report the cell API turns down with a 4xx fails the attempt and blo
       And the question names the status 400
       And the question quotes the reason "ciPending.since must be an ISO time"
 
-    @ac-2 @regression
+    @ac-2
     Scenario: The turned-down ci_pending report is sent only once
       Given the cell API answers the green attempt's ci_pending report with 400 and the reason "ciPending.since must be an ISO time"
       When the cell runs

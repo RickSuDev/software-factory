@@ -690,8 +690,8 @@ A task that touches one of them follows this section and does not restate it.
    so a claim at address after the answer keeps the run's `reviews_seen_at` (#808).
    The claim then goes on as one that resumes a wait:
    it reads CI on the waited commit, a failure goes back to green with that commit's failed checks,
-   and with `mergeable: true` it merges no base and pushes nothing first (PBI 809).
-   An answer to a question that blamed the base still merges the base whatever GitHub says (PBI 754).
+   and with `mergeable: true` it merges no base and pushes nothing first (#809).
+   An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
    A re-run's CI is still waited on inside the claim.

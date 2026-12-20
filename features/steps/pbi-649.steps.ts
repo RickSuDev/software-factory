@@ -39,7 +39,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { classify } from "../../src/bdd/messages.ts";
 import { DEFAULT_WORKERS, IDLE_SETTING, SETTING, workerCount } from "../../src/bdd/run.ts";
-import { DEADLOCK } from "../../src/bdd/deadlock.ts";
+import { DEADLOCK, putBackWithoutFix } from "../../src/bdd/deadlock.ts";
 import {
   addFeature,
   blockerName,
@@ -344,28 +344,7 @@ Given(
   "a scratch copy of the code in which the source files this item's fix changed are put back as they were on main, and the regression test is kept",
   function () {
     const dir = scratchRepo(this);
-    const base = mainBase();
-    const putBack: string[] = [];
-    const problems: string[] = [];
-    for (const file of DEADLOCK.fixFiles) {
-      if (file === regressionPath()) {
-        problems.push(`${file} is the regression test, which is kept`);
-        continue;
-      }
-      const old = onMain(base, file);
-      if (old === null) {
-        problems.push(`${file} isn't on main`);
-        continue;
-      }
-      const now = existsSync(join(repo, file)) ? readFileSync(join(repo, file), "utf8") : null;
-      if (now === old) {
-        problems.push(`${file} is as it was on main`);
-        continue;
-      }
-      mkdirSync(dirname(join(dir, file)), { recursive: true });
-      writeFileSync(join(dir, file), old);
-      putBack.push(file);
-    }
+    const { putBack, problems } = putBackWithoutFix(repo, dir);
     ctx(this).scratch = { dir, putBack, problems };
   },
 );
@@ -511,8 +490,11 @@ Then("the regression test was found in the scratch copy", function () {
   assert.ok(c.scratch, "no scratch copy was made");
   const file = regressionPath();
   assert.ok(file && existsSync(join(c.scratch.dir, file)), `the scratch copy holds no regression test${file ? ` at ${file}` : ""}`);
-  assert.deepEqual(c.scratch.problems, [], "src/bdd/deadlock.ts's fixFiles name files that couldn't be put back as they were on main");
-  assert.ok(c.scratch.putBack.length > 0, "no source file of the fix was put back as it was on main, so the scratch copy is the fixed code");
+  assert.ok(
+    c.scratch.problems.length === 0,
+    `src/bdd/deadlock.ts's fixFiles name files that couldn't be put back as they stood before the fix:\n${c.scratch.problems.join("\n")}`,
+  );
+  assert.ok(c.scratch.putBack.length > 0, "no source file of the fix was put back as it stood before the fix, so the scratch copy is the fixed code");
   assert.ok(c.scratchRun, "the regression test didn't run against the scratch copy");
 });
 

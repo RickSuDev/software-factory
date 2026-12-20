@@ -30,6 +30,32 @@ export class Refused extends Error {
   }
 }
 
+/**
+ * #806: a report the cell API turned down with a 4xx other than 409: the report is wrong as sent, so the cell sends it
+ * no second time. `route` is the call as `POST /stage`, `status` the cell API's answer, and `why` its reason, its
+ * `error`, or the answer's text when it names none.
+ */
+export class Rejected extends Error {
+  override name = "Rejected";
+  readonly route: string;
+  readonly status: number;
+  readonly why: string;
+  constructor(route: string, status: number, why: string) {
+    super(`${route}: ${status} "${why}"`);
+    this.route = route;
+    this.status = status;
+    this.why = why;
+  }
+}
+
+/**
+ * #806: the shared rejected-report handler. Every report method of the client hands a 4xx answer here: a 409 is a lost
+ * lease, and any other 4xx a Rejected naming the route, the status and the cell API's reason.
+ */
+export function rejectedReport(_route: string, _status: number, _text: string): Error {
+  throw new Error("the shared rejected-report handler isn't written yet (#806)");
+}
+
 /** CI's verdict on a commit, as the cell API answers it. `cancelled` neither failed nor passed (PBI 423). */
 export type CheckStatus = "pending" | "success" | "failure" | "cancelled" | "none";
 /**

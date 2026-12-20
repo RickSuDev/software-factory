@@ -59,10 +59,10 @@ export type WithoutFix = { putBack: string[]; problems: string[] };
  * Makes the copy of the code at `dir` the code without the fix (#990): puts each of `files`, the files the fix changed,
  * back in it as it stood before the fix changed it, read from the git repo at `root`, whatever main holds now. The
  * regression test is kept as it is. A file it can't put back, such as one the fix never changed, is named in
- * `problems`, and only such files are.
+ * `problems`, and only such files are. `fix` is the fix's commit, FIX_COMMIT unless a test gives a repo of its own.
  */
-export function putBackWithoutFix(root: string, dir: string, files: string[] = DEADLOCK.fixFiles): WithoutFix {
-  const changed = new Set(git(root, ["diff", "--name-only", `${FIX_COMMIT}^`, FIX_COMMIT]).split("\n").filter(Boolean));
+export function putBackWithoutFix(root: string, dir: string, files: string[] = DEADLOCK.fixFiles, fix: string = FIX_COMMIT): WithoutFix {
+  const changed = new Set(git(root, ["diff", "--name-only", `${fix}^`, fix]).split("\n").filter(Boolean));
   const putBack: string[] = [];
   const problems: string[] = [];
   for (const file of files) {
@@ -71,14 +71,14 @@ export function putBackWithoutFix(root: string, dir: string, files: string[] = D
       continue;
     }
     if (!changed.has(file)) {
-      problems.push(`${file}: the fix (${FIX_COMMIT}) never changed it`);
+      problems.push(`${file}: the fix (${fix}) never changed it`);
       continue;
     }
     let old: string;
     try {
-      old = git(root, ["show", `${FIX_COMMIT}^:${file}`]);
+      old = git(root, ["show", `${fix}^:${file}`]);
     } catch {
-      problems.push(`${file}: wasn't there before the fix (${FIX_COMMIT}^)`);
+      problems.push(`${file}: wasn't there before the fix (${fix}^)`);
       continue;
     }
     mkdirSync(dirname(join(dir, file)), { recursive: true });

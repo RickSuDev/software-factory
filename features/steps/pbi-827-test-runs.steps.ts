@@ -30,8 +30,9 @@
 // host and scripted PR reviewer.
 import { Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { agentOptions } from "../../src/agent/run.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
@@ -298,13 +299,46 @@ Given(/^"([^"]+)" prints "([^"]*)" and exits (\d+)$/, function (cmd: string, lin
   plan(run437(this), cmd, { minutes: 1, out: `${line}\n`, exit: Number(exit) });
 });
 
-// The filters are the real grep and tail, which find the lines the stand-in prints and exit 0.
+// The filters are the real grep and tail. These steps check the scenario's claim about them: the scenario's command,
+// with its suite swapped for one that prints the planned output and exits 0, ends 0 under pipefail, so every filter in
+// the pipe exits 0, and what comes out is lines the suite printed. Without that, a filter that matched nothing would end
+// the pipe non-zero by itself, and a Then on the exit status would pass whether or not the cell reports the suite's own.
+function filtersExit0(world: object, filters: string[]): void {
+  const x = mine(world);
+  const m = run437(world);
+  const all = [...(m.starter ? [m.starter.cmd] : []), ...x.actions.map((a) => a.command)];
+  const action = all.length ? { command: all[all.length - 1]! } : undefined;
+  assert.ok(action, "no step named the agent's command");
+  for (const f of filters) assert.match(action.command, new RegExp(`\\|\\s*${f}\\b`), `"${action.command}" pipes nothing through ${f}`);
+  const flat = action.command.replace(/["']/g, "").replace(/\s+/g, " ");
+  const suite = [...m.plans.keys()].filter((k) => flat.includes(k)).sort((a, b) => b.length - a.length)[0];
+  assert.ok(suite, `no step set what the suite in "${action.command}" prints`);
+  const planned = m.plans.get(suite)!.out;
+  const dir = mkdtempSync(join(tmpdir(), "pbi827-filter-"));
+  try {
+    const bin = join(dir, suite.split(" ")[0]!);
+    writeFileSync(join(dir, "out"), planned);
+    writeFileSync(bin, `#!/bin/sh\ncat ${JSON.stringify(join(dir, "out"))}\nexit 0\n`);
+    chmodSync(bin, 0o755);
+    const r = spawnSync("bash", ["-o", "pipefail", "-c", action.command], {
+      encoding: "utf8", env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH ?? ""}` },
+    });
+    assert.equal(r.status, 0, `with the suite exiting 0, "${action.command}" ended ${r.status}, so a filter in it doesn't exit 0:\n${r.stdout}${r.stderr}`);
+    const lines = r.stdout.split("\n").filter((l) => l !== "");
+    assert.ok(lines.length > 0, `the filters in "${action.command}" printed nothing of the suite's output`);
+    const printed = planned.split("\n");
+    for (const l of lines) assert.ok(printed.includes(l), `"${action.command}" printed "${l}", which the suite didn't`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 Given(/^"grep" (?:finds those lines|finds that line|finds lines to print) and exits 0$/, function () {
-  mine(this);
+  filtersExit0(this, ["grep"]);
 });
 
 Given("\"grep\" and \"tail\" both exit 0", function () {
-  mine(this);
+  filtersExit0(this, ["grep", "tail"]);
 });
 
 Given("the cell image sets BDD_WORKERS to {string}", function (n: string) {

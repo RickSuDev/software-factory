@@ -247,6 +247,8 @@ Given("origin\\/main holds #971's deadlock fix", function () {
 });
 
 Given("a branch that is main as it stands, so origin\\/main and the branch are the same commit", function () {
+  assert.equal(ctx(this).kind, undefined, "a branch was already set up");
+  assert.ok(isAncestor(FIX, "HEAD", repo), `this repo's HEAD doesn't hold ${FIX}, so main as it stands can't be built from it`);
   ctx(this).kind = "main";
 });
 

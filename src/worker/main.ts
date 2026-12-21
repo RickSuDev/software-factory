@@ -448,6 +448,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     // PBI 719: the sweep reads how a dead cell exited, and then removes it, through the launcher the worker was given.
     ...(d.launcher.exited ? { exited: (executionName: string) => d.launcher.exited!(executionName) } : {}),
     ...(d.launcher.tidy ? { tidy: (keep: string[]) => d.launcher.tidy!(keep) } : {}),
+    // PBI 739: the stall check asks the launcher whether a cell exited, so the wrapper passes that through.
+    ...(d.launcher.hasExited ? { hasExited: (executionName: string) => d.launcher.hasExited!(executionName) } : {}),
   };
   const fenced: WorkerDeps = { ...d, launcher };
   // Before each tick the holder asks Postgres whether its session still holds the lock, so a holder that hears of its

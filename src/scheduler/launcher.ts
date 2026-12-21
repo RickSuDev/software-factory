@@ -24,6 +24,11 @@ export interface Launcher {
    * sweep may still read, and starts watching any kept cell it isn't watching yet, such as one started before a restart.
    */
   tidy?(keep: string[]): Promise<void>;
+  /**
+   * PBI 739: true once the cell has exited, so the stall check fails its attempt without waiting out the stall timeout.
+   * A launcher without it leaves an exited cell's attempt to the timeout.
+   */
+  hasExited?(executionName: string): Promise<boolean>;
 }
 
 /** Runs a program and resolves with its stdout, and its stderr when it has one. It rejects as `execFile` does, with `stderr` on the error. */
@@ -205,6 +210,15 @@ export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: str
         exits.delete(id);
       }
       for (const id of keep) watch(id);
+    },
+    async hasExited(id) {
+      try {
+        return (await run("docker", ["inspect", "-f", "{{.State.Running}}", id])).stdout.trim() !== "true";
+      } catch (e) {
+        // --rm removes a cell once it exits.
+        if (/no such (container|object)/i.test(stderrOf(e))) return true;
+        throw e;
+      }
     },
   };
 }

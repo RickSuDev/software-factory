@@ -184,6 +184,26 @@ describe("scheduler", dbTest, () => {
       [{ state: "Queued", lease_owner: null }, { state: "Queued", lease_owner: null }, { state: "InProgress", lease_owner: "cell-x" }]);
   });
 
+  test("a cell that reported started, printed boom and exited 1 leaves its exit code and output on the attempt the stall check fails (PBI 719)", async () => {
+    const id = await item("1", "InProgress", `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 4 * 60_000).toISOString()}'`);
+    const runId = await openRun(id, `next_stage = 'green', execution_name = 'cell-dead', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)",
+      [runId, new Date(NOW.getTime() - 60_000)]);
+    launcher.hasExited = async () => true;
+    let exit: { code: number; output: string } | null = null;
+    launcher.exited = async () => exit;
+    // --rm has removed the container, but the watch hasn't read its exit yet: the attempt waits for it.
+    await run(NOW);
+    const row = async () => (await db.pool.query("select status, message from stage_run where run_id = $1", [runId])).rows[0];
+    assert.equal((await row()).status, "started");
+    exit = { code: 1, output: "boom\n" };
+    await run(new Date(NOW.getTime() + 15_000));
+    const a = await row();
+    assert.equal(a.status, "failed");
+    assert.match(a.message, /exited without reporting a result/);
+    assert.match(a.message, /exited with code 1\. Its last line of output:\nboom$/);
+  });
+
   test("a cell the kill switch stopped costs no try when the switch is cleared before its lease runs out (PBI 739)", async () => {
     const id = await item("1", "InProgress", `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 5 * 60_000).toISOString()}'`);
     const runId = await openRun(id, `next_stage = 'green', execution_name = 'cell-k', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);

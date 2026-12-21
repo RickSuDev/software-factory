@@ -198,4 +198,29 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     assert.deepEqual(await check(at(60), true), []);
     assert.equal((await attemptRow(a.run, 1)).status, "started");
   });
+  test("PBI 719: an exited cell's failed attempt gives its exit code and last lines, once the launcher can tell how it ended", async () => {
+    const a = await running("green");
+    let exit: { code: number; output: string } | null = null;
+    const run = (now: Date) =>
+      checkStalls({ pool: db.pool, now, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => true, exit: async () => exit });
+    // Docker has removed the cell, but the watch hasn't read its exit yet: the check waits for it.
+    assert.deepEqual(await run(at(1)), []);
+    assert.equal((await attemptRow(a.run, 1)).status, "started");
+    exit = { code: 1, output: "starting\nboom\n" };
+    assert.equal((await run(at(1.25)))[0]?.reason, "exited");
+    const s = await attemptRow(a.run, 1);
+    assert.equal(s.status, "failed");
+    assert.match(s.message, /exited without reporting a result/);
+    assert.match(s.message, /exited with code 1\. Its last 2 lines of output:\nstarting\nboom$/);
+    assert.equal(s.failure_reason, s.message);
+  });
+
+  test("PBI 719: an exited cell whose exit never comes is still failed at the stall timeout", async () => {
+    const a = await running("green");
+    const run = (now: Date) =>
+      checkStalls({ pool: db.pool, now, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => true, exit: async () => null });
+    assert.deepEqual(await run(at(5)), []);
+    assert.equal((await run(at(10)))[0]?.reason, "stalled");
+    assert.equal((await attemptRow(a.run, 1)).status, "failed");
+  });
 });

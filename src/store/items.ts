@@ -628,6 +628,11 @@ export const DEAD_CELL_CHARS = 32_000;
  * gives the cell's exit code and holds the last DEAD_CELL_LINES lines the cell printed, oldest first.
  */
 export function deadCellMessage(exit: CellExit): string {
+  return `${LEASE_RAN_OUT} ${cellExitDetail(exit)}`;
+}
+
+/** PBI 719: "The cell exited with code N." and the last DEAD_CELL_LINES lines it printed, oldest first. */
+export function cellExitDetail(exit: CellExit): string {
   const lines = exit.output.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
   const last = lines.slice(-DEAD_CELL_LINES);
@@ -636,7 +641,7 @@ export function deadCellMessage(exit: CellExit): string {
   const said = last.length === 0
     ? "It printed nothing."
     : `Its last ${last.length === 1 ? "line" : `${last.length} lines`} of output:\n${kept}`;
-  return `${LEASE_RAN_OUT} The cell exited with code ${exit.code}. ${said}`;
+  return `The cell exited with code ${exit.code}. ${said}`;
 }
 
 /**

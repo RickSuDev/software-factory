@@ -2803,7 +2803,7 @@ stateDiagram-v2
 
       It reads CI on the branch's head instead and acts on it as on any commit a stage pushed:
 
-      CI still running there ends the claim waiting on that commit, its 60 minutes counted from then,
+      CI still running there ends the claim waiting on that commit, its <code>ci_pending_minutes</code> cap counted from then,
 
       a pass moves on,
 

@@ -1399,21 +1399,23 @@ describe("runCell", () => {
   test("the pending-CI question names the stage that waited and the commit as its pendingCi, so the claim after the answer reads CI there (#941)", async () => {
     const since = new Date(Date.now() - 60 * 60_000).toISOString();
     const h = harness({ nextStage: "pr-review", ctx: { prNumber: 7, ciWait: { stageId: "pr-review", sha: "f1x0001", since } } });
+    const waited = waitOnHead(h);
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     h.deps.api.pendingChecks = async () => ["ci"];
     assert.equal(await h.run(), "waiting");
     const [blocked] = h.transitions();
     assert.equal(blocked.event, "blocked");
-    assert.deepEqual(blocked.question.pendingCi, { stageId: "pr-review", sha: "f1x0001" });
+    assert.deepEqual(blocked.question.pendingCi, { stageId: "pr-review", sha: waited });
   });
 
   test("address's pending-CI question names the threads its wait names as fixed and seen (#941, #808)", async () => {
     const since = new Date(Date.now() - 60 * 60_000).toISOString();
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1, t3: 2 } } } });
+    const waited = waitOnHead(h);
     h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
     h.deps.api.pendingChecks = async () => ["ci"];
     assert.equal(await h.run(), "waiting");
-    assert.deepEqual(h.transitions()[0].question.pendingCi, { stageId: "address", sha: "abc1234", fixed: { t2: 1 }, seen: { t2: 1, t3: 2 } });
+    assert.deepEqual(h.transitions()[0].question.pendingCi, { stageId: "address", sha: waited, fixed: { t2: 1 }, seen: { t2: 1, t3: 2 } });
   });
 
   // PBI 853: once the cap has passed, the claim reads CI once more before it asks the pending-CI question.

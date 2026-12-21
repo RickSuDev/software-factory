@@ -86,9 +86,12 @@ const GATING: ItemState[] = ["Eligible", "NotReady"];
 const POLICIES: PolicyName[] = ["dor", "scenarios", "pr-review", "risk", "dod"];
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-// PBI 985: a merge held for a failed Definition of Done line is a rare event, so the poller says as its code loads
-// that it checks for one, for the live evidence check.
-console.log("poller: merges no PR while a Definition of Done line fails at its head");
+/**
+ * PBI 985: a merge held for a failed Definition of Done line is a rare event, so the worker prints this line as it
+ * starts, for the live evidence check. It isn't printed as this module loads: a test or tool that imports the poller
+ * and reads its own stdout, such as cucumber's JSON dry run, would read it too.
+ */
+export const DOD_MERGE_HOLD_LINE = "poller: merges no PR while a Definition of Done line fails at its head";
 
 /** SHA-256 of an item's acceptance criteria. A change since the run started sends the item back through Specify. */
 export function criteriaHash(criteria: string[]): string {

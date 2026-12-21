@@ -28,7 +28,7 @@ import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
-import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
+import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
@@ -656,6 +656,7 @@ function jobs(
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
 export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
+  console.log(DOD_MERGE_HOLD_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

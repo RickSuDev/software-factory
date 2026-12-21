@@ -3929,7 +3929,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `floor` carries it as `merge_withheld` on the item's question or review row under "Waiting on you",
     and the row says the factory won't merge `PR #N` while those lines fail at its head,
     naming each line as `line N` with its text and the head in full.
-    The poller prints `poller: merges no PR while a Definition of Done line fails at its head` as its code loads.
+    The worker prints `poller: merges no PR while a Definition of Done line fails at its head` as it starts.
     The factory ticks each line it checked,
     so an unticked one is left for the person who merges,
     and a box outside that section never counts.

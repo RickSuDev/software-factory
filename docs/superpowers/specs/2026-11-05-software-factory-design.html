@@ -3277,6 +3277,30 @@ stateDiagram-v2
 
       and every Definition of Done line left for the person who merges is ticked.
 
+      It also leaves the PR alone while the cell's last Definition of Done check at the PR's head failed a line,
+
+      whatever GitHub and the approvals say,
+
+      and the item stays where it is with its question open (PBI 985).
+
+      The last check at a commit is the newest one the cell recorded there,
+
+      so a line that passed and then failed at the same head holds the merge,
+
+      and a line that failed at an older head doesn't.
+
+      When a later attempt pushes a new head and every line passes there,
+
+      the poller merges the PR at that head.
+
+      While it passes a PR over for a failed line,
+
+      the item's row under Waiting on you on Floor names the PR,
+
+      each failed line with its text,
+
+      and the head.
+
       It leaves the PR alone while a required check is pending or failing,
 
       while a trusted review requesting changes is unaddressed,
@@ -6611,6 +6635,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and an item that failed on <code>main</code> from its move to Failed.
 
       Each row says why it waits.
+
+      A question or review row whose PR the poller passes over for a failed Definition of Done line also says the factory won't merge the PR,
+
+      naming each failed line and the PR's head (PBI 985).
 
       "Production Line" holds the factory's own work,
 

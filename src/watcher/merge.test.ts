@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { mergeBlocker, untickedDodLines } from "./merge.ts";
+import { lastCheckFailures, mergeBlocker, untickedDodLines } from "./merge.ts";
 
 const body = (dod: string, extra = "") =>
   `Builds it.\n\n${extra}## Definition of Done\n\nThe factory checked these lines at c1.\n\n${dod}\n\n## Shadow risk tier\n\n**Low**.\n\n- [ ] not a DoD line\n`;
@@ -35,5 +35,30 @@ describe("mergeBlocker", () => {
     assert.match(mergeBlocker({ ...view, mergeState: "blocked" })!, /blocked/);
     assert.match(mergeBlocker({ ...view, approvedBy: [] })!, /approv/);
     assert.match(mergeBlocker({ ...view, body: body("- [ ] X *(for the person who merges to check)*") })!, /X/);
+  });
+});
+
+describe("lastCheckFailures", () => {
+  const at = (s: number) => new Date(1_700_000_000_000 + s * 1000);
+  const v = (line: number, status: string, s: number, reason = "r") => ({ line, text: `line ${line} text`, status, reason, at: at(s) });
+
+  test("no check at the head fails no line", () => {
+    assert.deepEqual(lastCheckFailures([]), []);
+  });
+
+  test("returns each line the check failed, in line order, and not the ones it passed", () => {
+    assert.deepEqual(lastCheckFailures([v(3, "failed", 1, "no spec"), v(1, "passed", 1)]), [{ line: 3, text: "line 3 text", reason: "no spec" }]);
+  });
+
+  test("only the last check at the head counts, so a line that failed and then passed doesn't hold the merge", () => {
+    assert.deepEqual(lastCheckFailures([v(1, "failed", 1), v(3, "passed", 1), v(1, "passed", 2), v(3, "passed", 2)]), []);
+  });
+
+  test("a line that passed and then failed at the same head holds the merge", () => {
+    assert.deepEqual(lastCheckFailures([v(3, "passed", 1), v(3, "failed", 2, "later")]), [{ line: 3, text: "line 3 text", reason: "later" }]);
+  });
+
+  test("a line left for the person who merges isn't a failure", () => {
+    assert.deepEqual(lastCheckFailures([v(4, "person", 1)]), []);
   });
 });

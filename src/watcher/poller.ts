@@ -17,7 +17,7 @@ import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
-import { logAttemptedMerge, mergeBlocker, mergedNote } from "./merge.ts";
+import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
@@ -85,6 +85,10 @@ const ACTIVE: ItemState[] = ["Queued", "InProgress", "SignOff", "NeedsInput", "I
 const GATING: ItemState[] = ["Eligible", "NotReady"];
 const POLICIES: PolicyName[] = ["dor", "scenarios", "pr-review", "risk", "dod"];
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// PBI 985: a merge held for a failed Definition of Done line is a rare event, so the poller says as its code loads
+// that it checks for one, for the live evidence check.
+console.log("poller: merges no PR while a Definition of Done line fails at its head");
 
 /** SHA-256 of an item's acceptance criteria. A change since the run started sends the item back through Specify. */
 export function criteriaHash(criteria: string[]): string {
@@ -796,6 +800,9 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   const keys = new Set(trusted.map(loginKey));
   const read = await host.mergeView(repo, prNumber);
   const view = { ...read, approvedBy: read.approvedBy.filter((a) => keys.has(loginKey(a))) };
+  // PBI 985: a Definition of Done line the cell's last check at the PR's head failed holds the merge, whatever GitHub
+  // and the approvals say. The run records it for Floor's Waiting on you row, and the item stays where it is.
+  if (row.run_id && view.headSha && !(await withholdForFailedDod(pool, row.run_id, prNumber, view.headSha))) return;
   if (mergeBlocker(view) !== null) return;
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
@@ -833,6 +840,23 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
     const waiting = row.state === "NeedsInput" ? { waitingIn: row.state, question: question?.body ?? null } : {};
     await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merged", payload: { repo, prNumber, mergeSha: res.sha, approvers: view.approvedBy, ...waiting } });
   });
+}
+
+/**
+ * PBI 985: records on the run the Definition of Done lines the cell's last check at the PR's head failed, or clears the
+ * record when none did, writing only when it changes. Returns whether the poller may go on to merge: no line failed.
+ */
+async function withholdForFailedDod(pool: pg.Pool, runId: string, prNumber: number, headSha: string): Promise<boolean> {
+  const lines = await failedDodAtHead(pool, runId, headSha);
+  const withheld: MergeWithheld | null = lines.length ? { prNumber, headSha, lines } : null;
+  const r = await pool.query(
+    "update run set merge_withheld = $2::jsonb where id = $1 and merge_withheld is distinct from $2::jsonb",
+    [runId, withheld ? JSON.stringify(withheld) : null],
+  );
+  if (withheld && r.rowCount) {
+    console.log(`poller: not merging PR #${prNumber} while Definition of Done line ${lines.map((l) => l.line).join(", ")} fails at its head ${headSha}`);
+  }
+  return withheld === null;
 }
 
 /** The newest question the item waits on, still unanswered and open. */

@@ -21,6 +21,7 @@ import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
 import { repoName } from "../store/runs.ts";
 import { splitChildren } from "../store/splits.ts";
+import type { MergeWithheld } from "../watcher/merge.ts";
 import type { ActivityRow, CiFailure, MainBreakRow, Phase0Row, Restart, RunDetail, Scenario } from "./shapes.ts";
 
 /**
@@ -69,20 +70,30 @@ export function tokenBanner(env: Record<string, string | undefined>, now = Date.
   return days <= 30 ? `The Claude token expires in ${Math.max(days, 0)} days. Make a new one with claude setup-token and update the secret.` : null;
 }
 
+/** Drops a row's `merge_withheld` when the run records none, so the row carries the key only when it holds (PBI 985). */
+function withheld<T extends { merge_withheld?: MergeWithheld | null }>(r: T): T {
+  if (r.merge_withheld) return r;
+  const { merge_withheld: _, ...rest } = r;
+  return rest as T;
+}
+
 export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>; now?: Date } = {}) {
   // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3). The
   // question shown is that oldest one's.
-  const asked = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date; question: string }>(
-    `select distinct on (i.id) i.id, i.external_id, i.title, i.state, q.asked_at as since, q.body as question from item i
+  // PBI 985: a NeedsInput or InReview row whose PR the poller passes over for a failed Definition of Done line carries
+  // what the open run records of it: the PR, its head and the failed lines.
+  const asked = (await pool.query<{ id: string; external_id: string; title: string; state: string; since: Date; question: string; merge_withheld?: MergeWithheld }>(
+    `select distinct on (i.id) i.id, i.external_id, i.title, i.state, q.asked_at as since, q.body as question, r.merge_withheld from item i
      join question q on q.item_id = i.id and q.answer is null and q.closed_at is null
+     left join lateral (select merge_withheld from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state in ('SignOff', 'NeedsInput') order by i.id, q.asked_at, q.id`,
-  )).rows;
+  )).rows.map(withheld);
   const reviews = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, (select max(at) from event e where e.item_id = i.id and e.payload->>'to' = 'InReview') as since,
-       r.pr_number, r.pr_url
-     from item i left join lateral (select pr_number, pr_url from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
+       r.pr_number, r.pr_url, r.merge_withheld
+     from item i left join lateral (select pr_number, pr_url, merge_withheld from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'InReview'`,
-  )).rows;
+  )).rows.map(withheld);
   // PBI 366: an item in FeatureChangeRequest waits on the Product Owner from its move there, with no question asked.
   const featureChanges = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, true as feature_change,

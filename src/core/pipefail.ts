@@ -10,9 +10,11 @@ export const SHELL_CALL = /((?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh)\s+(?:(?:[-+][A
 const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
 /** A shell that takes `-o pipefail`. `sh` and `dash` may not, and stop on an option they lack. */
 const HAS_PIPEFAIL = /(?:^|\/)(?:ba|z|k)sh$/;
+/** The long options at the start of a call's options. bash takes a long option only before the short ones. */
+const LEADING_LONG_OPTIONS = /^(?:\s+(?:--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*))*/;
 
 /**
- * PBI 827: a command with `-o pipefail` put after the program of each `bash -c`, `zsh -c` or `ksh -c` call in it, outside
+ * PBI 827: a command with `-o pipefail` put after the program, and any long options, of each `bash -c`, `zsh -c` or `ksh -c` call in it, outside
  * quotes, and of each such call inside the quoted string one runs. The option stays in the command: it is not exported,
  * so a bash that the suite itself starts runs as it does in the gate and CI.
  */
@@ -31,7 +33,10 @@ export function withShellPipefail(command: string): string {
         const q = m[2]!;
         const head = m[0].slice(program.length, m[0].length - q.length);
         // `-o pipefail` holds no quote, `$` or backslash, so it goes into either kind of quoted string as it is.
-        out += (HAS_PIPEFAIL.test(program) ? `${program} -o pipefail` : program) + head + q[0] + withShellPipefail(q.slice(1, -1)) + q[q.length - 1];
+        // After the call's long options, since bash rejects a long option that follows a short one: `bash --noprofile -o pipefail -c`.
+        const longs = HAS_PIPEFAIL.test(program) ? LEADING_LONG_OPTIONS.exec(head)![0] : head;
+        const options = longs === head ? head : `${longs} -o pipefail${head.slice(longs.length)}`;
+        out += program + options + q[0] + withShellPipefail(q.slice(1, -1)) + q[q.length - 1];
         i = end;
         continue;
       }

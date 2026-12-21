@@ -33,6 +33,15 @@ test("withShellPipefail: -o pipefail goes after each bash, zsh or ksh call's pro
   assert.equal(withShellPipefail(`npm test | grep -E 'passing|failing'`), `npm test | grep -E 'passing|failing'`);
 });
 
+test("withShellPipefail: -o pipefail goes after a call's long options, which bash takes only before the short ones", () => {
+  assert.equal(withShellPipefail(`bash --noprofile -c "npm test"`), `bash --noprofile -o pipefail -c "npm test"`);
+  assert.equal(withShellPipefail(`bash --login --rcfile x -lc 'npm test'`), `bash --login --rcfile x -o pipefail -lc 'npm test'`);
+  assert.equal(withShellPipefail(`bash --init-file x --norc -c 'npm test'`), `bash --init-file x --norc -o pipefail -c 'npm test'`);
+  assert.equal(status("bash", pipefailed(`bash --noprofile -c "(exit 3) | cat"`)), 3);
+  assert.equal(status("bash", pipefailed(`bash --noprofile --norc -c "echo 1 passing | grep passing"`)), 0);
+  assert.equal(status("bash", pipefailed(`bash --login -lc "(exit 4) | cat"`)), 4);
+});
+
 test("pipefailed: a passing pipeline still ends with 0", () => {
   assert.equal(status("bash", pipefailed("echo '1 passing' | grep passing")), 0);
 });

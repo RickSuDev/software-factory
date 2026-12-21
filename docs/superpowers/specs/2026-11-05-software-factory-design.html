@@ -8500,17 +8500,33 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A cell that can't reach the cell API to report the failure,
     or that stops answering,
     still has its claim ended by the expiry sweep once its lease runs out.
-    When the cell API turns down an attempt's <code>started</code> stage report,
-    or the one that ends it,
-    with 400,
+    When the cell API turns down one of the cell's reports with a 4xx other than 409,
     the report changed nothing,
-    and sending it again would get the same answer (PBI 784).
-    The cell reports the attempt failed instead,
+    and sending it again would get the same answer (PBI 784, #806).
+    That covers an attempt's <code>started</code> stage report and the one that ends it,
+    the <code>ci_pending</code> report of an attempt that ends its claim on running CI,
+    Green's gate-run report,
+    the Definition of Done verdicts,
+    a transition,
+    the PR the cell opened,
+    the release of its claim
+    and the run's move to another SOP.
+    The cell sends the report no second time.
+    It reports the attempt failed instead,
     without what was turned down,
-    and blocks the item with a question that quotes the cell API's reason.
+    and blocks the item with a question that names the report and the status and quotes the cell API's reason.
     The item leaves InProgress at once,
     so its WIP slot goes to the next item at the next tick rather than at lease expiry,
     and a person looks at the fault before a later claim sends the report again.
+    A 409 is still a lost lease:
+    the cell stops and asks nothing.
+    A 503 is still retried after 10, 20, 40 and 80 seconds.
+    The cell logs each refusal with its route,
+    the run's id,
+    the status and the reason.
+    When the failed-attempt report or the block is turned down as well,
+    the cell exits with a non-zero code and no stack trace,
+    and the expiry sweep ends the claim if the block didn't.
 
     When GitHub answers the cell API 5xx or can't be reached,
 

@@ -917,6 +917,24 @@ stateDiagram-v2
 
     and an item that went to Failed through <code>cell_died</code> gets three more deaths before it fails again.
 
+    When the cell of an item whose lease ran out has already exited, the attempt's message also gives the cell's exit code
+
+    and holds the last 100 lines the cell printed, stdout and stderr together, oldest first (PBI 719).
+
+    Docker removes a cell's container once it exits, so the factory watches each cell it starts, following its output and waiting for its exit code,
+
+    and the scheduler reads what the watch saw before it expires the lease.
+
+    It forgets the exits of cells no InProgress item's open run names.
+
+    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves only the lease message.
+
+    A cell still running when its lease runs out leaves only the lease message,
+
+    and a cell that ends its claim and exits 0 changes no attempt's message.
+
+    The Container Apps launcher reads no exit yet, so a cell in Azure leaves only the lease message.
+
     After a failed attempt with retries left,
 
     the item waits in Queued at the same stage,
@@ -953,7 +971,21 @@ stateDiagram-v2
 
     The attempt ends failed with a message giving the reason,
 
-    and the item leaves InProgress at once, its lease released,
+    and when its cell has exited, the message also gives the cell's exit code
+
+    and holds the last 100 lines it printed, as a lease expiry's does (PBI 719).
+
+    Docker can say a cell is gone before the factory's watch on it has read its exit,
+
+    so while that watch still runs the check waits for a later tick,
+
+    and an attempt whose exit never comes is failed at the stall timeout.
+
+    When the watch ended without an exit, as for a cell that exited while the factory was down,
+
+    or the launcher can tell that the cell exited but not how, the attempt fails at once with the reason alone.
+
+    The item leaves InProgress at once, its lease released,
 
     so the stalled cell's next renewal is refused.
 

@@ -2071,7 +2071,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun) : e;
       });
       rerunWaits.delete(sha);
-    } else again = await waitForChecks(sha, stale);
+    } else {
+      // Held in the claim, a re-run still running past the cap asks the pending-CI question, which names it too.
+      rerunWaits.set(sha, asked);
+      again = await waitForChecks(sha, stale);
+      rerunWaits.delete(sha);
+    }
     const status = again.status === "failure" ? "failure" : "success";
     ciNotes(rerunNotes(sha, rerun, status, await orNull(api.ciChecks(sha))), sha);
     return again;
@@ -3438,8 +3443,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const body = e instanceof BaseFails ? e.question((await pushWorkInProgress("work in progress, the base fails")).pushed) : e.message;
       // #941: the pending-CI question names the stage that waited and the commit, and at address the threads its wait
       // names, as a CiRunning report does, so the first claim after the answer reads CI on that commit.
+      // #974: and the re-run the claim asked for on it, so that claim asks for no second one and keeps its notes.
       const pendingCi = e instanceof PendingCi && current ? { stageId: current.stageId, sha: e.sha,
-        ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}) } : null;
+        ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}),
+        ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}) } : null;
       await end("failed");
       await transition({ event: "blocked", question: { kind: "needs_input", body, ...(e instanceof BaseFails ? { baseFailure: e.baseFailure } : {}),
         ...(pendingCi ? { pendingCi } : {}) } });

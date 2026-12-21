@@ -1278,9 +1278,12 @@ stateDiagram-v2
 
     and marks each waiting bug item as coming first as a bug item (PBI 491).
 
-    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
+    A Queued item whose stage ended its claim while CI on the commit it pushed was still running, or while a re-run of that commit's failed checks was still running, is passed over
 
     until that CI run finishes or the repo's <code>ci_pending_minutes</code>, 60 by default, have passed since the stage began waiting on the commit (PBI 853).
+
+    A re-run counts as still running while a check it re-ran is pending, or still shows its old failed run, by the same URL and no later finish,
+    as the item's claim counts it, so the item isn't claimed again on CI GitHub hasn't updated yet (#974).
 
     The control plane takes a start of waiting later than its own clock as its own clock,
 
@@ -2792,6 +2795,9 @@ stateDiagram-v2
       and the first claim after a person answers it resumes that wait, from the time of the answer,
 
       at PR review, Open PR, address or Green alike (#941).
+
+      When that wait was on a re-run of the commit's failed checks, the question names the re-run too,
+      so the claim after the answer reads the re-run without asking for a second one, and what the factory said about it goes with its question or failure (#974).
 
       It reads CI on that commit instead of merging the base and waiting on a new CI run:
 

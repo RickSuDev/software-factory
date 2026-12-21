@@ -1154,6 +1154,23 @@ describe("cell API", dbTest, () => {
     assert.equal((await runRow(cell.runId)).reviews_seen_at?.toISOString(), marked.toISOString());
   });
 
+  test("a pending-CI question keeps the re-run its wait asked for, and the first claim after the answer gets it back (#974)", async () => {
+    const cell = await claimed("address");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    const bad = { stageId: "open-pr", sha: "f1x0001", rerun: { checks: "unit" } };
+    assert.equal((await post("/transition", { event: "blocked", question: { kind: "needs_input", body: "b", pendingCi: bad } })).status, 400);
+    const rerun = { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit" }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
+    const pendingCi = { stageId: "open-pr", sha: "f1x0001", rerun };
+    assert.equal((await post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending.", pendingCi } })).status, 200);
+    const answeredAt = new Date(Date.now() + 60_000);
+    await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = $2 where item_id = $1", [cell.itemId, answeredAt]);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", new Date(at.getTime() + 60_000)));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since: answeredAt.toISOString(), rerun });
+  });
+
   test("an answered question with no pendingCi hands the next claim no wait, and a malformed pendingCi gets 400 (#941)", async () => {
     const cell = await claimed("green");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/transition", body);

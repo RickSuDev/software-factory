@@ -155,14 +155,17 @@ function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "s
  * Reads a blocked question's `pendingCi` (#941): the wait PBI 234's pending-CI question ended, the stage that waited
  * and the commit CI stayed pending on, and at address the threads that wait names as `fixed` and `seen` (#808). The
  * first claim after the question is answered gets it back as its ciWait. Null when the question names no wait.
+ * #974: `rerun` is the re-run the waiting claim had asked for, so the claim after the answer reads it without asking
+ * for a second one, and its question or failure carries what the factory said about it (carriedRerunOf).
  */
-export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null {
-  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown } | undefined | null;
+export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } | null {
+  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; rerun?: unknown } | undefined | null;
   if (p === undefined || p === null) return null;
   if (typeof p !== "object" || typeof p.stageId !== "string" || !/^[\w-]{1,40}$/.test(p.stageId) || typeof p.sha !== "string" || !/^\w{1,64}$/.test(p.sha)) {
     throw new BadRequest("question.pendingCi must be { stageId, sha }, a stage and a commit");
   }
-  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi") };
+  const rerun = p.rerun === undefined ? {} : { rerun: carriedRerunOf(p.rerun, "question.pendingCi.rerun") };
+  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...rerun };
 }
 
 /**
@@ -170,7 +173,7 @@ export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?:
  * the re-run, at most 50, with an optional URL and finish time; and `notes`, what the factory said about the re-run, at
  * most 50. Each string is cut to 500 characters, a URL to 2,000.
  */
-export function carriedRerunOf(v: unknown): CarriedRerun {
+export function carriedRerunOf(v: unknown, field = "ciPending.rerun"): CarriedRerun {
   const r = v as { checks?: unknown; old?: unknown; notes?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   const strs = (x: unknown) => Array.isArray(x) && x.every(str);
@@ -179,7 +182,7 @@ export function carriedRerunOf(v: unknown): CarriedRerun {
     return !!c && str(c.name) && (c.url === undefined || str(c.url)) && (c.completedAt === undefined || str(c.completedAt));
   });
   if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))) {
-    throw new BadRequest("ciPending.rerun must be { checks, old?, notes? }: the checks re-run, their old runs and what was said");
+    throw new BadRequest(`${field} must be { checks, old?, notes? }: the checks re-run, their old runs and what was said`);
   }
   const old = (r.old as { name: string; url?: string; completedAt?: string }[] | undefined)?.slice(0, 50)
     .map((o) => ({ name: cut(o.name)!, ...(o.url !== undefined ? { url: Array.from(o.url).slice(0, 2000).join("") } : {}), ...(o.completedAt !== undefined ? { completedAt: cut(o.completedAt)! } : {}) }));
@@ -609,7 +612,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
  * answer, so a later claim doesn't take it again. The 60-minute cap counts from the answer.
  */
 async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: string; started_at: Date; next_stage: string | null }) {
-  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null; answered_at: Date | null }>(
+  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } | null; answered_at: Date | null }>(
     `select q.pending_ci, q.answered_at from question q
      where q.item_id = $1 and q.decision is not null and q.asked_at >= $2
      order by q.answered_at desc nulls last limit 1`,
@@ -619,7 +622,8 @@ async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: st
   if (!p || !q.answered_at || p.stageId !== run.next_stage) return null;
   const since = await c.query("select 1 from stage_run where run_id = $1 and started_at > $2 limit 1", [run.run_id, q.answered_at]);
   if (since.rowCount) return null;
-  return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}) };
+  return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}),
+    ...(p.rerun ? { rerun: p.rerun } : {}) };
 }
 
 const routes: Record<string, Route> = {

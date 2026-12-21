@@ -111,7 +111,7 @@ export type TransitionBody = {
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];

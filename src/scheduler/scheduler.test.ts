@@ -83,12 +83,12 @@ describe("scheduler", dbTest, () => {
   }
 
   // PBI 515: an item whose stage ended its claim while CI on its commit still ran.
-  const waitingOnCi = async (externalId: string, sha: string, since: Date, set = "backlog_rank = 1") => {
+  const waitingOnCi = async (externalId: string, sha: string, since: Date, set = "backlog_rank = 1", extra: Record<string, unknown> = {}) => {
     const id = await item(externalId, "Queued", set);
     const runId = await openRun(id, `next_stage = 'open-pr', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'open-pr', 1, 'stopped')", [runId]);
     await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: runId, itemId: id, kind: "transition", at: since,
-      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "open-pr", attempt: 1, sha, since: since.toISOString() } }));
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "open-pr", attempt: 1, sha, since: since.toISOString(), ...extra } }));
     return id;
   };
 
@@ -114,6 +114,18 @@ describe("scheduler", dbTest, () => {
     await run();
     assert.equal(started.length, 0, "a failed check beside a running one is CI still running");
     repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }, { name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
+
+  test("an item whose stage re-ran a failed check is passed over while the check still shows its old run, and claimed once CI shows the re-run (#974)", async () => {
+    const rerun = { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit/1" }] };
+    const waiting = await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 60_000), "backlog_rank = 1", { rerun });
+    repoHost.checks.set(`${REPO}@c0ffee1`, "failure");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/1" }]);
+    await run();
+    assert.equal(started.length, 0, "the re-run doesn't show yet, so CI is still running");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/2" }]);
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
   });

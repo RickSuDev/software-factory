@@ -676,7 +676,9 @@ A task that touches one of them follows this section and does not restate it.
    and once the cap has passed since `since`, and the read once more still finds a check running, it's `blocked` with the pending-CI question.
    Since #941 the `blocked` transition for the pending-CI question names the wait in `question.pendingCi`:
    `{ stageId, sha }`, the stage whose attempt was open and the commit CI stayed pending on,
-   and at address the `fixed` and `seen` threads its wait names, as `ciPending` does.
+   and at address the `fixed` and `seen` threads its wait names, as `ciPending` does,
+   and the `rerun` the waiting claim had asked for on that commit, as `ciPending.rerun` carries it (#974),
+   so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes.
    A question about cancelled CI names none.
    The control plane keeps it in `question.pending_ci` (migration 033),
    moves the run's `next_stage` to that stage, pr-review included, as `ci_pending` does,
@@ -5658,6 +5660,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose `checksOnSha` answers `failure` too,
     when `ciChecksOnSha` on the commit still has a check `pending`,
     since the item's claim would count that as CI still running.
+    It skips one whose transition's `rerun.old` names a check that still shows that old run,
+    by the same URL and no later finish, when `checksOnSha` answers `failure` with no check `pending`,
+    since the claim that re-ran the failed checks counts that as the re-run still running (#974).
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.

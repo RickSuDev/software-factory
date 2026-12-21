@@ -683,19 +683,29 @@ export function readReview(text: string, threads: ReviewThread[]):
   if (last !== "APPROVED" && !open) return { unreadable: `its last line is neither APPROVED nor OPEN: <n>: ${last.slice(0, 200)}` };
   const provisional = last === "APPROVED" ? provisionalLine(text) : null;
   if (provisional !== null) {
-    return { unreadable: `it ends with APPROVED but calls the approval provisional, for want of a full-suite result: "${provisional.slice(0, 200)}". An approval isn't provisional: end with APPROVED, and call it nothing else, when your review leaves nothing open, or with OPEN: <n> when it does` };
+    return { unreadable: `it ends with APPROVED but calls the approval provisional for want of a full-suite result, or makes it wait on one: "${provisional.slice(0, 200)}". An approval doesn't wait on anything: end with APPROVED, and call it nothing else, when your review leaves nothing open, or with OPEN: <n> when it does` };
   }
   const held = threads.filter((t) => verdicts.get(t.threadId)?.settled !== true).length;
   if (open && Number(open[1]) > 0 && !findings.length && !held) return { unreadable: `it answered ${last} with no new finding and no thread held` };
   return { findings, verdicts };
 }
 
+/** PBI 827: a word that makes an approval wait on something it doesn't have. */
+const WAITS_ON = String.raw`provisional(?:ly)?|pending|assuming|assumes?|until|conditional(?:ly)?|contingent|subject\s+to|depend(?:s|ing|ent)?\s+on`;
+/** The same word negated, such as "not provisional" or "isn't a provisional", which says the approval doesn't wait. */
+const NEGATED_WAIT = new RegExp(String.raw`\b(?:\w+n't|not|never|no\s+longer|nothing)\s+(?:\w+\s+){0,2}(?:${WAITS_ON})\b`, "gi");
+
 /**
  * PBI 827: the line of a PR reviewer's prose, outside its JSON lines, that calls its approval provisional for want of a
- * full-suite result, or null. Such an APPROVED isn't read as one.
+ * full-suite result, or makes it wait on one, such as "pending a green full-suite run" or "assuming the full suite
+ * passes", or null. Such an APPROVED isn't read as one. A line that says the approval is not provisional doesn't count.
  */
 function provisionalLine(text: string): string | null {
-  return text.split(/\r?\n/).map((l) => l.trim()).find((l) => !l.startsWith("{") && /\bprovisional(ly)?\b/i.test(l) && /\bsuite\b/i.test(l)) ?? null;
+  const waits = new RegExp(String.raw`\b(?:${WAITS_ON})\b`, "i");
+  return text.split(/\r?\n/).map((l) => l.trim()).find((l) => {
+    if (l.startsWith("{") || !/\bsuite\b/i.test(l)) return false;
+    return waits.test(l.replace(NEGATED_WAIT, " "));
+  }) ?? null;
 }
 
 /**
@@ -704,19 +714,34 @@ function provisionalLine(text: string): string | null {
  * runs none, since CI runs the suite on the PR's head, and doesn't call its approval provisional for want of one.
  */
 export function prReviewSuiteNote(found: SuitePassed, head: string, bddRun: string, tag: string): string {
-  const short = head.slice(0, 7);
-  const where = found === null ? [
-    `The factory knows of no gate run or CI check where the full suite passed at ${short}.`,
-    "Don't run the full suite: CI runs it on the PR's head. Your verdict rests on your review, so don't call an approval provisional for want of a full-suite result.",
-  ] : "gate" in found && found.gate.ci ? [
-    `The full suite passed in Green's gate on CI at ${short}: ${ciPassed(found.gate)}.`,
-    "Don't run the full suite.",
+  return suiteNote(found, head, bddRun, tag, {
+    none: [
+      `The factory knows of no gate run or CI check where the full suite passed at ${head.slice(0, 7)}.`,
+      "Don't run the full suite: CI runs it on the PR's head. Your verdict rests on your review, so don't call an approval provisional or make it wait on a full-suite result.",
+    ],
+    inThisRun: "",
+    after: "",
+  });
+}
+
+/**
+ * The "## The full suite" section a reviewer's brief holds: where the suite passed at `sha`, or `none` when it passed
+ * nowhere the factory knows of, then how to run a single scenario or test file. `inThisRun`, when set, says where the gate
+ * ran: in place of the commit for a gate on CI, after it otherwise. `after` follows "Don't run the full suite.", so each
+ * brief says what runs the suite next in its own words. Shared by the PR review (PBI 827) and the self-review (PBI 680).
+ */
+function suiteNote(found: SuitePassed, sha: string, bddRun: string, tag: string, words: { none: string[]; inThisRun: string; after: string }): string {
+  const short = sha.slice(0, 7);
+  const dont = `Don't run the full suite.${words.after}`;
+  const where = found === null ? words.none : "gate" in found && found.gate.ci ? [
+    `The full suite passed in Green's gate on CI${words.inThisRun || ` at ${short}`}: ${ciPassed(found.gate)}.`,
+    dont,
   ] : "gate" in found ? [
-    `The full suite passed in Green's gate at ${short}: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and \`${found.gate.commands[1]}\` and \`${found.gate.commands[2]}\` passed there too.`,
-    "Don't run the full suite.",
+    `The full suite passed in Green's gate at ${short}${words.inThisRun}: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and \`${found.gate.commands[1]}\` and \`${found.gate.commands[2]}\` passed there too.`,
+    dont,
   ] : [
     `The full suite passed in the CI check "${found.check.name}" at ${short}, which Definition of Done line ${found.line} names: ${found.check.url}`,
-    "Don't run the full suite.",
+    dont,
   ];
   return [
     "## The full suite",
@@ -1114,26 +1139,14 @@ export type SuitePassed = { gate: GateRun } | { check: { name: string; url: stri
  * the Definition of Done check will run it. Either way it tells the reviewer to run no full suite.
  */
 export function handBackNote(found: SuitePassed, sha: string, bddRun: string, tag: string): string {
-  const short = sha.slice(0, 7);
-  const where = found === null ? [
-    "The factory knows of no gate run or CI check where the full suite passed at the commit under review.",
-    "Don't run the full suite: the Definition of Done check will run it before the PR opens, and CI runs it again on the PR's head.",
-  ] : "gate" in found && found.gate.ci ? [
-    `The full suite passed in Green's gate on CI, in an earlier claim of this run: ${ciPassed(found.gate)}.`,
-    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
-  ] : "gate" in found ? [
-    `The full suite passed in Green's gate at ${short}, in an earlier claim of this run: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and \`${found.gate.commands[1]}\` and \`${found.gate.commands[2]}\` passed there too.`,
-    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
-  ] : [
-    `The full suite passed in the CI check "${found.check.name}" at ${short}, which Definition of Done line ${found.line} names: ${found.check.url}`,
-    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
-  ];
-  return [
-    "## The full suite",
-    ...where,
-    `To check a finding, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${bddRun} --tags "${tag} and @ac-1"\`.`,
-    "You may also run single test files to check a finding.",
-  ].join("\n\n");
+  return suiteNote(found, sha, bddRun, tag, {
+    none: [
+      "The factory knows of no gate run or CI check where the full suite passed at the commit under review.",
+      "Don't run the full suite: the Definition of Done check will run it before the PR opens, and CI runs it again on the PR's head.",
+    ],
+    inThisRun: ", in an earlier claim of this run",
+    after: " A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
+  });
 }
 
 /**

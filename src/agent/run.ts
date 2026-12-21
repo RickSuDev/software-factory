@@ -10,7 +10,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
-import { pipefailed } from "../core/pipefail.ts";
+import { pipefailed, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
@@ -64,13 +64,8 @@ const PM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--dir", "--cwd", "--filter"
 /** Shell words that start a loop or a test of a condition: a command holding one is the agent's own wait, not a run. */
 const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi", "elif", "else"]);
 
-/**
- * A shell run with `-c` and the quoted string it runs, its options before: `bash -lc "..."`, `/bin/sh -c '...'`,
- * `bash -o pipefail -c "..."`, `bash -euo pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster
- * such as `-l` or `+e`, one ending in `o` or `O`, such as `-o`, `+O` or `-euo`, with the option name it takes, a long option such as `--login`, or
- * `--rcfile` or `--init-file` with the file it takes.
- */
-const WRAPPER = /(?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh\s+(?:(?:[-+][A-Za-z]*[oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
+/** A shell run with `-c` and the quoted string it runs (`SHELL_CALL`, in `src/core/pipefail.ts`). */
+const WRAPPER = SHELL_CALL;
 const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
 
 /**
@@ -89,7 +84,7 @@ export function unwrapShells(command: string): string {
       if (m) {
         // Taken before the call inside, which moves WRAPPER's lastIndex.
         i = WRAPPER.lastIndex;
-        const q = m[1]!;
+        const q = m[2]!;
         const inner = q.startsWith("'") ? q.slice(1, -1) : q.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
         out += `( ${unwrapShells(inner)} )`;
         continue;

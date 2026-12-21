@@ -5108,10 +5108,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so it reaches `backgroundRun` like the others.
     The engine's `ask` runs each such command through its `shell` within `command_timeout_minutes`.
     Since PBI 827 it runs it as `inBashPipefail(command)` (`src/core/pipefail.ts`),
-    `bash -c 'command set -o pipefail 2>/dev/null; export SHELLOPTS; <command>'`,
+    `bash -c 'command set -o pipefail 2>/dev/null; <command>'`,
     since the cell's `sh` is dash, which has no `pipefail`,
     so a suite piped through `grep` or `tail` reports its own non-zero exit status,
-    and a `bash -c` call inside the command inherits `pipefail` from `SHELLOPTS`.
+    and each `bash -c`, `zsh -c` or `ksh -c` call inside the command gets `-o pipefail` after its program (`withShellPipefail`).
+    Nothing exports `SHELLOPTS`, so a bash the suite itself starts runs as it does in the gate and CI.
     A foreground test run, one the agent runs in its own shell, is allowed with `updatedInput`,
     its command prefixed the same way (`pipefailed`).
     The engine's `commandEnv` gives every run `FACTORY_PG_BIN` and `BDD_WORKERS` as the cell image sets them,

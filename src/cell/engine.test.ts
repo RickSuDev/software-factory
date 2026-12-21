@@ -3624,6 +3624,9 @@ describe("readReview", () => {
       "Approval is provisional: no full-suite result was available, so I couldn't confirm it.",
       "Provisionally approved, pending a full-suite run I couldn't get a result for.",
       "This approval is provisional: no full suite result was available.",
+      "Approving, pending a green full-suite run on CI, which I couldn't get.",
+      "APPROVED assuming the full suite passes; I had no result for it.",
+      "My approval is conditional on the full suite passing in CI.",
     ]) {
       const r = readReview(`${line}\nAPPROVED`, []);
       assert.ok("unreadable" in r, line);
@@ -3634,6 +3637,11 @@ describe("readReview", () => {
 
   test("an APPROVED that cites the full-suite result, or a finding that says provisional, still reads as clean (PBI 827)", () => {
     assert.ok(!("unreadable" in readReview("The full suite passed in Green's gate at c0ffee1, so I ran only single scenarios.\nAPPROVED", [])));
+    for (const line of [
+      "The full suite passed in Green's gate at c0ffee1, so this approval is not provisional.",
+      "An approval isn't provisional: the full suite passed in the CI check at c0ffee1.",
+      "I didn't call this provisional; the full suite passed at c0ffee1.",
+    ]) assert.ok(!("unreadable" in readReview(`${line}\nAPPROVED`, [])), line);
     const r = readReview('{"thread":"T1","settled":true,"reason":"The provisional full suite flag is gone."}\nAPPROVED', [open("T1")]);
     assert.ok(!("unreadable" in r));
   });

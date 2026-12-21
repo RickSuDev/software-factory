@@ -12,7 +12,7 @@ import { githubRepoHost } from "../adapters/github/repo-host.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { stageAfter } from "../config/sop.ts";
-import { blobUploadUrl, cellApi, CI_RERUN_LOADED } from "../control/cell-api.ts";
+import { blobUploadUrl, cellApi } from "../control/cell-api.ts";
 import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
 import { githubSources, missing, sop, type Source } from "../sources.ts";
@@ -86,7 +86,6 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);
-    console.log(CI_RERUN_LOADED);
     return {
       async stop() {
         await served.stop();

@@ -13,7 +13,8 @@ import { join } from "node:path";
 import type pg from "pg";
 import { loadSop, type Sop } from "../config/sop.ts";
 import { withTx } from "../store/db.ts";
-import { closeStartedAttempts, transitionItem } from "../store/items.ts";
+import { cellExitDetail, closeStartedAttempts, transitionItem } from "../store/items.ts";
+import type { CellExit } from "./launcher.ts";
 
 /** The stall timeout when none is configured. */
 export const STALL_TIMEOUT_MS = 10 * 60_000;
@@ -28,6 +29,15 @@ export type StallDeps = {
   stallTimeoutMs: number;
   /** True when the cell with this execution name has exited, as the launcher that started it knows. */
   exited: (executionName: string) => Promise<boolean>;
+  /**
+   * PBI 719: how the exited cell with this execution name ended; "pending" while the launcher's watch may still read it,
+   * since Docker can say the cell is gone before the watch has read its exit; null when the launcher can't tell, such as
+   * when the cell exited while the worker was down and `--rm` removed it, or `docker wait` failed. A cell whose exit is
+   * pending isn't called exited yet, and one whose watch never ends is left to the stall timeout. Given an exit, the
+   * failed attempt's message gives the exit code and the cell's last lines; given null, or absent, the launcher's word
+   * that the cell exited is enough, as before, and the message holds no exit detail.
+   */
+  exit?: (executionName: string) => Promise<CellExit | "pending" | null>;
   /** The SOP whose stage retries and on_fail apply. sop/default.yml, the one every cell runs, by default. */
   sop?: Sop;
 };
@@ -41,10 +51,10 @@ function span(ms: number): string {
 }
 
 /** The message on an attempt the stall check failed. */
-export function stallMessage(reason: Stalled["reason"], timeoutMs: number, lastProgress: Date): string {
+export function stallMessage(reason: Stalled["reason"], timeoutMs: number, lastProgress: Date, exit?: CellExit | null): string {
   const then = `The factory failed the attempt and released the item's lease, so the stage's attempt rules apply as for any failed attempt.`;
   return reason === "exited"
-    ? `The attempt's cell exited without reporting a result, after its last progress at ${lastProgress.toISOString()}. ${then}`
+    ? `The attempt's cell exited without reporting a result, after its last progress at ${lastProgress.toISOString()}. ${then}${exit ? ` ${cellExitDetail(exit)}` : ""}`
     : `Stalled: the attempt's cell produced no output and no progress report since ${lastProgress.toISOString()}, past the ${span(timeoutMs)} stall timeout. A lease renewal isn't progress. ${then}`;
 }
 
@@ -67,10 +77,17 @@ export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
   const sop = d.sop ?? defaultSop();
   const failed: Stalled[] = [];
   for (const a of r.rows) {
-    const reason: Stalled["reason"] | null = a.execution_name !== null && (await d.exited(a.execution_name)) ? "exited"
+    let exit: CellExit | null = null;
+    let exited = a.execution_name !== null && (await d.exited(a.execution_name));
+    if (exited && d.exit) {
+      const e = await d.exit(a.execution_name!);
+      if (e === "pending") exited = false;
+      else exit = e;
+    }
+    const reason: Stalled["reason"] | null = exited ? "exited"
       : d.now.getTime() - a.progress_at.getTime() >= d.stallTimeoutMs ? "stalled" : null;
     if (!reason) continue;
-    const done = await withTx(d.pool, (c) => fail(c, sop, d, a, reason));
+    const done = await withTx(d.pool, (c) => fail(c, sop, d, a, reason, exit));
     if (done) failed.push({ itemId: a.item_id, runId: a.run_id, stageId: a.stage_id, attempt: a.attempt, reason });
   }
   return failed;
@@ -135,10 +152,10 @@ async function carriedInto(c: pg.PoolClient, runId: string, claimedAt: Date): Pr
 }
 
 /** Fails the attempt, if it's still started under the same claim, and moves the item on. False when it wasn't. */
-async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reason: Stalled["reason"]): Promise<boolean> {
+async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reason: Stalled["reason"], exit: CellExit | null): Promise<boolean> {
   const item = await c.query<{ state: string }>("select state from item where id = $1 for update", [a.item_id]);
   if (item.rows[0]?.state !== "InProgress") return false;
-  const message = stallMessage(reason, d.stallTimeoutMs, a.progress_at);
+  const message = stallMessage(reason, d.stallTimeoutMs, a.progress_at, exit);
   const tried = await triesSpent(c, a.item_id, a.run_id, a.stage_id, a.attempt);
   const stage = sop.stages.find((s) => s.id === a.stage_id);
   const tries = Number(stage?.retries ?? 0) + 1;
@@ -156,7 +173,7 @@ async function fail(c: pg.PoolClient, sop: Sop, d: StallDeps, a: Candidate, reas
   );
   if (updated.rowCount === 0) return false;
   // Any other attempt of the run still started goes with its cell, as when a lease runs out.
-  await closeStartedAttempts(c, a.item_id, d.now);
+  await closeStartedAttempts(c, a.item_id, d.now, exit);
   const actor = { actor: "system" as const, actorId: "stall-check" };
   const detail = { stageId: a.stage_id, attempt: a.attempt, reason };
   // Leaving InProgress raises the lease generation and clears the lease, so the stalled cell's next renewal is "lost".

@@ -3038,6 +3038,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     with `ended_at = now` and the message `LEASE_RAN_OUT`,
     "The cell's lease ran out before it reported this attempt."
     Rows that already ended keep what they had.
+    `expireLeases` takes how each expired item's cell exited, by item ID, and `closeStartedAttempts` then writes `deadCellMessage`:
+    `LEASE_RAN_OUT`,
+    the cell's exit code,
+    and the last 100 lines it printed (PBI 719).
+    Cell API checks that read the lease message use `saysLeaseRanOut`, which matches either.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
   - **A cell that keeps dying (PBI 549).**
@@ -3096,7 +3101,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `checkStalls` in `src/scheduler/stall.ts` runs on every tick, after `expireLeases`.
     It fails each `started` attempt of an InProgress item whose `progress_at` is `STALL_TIMEOUT_MS`,
     10 minutes, or more before `now`,
-    or whose cell the launcher's `exited` says has exited.
+    or whose cell the launcher's `hasExited` says has exited.
+    For such a cell it asks the launcher's `exited` how the cell ended (PBI 719).
+    While that's null and the launcher's `watching` says its watch on the cell may still read the exit,
+    since Docker can say the cell is gone before the watch has read it,
+    the attempt waits for a later tick, and one whose watch never ends is left to the stall timeout.
+    Once `exited` answers, the failed attempt's message adds the exit code and the cell's last 100 lines.
+    When the watch ended without an exit, as when the cell exited while the worker was down and `--rm` removed it,
+    or `docker wait` failed, or the launcher has no `exited`, the attempt is failed at once without them, as before PBI 719.
     The attempt ends `failed` at `now`, with a message that gives a stall and names the timeout,
     or says the cell exited without reporting a result,
     and, when the stage has tries left, a `retry_carry` of the tries spent; an attempt that used up the stage's tries carries none, as the engine's doesn't,
@@ -3117,8 +3129,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     An attempt of a step the SOP doesn't list, such as a base `merge`, has one try,
     and its stall asks a question and goes to NeedsInput through `blocked`,
     as a merge the engine can't finish does, rather than to Failed.
-    The worker's fenced launcher in `startWorker` passes the docker launcher's `exited` through,
-    so the tick's stall check hears that a cell exited.
+    The worker's fenced launcher in `startWorker` passes the docker launcher's `hasExited`, `exited` and `watching` through,
+    so the tick's stall check hears that a cell exited, and how.
     Each of those leaves InProgress, so the lease is cleared and its generation goes up,
     and the stalled cell's next renewal gets `lost`.
     An attempt with no `progress_at` is never checked.
@@ -6141,7 +6153,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `runToken`,
   active overrides.
 - Produces:
-  - `interface Launcher { start(env: Record<string, string>): Promise<string>; stop(executionName: string): Promise<void>; }`,
+  - `interface Launcher { start(env: Record<string, string>): Promise<string>; stop(executionName: string): Promise<void>; exited?(executionName: string): Promise<CellExit | null>; tidy?(keep: string[]): Promise<void>; hasExited?(executionName: string): Promise<boolean>; watching?(executionName: string): Promise<boolean>; }`,
     implemented by `dockerLauncher(cfg)` for Phase 0a,
     `containerAppsLauncher(cfg)` for Phase 0b,
     and `fakeLauncher()` for tests.
@@ -6153,6 +6165,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       by value or by name.
       It returns the container id,
       and `stop` runs `docker stop`.
+      Given `watch`, which the worker sets to `watchCell`, it watches each cell it starts (PBI 719),
+      because `--rm` leaves nothing to read once the cell exits.
+      `watchCell` runs `docker logs --follow --timestamps --tail 100` and `docker wait`,
+      keeps the last 100 lines of each stream,
+      and resolves with `{ code, output }`, the two streams merged by timestamp,
+      or null when `docker wait` fails.
+      `exited` returns what the watch saw, or null while the cell runs.
+      `watching` is true while the watch on the cell hasn't ended, and false once it has, with or without an exit,
+      or for a cell it never watched.
+      `hasExited` runs `docker inspect -f {{.State.Running}}`, and is true when the cell isn't running or Docker no longer knows it.
+      Each tick, the scheduler asks `exited` about every InProgress item whose lease ran out,
+      before the transaction that expires the leases,
+      and then calls `tidy` with the execution names of every InProgress item's open run.
+      `tidy` forgets every other cell's exit and watches each kept cell not yet watched,
+      such as one started before a restart.
       A test with a stubbed `execFile` checks the exact argv:
       the six cell variables,
       the two model variables,

@@ -672,6 +672,74 @@ describe("the worker heartbeat", dbTest, () => {
   });
 });
 
+// PBI 739: the stall check runs through the worker's own launcher wrapper, so it has to pass the launcher's hasExited on.
+describe("the worker's stall check", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("a cell the launcher reports exited is failed by the worker's stall check", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state, lease_owner, lease_expires, lease_generation)
+       values ($1, '582', 't', 'InProgress', 'cell-a', now() + interval '6 hours', 3) returning id`, [source])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, execution_name) values ($1, 'green', 'cell-a') returning id", [item])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 3, 'started', now())", [run]);
+    const asked: string[] = [];
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [], repoHost: fakeRepoHost(),
+      launcher: { start: async () => "cell", stop: async () => {}, hasExited: async (n: string) => { asked.push(n); return true; } },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 20, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const status = async () => (await db.pool.query("select status from stage_run where run_id = $1", [run])).rows[0].status;
+      await until("the stall check fails the exited cell's attempt", async () => (await status()) === "failed");
+      assert.ok(asked.includes("cell-a"), "the stall check asked the launcher whether cell-a exited");
+    } finally {
+      await w.stop();
+    }
+  });
+
+  test("the worker's stall check waits on the launcher's watch, and gives the exit it reads (PBI 719)", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-719') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state, lease_owner, lease_expires, lease_generation)
+       values ($1, '719', 't', 'InProgress', 'cell-b', now() + interval '6 hours', 3) returning id`, [source])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, execution_name) values ($1, 'green', 'cell-b') returning id", [item])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', now())", [run]);
+    // The watch reads the exit only after the first tick has asked, so that tick finds the watch still running.
+    let asks = 0;
+    const exit = { code: 1, output: "boom\n" };
+    const watched: string[] = [];
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [], repoHost: fakeRepoHost(),
+      launcher: {
+        start: async () => "cell", stop: async () => {}, hasExited: async () => true, exited: async () => (++asks > 1 ? exit : null),
+        watching: async (n: string) => { watched.push(n); return true; },
+      },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 20, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const row = async () => (await db.pool.query("select status, message from stage_run where run_id = $1", [run])).rows[0];
+      await until("the stall check fails the exited cell's attempt", async () => (await row()).status === "failed");
+      assert.ok(watched.includes("cell-b"), "the stall check asked the launcher whether its watch on cell-b was still running");
+      assert.match((await row()).message, /exited with code 1\. Its last line of output:\nboom$/);
+    } finally {
+      await w.stop();
+    }
+  });
+});
+
 // PBI 261.
 describe("the worker's default policies", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
@@ -763,7 +831,9 @@ describe("the worker's default policies", dbTest, () => {
       const [p] = await proposedRewrites(db.pool, itemId);
       await withTx(db.pool, (c) => acceptRewrite(c, { itemId, rewriteId: p.id, userId: owner, at: new Date(), issueBody: "old" }));
       const rechecked = async () => (await db.pool.query("select 1 from item_rewrite where id = $1 and rechecked_at is not null", [p.id])).rowCount === 1;
-      await until("the accepted rewrite is rechecked", rechecked, 5_000);
+      // Its tick and poll are 10 minutes off, so a minute still shows the acceptance woke it. A tighter bound failed
+      // under load when the BDD suite ran this file beside other workers (#990).
+      await until("the accepted rewrite is rechecked", rechecked, 60_000);
       assert.equal(lists, before + 1, "the acceptance runs one poll of its board");
       if (fails) assert.ok(lines.some((l) => /rechecking the rewrites accepted on source/.test(l) && /rate limited/.test(l)), lines.join("\n"));
       } finally {

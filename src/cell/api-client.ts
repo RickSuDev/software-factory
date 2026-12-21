@@ -44,6 +44,13 @@ export type StageReport = {
   tokensIn: number; tokensOut: number; costUsd: number; usage?: { utilization: number; resetsAt: string | null };
   /** The text of the stage's own prompted agent call, for Floor. The cell API keeps the first 500 characters. */
   message?: string;
+  /**
+   * #756: on a failed report, why the attempt failed: the agent's last message when it said it failed, the exit code
+   * when its process died before it said anything, the time limit when the attempt timed out, or the text of the
+   * error the engine hit. Never empty: with none of those, "unknown: no message captured". Stored as
+   * stage_run.failure_reason.
+   */
+  failureReason?: string;
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
   /** PBI 190: each time in this attempt the PR reviewer was asked to restate an answer, by round, with why it couldn't be read. */
@@ -97,7 +104,13 @@ export type { CiFailure };
 export type TransitionBody = {
   event: Extract<ItemEvent, "scenarios_written" | "blocked" | "pr_opened" | "retries_exhausted" | "usage_limited" | "feature_change_requested">;
   /** `baseFailure` marks a question that blames the base commit, with the tests that fail on it, for Floor (PBI 215), and the base branch it names, which PBI 260 re-queues on. */
-  question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }; scenariosSha?: string; lockedFiles?: string[];
+  /**
+   * `pendingCi` (#941) marks the pending-CI question of PBI 234: the stage that waited, the commit CI stayed pending on,
+   * and for address the threads its wait names as `fixed` and `seen` (#808). The first claim after the question is
+   * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
+   */
+  question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];

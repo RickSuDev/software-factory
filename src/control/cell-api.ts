@@ -10,7 +10,7 @@ import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdap
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
-import { NONE_AFTER_MS, type CarriedPr } from "../core/ci-wait.ts";
+import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
@@ -122,9 +122,11 @@ export function gateRunOf(v: unknown): GateRun {
  * PBI 853: `capMinutes`, when given, must be a whole number of minutes above 0, but it isn't kept: the cell is
  * untrusted, and a huge one would hold the item on CI as long as the cell liked. `POST stage` records the cap from the
  * run's pinned config itself (pinnedCiCapMinutes).
+ * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, which the next claim
+ * waits on without asking again (carriedRerunOf).
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr } {
-  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun } {
+  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -134,7 +136,8 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
     throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
   }
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
-  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr };
+  const rerun = r.rerun === undefined ? {} : { rerun: carriedRerunOf(r.rerun) };
+  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun };
 }
 
 /** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
@@ -152,14 +155,39 @@ function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "s
  * Reads a blocked question's `pendingCi` (#941): the wait PBI 234's pending-CI question ended, the stage that waited
  * and the commit CI stayed pending on, and at address the threads that wait names as `fixed` and `seen` (#808). The
  * first claim after the question is answered gets it back as its ciWait. Null when the question names no wait.
+ * #974: `rerun` is the re-run the waiting claim had asked for, so the claim after the answer reads it without asking
+ * for a second one, and its question or failure carries what the factory said about it (carriedRerunOf).
  */
-export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null {
-  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown } | undefined | null;
+export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } | null {
+  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; rerun?: unknown } | undefined | null;
   if (p === undefined || p === null) return null;
   if (typeof p !== "object" || typeof p.stageId !== "string" || !/^[\w-]{1,40}$/.test(p.stageId) || typeof p.sha !== "string" || !/^\w{1,64}$/.test(p.sha)) {
     throw new BadRequest("question.pendingCi must be { stageId, sha }, a stage and a commit");
   }
-  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi") };
+  const rerun = p.rerun === undefined ? {} : { rerun: carriedRerunOf(p.rerun, "question.pendingCi.rerun") };
+  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...rerun };
+}
+
+/**
+ * #974: a stopped report's `ciPending.rerun`: `checks`, the checks re-run, at most 50 names; `old`, each one's run before
+ * the re-run, at most 50, with an optional URL and finish time; and `notes`, what the factory said about the re-run, at
+ * most 50. Each string is cut to 500 characters, a URL to 2,000.
+ */
+export function carriedRerunOf(v: unknown, field = "ciPending.rerun"): CarriedRerun {
+  const r = v as { checks?: unknown; old?: unknown; notes?: unknown } | null;
+  const str = (s: unknown): s is string => typeof s === "string";
+  const strs = (x: unknown) => Array.isArray(x) && x.every(str);
+  const oldOk = (x: unknown) => Array.isArray(x) && x.every((o) => {
+    const c = o as { name?: unknown; url?: unknown; completedAt?: unknown } | null;
+    return !!c && str(c.name) && (c.url === undefined || str(c.url)) && (c.completedAt === undefined || str(c.completedAt));
+  });
+  if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))) {
+    throw new BadRequest(`${field} must be { checks, old?, notes? }: the checks re-run, their old runs and what was said`);
+  }
+  const old = (r.old as { name: string; url?: string; completedAt?: string }[] | undefined)?.slice(0, 50)
+    .map((o) => ({ name: cut(o.name)!, ...(o.url !== undefined ? { url: Array.from(o.url).slice(0, 2000).join("") } : {}), ...(o.completedAt !== undefined ? { completedAt: cut(o.completedAt)! } : {}) }));
+  const notes = (r.notes as string[] | undefined)?.slice(0, 50).map((n) => cut(n)!);
+  return { checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}) };
 }
 
 /**
@@ -584,7 +612,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
  * answer, so a later claim doesn't take it again. The 60-minute cap counts from the answer.
  */
 async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: string; started_at: Date; next_stage: string | null }) {
-  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null; answered_at: Date | null }>(
+  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } | null; answered_at: Date | null }>(
     `select q.pending_ci, q.answered_at from question q
      where q.item_id = $1 and q.decision is not null and q.asked_at >= $2
      order by q.answered_at desc nulls last limit 1`,
@@ -594,7 +622,8 @@ async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: st
   if (!p || !q.answered_at || p.stageId !== run.next_stage) return null;
   const since = await c.query("select 1 from stage_run where run_id = $1 and started_at > $2 limit 1", [run.run_id, q.answered_at]);
   if (since.rowCount) return null;
-  return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}) };
+  return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}),
+    ...(p.rerun ? { rerun: p.rerun } : {}) };
 }
 
 const routes: Record<string, Route> = {
@@ -670,9 +699,9 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the pending-CI cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null } | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -693,7 +722,8 @@ const routes: Record<string, Route> = {
     const ciWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
-        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : await answeredWait(c, run);
+        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.

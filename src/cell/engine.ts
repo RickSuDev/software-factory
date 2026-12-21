@@ -698,12 +698,13 @@ const NEGATED_WAIT = new RegExp(String.raw`\b(?:\w+n't|not|never|no\s+longer|not
 /**
  * PBI 827: the line of a PR reviewer's prose, outside its JSON lines, that calls its approval provisional for want of a
  * full-suite result, or makes it wait on one, such as "pending a green full-suite run" or "assuming the full suite
- * passes", or null. Such an APPROVED isn't read as one. A line that says the approval is not provisional doesn't count.
+ * passes", or null. Such an APPROVED isn't read as one. The line names the approval, so a waiting word used in passing,
+ * such as "the pending-CI path", doesn't count, and nor does a line that says the approval is not provisional.
  */
 function provisionalLine(text: string): string | null {
   const waits = new RegExp(String.raw`\b(?:${WAITS_ON})\b`, "i");
   return text.split(/\r?\n/).map((l) => l.trim()).find((l) => {
-    if (l.startsWith("{") || !/\bsuite\b/i.test(l)) return false;
+    if (l.startsWith("{") || !/\bsuite\b/i.test(l) || !/\bapprov/i.test(l)) return false;
     return waits.test(l.replace(NEGATED_WAIT, " "));
   }) ?? null;
 }

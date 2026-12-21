@@ -3641,6 +3641,8 @@ describe("readReview", () => {
       "The full suite passed in Green's gate at c0ffee1, so this approval is not provisional.",
       "An approval isn't provisional: the full suite passed in the CI check at c0ffee1.",
       "I didn't call this provisional; the full suite passed at c0ffee1.",
+      "The full suite passed in the CI check ci at c0ffee1, and the pending-CI path in engine.ts has its scenarios.",
+      "I ran single scenarios until each finding was checked; the full suite passed in Green's gate at c0ffee1.",
     ]) assert.ok(!("unreadable" in readReview(`${line}\nAPPROVED`, [])), line);
     const r = readReview('{"thread":"T1","settled":true,"reason":"The provisional full suite flag is gone."}\nAPPROVED', [open("T1")]);
     assert.ok(!("unreadable" in r));

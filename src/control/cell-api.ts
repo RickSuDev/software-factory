@@ -17,7 +17,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, transitionItem } from "../store/items.ts";
+import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -134,16 +134,32 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
     throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
   }
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
-  const counts = (name: "fixed" | "seen") => {
-    const x = r[name];
-    if (x === undefined) return {};
-    const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
-    if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
-      throw new BadRequest(`ciPending.${name} must map each thread id to its comment count`);
-    }
-    return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
-  };
-  return { sha: r.sha, since: since.toISOString(), ...counts("fixed"), ...counts("seen"), ...pr };
+  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr };
+}
+
+/** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
+function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "seen", field: string): { fixed?: Record<string, number>; seen?: Record<string, number> } {
+  const x = r[name];
+  if (x === undefined) return {};
+  const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
+  if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
+    throw new BadRequest(`${field}.${name} must map each thread id to its comment count`);
+  }
+  return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
+}
+
+/**
+ * Reads a blocked question's `pendingCi` (#941): the wait PBI 234's pending-CI question ended, the stage that waited
+ * and the commit CI stayed pending on, and at address the threads that wait names as `fixed` and `seen` (#808). The
+ * first claim after the question is answered gets it back as its ciWait. Null when the question names no wait.
+ */
+export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null {
+  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown } | undefined | null;
+  if (p === undefined || p === null) return null;
+  if (typeof p !== "object" || typeof p.stageId !== "string" || !/^[\w-]{1,40}$/.test(p.stageId) || typeof p.sha !== "string" || !/^\w{1,64}$/.test(p.sha)) {
+    throw new BadRequest("question.pendingCi must be { stageId, sha }, a stage and a commit");
+  }
+  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi") };
 }
 
 /**
@@ -561,6 +577,26 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
   return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage, reviewCapped };
 }
 
+/**
+ * #941: the wait the first claim after a person answered PBI 234's pending-CI question takes up, so it reads CI on the
+ * commit the question named instead of merging the base and waiting on a new CI run. It's the newest decided question
+ * of the run, when that one named a wait at the stage the run resumes at, and no stage of the run has started since the
+ * answer, so a later claim doesn't take it again. The 60-minute cap counts from the answer.
+ */
+async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: string; started_at: Date; next_stage: string | null }) {
+  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null; answered_at: Date | null }>(
+    `select q.pending_ci, q.answered_at from question q
+     where q.item_id = $1 and q.decision is not null and q.asked_at >= $2
+     order by q.answered_at desc nulls last limit 1`,
+    [run.item_id, run.started_at],
+  )).rows[0];
+  const p = q?.pending_ci;
+  if (!p || !q.answered_at || p.stageId !== run.next_stage) return null;
+  const since = await c.query("select 1 from stage_run where run_id = $1 and started_at > $2 limit 1", [run.run_id, q.answered_at]);
+  if (since.rowCount) return null;
+  return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}) };
+}
+
 const routes: Record<string, Route> = {
   "POST lease": async (deps, { c, run, now }) => {
     await renewLease(c, run.item_id, run.generation, now);
@@ -619,11 +655,12 @@ const routes: Record<string, Route> = {
     )).rows.map((r) => r.gate_run);
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
-    // closes as stopped, with LEASE_RAN_OUT, an attempt whose cell died (PBI 239). No stop cut that one short and it may
-    // have pushed nothing, or a broken half-commit, so the next cell starts that stage fresh, as it did when such an
-    // attempt stayed started. A lease-message attempt resumes only when the lease_expired that ended its own claim, the
-    // first one at or after the attempt started, was a restart's: endClaimForWrapUp's, or that of an older factory's
-    // wrap-up, which stopped the cells still running once it ran out (PBI 300 took that stop away).
+    // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
+    // cut that one short and it may have pushed nothing, or a broken half-commit, so the next cell starts that stage
+    // fresh, as it did when such an attempt stayed started. A lease-message attempt resumes only when the lease_expired
+    // that ended its own claim, the first one at or after the attempt started, was a restart's: endClaimForWrapUp's, or
+    // that of an older factory's wrap-up, which stopped the cells still running once it ran out (PBI 300 took that stop
+    // away).
     // A later claim's lease_expired says nothing about this attempt: that cell may have opened no attempt at this stage.
     // event.at and stage_run.started_at both come from the database's clock, so they compare.
     // PBI 423: an attempt a later push superseded, cancelling CI on its commit, was stopped with nothing left in
@@ -649,14 +686,14 @@ const routes: Record<string, Route> = {
       [run.run_id, stageId, run.item_id],
     );
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (x.message !== LEASE_RAN_OUT || x.restarted);
+      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
     const ciWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
-        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : null;
+        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : await answeredWait(c, run);
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
@@ -870,9 +907,11 @@ const routes: Record<string, Route> = {
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
       body.effort, gateRun,
       // #756: a failed attempt is never stored without a reason. A failed report that gives none gets the fallback.
-      storedFailureReason(status, body.failureReason)];
+      storedFailureReason(status, body.failureReason),
+      // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
+      status === "started" ? now : null];
     const updated = await c.query(
-      `update stage_run set status = $4, model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
+      `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18
@@ -881,8 +920,8 @@ const routes: Record<string, Route> = {
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19)`,
         values,
       );
     }
@@ -1006,9 +1045,14 @@ const routes: Record<string, Route> = {
       detail = { question: q };
     } else if (event === "blocked") {
       const q = question(body.question, "needs_input");
-      await c.query("insert into question (item_id, kind, body, base_failure) values ($1, 'needs_input', $2, $3)",
-        [run.item_id, q, baseFailure(body.question)]);
-      detail = { question: q };
+      // #941: the pending-CI question names the wait it ended. The run resumes at the stage that waited, pr-review
+      // included, as after a ci_pending, and the first claim after the answer takes the wait up as its ciWait. The
+      // transition names it too, so that claim keeps the run's reviews-seen mark at address, as after address's own wait.
+      const pendingCi = pendingCiOf(body.question);
+      await c.query("insert into question (item_id, kind, body, base_failure, pending_ci) values ($1, 'needs_input', $2, $3, $4)",
+        [run.item_id, q, baseFailure(body.question), pendingCi]);
+      if (pendingCi) await c.query("update run set next_stage = $2 where id = $1", [run.run_id, pendingCi.stageId]);
+      detail = { question: q, ...(pendingCi ? { pendingCi: { stageId: pendingCi.stageId, sha: pendingCi.sha } } : {}) };
     } else if (event === "pr_opened") {
       const prNumber = optional(body.prNumber, (v) => int(v, "prNumber")) ?? run.pr_number;
       if (prNumber === null) throw new BadRequest("pr_opened needs a PR: send /pr first, or prNumber and prUrl");
@@ -1041,7 +1085,7 @@ const routes: Record<string, Route> = {
     return { state: to };
   },
 
-  "POST upload-url": async (deps, { c, run, body }) => {
+  "POST upload-url": async (deps, { c, run, body, now }) => {
     const kind = oneOf(body.kind, "kind", ["transcript", "report"] as const);
     const stageId = str(body.stageId, "stageId");
     // The stage id lands in a blob path, so it can't carry a slash or a dot.
@@ -1050,7 +1094,13 @@ const routes: Record<string, Route> = {
     const path = `${kind}s/${run.run_id}/${stageId}-${attempt}.${kind === "transcript" ? "jsonl" : "ndjson"}`;
     // Run detail reads the evidence back from here. The attempt's row exists already: run contract 9 sends /stage
     // first, and a stopped attempt, which uploads before its stopped report, has its row from its `started` report.
-    await c.query(`update stage_run set ${kind}_ref = $4 where run_id = $1 and stage_id = $2 and attempt = $3`, [run.run_id, stageId, attempt, path]);
+    // PBI 739: a transcript upload while the attempt is still started carries its agent's output, so it's progress, and
+    // the stall check counts the attempt's silence from now.
+    await c.query(
+      `update stage_run set ${kind}_ref = $4, progress_at = case when $5 and status = 'started' then $6 else progress_at end
+       where run_id = $1 and stage_id = $2 and attempt = $3`,
+      [run.run_id, stageId, attempt, path, kind === "transcript", now],
+    );
     return { url: await deps.uploadUrl(path) };
   },
 };

@@ -40,7 +40,14 @@ function WaitsOnYou({ w, zone }: { w: WaitingOnYouRow; zone: string }) {
     case "feature-change": return <WaitsOnOwner path={runPath(w.id)} />;
     case "not-ready": return <>Not ready. The readiness gate turned it down, failing:<ul className="ml-6 list-disc">{(w.failed ?? []).map((l, i) => <li key={i}>{l}</li>)}</ul></>;
     case "failed-on-main": return <>{recheckLine(w.rechecked ?? null, zone, false)}.</>;
+    case "live-evidence": return <LiveEvidenceLine e={w.live_evidence} />;
   }
+}
+
+/** PBI 960: an Accepted item whose live evidence hasn't shown: the check, what the factory found and the commit it runs. */
+function LiveEvidenceLine({ e }: { e: WaitingOnYouRow["live_evidence"] }) {
+  if (!e) return <>Waits on its live evidence.</>;
+  return <>Waits on its live evidence: the factory checks for {e.check}, running commit <code>{short(e.commit)}</code>. {e.found}</>;
 }
 
 /** "1 more item is queued." or "N more items are queued.", under Production Line. */

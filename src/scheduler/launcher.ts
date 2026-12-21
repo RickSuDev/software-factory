@@ -1,20 +1,44 @@
 // Starts and stops cells (plan Task 13): Docker locally, Container Apps jobs in Azure. A cell's env is the six
 // Run contract 5 variables, the two model variables, and locally the egress variables. Nothing else, so the
 // control plane's own secrets never reach a cell by name or by value.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import type { JobExecutionTemplate } from "@azure/arm-appcontainers";
 import { cellModelEnv } from "../control/model-gateway.ts";
 
+/** How a cell's container ended (PBI 719): its exit code, and what it printed, stdout and stderr together, oldest first. */
+export type CellExit = { code: number; output: string };
+
 export interface Launcher {
   start(env: Record<string, string>): Promise<string>;
   stop(executionName: string): Promise<void>;
+  /**
+   * PBI 719: how the cell named `executionName` ended, or null while it still runs or when the launcher can't tell.
+   * The sweep reads it when it closes the attempts of a cell whose lease ran out.
+   */
+  exited?(executionName: string): Promise<CellExit | null>;
+  /**
+   * PBI 719: forgets how every cell ended but those named in `keep`, the cells of InProgress items, whose exits the
+   * sweep may still read, and starts watching any kept cell it isn't watching yet, such as one started before a restart.
+   */
+  tidy?(keep: string[]): Promise<void>;
+  /**
+   * PBI 739: true once the cell has exited, so the stall check fails its attempt without waiting out the stall timeout.
+   * A launcher without it leaves an exited cell's attempt to the timeout.
+   */
+  hasExited?(executionName: string): Promise<boolean>;
+  /**
+   * PBI 719: true while the launcher's watch on the cell may still read how it ended, so `exited` may yet answer. False
+   * once the watch is over, with or without an exit, or when nothing watches the cell. The stall check waits for an
+   * exited cell's exit only while this is true.
+   */
+  watching?(executionName: string): Promise<boolean>;
 }
 
-/** Runs a program and resolves with its stdout. It rejects as `execFile` does, with `stderr` on the error. */
-export type Run = (file: string, args: string[]) => Promise<{ stdout: string }>;
+/** Runs a program and resolves with its stdout, and its stderr when it has one. It rejects as `execFile` does, with `stderr` on the error. */
+export type Run = (file: string, args: string[]) => Promise<{ stdout: string; stderr?: string }>;
 const execFileAsync = promisify(execFile);
 const defaultRun: Run = (file, args) => execFileAsync(file, args);
 
@@ -64,15 +88,119 @@ function cellEnv(env: Record<string, string>): Record<string, string> {
 const stderrOf = (e: unknown) => String((e as { stderr?: unknown }).stderr ?? (e as Error).message ?? e);
 
 /**
- * Phase 0a. `image` is CELL_IMAGE. Each cell runs on the internal network, reaching out only through factory-egress,
- * under CELL_CAPS.
+ * PBI 719: the lines `docker logs --timestamps` printed on stdout and on stderr, merged oldest first by their
+ * timestamps, which Docker prints at a fixed width, with the timestamps taken off.
  */
-export function dockerLauncher(cfg: { image: string; run?: Run }): Launcher {
+export function mergeLogs(stdout: string, stderr: string): string {
+  const lines = (text: string) => text.split("\n").filter((l) => l !== "").map((l) => {
+    const space = l.indexOf(" ");
+    return space < 0 ? { at: l, text: "" } : { at: l.slice(0, space), text: l.slice(space + 1) };
+  });
+  // Array.prototype.sort is stable, so lines with the same timestamp keep their stream's order.
+  const all = [...lines(stdout), ...lines(stderr)].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return all.map((l) => `${l.text}\n`).join("");
+}
+
+/** How many of a cell's last lines a watch keeps per stream (PBI 719), as many as a closed attempt's message holds. */
+const TAIL_LINES = 100;
+/** The most characters a watch keeps of one line, the last ones, so a cell printing with no newline can't grow it. */
+const TAIL_LINE_CHARS = 32_000;
+
+/** How far into a line its `docker logs --timestamps` prefix may end. Docker's RFC 3339 timestamps run to 35 characters. */
+const STAMP_CHARS = 64;
+
+/**
+ * A line cut to the last TAIL_LINE_CHARS characters of its text, keeping the timestamp prefix before its first space,
+ * so mergeLogs still sorts it by its timestamp and keeps all its text's last characters.
+ */
+function clipLine(l: string): string {
+  if (l.length <= TAIL_LINE_CHARS) return l;
+  const space = l.slice(0, STAMP_CHARS).indexOf(" ");
+  if (space < 0) return l.slice(-TAIL_LINE_CHARS);
+  return l.slice(0, space + 1) + l.slice(space + 1).slice(-TAIL_LINE_CHARS);
+}
+
+/** The last TAIL_LINES whole lines of a stream fed in chunks, and the line still being printed. */
+function lineTail() {
+  const lines: string[] = [];
+  let partial = "";
+  return {
+    push(chunk: string) {
+      const parts = (partial + chunk).split("\n");
+      partial = clipLine(parts.pop()!);
+      for (const l of parts) {
+        lines.push(clipLine(l));
+        if (lines.length > TAIL_LINES) lines.shift();
+      }
+    },
+    text: () => lines.map((l) => `${l}\n`).join("") + (partial ? `${partial}\n` : ""),
+  };
+}
+
+/** Runs `docker` with `args` until it exits, handing each chunk of its stdout and stderr to `onOut` and `onErr`. */
+export type Follow = (args: string[], onOut: (chunk: string) => void, onErr: (chunk: string) => void) => Promise<void>;
+
+const spawnFollow: Follow = (args, onOut, onErr) =>
+  new Promise((resolve, reject) => {
+    const child = spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8").on("data", onOut);
+    child.stderr.setEncoding("utf8").on("data", onErr);
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`docker ${args[0]} exited with ${code}`))));
+  });
+
+/**
+ * PBI 719: follows the cell `id` until it exits, with `docker logs --follow` and `docker wait`, and resolves with its
+ * exit code and its last lines from both streams, oldest first. Docker removes the cell under `--rm` once it exits, so
+ * only a watch started while it runs can tell. Null when Docker can't wait on it, such as once it's gone. Logs that
+ * fail leave the output empty but keep the code.
+ */
+export async function watchCell(id: string, run: Run = defaultRun, follow: Follow = spawnFollow): Promise<CellExit | null> {
+  const out = lineTail();
+  const err = lineTail();
+  const logs = follow(["logs", "--follow", "--timestamps", "--tail", String(TAIL_LINES), id], out.push, err.push).catch(() => {});
+  let code: number;
+  try {
+    code = Number((await run("docker", ["wait", id])).stdout.trim());
+  } catch {
+    await logs;
+    return null;
+  }
+  await logs;
+  if (!Number.isInteger(code)) return null;
+  const output = mergeLogs(out.text(), err.text()).split("\n").slice(0, -1).slice(-TAIL_LINES).map((l) => `${l}\n`).join("");
+  return { code, output };
+}
+
+/**
+ * Phase 0a. `image` is CELL_IMAGE. Each cell runs on the internal network, reaching out only through factory-egress,
+ * under CELL_CAPS, and Docker removes its container under `--rm` once it exits. With `watch`, such as `watchCell`, the
+ * launcher watches each cell it starts, and keeps how it ended for `exited` until `tidy` forgets it (PBI 719).
+ */
+export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: string) => Promise<CellExit | null> }): Launcher {
   const run = cfg.run ?? defaultRun;
+  const watching = new Set<string>();
+  const exits = new Map<string, CellExit>();
+  // The cells whose watch hasn't ended yet. A watch's exit is kept before the cell leaves this set.
+  const pending = new Set<string>();
+  const watch = (id: string) => {
+    if (!cfg.watch || watching.has(id)) return;
+    watching.add(id);
+    pending.add(id);
+    cfg.watch(id).then(
+      (exit) => {
+        if (exit && watching.has(id)) exits.set(id, exit);
+        pending.delete(id);
+      },
+      () => pending.delete(id),
+    );
+  };
   return {
     async start(env) {
       const vars = Object.entries({ ...cellEnv(env), ...egressEnv }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-      return (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...vars, cfg.image])).stdout.trim();
+      const id = (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...vars, cfg.image])).stdout.trim();
+      watch(id);
+      return id;
     },
     async stop(id) {
       try {
@@ -80,6 +208,30 @@ export function dockerLauncher(cfg: { image: string; run?: Run }): Launcher {
       } catch (e) {
         // A cell that already exited was removed by --rm, so it's stopped already.
         if (!/no such container/i.test(stderrOf(e))) throw e;
+      }
+    },
+    async exited(id) {
+      return exits.get(id) ?? null;
+    },
+    async watching(id) {
+      return pending.has(id);
+    },
+    async tidy(keep) {
+      for (const id of watching) {
+        if (keep.includes(id)) continue;
+        watching.delete(id);
+        pending.delete(id);
+        exits.delete(id);
+      }
+      for (const id of keep) watch(id);
+    },
+    async hasExited(id) {
+      try {
+        return (await run("docker", ["inspect", "-f", "{{.State.Running}}", id])).stdout.trim() !== "true";
+      } catch (e) {
+        // --rm removes a cell once it exits.
+        if (/no such (container|object)/i.test(stderrOf(e))) return true;
+        throw e;
       }
     },
   };

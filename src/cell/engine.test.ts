@@ -11,7 +11,7 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, ClaimUnreported, interruptedNote, bddRunUnfinished, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -294,6 +294,12 @@ describe("the findings for a command the cell stopped (PBI 399)", () => {
     assert.equal(bddRunUnfinished({ report: msgs({ testRunStarted: {} }, { testRunFinished: {} }) }, "npm run bdd", 40), null);
     assert.equal(bddRunUnfinished({ report: "" }, "npm run bdd", 40), null);
   });
+
+  test("Red's command is bdd.run with the item's tag filter added, whatever bdd.run filters already (PBI 961)", () => {
+    assert.equal(itemRun('npm run bdd -- --tags "not @local"', "@pbi-482"), 'npm run bdd -- --tags "not @local" --tags "@pbi-482"');
+    assert.equal(itemRun('npx cucumber-js --profile ci --tags "not @slow"', "@pbi-482"), 'npx cucumber-js --profile ci --tags "not @slow" --tags "@pbi-482"');
+    assert.equal(itemRun("npm run bdd --  ", "@pbi-482"), 'npm run bdd -- --tags "@pbi-482"');
+  });
 });
 
 describe("changedFiles", () => {
@@ -421,6 +427,132 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.deepEqual(sent, ["a\n"]);
     calls[0].finish("a\n");
     assert.equal((await call).ok, true);
+  });
+
+  test("the attempt's first message is reported as progress at once, and later ones at most every PROGRESS_REPORT_MS (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const uploaded: string[] = [];
+    let land!: () => void;
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, { upload: async (b) => void uploaded.push(b.body) },
+      (s) => new Promise<void>((r) => { reported.push(`${s.stageId}-${s.attempt}`); land = r; }));
+    meter.open("green", 3);
+    void meter.ask(args);
+    calls[0].say("a");
+    assert.deepEqual(reported, ["green-3"], "the first message is reported at once");
+    assert.deepEqual(uploaded, [], "the transcript keeps its own 15-second spacing");
+    land();
+    await turn();
+    mock.timers.tick(PROGRESS_REPORT_MS - 1);
+    calls[0].say("b");
+    assert.equal(reported.length, 1, "not again within PROGRESS_REPORT_MS");
+    mock.timers.tick(1);
+    calls[0].say("c");
+    assert.equal(reported.length, 2);
+    meter.close();
+    let done = false;
+    const s = meter.settled().then(() => (done = true));
+    await turn();
+    assert.equal(done, false, "settled waits for the report in flight");
+    land();
+    await s;
+    calls[0].say("d");
+    assert.equal(reported.length, 2, "nothing is reported once the attempt closes");
+  });
+
+  test("a step the engine runs itself reports progress every PROGRESS_REPORT_MS, at once when one is due, but not during an agent call (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    assert.equal(await meter.working(async () => 1), 1, "with no attempt open the step runs and nothing is reported");
+    assert.equal(reported.length, 0);
+    meter.open("green", 2);
+    let finish!: () => void;
+    const gate = meter.working(() => new Promise<void>((r) => (finish = r)));
+    assert.equal(reported.length, 0, "the attempt's started report is its progress as it opens");
+    mock.timers.tick(PROGRESS_REPORT_MS - 1);
+    assert.equal(reported.length, 0);
+    mock.timers.tick(1);
+    assert.deepEqual(reported, ["green-2"], "a step still running PROGRESS_REPORT_MS later reports");
+    for (let i = 0; i < 5; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 6, "and again every PROGRESS_REPORT_MS while it runs");
+    finish();
+    await gate;
+    await turn();
+    mock.timers.tick(PROGRESS_REPORT_MS * 3);
+    assert.equal(reported.length, 6, "nothing once the step ends");
+    const next = meter.working(async () => {});
+    assert.equal(reported.length, 7, "a step starting with a report overdue reports at once");
+    await next;
+    await turn();
+    void meter.ask(args);
+    let finishRun!: () => void;
+    const run = meter.working(() => new Promise<void>((r) => (finishRun = r)));
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 7, "a step run during a silent agent call reports nothing");
+    calls[0].finish("");
+    finishRun();
+    await run;
+    meter.close();
+  });
+
+  test("an agent call waiting on a tool call reports progress every PROGRESS_REPORT_MS, and a call silent otherwise doesn't (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    const toolCall = JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "npm test" } }] } });
+    const toolResult = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });
+    meter.open("green", 3);
+    const call = meter.ask(args);
+    calls[0].say(toolCall);
+    assert.equal(reported.length, 1, "the first message reports at once");
+    for (let i = 0; i < 30; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "a 30-minute test run the agent waits on reports every PROGRESS_REPORT_MS");
+    await turn();
+    calls[0].say(toolResult);
+    assert.equal(reported.length, 31, "the tool's result, within PROGRESS_REPORT_MS of the last report, keeps the spacing");
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "once the tool has answered, a call silent after that reports nothing");
+    calls[0].finish("");
+    await call;
+    meter.close();
+  });
+
+  test("an agent call keeps reporting progress while any of its parallel tool calls has no result, after another answers (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const reported: string[] = [];
+    const { calls, agent } = scripted();
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`));
+    const use = (id: string, command: string) => ({ type: "tool_use", id, name: "Bash", input: { command } });
+    const result = (id: string) => JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+    meter.open("green", 3);
+    const call = meter.ask(args);
+    // One message per content block, as the SDK sends them: the suite run and a quick status check, made at once.
+    calls[0].say(JSON.stringify({ type: "assistant", message: { id: "m1", content: [use("suite", "npm test")] } }));
+    calls[0].say(JSON.stringify({ type: "assistant", message: { id: "m1", content: [use("status", "git status")] } }));
+    calls[0].say(result("status"));
+    assert.equal(reported.length, 1, "the first message reports at once");
+    for (let i = 0; i < 30; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "the suite, still running after the quick call answered, reports every PROGRESS_REPORT_MS");
+    await turn();
+    calls[0].say(result("suite"));
+    for (let i = 0; i < 20; i++) { await turn(); mock.timers.tick(PROGRESS_REPORT_MS); }
+    assert.equal(reported.length, 31, "once every tool call has answered, a call silent after that reports nothing");
+    calls[0].finish("");
+    await call;
+    meter.close();
+  });
+
+  test("toolCalls reads the tool calls a line opens and the ones it answers (PBI 739)", () => {
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }, { type: "tool_use", id: "t", name: "Bash", input: {} }, { type: "tool_use", id: "u", name: "Read", input: {} }] } })), { opened: ["t", "u"], answered: [] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } })), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t" }] } })), { opened: [], answered: ["t"] });
+    assert.deepEqual(toolCalls(JSON.stringify({ type: "user", message: { content: "a prompt" } })), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls("not json"), { opened: [], answered: [] });
+    assert.deepEqual(toolCalls("null"), { opened: [], answered: [] });
   });
 
   test("settled waits for an upload in flight when the stage closes", async () => {
@@ -554,6 +686,19 @@ describe("runCell", () => {
       assert.equal(ending, green.length - 1, "an upload came after the report that ends the claim");
     });
   }
+
+  // PBI 634, PBI 961: the cell API keeps a message's first 500 characters, so a failed push's error goes before the
+  // stage's notes, such as Red's scoped command, and the record still says why the push failed.
+  test("a red attempt whose push fails leads its message with the push's error, then Red's scoped command", async () => {
+    const h = harness();
+    const boom = new Error("Command failed: git push -q origin HEAD:refs/heads/x\n ! [rejected]        HEAD -> x (fetch first)");
+    h.deps.git = { ...h.deps.git, push: async () => { throw boom; } };
+    await assert.rejects(h.run(), (e) => e === boom);
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.status === "failed").at(-1)?.body;
+    assert.equal(failed?.stageId, "red");
+    assert.ok(failed.message.startsWith(`${boom.message}\n\n`), `the message doesn't lead with the push's error: ${failed.message}`);
+    assert.match(failed.message, /Red ran `.*--tags "@pbi-\d+"`/);
+  });
 
   // PBI 634, PBI 741: a push the cell refuses, since it would rewrite the branch's history, fails the attempt as one
   // GitHub rejected does, so its failed report ends the claim too.
@@ -824,6 +969,8 @@ describe("runCell", () => {
     const [blocked] = h.transitions();
     assert.equal(blocked.event, "blocked");
     assert.match(blocked.question.body, /was cancelled, and nothing was pushed to the branch after it/);
+    // #941: only the pending-CI question names a wait for the claim after the answer to read CI on.
+    assert.equal(blocked.question.pendingCi, undefined);
     assert.ok(!h.started().includes("green"));
   });
 
@@ -1102,6 +1249,34 @@ describe("runCell", () => {
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
   });
 
+  test("address's re-run still pending at the cap posts its replies and hands the next claim the threads it fixed (#941)", async () => {
+    const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
+    const comments = [thread("t1", "rename foo"), thread("t2", "split bar"), thread("t3", "name baz")];
+    let t = Date.now();
+    let rerun = false;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 }, trustedBot: "factory[bot]" },
+      deps: { now: () => new Date(t), sleep: async () => { t += 30 * 60_000; } },
+      script: (a, stage) => {
+        const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+        if (stage !== "address" || !file) return;
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true}\n');
+      } });
+    h.deps.api.checks = async () => (rerun ? { status: "pending", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" }];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+    h.deps.api.pendingChecks = async () => ["unit"];
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.deepEqual(blocked.question.pendingCi.fixed, { t2: 1 });
+    assert.deepEqual(blocked.question.pendingCi.seen, { t2: 1, t3: 1 });
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId), ["t1"], "the reply goes out before the question");
+    const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 },
+      ciWait: { ...blocked.question.pendingCi, since: new Date().toISOString() } } });
+    assert.equal(await next.run(), "done");
+    assert.deepEqual(next.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t2"]);
+  });
+
   test("address's next claim doesn't run the addresser for an untrusted reply inside a trusted thread (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     // A stranger replied in t3 while CI ran: every author's count grew, the trusted comments didn't.
@@ -1155,6 +1330,26 @@ describe("runCell", () => {
     assert.equal(blocked.event, "blocked");
     assert.match(blocked.question.body, /stayed pending for 60 minutes[\s\S]*"ci"/);
     assert.ok(!h.started().includes("green"));
+  });
+
+  test("the pending-CI question names the stage that waited and the commit as its pendingCi, so the claim after the answer reads CI there (#941)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "pr-review", ctx: { prNumber: 7, ciWait: { stageId: "pr-review", sha: "f1x0001", since } } });
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.equal(blocked.event, "blocked");
+    assert.deepEqual(blocked.question.pendingCi, { stageId: "pr-review", sha: "f1x0001" });
+  });
+
+  test("address's pending-CI question names the threads its wait names as fixed and seen (#941, #808)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, fixed: { t2: 1 }, seen: { t2: 1, t3: 2 } } } });
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions()[0].question.pendingCi, { stageId: "address", sha: "abc1234", fixed: { t2: 1 }, seen: { t2: 1, t3: 2 } });
   });
 
   // PBI 853: once the cap has passed, the claim reads CI once more before it asks the pending-CI question.
@@ -1687,9 +1882,26 @@ describe("runCell", () => {
     assert.equal(await h.run(), "done");
     const passed = h.calls.filter((c) => c.route === "/stage" && c.body.status === "passed").map((c) => [c.body.stageId, c.body.message]);
     assert.deepEqual(passed.map(([s]) => s), ["red", "green", "self-review", "open-pr", "pr-review"]);
-    assert.deepEqual(passed.filter(([s]) => !s.endsWith("review")), [["red", "said at red"], ["green", "said at green"], ["open-pr", "## Problem\n\nsaid at open-pr"]]);
+    // Red's message leads with the scoped command it ran (PBI 961), then its own prompted call's text.
+    assert.match(passed[0][1], /^Red ran `.* --tags "@pbi-482"`: [^\n]*\n\nsaid at red$/);
+    assert.deepEqual(passed.filter(([s]) => s !== "red" && !s.endsWith("review")), [["green", "said at green"], ["open-pr", "## Problem\n\nsaid at open-pr"]]);
     assert.match(passed[2][1], /APPROVED$/);
     assert.equal(passed[4][1], "APPROVED");
+  });
+
+  test("Green's gate reports the attempt's progress while a command runs past PROGRESS_REPORT_MS, with no agent message (PBI 739)", async () => {
+    mock.timers.enable({ apis: ["setInterval", "Date"] });
+    const h = harness({ nextStage: "green", deps: { shell: async (command, cwd, limitMs, signal) => {
+      // The gate's test command runs ten minutes, as a slow suite under the repo's 40-minute limit would.
+      if (command === h.deps.config.commands.test) for (let i = 0; i < 10; i++) { mock.timers.tick(PROGRESS_REPORT_MS); await new Promise((r) => setImmediate(r)); }
+      return sh(command, cwd, limitMs, signal);
+    } } });
+    await h.run();
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.attempt === 1);
+    const started = green.filter((c) => c.body.status === "started");
+    assert.ok(started.length >= 10, `the gate's command reported ${started.length - 1} times in ten minutes`);
+    assert.ok(started.every((c) => c === green[0] || c.body === started[0].body), "each progress report is the attempt's started report again");
+    assert.equal(green.at(-1)!.body.status, "passed", "the closing report comes after every progress report");
   });
 
   test("a transcript-so-far upload still going when a stage ends lands before the complete transcript (PBI 209)", async () => {

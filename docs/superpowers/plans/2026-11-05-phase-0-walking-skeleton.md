@@ -674,6 +674,24 @@ A task that touches one of them follows this section and does not restate it.
    the stage ends its claim with `ciPending` as above,
    re-running nothing,
    and once the cap has passed since `since`, and the read once more still finds a check running, it's `blocked` with the pending-CI question.
+   Since #941 the `blocked` transition for the pending-CI question names the wait in `question.pendingCi`:
+   `{ stageId, sha }`, the stage whose attempt was open and the commit CI stayed pending on,
+   and at address the `fixed` and `seen` threads its wait names, as `ciPending` does.
+   A question about cancelled CI names none.
+   The control plane keeps it in `question.pending_ci` (migration 033),
+   moves the run's `next_stage` to that stage, pr-review included, as `ci_pending` does,
+   and puts `{ stageId, sha }` on the transition's payload.
+   The first claim after the question is answered gets it back from `/context` as its `ciWait`,
+   with `since` the answer's time, so the cap counts from then.
+   That holds while the newest decided question of the run is that one,
+   its stage is the one the run resumes at,
+   and no stage of the run has started since the answer, so a later claim doesn't take it up again.
+   `claimNext` reads the wait off that `blocked` transition as it reads a `ci_pending` one,
+   so a claim at address after the answer keeps the run's `reviews_seen_at` (#808).
+   The claim then goes on as one that resumes a wait:
+   it reads CI on the waited commit, a failure goes back to green with that commit's failed checks,
+   and with `mergeable: true` it merges no base and pushes nothing first (#809).
+   An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
    A re-run's CI is still waited on inside the claim.
@@ -1671,6 +1689,19 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   It also starts `src/bdd/pg-guard.ts` in a session of its own, reading a pipe it holds,
   and the guard stops what is still recorded once that pipe closes,
   so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
+  A watchdog keeps the run from hanging silently (#649, `src/bdd/watchdog.ts`).
+  `BDD_IDLE_SECONDS` sets its idle window, 600 seconds when unset, and a value that isn't a whole number above zero is refused before anything runs.
+  The run says at its start "the watchdog stops the run after an idle window of <n> seconds".
+  It pipes cucumber-js's stdout and stderr through itself, and the plugin `src/bdd/watch-plugin.ts` appends the run's `pickle`, `testCase`, `testCaseStarted`, `testStepStarted` and `testCaseFinished` messages to a file the run names in `BDD_WATCH_FILE`.
+  Output or a finished scenario starts the window again.
+  Until the first `testCaseStarted`, the window is the loading window instead, 600 seconds or the idle window when that is longer, since loading the suite prints nothing and took longer than a 3-second window on a loaded CI runner.
+  The start line goes on to say that loading window, and a run stopped while loading says "no scenario had started yet, so the run was blocked loading the suite".
+  Once it passes with neither, the run sends cucumber-js SIGUSR2, which `--report-on-signal` turns into a Node diagnostic report holding every worker thread's JavaScript stack, a thread blocked in `Atomics.wait` included.
+  It prints "stopped the run because no worker produced output and no scenario finished for <n> seconds",
+  then a "blocked worker <id>" section for each worker running a scenario, with the scenario, "step <i> of <n>" and its text, and the thread's stack,
+  then SIGKILLs cucumber-js and every process under it and exits 124.
+  `features/support/watch-threads.ts` writes each worker's thread id to the same file, so its stack is put beside its scenario.
+  Only the cucumber-js whose parent is the run, `BDD_WATCH_PARENT`, writes there, so a nested cucumber-js a scenario starts doesn't.
   It imports `features/support/**/*.ts` before the steps.
   `features/support/parallel.ts` hands cucumber-js the parallel rule in `src/bdd/parallel.ts`:
   a scenario tagged `@serial`,
@@ -1716,6 +1747,17 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and waits for one when both are taken:
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
+  That directory is named for the process's id and start time (`src/bdd/process-identity.ts`, #649), as is PBI 376's directory of runs started ahead.
+  Named for the id alone, it was the deadlock behind a parallel run that now and then hung:
+  a cucumber-js killed while it held a slot left the slot's directory behind,
+  process ids come round again,
+  and a later cucumber-js given that id found both slots taken for good, so each of its workers waited at its first nested run with no output.
+  `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
+  #649's scenario that takes the fix out checks that.
+  `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.
+  It once put them back as they stood on main, which held the fix once it merged, so the copy was the fixed code and the scenario failed on main.
+  A file named as one the fix changed that `1ba833e` never changed fails the scenario, which names that file alone.
+  Its unit tests build a git repo of their own with a commit before a fix and the fix on top, since `npm test` also runs in copies of the code that hold no git history.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
@@ -2302,7 +2344,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "stalled"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2352,6 +2394,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "ci_pending", "Queued"],
   ["InProgress", "attempt_failed", "Queued"],
   ["InProgress", "cell_died", "Failed"],
+  ["InProgress", "stalled", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -2776,6 +2819,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on every other.
     A question asked before PBI 260 has no `base`,
     and the poller reads it as `main`.
+  - `question.pending_ci jsonb`,
+    added by `db/migrations/033_question_pending_ci.sql` (#941),
+    `{ stageId, sha, fixed?, seen? }` on the pending-CI question,
+    the wait the first claim after its answer takes up as its `ciWait`,
+    and null on every other.
   - `main_break` and `run.waits_on_branch text`,
     added by `db/migrations/013_main_break.sql` (PBI 255).
     A `main_break` row is a merge commit that broke a branch:
@@ -3019,6 +3067,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     with `ended_at = now` and the message `LEASE_RAN_OUT`,
     "The cell's lease ran out before it reported this attempt."
     Rows that already ended keep what they had.
+    `expireLeases` takes how each expired item's cell exited, by item ID, and `closeStartedAttempts` then writes `deadCellMessage`:
+    `LEASE_RAN_OUT`,
+    the cell's exit code,
+    and the last 100 lines it printed (PBI 719).
+    Cell API checks that read the lease message use `saysLeaseRanOut`, which matches either.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
   - **A cell that keeps dying (PBI 549).**
@@ -3043,6 +3096,77 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and kept the claim under a pause, the kill switch or an operator's stop leaves it too.
     Both routes set `run.cell_stopped_generation` to the claim's lease generation (migration `032_run_cell_stopped.sql`),
     and `countDeath` counts nothing while it equals the item's `lease_generation`.
+    The scheduler's kill switch sets it too (PBI 739):
+    before it stops each live cell, the tick writes the claim's generation to the run's `cell_stopped_generation`,
+    so neither `countDeath` nor `checkStalls` charges the attempt for an exit the factory caused.
+  - **A silent attempt (PBI 739).**
+    A live cell renews its lease every minute whether or not its agent writes anything,
+    so on #582 a silent green attempt 3 held its item until the lease ran out.
+    `stage_run.progress_at` (migration `033_stage_run_progress.sql`) holds the attempt's last progress,
+    at the cell API's clock:
+    each `started` report for the attempt sets it,
+    and so does each transcript upload while the attempt is still started,
+    since a transcript upload carries the agent's output.
+    A lease renewal leaves it alone.
+    The engine's `stageMeter` reports progress by sending the attempt's `started` report again,
+    at once on the attempt's first agent message,
+    and after that on the first message `PROGRESS_REPORT_MS`, a minute, or more after the last report.
+    Its `working()` wraps each step the engine runs itself while an attempt is open:
+    every command `runCell` runs, so Green's gate, Red's bdd run and the Definition of Done's `run:` commands,
+    and each poll's wait in `waitForChecks`, so the in-claim CI re-run wait.
+    While the step runs it reports every `PROGRESS_REPORT_MS`,
+    and at once when the attempt has reported nothing for that long, counting from its `started` report.
+    A step that runs while an agent call is going reports nothing,
+    so a silent agent is still failed for a stall, and a hung command is bounded by the repo's command limit.
+    `ask` tracks the agent call's open tool calls, by `toolCalls`:
+    each `tool_use` id an assistant message opens stays open until a user message's `tool_result` answers it.
+    While any is open, the agent is waiting on a tool, such as a test run of the repo's full suite,
+    and the call reports every `PROGRESS_REPORT_MS` once the attempt has reported nothing for that long,
+    even when the agent made several tool calls at once and some answered first.
+    An agent call with no open tool call that writes nothing, such as a model request that hangs, reports nothing.
+    The transcript uploads keep PBI 209's 15-second spacing.
+    `settled()` waits for a report in flight,
+    so it lands before the attempt's closing report.
+    `checkStalls` in `src/scheduler/stall.ts` runs on every tick, after `expireLeases`.
+    It fails each `started` attempt of an InProgress item whose `progress_at` is `STALL_TIMEOUT_MS`,
+    10 minutes, or more before `now`,
+    or whose cell the launcher's `hasExited` says has exited.
+    For such a cell it asks the launcher's `exited` how the cell ended (PBI 719).
+    While that's null and the launcher's `watching` says its watch on the cell may still read the exit,
+    since Docker can say the cell is gone before the watch has read it,
+    the attempt waits for a later tick, and one whose watch never ends is left to the stall timeout.
+    Once `exited` answers, the failed attempt's message adds the exit code and the cell's last 100 lines.
+    When the watch ended without an exit, as when the cell exited while the worker was down and `--rm` removed it,
+    or `docker wait` failed, or the launcher has no `exited`, the attempt is failed at once without them, as before PBI 719.
+    The attempt ends `failed` at `now`, with a message that gives a stall and names the timeout,
+    or says the cell exited without reporting a result,
+    and, when the stage has tries left, a `retry_carry` of the tries spent; an attempt that used up the stage's tries carries none, as the engine's doesn't,
+    so a re-queue of the Failed item, or a NeedsInput item resumed, gives the next claim the stage's full tries.
+    The tries spent are the claim's, as the engine counts them from the carry `/context` hands the claim:
+    this attempt plus the failed attempts in a row before it in the claim, counting back to a passed one, and a stopped attempt spends none.
+    An attempt from before the item's latest `claimed` transition ends the count,
+    adding the `retry_carry` of the stage's last attempt before the claim, when it holds one.
+    Green's tries are the claim's, as the engine's `greenTries` counts them,
+    since open-pr, pr-review or address sending the item back to green within the claim spends the same budget:
+    every earlier green attempt that wasn't stopped and started at or after the item's latest `claimed` transition counts, a passed one too.
+    A green attempt from before that claim ends the count, adding the `retry_carry` of the run's last attempt before the claim
+    when that was a failed green one, the only carry the cell API hands green across claims.
+    With tries left under the SOP's `retries`, the item goes to Queued through `stalled`;
+    with none, a stage whose `on_fail` is `needs_input` asks a question and goes to NeedsInput through `blocked`,
+    and any other goes to Failed through `retries_exhausted`, with the stall message as the payload's `question`,
+    so the board's comment on the move says the attempt stalled.
+    An attempt of a step the SOP doesn't list, such as a base `merge`, has one try,
+    and its stall asks a question and goes to NeedsInput through `blocked`,
+    as a merge the engine can't finish does, rather than to Failed.
+    The worker's fenced launcher in `startWorker` passes the docker launcher's `hasExited`, `exited` and `watching` through,
+    so the tick's stall check hears that a cell exited, and how.
+    Each of those leaves InProgress, so the lease is cleared and its generation goes up,
+    and the stalled cell's next renewal gets `lost`.
+    An attempt with no `progress_at` is never checked.
+    Nor is one whose run's `cell_stopped_generation` equals the item's `lease_generation`,
+    which the kill switch, a cell's `stopped` report or a `POST release` sets:
+    its cell's exit was the factory's doing, so the attempt is left to lease expiry,
+    which ends it `stopped` and spends no try, even when the kill switch is cleared before the lease runs out.
   - **Concurrency.**
     Two concurrent `claimNext` calls with one Queued item return one claim and one null.
     Use `SELECT ... FOR UPDATE SKIP LOCKED`.
@@ -4089,6 +4213,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `commandTimeoutMinutes` is the YAML key `command_timeout_minutes`,
     15 (`DEFAULT_COMMAND_TIMEOUT_MINUTES`) when it's missing.
     A value that isn't a whole number above zero throws `ConfigError` naming it (PBI 399).
+    `liveEvidenceHours` is the YAML key `live_evidence_hours`,
+    24 (`DEFAULT_LIVE_EVIDENCE_HOURS`) when it's missing.
+    A value that isn't a whole number above zero throws `ConfigError` naming it,
+    and the readiness gate's failed config line quotes that error, so it names the key (PBI 960).
+    `liveEvidenceHours(yamlText)` reads that key alone, 24 when it's missing or wrong.
     `ciPendingMinutes` is the YAML key `ci_pending_minutes`,
     60 (`DEFAULT_CI_PENDING_MINUTES`) when it's missing,
     and a value that isn't a whole number above zero throws `ConfigError` naming it too (PBI 853).
@@ -4712,6 +4841,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     since nothing then proves the item red.
     Per Run contract 4,
     other scenarios are ignored here.
+    Since PBI 961, Red runs `bdd.run` with `--tags "<pbiTag>"` added,
+    so other scenarios don't run at Red,
+    and CI's run of the full suite at Green checks them.
   - `greenGate(results): { ok: boolean; findings: string[] }`,
     which is ok only when every scenario in the suite is green.
   - `traceability(results, criteriaCount: number, pbiTag: string): string[]`,
@@ -6050,7 +6182,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `runToken`,
   active overrides.
 - Produces:
-  - `interface Launcher { start(env: Record<string, string>): Promise<string>; stop(executionName: string): Promise<void>; }`,
+  - `interface Launcher { start(env: Record<string, string>): Promise<string>; stop(executionName: string): Promise<void>; exited?(executionName: string): Promise<CellExit | null>; tidy?(keep: string[]): Promise<void>; hasExited?(executionName: string): Promise<boolean>; watching?(executionName: string): Promise<boolean>; }`,
     implemented by `dockerLauncher(cfg)` for Phase 0a,
     `containerAppsLauncher(cfg)` for Phase 0b,
     and `fakeLauncher()` for tests.
@@ -6062,6 +6194,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       by value or by name.
       It returns the container id,
       and `stop` runs `docker stop`.
+      Given `watch`, which the worker sets to `watchCell`, it watches each cell it starts (PBI 719),
+      because `--rm` leaves nothing to read once the cell exits.
+      `watchCell` runs `docker logs --follow --timestamps --tail 100` and `docker wait`,
+      keeps the last 100 lines of each stream,
+      and resolves with `{ code, output }`, the two streams merged by timestamp,
+      or null when `docker wait` fails.
+      `exited` returns what the watch saw, or null while the cell runs.
+      `watching` is true while the watch on the cell hasn't ended, and false once it has, with or without an exit,
+      or for a cell it never watched.
+      `hasExited` runs `docker inspect -f {{.State.Running}}`, and is true when the cell isn't running or Docker no longer knows it.
+      Each tick, the scheduler asks `exited` about every InProgress item whose lease ran out,
+      before the transaction that expires the leases,
+      and then calls `tidy` with the execution names of every InProgress item's open run.
+      `tidy` forgets every other cell's exit and watches each kept cell not yet watched,
+      such as one started before a restart.
       A test with a stubbed `execFile` checks the exact argv:
       the six cell variables,
       the two model variables,
@@ -6579,11 +6726,25 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   - **CI poll.**
     Each `tick` runs `pollMergedCi`,
     which reads the checks on every Accepted item's `merge_sha` through the App's `RepoHost`.
-    `success` moves the item to Done through `dod_verified`.
+    `success` moves the item to Done through `dod_verified`,
+    unless the merged PR's body (`mergeView`) has a "Live evidence" section naming a worker log line or a route and what its answer holds.
+    Then `run.live_evidence` records it, and the item stays Accepted (PBI 960).
     A merge commit with no checks reported 60 minutes after the merge moves the item to Failed through `dod_failed`,
     with a comment that CI didn't run on main.
     Open PR heads need no poll,
     because Task 12's `/checks` asks `RepoHost` live on every call.
+  - **Live evidence (PBI 960).**
+    `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
+    `src/worker/running-factory.ts` builds one for the worker process: the factory's repo (`FACTORY_REPO` or the checkout's remote), its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `viewerApi` from `src/api/main.ts` for routes.
+    The lines come from `src/worker/process-output.ts`, which `src/worker/main.ts` imports first, so a line a module prints as it loads counts, and the worker's start is the process's (`performance.timeOrigin`).
+    `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
+    `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
+    For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
+    The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
+    Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
+    A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
+    Past `live_evidence_hours` without it, `run.live_evidence_overdue` holds the check, what was found and the commit, and Floor lists the item under Waiting on you with `why: "live-evidence"`.
+    Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
   - **A red main (PBI 255).**
     On `failure`,
     `pollMergedCi` compares the merge commit's `checkRuns` with its `firstParent`'s,
@@ -7195,7 +7356,7 @@ from spec §6 rows 1 to 7:
 | understand | Agent output lists each criterion with an `@ac-N` tag | `blocked`, with the agent's question |
 | specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
 | sign-off | No cell runs it. `decide` moves `next_stage` to `red` or back to `specify`, per Run contract 1 | none |
-| red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `bdd.run`, which overwrites the report, and `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
+| red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `itemRun(bdd.run, tag)`, which is `bdd.run` with `--tags "<tag>"` added, so only the item's own scenarios run and CI runs the rest (PBI 961). It overwrites the report, its attempt's note names the command for Run detail, and `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
 | green | The working tree is clean once Green's agent ends: `git.uncommitted()` lists each modified, deleted, staged or untracked path git doesn't ignore, leaving out the locked feature files `restoreLock` handles, and any such path fails the attempt before its gate runs, with one finding that names every path, while the engine commits and stashes none of them. A path that was already uncommitted before Green's agent began, such as `bdd.run`'s report, counts only when the agent changed it (PBI 535). `greenGate`, `commands.test` and `commands.lint` pass, and no locked feature file needed restoring. The green report is uploaded the same way. Then the `dod.md` criteria are checked per Run contract 11: the engine runs the `run:` lines, an agent judges the rest, and the verdicts go to `POST /policy-results`. A `failed` `dod.md` verdict counts as a green failure. A `person` verdict goes to the PR checklist unticked and doesn't fail green. When a `dod.md` line names a `ci:` check, Green pushes its commit and CI's checks on it stand in for `greenGate`, `commands.test` and `commands.lint`, and CI still running ends the claim at green, charging nothing (PBI 550) | 3 retries, then `retries_exhausted` |
 | self-review | The reviewer's last line is `APPROVED`, or `OPEN: 0`, which says the same, and every `pr-review.md` verdict it reported passed, with the verdicts sent to `POST /policy-results`. Either line with a failed verdict counts as another round. `DEADLOCK` or 5 rounds without approval means `blocked` | `blocked` |
 | open-pr | The agent's reply is the summary part of the PR body, cleaned by `cleanSummary` from `src/cell/pr-body.ts` (PBI 216). A reply that already starts with a `## Problem` heading is used unchanged. Otherwise a reply whose first fence line opens with a `markdown` or `md` info string, or none, keeps everything up to the first line that holds only a fence and leaves no code block inside the wrapper open, inner code blocks included (PBI 291). Anything after that line, such as a note with its own code block, is left out. A fence-only line counts as opening a bare inner block only when a `## ` heading outside a code block follows it, when it sits right under a `## ` heading whose section closing there would leave empty, or when that block closes and the next non-blank line after it is another fence-only line that would close the wrapper. Otherwise, when the line read as opening a bare inner block still leaves a later fence-only line that closes the wrapper with no inner block left open, both readings fit. If a `## ` heading outside a code block follows it only in the second reading, it opens a bare inner block, so a wrapped body with a bare code block before more sections reaches the PR whole (PBI 291), unless it has text right before it and a blank line, or nothing, after it. Spaced that way, it reads the same as a wrapper's end before a note whose code block holds a `## ` line, and as a bare block that starts with a blank line, so it gives the finding below rather than silently dropping the sections after the block (PBI 297). With no such heading, the spacing decides. A line with text right before it and a blank line, or nothing, after it closes the wrapper only when the bare code block it would open ends at a fence spaced as an opening fence, with a blank line, or nothing, before it and text right after it, as a note's code block would open, so a note after the wrapper is left out. When that bare code block ends at a fence spaced any other way, a line spaced as a closing fence gives the finding that it's not clear where the PR body ends, since a bare code block that starts with a blank line, with text after it in the body's last section, reads the same there (PBI 335). A line with a blank line before it and text right after it, whose block's closing fence has text right before it and a blank line after it, opens a bare inner block, so a bare code block with text after it in the body's last section is kept whole (PBI 291). A wrapper that never closes this way runs to the reply's last fence-only line (PBI 297). Any other line that both readings fit, and a line with a `## ` heading after it only in the second reading when no later line closes the wrapper or when it's spaced as a closing fence, means the reply doesn't show where the body ends. That fails the attempt with a finding that says it's not clear where the PR body ends, and the retry's brief asks for the PR body alone (PBI 297). Any other reply that wraps the body in one fenced block keeps only that fence's contents. Either way every `## ` heading must sit inside the wrapper, and the text before the first `## ` heading is dropped. A cleaned body that leaves a code block open fails the attempt with a finding that says the PR body leaves a code block open, and the retry's brief asks for the PR body alone (PBI 291). A reply that still doesn't start with `## Problem` fails the attempt with a finding that says the PR body must start with a `## Problem` heading, and the retry's brief tells the agent to reply with the PR body alone, with nothing before or after it. A failed agent call wrote no PR body, so `summaryOf` turns it into a finding that says the open-pr agent call failed, quoting the first line of what it reported, instead of opening the PR with an empty summary. That finding fails the attempt and goes into the retry's brief the same way. The run keeps the cleaned summary, so the body pr-review writes again once it passes is clean too. Then `dod.md` checked again when HEAD moved since `ctx.dodCheckedSha` (Run contract 11). The head is pushed before that check. When a `dod.md` line names a `ci:` check, CI is read on it with `readCi` before that check too, with or without a PR, so the check's verdict on the pushed head stands in for the line and the cell runs none of its command (PBI 807). CI still running there ends the claim with `ciPending` before any `dod.md` check, and the next claim runs open-pr again, its agent included, reading CI from the wait's `since` when the head is still the waited commit, instead of taking `openPrAfterCi`. A failure fails the check's line with its name and URL, stores the verdicts, and goes back to green with the failed checks, as `ciFailed` records them, before any PR is opened or updated. Then `openOrUpdatePr` with `Refs #<n>` in the body, a link to the repo's `pr-review.md` or the default, and the `dod.md` criteria as a checklist showing the cell's verdicts, for the person who merges to tick, then `POST /pr`, then `GET /checks?sha=<git.head()>` every 60s until `success`. Every later push, including a retry after "back to green", asks about its own new sha. On `failure`, back to green, counted against green's retries. On `none`, `blocked` with "no CI ran on the PR". Still `pending` once the repo's `ci_pending_minutes` (60 when the key is missing) has passed since the cell began waiting on a sha, and still `pending` when `/checks` is read once more then (PBI 853), counted per wait as in Run contract 6 and not from `check_watch.first_asked_at`, `blocked` with a question naming each check `/pending-checks` reports for it, which uses up none of green's retries. Each sha gets its own `ci_pending_minutes`, here and wherever the engine waits for CI, on the PR addresser's fix in pr-review and on the fix pushed in address (PBI 234). The stage ends with `/stage passed`, and the item stays InProgress for pr-review, which posts `pr_opened` carrying `prNumber`, `prUrl`, `tier` and `tierReasons` once it passes (PBI 128). Open-pr asks for no reviewers, so no person is asked to look while pr-review's rounds run. A repo host with no `postReview` and `resolveThread` gets no pr-review, and open-pr then calls `requestReviewers(repo, pr, config.reviewers)` once CI passes, inside its attempt, and posts `pr_opened` itself, in Run contract 9 order. When `ctx.prNumber` is set, the attempt first asks `prState` about it, and a merged PR ends the attempt failed with a message naming the PR, with no agent call, no PR write and no transition, since the poller or the webhook moves the item to Accepted (PBI 142). When `GET /checks` refuses the pushed commit, at open-pr, address or pr-review, the engine asks `prState` about the run's PR. A merged PR ends the attempt failed naming it as already merged, and one closed without a merge ends it failed naming it as closed without a merge. Neither sends a transition or runs another attempt, so the poller accepts or withdraws the item. While the PR is still open, or when `prState` itself fails, the refusal ends the attempt failed as before (PBI 212). An error the engine has no exit for ends the open attempt failed with the error's message before it is thrown, so no attempt is left at `started` | 1 retry for a reply that doesn't start with `## Problem`, or for an agent call that fails, then `blocked`. The rest as stated |
@@ -9330,6 +9491,10 @@ from spec §6 rows 1 to 7:
     as in the API process,
     which holds no GitHub client,
     the delivery is only recorded and the next poll reads the failure.
+
+- Stage 10's live evidence check (PBI 960) runs after the CI poll:
+  an item whose PR body names live evidence stays Accepted until the running factory shows it,
+  as Task 13's "Live evidence" bullet describes.
 
 **Interfaces:**
 - Consumes everything above,

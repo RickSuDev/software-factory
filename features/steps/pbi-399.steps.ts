@@ -35,6 +35,7 @@ import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi437 } from "./pbi-437.steps.ts";
+import { pbi960 } from "./pbi-960.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 180_000 };
@@ -143,7 +144,9 @@ const status = (r: Row, dry?: boolean) => dry || r.state === "passed" || r.state
 function fakeNpm(planFile: string, logFile: string, clockFile: string): string {
   return `#!/usr/bin/env node
 const fs = require("node:fs");
-const cmd = ["npm", ...process.argv.slice(2)].join(" ").replace(/["']/g, "").replace(/\\s+/g, " ").trim();
+// Red adds the item's tag filter to bdd.run (PBI 961). This file's scenarios all carry the item's tag, so Red's
+// scoped run plays the plan of bdd.run as the repo wrote it.
+const cmd = ["npm", ...process.argv.slice(2)].join(" ").replace(/["']/g, "").replace(/\\s+/g, " ").trim().replace(/ --tags @pbi-\\d+$/, "");
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, "utf8"));
 const log = fs.existsSync(${JSON.stringify(logFile)}) ? fs.readFileSync(${JSON.stringify(logFile)}, "utf8").split("\\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 const list = plan[cmd] || [{ minutes: 0, exit: 0 }];
@@ -492,6 +495,8 @@ When("the cell starts the run", long, async function () {
 // The poller reads a repo's config as valid when parseRepoConfig takes it (src/watcher/poller.ts's readiness), and
 // hands that to the readiness gate.
 When("the factory checks the repo's readiness for item {int}", async function (item: number) {
+  // PBI 960's feature shares this step, for its `live_evidence_hours`.
+  if (pbi960.active(this)) return pbi960.checkReadiness(this, item);
   const m = mine(this);
   let configValid = true;
   let configError: string | undefined;
@@ -683,7 +688,7 @@ Then("the cell ran none of the repo's commands", function () {
 });
 
 Then("the readiness check reports the repo's config as invalid", function () {
-  const r = mine(this).readiness;
+  const r = pbi960.active(this) ? pbi960.readiness(this) : mine(this).readiness;
   assert.ok(r, "the readiness check didn't run");
   assert.equal(r.ready, false, "the readiness check passed the item");
   assert.ok(r.results.some((v) => /\.factory\/config\.yml/.test(v.reason) && /valid/i.test(v.reason)),

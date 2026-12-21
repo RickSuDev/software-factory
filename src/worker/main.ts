@@ -23,7 +23,7 @@ import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
-import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
+import { dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
@@ -445,8 +445,13 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
       return name;
     },
     stop: (executionName) => d.launcher.stop(executionName),
-    // PBI 739: the stall check asks the launcher whether a cell exited, so the wrapper passes that through.
+    // PBI 719: the sweep reads how a dead cell exited, and then removes it, through the launcher the worker was given.
     ...(d.launcher.exited ? { exited: (executionName: string) => d.launcher.exited!(executionName) } : {}),
+    ...(d.launcher.tidy ? { tidy: (keep: string[]) => d.launcher.tidy!(keep) } : {}),
+    // PBI 739: the stall check asks the launcher whether a cell exited, so the wrapper passes that through.
+    ...(d.launcher.hasExited ? { hasExited: (executionName: string) => d.launcher.hasExited!(executionName) } : {}),
+    // PBI 719: and whether its watch may still read how an exited cell ended, so the stall check waits for that exit.
+    ...(d.launcher.watching ? { watching: (executionName: string) => d.launcher.watching!(executionName) } : {}),
   };
   const fenced: WorkerDeps = { ...d, launcher };
   // Before each tick the holder asks Postgres whether its session still holds the lock, so a holder that hears of its
@@ -691,7 +696,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     }
     : undefined;
   return startWorker({
-    pool, sources, repoHost, launcher: dockerLauncher({ image }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.

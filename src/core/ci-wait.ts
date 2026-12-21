@@ -26,3 +26,23 @@ export type CarriedPr = {
   selfReviewRounds: number;
   scenarios: [string, string | null, string][];
 };
+
+/**
+ * #974: the re-run a stage asked for on the commit it pushed, carried on its `ciPending` when it ends its claim right
+ * after asking, as a first CI wait does. `checks` are the checks the repo host took to re-run. `old` is each one's run
+ * as CI showed it before the re-run, by its URL and when it finished, so the next claim reads CI again only once each
+ * shows a new run. `notes` are what the factory said about the re-run, such as a check GitHub refused and why (PBI
+ * 420), which the next claim's pending-CI question or charged failure carries. The next claim asks for no second re-run.
+ */
+export type CarriedRerun = {
+  checks: string[];
+  old?: { name: string; url?: string; completedAt?: string }[];
+  notes?: string[];
+};
+
+/**
+ * #974: a CI re-run is rare, so the worker prints this line as main() starts, to show the factory it runs ends a
+ * re-run's claim through ci_pending. It's the item's live evidence (PBI 960). It isn't printed as a module loads, so a
+ * process that only imports one, such as cucumber's dry run, keeps a clean stdout.
+ */
+export const CI_RERUN_LINE = "worker: a stage that re-runs failed CI checks ends its claim through ci_pending, and its next claim reads the re-run (#974)";

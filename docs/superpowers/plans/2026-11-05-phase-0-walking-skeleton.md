@@ -676,7 +676,9 @@ A task that touches one of them follows this section and does not restate it.
    and once the cap has passed since `since`, and the read once more still finds a check running, it's `blocked` with the pending-CI question.
    Since #941 the `blocked` transition for the pending-CI question names the wait in `question.pendingCi`:
    `{ stageId, sha }`, the stage whose attempt was open and the commit CI stayed pending on,
-   and at address the `fixed` and `seen` threads its wait names, as `ciPending` does.
+   and at address the `fixed` and `seen` threads its wait names, as `ciPending` does,
+   and the `rerun` the waiting claim had asked for on that commit, as `ciPending.rerun` carries it (#974),
+   so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes.
    A question about cancelled CI names none.
    The control plane keeps it in `question.pending_ci` (migration 033),
    moves the run's `next_stage` to that stage, pr-review included, as `ci_pending` does,
@@ -694,7 +696,27 @@ A task that touches one of them follows this section and does not restate it.
    An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
-   A re-run's CI is still waited on inside the claim.
+   Since #974 a re-run ends the claim the same way.
+   Once `POST /rerun-checks` takes some checks,
+   `rerunOnce` reads `/checks` on the commit once more, at once,
+   with `running` true while a re-run check reads `pending` in `ciChecks` or still shows its old run.
+   A re-run that has finished by then is acted on in the claim, as before.
+   One still running throws `CiRunning` with the re-run's checks, whose message says the factory re-ran them and the re-run still runs,
+   and the stage reports its attempt `stopped` with `ciPending.rerun: { checks, old?, notes? }`,
+   `since` being when the re-run was asked for.
+   `old` is each re-run check's run before the re-run, by `url` and `completedAt`,
+   and `notes` are what the factory said about the re-run, such as `refusedNotes` for a check GitHub refused.
+   The cell API checks its shape, keeps it on the `ci_pending` transition, and hands it back as `ciWait.rerun`.
+   A claim whose `ciWait` names a re-run counts that commit as re-run already, so it asks for none,
+   and its `readCi` treats a re-run check still `pending` or still at its old run as CI still running,
+   ending the claim again with the same `rerun`.
+   Once the re-run has finished, the open attempt's message gets the carried `notes` and one `rerunNotes` sentence per re-run check,
+   and a failure is charged as before.
+   `backToGreen` adds the re-run sentences that name a failed check to Green's findings,
+   and the pending-CI question adds every sentence the factory said about re-running the commit.
+   With `holdClaimOnPendingCi` a re-run's CI is still waited on inside the claim.
+   A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
+   as #974's live evidence (PBI 960).
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -1340,6 +1362,8 @@ A task that touches one of them follows this section and does not restate it.
       then waits on `GET /checks` again,
       with a fresh pending-CI cap,
       as for any push.
+      Since #974 that wait is one read unless the cell holds its claim on pending CI:
+      a re-run still running there ends the claim with `ciPending.rerun`, as PBI 515's entry says.
       GitHub may still report the old failed run right after the re-run is asked for,
       above all for a check another app re-runs through `/rerequest`,
       so the factory notes each failed check's URL and `completedAt` first and reads CI as pending,
@@ -5670,6 +5694,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose `checksOnSha` answers `failure` too,
     when `ciChecksOnSha` on the commit still has a check `pending`,
     since the item's claim would count that as CI still running.
+    It skips one whose transition's `rerun.old` names a check that still shows that old run,
+    by the same URL and no later finish, when `checksOnSha` answers `failure` with no check `pending`,
+    since the claim that re-ran the failed checks counts that as the re-run still running (#974).
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.

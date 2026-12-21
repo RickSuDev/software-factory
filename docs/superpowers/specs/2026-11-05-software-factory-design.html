@@ -971,7 +971,21 @@ stateDiagram-v2
 
     The attempt ends failed with a message giving the reason,
 
-    and the item leaves InProgress at once, its lease released,
+    and when its cell has exited, the message also gives the cell's exit code
+
+    and holds the last 100 lines it printed, as a lease expiry's does (PBI 719).
+
+    Docker can say a cell is gone before the factory's watch on it has read its exit,
+
+    so while that watch still runs the check waits for a later tick,
+
+    and an attempt whose exit never comes is failed at the stall timeout.
+
+    When the watch ended without an exit, as for a cell that exited while the factory was down,
+
+    or the launcher can tell that the cell exited but not how, the attempt fails at once with the reason alone.
+
+    The item leaves InProgress at once, its lease released,
 
     so the stalled cell's next renewal is refused.
 

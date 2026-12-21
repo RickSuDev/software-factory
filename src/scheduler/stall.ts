@@ -30,12 +30,14 @@ export type StallDeps = {
   /** True when the cell with this execution name has exited, as the launcher that started it knows. */
   exited: (executionName: string) => Promise<boolean>;
   /**
-   * PBI 719: how the exited cell with this execution name ended, or null while the launcher can't tell yet. Given, a
-   * cell is called exited only once this answers, since Docker can say the cell is gone before the watch has read its
-   * exit, and the failed attempt's message then gives the exit code and the cell's last lines. A cell whose exit never
-   * comes is left to the stall timeout. Absent, the launcher's word that the cell exited is enough, as before.
+   * PBI 719: how the exited cell with this execution name ended; "pending" while the launcher's watch may still read it,
+   * since Docker can say the cell is gone before the watch has read its exit; null when the launcher can't tell, such as
+   * when the cell exited while the worker was down and `--rm` removed it, or `docker wait` failed. A cell whose exit is
+   * pending isn't called exited yet, and one whose watch never ends is left to the stall timeout. Given an exit, the
+   * failed attempt's message gives the exit code and the cell's last lines; given null, or absent, the launcher's word
+   * that the cell exited is enough, as before, and the message holds no exit detail.
    */
-  exit?: (executionName: string) => Promise<CellExit | null>;
+  exit?: (executionName: string) => Promise<CellExit | "pending" | null>;
   /** The SOP whose stage retries and on_fail apply. sop/default.yml, the one every cell runs, by default. */
   sop?: Sop;
 };
@@ -78,8 +80,9 @@ export async function checkStalls(d: StallDeps): Promise<Stalled[]> {
     let exit: CellExit | null = null;
     let exited = a.execution_name !== null && (await d.exited(a.execution_name));
     if (exited && d.exit) {
-      exit = await d.exit(a.execution_name!);
-      exited = exit !== null;
+      const e = await d.exit(a.execution_name!);
+      if (e === "pending") exited = false;
+      else exit = e;
     }
     const reason: Stalled["reason"] | null = exited ? "exited"
       : d.now.getTime() - a.progress_at.getTime() >= d.stallTimeoutMs ? "stalled" : null;

@@ -120,6 +120,27 @@ describe("dockerLauncher's exits (PBI 719)", () => {
     assert.equal(await launcher.exited!("other"), null);
   });
 
+  test("watching is true until the watch ends, with or without an exit, and false for a cell it never watched", async () => {
+    let n = 0;
+    const { run } = stub(() => `cell${++n}\n`);
+    const w = watches();
+    const launcher = dockerLauncher({ image: "i", run, watch: w.watch });
+    await launcher.start(cell);
+    await launcher.start(cell);
+    assert.equal(await launcher.watching!("cell1"), true);
+    assert.equal(await launcher.watching!("other"), false);
+    w.settle.get("cell1")!({ code: 1, output: "boom\n" });
+    w.settle.get("cell2")!(null);
+    await tick();
+    assert.equal(await launcher.watching!("cell1"), false);
+    assert.deepEqual(await launcher.exited!("cell1"), { code: 1, output: "boom\n" });
+    assert.equal(await launcher.watching!("cell2"), false);
+    const failing = dockerLauncher({ image: "i", run, watch: async () => { throw new Error("docker went away"); } });
+    const id = await failing.start(cell);
+    await tick();
+    assert.equal(await failing.watching!(id), false);
+  });
+
   test("a watch that fails leaves exited null", async () => {
     const { run } = stub(() => "abc123\n");
     const launcher = dockerLauncher({ image: "i", run, watch: async () => { throw new Error("docker went away"); } });

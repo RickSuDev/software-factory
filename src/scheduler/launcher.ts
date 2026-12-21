@@ -29,6 +29,12 @@ export interface Launcher {
    * A launcher without it leaves an exited cell's attempt to the timeout.
    */
   hasExited?(executionName: string): Promise<boolean>;
+  /**
+   * PBI 719: true while the launcher's watch on the cell may still read how it ended, so `exited` may yet answer. False
+   * once the watch is over, with or without an exit, or when nothing watches the cell. The stall check waits for an
+   * exited cell's exit only while this is true.
+   */
+  watching?(executionName: string): Promise<boolean>;
 }
 
 /** Runs a program and resolves with its stdout, and its stderr when it has one. It rejects as `execFile` does, with `stderr` on the error. */
@@ -175,14 +181,18 @@ export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: str
   const run = cfg.run ?? defaultRun;
   const watching = new Set<string>();
   const exits = new Map<string, CellExit>();
+  // The cells whose watch hasn't ended yet. A watch's exit is kept before the cell leaves this set.
+  const pending = new Set<string>();
   const watch = (id: string) => {
     if (!cfg.watch || watching.has(id)) return;
     watching.add(id);
+    pending.add(id);
     cfg.watch(id).then(
       (exit) => {
         if (exit && watching.has(id)) exits.set(id, exit);
+        pending.delete(id);
       },
-      () => {},
+      () => pending.delete(id),
     );
   };
   return {
@@ -203,10 +213,14 @@ export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: str
     async exited(id) {
       return exits.get(id) ?? null;
     },
+    async watching(id) {
+      return pending.has(id);
+    },
     async tidy(keep) {
       for (const id of watching) {
         if (keep.includes(id)) continue;
         watching.delete(id);
+        pending.delete(id);
         exits.delete(id);
       }
       for (const id of keep) watch(id);

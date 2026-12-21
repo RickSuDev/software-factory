@@ -200,7 +200,7 @@ describe("checkStalls (PBI 739)", dbTest, () => {
   });
   test("PBI 719: an exited cell's failed attempt gives its exit code and last lines, once the launcher can tell how it ended", async () => {
     const a = await running("green");
-    let exit: { code: number; output: string } | null = null;
+    let exit: { code: number; output: string } | "pending" = "pending";
     const run = (now: Date) =>
       checkStalls({ pool: db.pool, now, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => true, exit: async () => exit });
     // Docker has removed the cell, but the watch hasn't read its exit yet: the check waits for it.
@@ -215,12 +215,22 @@ describe("checkStalls (PBI 739)", dbTest, () => {
     assert.equal(s.failure_reason, s.message);
   });
 
-  test("PBI 719: an exited cell whose exit never comes is still failed at the stall timeout", async () => {
+  test("PBI 719: an exited cell whose watch never ends is still failed at the stall timeout", async () => {
     const a = await running("green");
     const run = (now: Date) =>
-      checkStalls({ pool: db.pool, now, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => true, exit: async () => null });
+      checkStalls({ pool: db.pool, now, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => true, exit: async () => "pending" });
     assert.deepEqual(await run(at(5)), []);
     assert.equal((await run(at(10)))[0]?.reason, "stalled");
     assert.equal((await attemptRow(a.run, 1)).status, "failed");
+  });
+
+  test("PBI 719: an exited cell the launcher can't tell the exit of is failed at once, without the exit detail, as before", async () => {
+    const a = await running("green");
+    const r = await checkStalls({ pool: db.pool, now: at(1), stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => true, exit: async () => null });
+    assert.equal(r[0]?.reason, "exited");
+    const s = await attemptRow(a.run, 1);
+    assert.equal(s.status, "failed");
+    assert.match(s.message, /exited without reporting a result/);
+    assert.doesNotMatch(s.message, /exited with code/);
   });
 });

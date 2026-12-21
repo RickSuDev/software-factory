@@ -121,7 +121,11 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
       pool: d.pool, now: d.now, stallTimeoutMs: d.stallTimeoutMs ?? STALL_TIMEOUT_MS,
       exited: async (name) => (await d.launcher.hasExited?.(name)) ?? false,
       // PBI 719: a launcher that keeps how its cells ended hands the exit code and last lines to the failed attempt.
-      ...(d.launcher.exited ? { exit: d.launcher.exited.bind(d.launcher) } : {}),
+      // It waits for the exit only while the launcher's watch may still read it, and fails the attempt without it after.
+      ...(d.launcher.exited ? {
+        exit: async (name: string) =>
+          (await d.launcher.exited!(name)) ?? ((await d.launcher.watching?.(name)) ? "pending" as const : null),
+      } : {}),
     });
   });
   w.step("tidying cell watches");

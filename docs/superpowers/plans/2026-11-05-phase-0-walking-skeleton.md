@@ -1454,7 +1454,7 @@ A task that touches one of them follows this section and does not restate it.
       `release` and `moveSop`,
       with a 4xx,
       so a method that handles one on its own fails a test.
-      PBI 784, #806: the engine sends each report through `rejecting`,
+      #784, #806: the engine sends each report through `rejecting`,
       which turns a `Rejected` into `ReportRejected`,
       naming the report:
       `<stage> attempt <n>'s <status> report`,

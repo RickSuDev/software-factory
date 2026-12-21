@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ContainerAppsAPIClient } from "@azure/arm-appcontainers";
-import { containerAppsLauncher, dockerLauncher, ensureEgress, fakeLauncher, type JobsClient, type Run } from "./launcher.ts";
+import { containerAppsLauncher, dockerLauncher, ensureEgress, fakeLauncher, mergeLogs, watchCell, type CellExit, type Follow, type JobsClient, type Run } from "./launcher.ts";
 
 const token = "a".repeat(64);
 const runId = "00000000-0000-4000-8000-000000000001";
@@ -11,11 +11,12 @@ const secrets = { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-OWNER-SECRET", GITHUB_A
 const proxy = "http://factory-egress:3128";
 
 /** A stubbed `execFile`: records each call and answers from `reply`, which may throw like a failed command. */
-function stub(reply: (args: string[]) => string = () => "") {
+function stub(reply: (args: string[]) => string | { stdout: string; stderr: string } = () => "") {
   const calls: string[][] = [];
   const run: Run = async (file, args) => {
     calls.push([file, ...args]);
-    return { stdout: reply(args) };
+    const r = reply(args);
+    return typeof r === "string" ? { stdout: r } : r;
   };
   return { calls, run };
 }
@@ -70,11 +71,155 @@ describe("dockerLauncher", () => {
       return args.at(-1) === "live" ? "true\n" : "false\n";
     });
     const launcher = dockerLauncher({ image: "i", run });
-    assert.equal(await launcher.exited!("live"), false);
-    assert.equal(await launcher.exited!("done"), true);
-    assert.equal(await launcher.exited!("gone"), true);
-    await assert.rejects(launcher.exited!("broken"), /Command failed/);
+    assert.equal(await launcher.hasExited!("live"), false);
+    assert.equal(await launcher.hasExited!("done"), true);
+    assert.equal(await launcher.hasExited!("gone"), true);
+    await assert.rejects(launcher.hasExited!("broken"), /Command failed/);
     assert.deepEqual(calls[0], ["docker", "inspect", "-f", "{{.State.Running}}", "live"]);
+  });
+});
+
+describe("dockerLauncher's exits (PBI 719)", () => {
+  /** A watch the test settles by hand, per cell. */
+  function watches() {
+    const settle = new Map<string, (exit: CellExit | null) => void>();
+    const watched: string[] = [];
+    const watch = (id: string) => {
+      watched.push(id);
+      return new Promise<CellExit | null>((resolve) => settle.set(id, resolve));
+    };
+    return { settle, watched, watch };
+  }
+  const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+  test("still starts a cell with --rm, and watches it from the start", async () => {
+    const { calls, run } = stub(() => "abc123\n");
+    const w = watches();
+    await dockerLauncher({ image: "i", run, watch: w.watch }).start(cell);
+    assert.ok(calls[0]!.includes("--rm"));
+    assert.deepEqual(w.watched, ["abc123"]);
+  });
+
+  test("exited is null while the cell runs, and gives what the watch saw once it exits", async () => {
+    const { run } = stub(() => "abc123\n");
+    const w = watches();
+    const launcher = dockerLauncher({ image: "i", run, watch: w.watch });
+    await launcher.start(cell);
+    assert.equal(await launcher.exited!("abc123"), null);
+    w.settle.get("abc123")!({ code: 1, output: "boom\n" });
+    await tick();
+    assert.deepEqual(await launcher.exited!("abc123"), { code: 1, output: "boom\n" });
+  });
+
+  test("exited is null for a cell it never watched, and for one whose watch couldn't tell", async () => {
+    const { run } = stub(() => "abc123\n");
+    const launcher = dockerLauncher({ image: "i", run, watch: async () => null });
+    await launcher.start(cell);
+    await tick();
+    assert.equal(await launcher.exited!("abc123"), null);
+    assert.equal(await launcher.exited!("other"), null);
+  });
+
+  test("watching is true until the watch ends, with or without an exit, and false for a cell it never watched", async () => {
+    let n = 0;
+    const { run } = stub(() => `cell${++n}\n`);
+    const w = watches();
+    const launcher = dockerLauncher({ image: "i", run, watch: w.watch });
+    await launcher.start(cell);
+    await launcher.start(cell);
+    assert.equal(await launcher.watching!("cell1"), true);
+    assert.equal(await launcher.watching!("other"), false);
+    w.settle.get("cell1")!({ code: 1, output: "boom\n" });
+    w.settle.get("cell2")!(null);
+    await tick();
+    assert.equal(await launcher.watching!("cell1"), false);
+    assert.deepEqual(await launcher.exited!("cell1"), { code: 1, output: "boom\n" });
+    assert.equal(await launcher.watching!("cell2"), false);
+    const failing = dockerLauncher({ image: "i", run, watch: async () => { throw new Error("docker went away"); } });
+    const id = await failing.start(cell);
+    await tick();
+    assert.equal(await failing.watching!(id), false);
+  });
+
+  test("a watch that fails leaves exited null", async () => {
+    const { run } = stub(() => "abc123\n");
+    const launcher = dockerLauncher({ image: "i", run, watch: async () => { throw new Error("docker went away"); } });
+    await launcher.start(cell);
+    await tick();
+    assert.equal(await launcher.exited!("abc123"), null);
+  });
+
+  test("tidy forgets the cells it isn't told to keep, and watches a kept cell it doesn't watch yet, once", async () => {
+    let n = 0;
+    const { run } = stub(() => `cell${++n}\n`);
+    const w = watches();
+    const launcher = dockerLauncher({ image: "i", run, watch: w.watch });
+    await launcher.start(cell);
+    await launcher.start(cell);
+    w.settle.get("cell1")!({ code: 1, output: "a\n" });
+    w.settle.get("cell2")!({ code: 2, output: "b\n" });
+    await tick();
+    // cell9 was started before a restart, so no watch follows it yet.
+    await launcher.tidy!(["cell2", "cell9"]);
+    await launcher.tidy!(["cell2", "cell9"]);
+    assert.equal(await launcher.exited!("cell1"), null);
+    assert.deepEqual(await launcher.exited!("cell2"), { code: 2, output: "b\n" });
+    assert.deepEqual(w.watched, ["cell1", "cell2", "cell9"]);
+  });
+});
+
+describe("watchCell (PBI 719)", () => {
+  test("follows the cell's logs and waits for its exit code, merging both streams' last lines oldest first", async () => {
+    const { calls, run } = stub((args) => (args[0] === "wait" ? "1\n" : ""));
+    const follows: string[][] = [];
+    const follow: Follow = async (args, onOut, onErr) => {
+      follows.push(args);
+      onOut("2026-12-11T05:00:00.000000001Z starting green\n2026-12-11T05:00:00.0");
+      onErr("2026-12-11T05:00:00.000000002Z boom\n");
+      onOut("00000003Z still going\n");
+    };
+    assert.deepEqual(await watchCell("abc123", run, follow), { code: 1, output: "starting green\nboom\nstill going\n" });
+    assert.deepEqual(follows, [["logs", "--follow", "--timestamps", "--tail", "100", "abc123"]]);
+    assert.deepEqual(calls, [["docker", "wait", "abc123"]]);
+  });
+
+  test("keeps only the last 100 lines", async () => {
+    const { run } = stub(() => "1\n");
+    const ts = (i: number) => `2026-12-11T05:00:00.${String(i).padStart(9, "0")}Z`;
+    const follow: Follow = async (_args, onOut) => {
+      for (let i = 1; i <= 150; i++) onOut(`${ts(i)} line ${i}\n`);
+    };
+    const exit = await watchCell("abc123", run, follow);
+    const lines = exit!.output.trimEnd().split("\n");
+    assert.equal(lines.length, 100);
+    assert.equal(lines[0], "line 51");
+    assert.equal(lines.at(-1), "line 150");
+  });
+
+  test("is null when Docker can't wait on the cell, and keeps the code when its logs fail", async () => {
+    const gone = stub(() => { throw fail("Error response from daemon: No such container: abc123"); });
+    assert.equal(await watchCell("abc123", gone.run, async () => {}), null);
+    const ok = stub(() => "137\n");
+    assert.deepEqual(await watchCell("abc123", ok.run, async () => { throw new Error("logs failed"); }), { code: 137, output: "" });
+  });
+
+  test("a line longer than 32,000 characters keeps its timestamp, so it sorts by it, and its text's last 32,000 characters", async () => {
+    const { run } = stub(() => "1\n");
+    const blob = "x".repeat(40_000) + "end";
+    const follow: Follow = async (_args, onOut, onErr) => {
+      onOut(`2026-12-11T05:00:00.000000001Z first\n`);
+      onOut(`2026-12-11T05:00:00.000000002Z ${blob.slice(0, 20_000)}`);
+      onOut(`${blob.slice(20_000)}\n`);
+      onErr(`2026-12-11T05:00:00.000000003Z last\n`);
+    };
+    const lines = (await watchCell("abc123", run, follow))!.output.split("\n");
+    assert.equal(lines[0], "first");
+    assert.equal(lines[1], blob.slice(-32_000));
+    assert.equal(lines[2], "last");
+  });
+
+  test("mergeLogs keeps a line's text after its timestamp, spaces and all", () => {
+    assert.equal(mergeLogs("2026-12-11T05:00:00.000000001Z a  b\n", "2026-12-11T05:00:00.000000000Z \n"), "\na  b\n");
   });
 });
 

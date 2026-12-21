@@ -22,6 +22,7 @@ import type { Launcher } from "./launcher.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
+import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
 const DAY_MS = 86_400_000;
@@ -51,12 +52,16 @@ export type TickDeps = {
   filesMemo?: FilesMemo;
   /** PBI 369: each repo's `failed_recheck_hours` kept across ticks. Absent, each pass reads config.yml afresh. */
   recheckHours?: RecheckHoursMemo;
+  /** PBI 960: what the live evidence check read from GitHub, kept across ticks. Absent, each pass reads afresh. */
+  liveEvidence?: LiveEvidenceMemo;
   /**
    * The transaction each claim runs in, its pick, lease and pins (PBI 582). The worker runs it on its lock connection,
    * so a claim holds an item's row lock only while the worker's lock session lives, and can't commit once that session
    * has ended. withTx on the pool by default.
    */
   claimTx?: <T>(fn: (c: pg.PoolClient) => Promise<T>) => Promise<T>;
+  /** PBI 960: the factory as it runs now, which the live evidence check reads. Absent, no item's live evidence is checked. */
+  factory?: RunningFactory;
 };
 export type TickResult = { started: string[]; stopped: string[]; expired: string[] };
 
@@ -107,6 +112,13 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   await chaseFeatureChanges(d);
   w.step("polling merged CI");
   await pollMergedCi(d);
+  if (d.factory) {
+    w.step("checking live evidence");
+    await checkLiveEvidence({
+      pool: d.pool, repoHost: d.repoHost, backlogFor: d.backlogFor, now: d.now, factory: d.factory,
+      ...(d.liveEvidence ? { memo: d.liveEvidence } : {}),
+    });
+  }
   w.step("re-checking Failed items");
   await recheckFailed(d);
   // Prepare restart (PBI 140): cells are told to stop at their next renewal and wrap up in their own time. The scheduler
@@ -343,7 +355,7 @@ export type CiMemo = Map<string, number>;
 export type FilesMemo = Map<string, boolean>;
 const FILES_MEMO_MAX = 10_000;
 
-type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo">;
+type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo" | "factory">;
 
 /**
  * An Accepted item is Done once CI on its merge commit passes, and Failed when it never reports within an hour. A red
@@ -581,13 +593,13 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
     `select i.id as item_id, r.id as run_id, r.repo_id, r.merge_sha, r.pr_number, repo.url as repo_url, i.source_id, i.external_id,
        (select max(e.at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted') as merged_at
      from item i join run r on r.item_id = i.id and r.ended_at is null and r.merge_sha is not null join repo on repo.id = r.repo_id
-     where i.state = 'Accepted' and r.waits_on_branch is null
+     where i.state = 'Accepted' and r.waits_on_branch is null and r.live_evidence is null
      order by merged_at nulls last`,
   );
   for (const row of r.rows) {
     await isolated(`polling CI for item ${row.item_id}`, async () => {
       const v = await verdictOn(d, status, row);
-      if (v.kind === "passed") return void (await withTx(d.pool, (c) => transitionItem(c, row.item_id, "dod_verified", system)));
+      if (v.kind === "passed") return void (await passedOnMain(d, row));
       if (v.kind === "not yet") return;
       if (v.kind === "wait") {
         await withTx(d.pool, (c) => waitOnMain(d, c, row, v));
@@ -610,6 +622,23 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
       await charge(d, row, v.body, checks);
     });
   }
+}
+
+/**
+ * CI passed on main for the item's merge. It's Done, unless its PR's "Live evidence" section names evidence (PBI 960):
+ * then the run records it and the item stays Accepted until checkLiveEvidence sees the running factory show it. Only an
+ * item of the repo the running factory runs is held so: the factory can't show a change merged into another repo.
+ * `also` runs in the same transaction either way.
+ */
+async function passedOnMain(d: MergedCiDeps, row: { item_id: string; run_id: string; pr_number: number | null; repo_url: string },
+  also?: (c: pg.PoolClient) => Promise<unknown>) {
+  const repo = repoName(row.repo_url);
+  const evidence = isFactoryRepo(d.factory, repo) ? await evidenceOfPr(d.repoHost, repo, row.pr_number) : null;
+  await withTx(d.pool, async (c) => {
+    await also?.(c);
+    if (evidence) await c.query("update run set live_evidence = $2 where id = $1", [row.run_id, JSON.stringify(evidence)]);
+    else await transitionItem(c, row.item_id, "dod_verified", system);
+  });
 }
 
 /** Fails the item and comments why. With `broke`, the merge broke main: the break is recorded in the same transaction. */
@@ -667,12 +696,12 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
       if (green) await d.pool.query("update main_break set cleared_at = $2, cleared_sha = $3 where id = $1", [b.id, d.now, green]);
     });
   }
-  const waiting = await d.pool.query<{ item_id: string; run_id: string; merge_sha: string; branch: string; repo_url: string; files: string[] | null; requeued: boolean }>(
-    `select i.id as item_id, r.id as run_id, r.merge_sha, r.waits_on_branch as branch, repo.url as repo_url, r.locked_files as files,
+  const waiting = await d.pool.query<{ item_id: string; run_id: string; merge_sha: string; pr_number: number | null; branch: string; repo_url: string; files: string[] | null; requeued: boolean }>(
+    `select i.id as item_id, r.id as run_id, r.merge_sha, r.pr_number, r.waits_on_branch as branch, repo.url as repo_url, r.locked_files as files,
        (select e.payload->>'event' from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted'
         order by e.at desc, e.id desc limit 1) = 'requeued_merged' as requeued
      from item i join run r on r.item_id = i.id and r.ended_at is null and r.merge_sha is not null join repo on repo.id = r.repo_id
-     where i.state = 'Accepted' and r.waits_on_branch is not null
+     where i.state = 'Accepted' and r.waits_on_branch is not null and r.live_evidence is null
      order by (select max(e.at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted') nulls last`,
   );
   for (const row of waiting.rows) {
@@ -687,10 +716,7 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
         await d.pool.query("update run set features_missing = $2 where id = $1", [row.run_id, missing]);
         return;
       }
-      await withTx(d.pool, async (c) => {
-        await c.query("update run set features_missing = null where id = $1", [row.run_id]);
-        await transitionItem(c, row.item_id, "dod_verified", system);
-      });
+      await passedOnMain(d, row, (c) => c.query("update run set features_missing = null where id = $1", [row.run_id]));
     });
   }
 }

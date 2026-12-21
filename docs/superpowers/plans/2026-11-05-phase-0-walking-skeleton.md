@@ -695,6 +695,8 @@ A task that touches one of them follows this section and does not restate it.
    `backToGreen` adds the re-run sentences that name a failed check to Green's findings,
    and the pending-CI question adds every sentence the factory said about re-running the commit.
    With `holdClaimOnPendingCi` a re-run's CI is still waited on inside the claim.
+   A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
+   as #974's live evidence (PBI 960).
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.

@@ -39,3 +39,10 @@ export type CarriedRerun = {
   old?: { name: string; url?: string; completedAt?: string }[];
   notes?: string[];
 };
+
+/**
+ * #974: a CI re-run is rare, so the worker prints this line as main() starts, to show the factory it runs ends a
+ * re-run's claim through ci_pending. It's the item's live evidence (PBI 960). It isn't printed as a module loads, so a
+ * process that only imports one, such as cucumber's dry run, keeps a clean stdout.
+ */
+export const CI_RERUN_LINE = "worker: a stage that re-runs failed CI checks ends its claim through ci_pending, and its next claim reads the re-run (#974)";

@@ -4037,6 +4037,16 @@ Feature: Export invoices to CSV
 
     A BFF the run didn't start is never listed, so it's left running.
 
+    PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
+
+    and the failure names each one by its process id, its port and the scenario that started it.
+
+    They don't ask whether each port such a BFF listened on is free:
+
+    once a BFF has exited, its port is the machine's again,
+
+    and a server another scenario starts beside the run may take it (PBI 829).
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.

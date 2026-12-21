@@ -5958,6 +5958,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
+  PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
+  which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
+  A port a BFF freed that another process took afterwards doesn't fail it,
+  since a server another scenario starts beside the run may land there (PBI 829).
+  `src/bdd/run-end-check.test.ts` covers it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,

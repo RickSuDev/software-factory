@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { freePort } from "../../src/bdd/ports.ts";
+import { runEndCheck } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { answers } from "./pbi-288.steps.ts";
 
@@ -665,10 +666,10 @@ Then("the BFF the test started itself is still running and answering on its port
 
 /**
  * The check "every port a BFF in the run listened on is free", which PBI 829's steps make too: undefined when it
- * passes, and otherwise the message it fails with.
+ * passes, and otherwise the message it fails with. A port is the run's to free, not to keep free: once a BFF of the
+ * run has exited, another scenario beside the run may open a server on its port. So the check fails only for a BFF of
+ * the run still running, which would still hold its port, and names it (src/bdd/run-end-check.ts).
  */
 export async function portCheck(world: object): Promise<string | undefined> {
-  const taken: number[] = [];
-  for (const b of runBffs(world)) if (!(await free(b.port))) taken.push(b.port);
-  return taken.length === 0 ? undefined : `ports ${taken.join(", ")}, which the run's BFFs listened on, are taken`;
+  return runEndCheck(runBffs(world), running);
 }

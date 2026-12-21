@@ -33,6 +33,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { next, type ItemEvent } from "../../src/core/states.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -454,6 +455,8 @@ Then("the green stage runs on the branch as it was before the claim", function (
 });
 
 Then("when the {word} stage begins, the item's branch head is a merge commit", function (stage: string) {
+  // PBI 928's claim at open-pr runs on PBI 807's harness.
+  if (pbi928.active(this)) return pbi928.stageBeginsOnMerge(this, stage);
   const it = only(this);
   const s = atStart(it, stage);
   const ps = parents(it, s.head);
@@ -462,6 +465,7 @@ Then("when the {word} stage begins, the item's branch head is a merge commit", f
 
 Then("one of that merge's parents is commit {string} of {string}", function (name: string, base: string) {
   assert.equal(base, "main");
+  if (pbi928.active(this)) return pbi928.mergeHasParent(this, "open-pr", name);
   const it = only(this);
   const stage = it.stage;
   const ps = parents(it, atStart(it, stage).head);
@@ -521,6 +525,7 @@ Then("the test {string} passes on the item's branch", function (test: string) {
 });
 
 Then("the item moves to Needs input with the question {string}", function (question: string) {
+  if (pbi928.active(this)) return pbi928.needsInput(this, question);
   const last = transitions(only(this)).at(-1);
   assert.ok(last, "the cell sent no transition");
   assert.equal(next("InProgress", last.event as ItemEvent), "NeedsInput", `the last transition was ${last.event}`);
@@ -538,6 +543,7 @@ function noMarkers(world: object): void {
 }
 
 Then("no PR is opened for the item", function () {
+  if (pbi928.active(this)) return pbi928.noPr(this);
   const it = only(this);
   assert.ok(it.ran, "the claim didn't run");
   assert.deepEqual(it.cell.prBodies, [], "a PR was opened");

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { DEADLOCK, putBackWithoutFix } from "./deadlock.ts";
+import { DEADLOCK, missingFix, putBackWithoutFix } from "./deadlock.ts";
 
 // These tests build a git repo of their own, with a commit before the fix and the fix's commit on top, so they need no
 // history from the repo they run in: `npm test` also runs in copies of the code that have no .git, or a shallow one.
@@ -69,4 +69,27 @@ test("putBackWithoutFix keeps the regression test as it is", (t) => {
   assert.deepEqual(made.putBack, []);
   assert.equal(made.problems.length, 1);
   assert.throws(() => readFileSync(join(dir, DEADLOCK.regressionTest)));
+});
+
+test("missingFix says nothing of a branch that holds the fix, however far main has moved on past it", (t) => {
+  const { root, fix } = history(t);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=deadlock-test", "-c", "user.email=deadlock-test@example.invalid", ...args], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  git("checkout", "--quiet", "-b", "item");
+  git("commit", "--quiet", "--allow-empty", "--no-verify", "-m", "the item's own commit");
+  assert.equal(missingFix(root, "HEAD", fix), null);
+});
+
+test("missingFix says a branch without the fix doesn't hold #971's deadlock fix, naming the fix's commit", (t) => {
+  const { root, fix } = history(t);
+  execFileSync("git", ["checkout", "--quiet", `${fix}^`], { cwd: root, stdio: "ignore" });
+  const said = missingFix(root, "HEAD", fix);
+  assert.ok(said);
+  assert.match(said, /branch doesn't hold #971's deadlock fix/);
+  assert.ok(said.includes(fix));
+  assert.doesNotMatch(said, /doesn't hold (origin\/)?main\b/i);
 });

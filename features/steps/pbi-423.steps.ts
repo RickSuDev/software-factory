@@ -53,6 +53,7 @@ import { ctx as ctx260 } from "./pbi-260.steps.ts";
 import { ctx as ci292, install as install292, keyOf, namesWord, settled, shaOf } from "./pbi-292.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
@@ -318,8 +319,25 @@ function commentsNow(world: object, stage: string): Record<string, unknown> {
   return { trustedComments, threadCommentCounts };
 }
 
-/** PBI 515's steps run the next claim from pr-review too. */
-export async function runNextClaim(world: object, stage: string): Promise<void> {
+/** #941: the person's answer to the question the first claim asked, which the next claim carries, and when it came. */
+export type Answered = { decision: { kind: string; text: string; baseFailure?: boolean }; at: Date };
+
+/**
+ * #941: the wait the cell API hands the first claim after a person answered the pending-CI question: the question's
+ * `pendingCi`, when its stage is the one the claim resumes at, with the cap counted from the answer.
+ */
+function answeredWait(calls: CellCtx["calls"], stage: string, at: Date): Record<string, unknown> | undefined {
+  const asked = calls.filter((x) => x.route === "/transition" && x.body.event === "blocked").at(-1);
+  const p = asked?.body.question?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown } | undefined;
+  if (!p || p.stageId !== stage || typeof p.sha !== "string") return undefined;
+  return { stageId: stage, sha: p.sha, since: at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}) };
+}
+
+/**
+ * PBI 515's steps run the next claim from pr-review too. #941's run it after a person answered the question the first
+ * claim asked: that claim left the item in Needs input, and the next one carries the answer as its decision.
+ */
+export async function runNextClaim(world: object, stage: string, answered?: Answered): Promise<void> {
   const m = mine(world);
   const run = cell(world);
   const first: Claim = { calls: run.calls, error: run.error, startedOn: null };
@@ -331,8 +349,12 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
   let queued: string | null = null;
   try {
     const state = endState(run);
-    const at = resumesFrom(world);
-    if (state !== "Queued" || at !== stage) queued = `the first claim left the item ${state}, its run resuming from ${at}`;
+    if (answered) {
+      if (state !== "NeedsInput") queued = `the first claim left the item ${state}, with no question to answer`;
+    } else {
+      const at = resumesFrom(world);
+      if (state !== "Queued" || at !== stage) queued = `the first claim left the item ${state}, its run resuming from ${at}`;
+    }
   } catch (e) {
     queued = `the first claim failed: ${e instanceof Error ? e.message : String(e)}`;
   }
@@ -355,7 +377,7 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
   git(dir, "config", "user.email", "cell@example.com");
   git(dir, "config", "user.name", "cell");
   Object.assign(run, {
-    dir, nextStage: stage, decision: null, prNumber: pr ? Number(pr.body.prNumber) : run.prNumber,
+    dir, nextStage: stage, decision: answered?.decision ?? null, prNumber: pr ? Number(pr.body.prNumber) : run.prNumber,
     calls: [], agentCalls: [], stage: "", prBodies: [], result: null, error: null, earlierCalls: first.calls,
     startHead: git(dir, "rev-parse", "HEAD"),
   });
@@ -363,10 +385,12 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
   // is resumed at that CI read: the cell API hands the next claim the commit and when the stage began waiting on it.
   const waited = first.calls.filter((x) => x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending).at(-1);
   // Address's wait also names the threads its addresser marked fixed and those its attempt left open, which the cell
-  // API hands on as `fixed` and `seen` (#808).
-  const ciWait = waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since),
+  // API hands on as `fixed` and `seen` (#808). A stage that ended its claim on a re-run it asked for says what it re-ran
+  // and what the factory said about it, which the cell API hands on as `rerun` (#974).
+  const ciWait = answered ? answeredWait(first.calls, stage, answered.at) : waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since),
     ...(waited.body.ciPending.fixed ? { fixed: waited.body.ciPending.fixed } : {}),
-    ...(waited.body.ciPending.seen ? { seen: waited.body.ciPending.seen } : {}) } : undefined;
+    ...(waited.body.ciPending.seen ? { seen: waited.body.ciPending.seen } : {}),
+    ...(waited.body.ciPending.rerun !== undefined ? { rerun: waited.body.ciPending.rerun } : {}) } : undefined;
   run.context = { ...run.context, stageAttempts: attempts, failedCiHeads, ...(ciWait ? { ciWait } : {}), ...commentsNow(world, stage) };
   m.claim = 2;
   m.startedOn = null;
@@ -378,10 +402,13 @@ When("the next claim's cell runs from open-pr", LONG, async function () {
   // PBI 928's claim runs on PBI 807's harness, with main gaining a commit just before it.
   if (pbi928.active(this)) return pbi928.runFromOpenPr(this);
   if (pbi807.active(this)) return pbi807.runFromOpenPr(this);
+  // #941's next claim comes after a person answered the pending-CI question.
+  if (pbi941.active(this)) return pbi941.nextClaim(this, "open-pr");
   await runNextClaim(this, "open-pr");
 });
 
 When("the next claim's cell runs from address", LONG, async function () {
+  if (pbi941.active(this)) return pbi941.nextClaim(this, "address");
   await runNextClaim(this, "address");
 });
 

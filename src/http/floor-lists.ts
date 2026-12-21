@@ -12,9 +12,10 @@ export type PartOf = { id: string; external_id: string } | null;
 /**
  * What a row of "Waiting on you" waits on. A question or sign-off waits from the oldest open question's asked_at. An
  * item in review waits from its move to InReview, a Not ready item from its move to NotReady, one that failed on main
- * from its move to Failed, and a feature change request (PBI 366) from its move to FeatureChangeRequest.
+ * from its move to Failed, and a feature change request (PBI 366) from its move to FeatureChangeRequest. An Accepted item
+ * whose live evidence is overdue (PBI 960) waits from when the running factory began running a commit with its merge.
  */
-export type WaitingWhy = "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change";
+export type WaitingWhy = "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
 
 export type WaitingOnYouRow = Issue & OpenPr & {
   id: string; title: string; state: string;
@@ -29,6 +30,8 @@ export type WaitingOnYouRow = Issue & OpenPr & {
   rechecked?: Date | null;
   /** True for an item in FeatureChangeRequest (PBI 366). */
   feature_change?: boolean;
+  /** PBI 960: the live evidence check, what the factory found and the commit it runs, for an item whose evidence is overdue. */
+  live_evidence?: { check: string; found: string; commit: string };
   partOf: PartOf;
 };
 

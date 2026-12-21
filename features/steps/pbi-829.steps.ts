@@ -16,7 +16,9 @@
 // under it, #468's practice runs included, makes its scratch directory there, and #468's stand-in BFFs write their
 // records into those. The other process watches that directory, and as soon as a recorded BFF's process is gone, opens
 // a server on its port and says so on its stdout. Its TMPDIR is its own, so it never takes a port of a run outside it.
-import { After, Given, Then, When } from "@cucumber/cucumber";
+// The scenario "as CI runs it" has no Given: a Before hook starts the same process for it, in place of the rest of the
+// suite's servers, which in CI take a freed port only now and then.
+import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -353,8 +355,10 @@ setInterval(scan, 20);
 console.log("watching " + dir);
 `;
 
-Given("another process that opens a server on each port a BFF of a BDD run listens on, as soon as that BFF exits", { timeout: 60_000 }, async function () {
-  const c = ctx(this);
+/** Starts another process, outside any BDD run, that takes each port a BFF of a run under bdd:repeat frees. */
+async function watchFreedPorts(world: object): Promise<void> {
+  const c = ctx(world);
+  assert.ok(!c.watcher, "another process already takes the ports BFFs free");
   const dir = mkdtempSync(join(tmpdir(), "pbi829-tmp-"));
   c.dirs.push(dir);
   const child = spawn(process.execPath, ["--input-type=module", "-e", WATCHER], {
@@ -371,8 +375,22 @@ Given("another process that opens a server on each port a BFF of a BDD run liste
   await waitForLine(child, out, `watching ${dir}`, 30_000, "the other process");
   c.watcher = { child, taken, out };
   // bdd:repeat's runs, and every run nested under them, make their temp directories in `dir`.
-  const r = p376(this);
+  const r = p376(world);
   r.env = { ...r.env, TMPDIR: dir };
+}
+
+Given("another process that opens a server on each port a BFF of a BDD run listens on, as soon as that BFF exits", { timeout: 60_000 }, async function () {
+  await watchFreedPorts(this);
+});
+
+// "Beside the rest of the suite, as CI runs it": in CI, a server another scenario starts now and then lands on a port a
+// BFF of the run freed, and the run-end check then fails the run. Which port another scenario picks is chance, so it
+// seldom comes in 20 runs on a quiet machine. The rest of the suite's servers are stood in for here by the other
+// process, which takes each port a BFF frees, so every run meets what CI meets only now and then.
+const CI_SCENARIO = "The scenario passes on each of 20 runs in a row beside the rest of the suite, as CI runs it";
+
+Before({ tags: "@pbi-829 and @ac-3", timeout: 60_000 }, async function ({ pickle }) {
+  if (pickle.name === CI_SCENARIO) await watchFreedPorts(this);
 });
 
 Then("the other process took at least one port a BFF freed during the runs", function () {

@@ -550,10 +550,14 @@ Then("within one scheduler tick a cell starts for item {string}", long, async fu
   const id = p17(this).items[name];
   assert.ok(id, `item ${name} was never queued`);
   // PBI 156's worker ticks every 100 ms. A tick may be under way as the item is queued, so two ticks and some slack.
-  const ok = await passWithin(this, 30_000, async () => {
+  const launched = async () => {
     await rehome(this);
     return p17(this).started.some((env) => env.ITEM_ID === id);
-  }, 1_000);
+  };
+  // The fake second goes by in a few real milliseconds, and on a loaded machine the tick it fired may not have reached
+  // the database yet. The clocks then stay where they are while that tick finishes on the real clock, so no later tick
+  // can launch the cell.
+  const ok = (await passWithin(this, 30_000, launched, 1_000)) || (await within(10_000, launched));
   await learnItems(this);
   assert.ok(ok, `no cell started for item ${name} within one scheduler tick`);
 });

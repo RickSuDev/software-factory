@@ -463,8 +463,8 @@ function refusalFor(world: object, sha: string, check: string): ({ request: stri
   return null;
 }
 
-/** Puts GitHub's refusals on PBI 233's fake re-run, once PBI 233's fake is on the run. */
-function install(world: object) {
+/** Puts GitHub's refusals on PBI 233's fake re-run, once PBI 233's fake is on the run. #974's steps put them on their runs too. */
+export function install(world: object) {
   const c = ctx(world);
   const run = (world as { pbi18?: CellCtx }).pbi18;
   if (!run || c.installedOn === run) return;

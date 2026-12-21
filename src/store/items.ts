@@ -549,13 +549,16 @@ export async function claimNext(
   if (pick.rowCount === 0) return null;
   const itemId = pick.rows[0].id;
   // The wait the item's last claim ended on, while CI on the commit its stage pushed was still running (PBI 515), read
-  // before this claim's own transition becomes the last.
-  const wait = (await c.query<{ event: string | null; stage_id: string; since: string }>(
-    `select payload->>'event' as event, payload->>'stageId' as stage_id, payload->>'since' as since from event
+  // before this claim's own transition becomes the last. #941: a pending-CI question the item was answered on names the
+  // wait it ended too, which this claim takes up, from the time of the claim.
+  const last = (await c.query<{ event: string | null; stage_id: string | null; since: string | null; pending_stage: string | null }>(
+    `select payload->>'event' as event, payload->>'stageId' as stage_id, payload->>'since' as since,
+       payload->'pendingCi'->>'stageId' as pending_stage from event
      where item_id = $1 and kind = 'transition' order by at desc, id desc limit 1`,
     [itemId],
-  )).rows.filter((w) => w.event === "ci_pending")[0];
-  const ciWait = wait ? { stageId: wait.stage_id, since: new Date(wait.since) } : null;
+  )).rows[0];
+  const ciWait = last?.event === "ci_pending" && last.stage_id && last.since ? { stageId: last.stage_id, since: new Date(last.since) }
+    : last?.event === "blocked" && last.pending_stage ? { stageId: last.pending_stage, since: now } : null;
   await transitionItem(c, itemId, "claimed", system(owner));
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,

@@ -27,8 +27,9 @@ import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
 
-// #974: a CI re-run is rare, so the running factory shows this behaviour is loaded by printing this line as it starts.
-console.log("cell API: a stage that re-runs failed CI checks ends its claim through ci_pending, and its next claim reads the re-run");
+/** #974: a CI re-run is rare, so the cell API prints this line as it starts, to show the running factory has the behaviour.
+ * It isn't printed when the module loads: a process that imports it, such as cucumber's dry run, keeps a clean stdout. */
+export const CI_RERUN_LOADED = "cell API: a stage that re-runs failed CI checks ends its claim through ci_pending, and its next claim reads the re-run";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
 export function runToken(secret: string, runId: string, generation: number): string {

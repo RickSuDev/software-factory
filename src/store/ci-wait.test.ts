@@ -60,6 +60,16 @@ describe("heldOnCi", () => {
     const held = await heldOnCi([wait("1", "c1"), wait("2", "c2"), wait("3", "c3")], host, NOW);
     assert.deepEqual([...held], ["3"]);
   });
+
+  it("holds an item whose re-run check still shows its old failed run, and frees it once CI shows the re-run (#974)", async () => {
+    const rerun = (sha: string): CiWait => ({ ...wait("1", sha, ago(1)), rerunOld: [{ name: "unit", url: "https://ci/unit" }] });
+    const old = fakeHost({ "acme/shop@c1": "failure" }, { "acme/shop@c1": [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }] as unknown as CiCheck[] });
+    assert.deepEqual([...await heldOnCi([rerun("c1")], old, NOW)], ["1"]);
+    const shown = fakeHost({ "acme/shop@c1": "failure" }, { "acme/shop@c1": [{ name: "unit", conclusion: "failure", url: "https://ci/unit/2" }] as unknown as CiCheck[] });
+    assert.deepEqual([...await heldOnCi([rerun("c1")], shown, NOW)], []);
+    // A wait that asked for no re-run is freed by the same failure, as before.
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], old, NOW)], []);
+  });
 });
 
 // PBI 853: each repo's `ci_pending_minutes`, read from its config.yml on main, caps how long its items are passed over.

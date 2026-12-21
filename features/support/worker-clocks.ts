@@ -3,19 +3,21 @@
 // waited on the real clock before for a lock retry, a tick or a heartbeat. A scenario that made none waits on the real
 // clock as before, so PBI 156's steps, which PBI 157 and PBI 158 share, behave as they did for every other feature.
 //
-// Moving on goes a chunk at a time, every clock by the same amount at once. Each chunk ends at the next time a timer of
+// Moving on goes a chunk at a time, every clock by the same amount at once. Each chunk of pass() ends at the next time a timer of
 // any of the scenario's clocks falls due, or at the end of the move, so a move of minutes costs real time for the
 // timers that fall due in it, not for the minutes it covers (PBI 944). A chunk of pass() covers at least CHUNK_MS, so
 // timers that fall due more often than that, as PBI 377's 100 ms tick does, cost no more pauses than before. After a
 // chunk that fired a timer, and after the last, comes a short real pause. The pause lets the work a worker starts
 // outside a timer reach the database, and lets a step's check see it before the clocks move further on. The work a
 // worker starts at once, such as its first tick, holds its fake clock until it ends, so a move waits for it too.
+// passWithin() still moves in chunks of CHUNK_MS with a pause after each, as before: what its check waits for, such as a
+// worker the supervisor starts again taking the lock, may run on the real clock and hold no clock.
 import assert from "node:assert/strict";
 import { fakeClock, type FakeClock } from "../../src/clock.ts";
 
 /**
- * The least a chunk of pass() moves the clocks on, and how far a chunk of passWithin() moves them on when none of them
- * has a timer waiting, so its check still runs as the clocks move on.
+ * The least a chunk of pass() moves the clocks on, and how far each chunk of passWithin() moves them on, so its check
+ * runs, and real time goes by, as the clocks move on.
  */
 const CHUNK_MS = 250;
 /** The real pause after a chunk that fired a timer, and after the last. */
@@ -118,7 +120,9 @@ export async function passWithin(world: object, realMs: number, ok: () => boolea
     if (Date.now() >= end) return false;
     if (onFakeClocks(world)) {
       if (left <= 0) return false;
-      const ms = Math.min(left, untilNextDue(world) ?? CHUNK_MS);
+      // Chunks of CHUNK_MS, not up to the next timer due: the work `ok` waits for may run on the real clock with no
+      // timer of its own, as a worker the supervisor starts again takes the lock, so the check needs those pauses.
+      const ms = Math.min(left, CHUNK_MS);
       await chunk(world, ms, true);
       left -= ms;
     } else await sleep(25);

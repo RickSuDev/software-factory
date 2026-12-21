@@ -6046,7 +6046,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A fake clock fires no timer, and ends no move, until the work it holds has settled,
   as it waits for a timer's work.
   The real clock has no `hold`.
-  A check that waits while no timer is waiting moves the clocks 250 ms at a time.
+  A check that waits, `passWithin()`, moves the clocks 250 ms at a time with a pause after each chunk, as before PBI 944,
+  since what it waits for may run on the real clock and hold no clock,
+  as a worker the supervisor starts again takes the lock.
   So PBI 377's 10-minute step runs under `long`, the shared 300 seconds.
   A Then that gives the workers some seconds keeps a real deadline,
   so PBI 376's faults still fail it once those seconds are up.

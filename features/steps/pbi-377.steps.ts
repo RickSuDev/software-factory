@@ -459,6 +459,10 @@ When("the started worker has run with the worker lock for {int} minutes", long, 
   const c = ctx(this);
   const started = current(c);
   assert.ok(started && started.exitAt === undefined, `no started worker is running: ${history(c)}`);
+  // The started worker takes the lock on the real clock, with no timer of its own, and a move with no timer waiting goes
+  // to its end in one chunk (PBI 944), so the worker holds the lock before the 10 minutes start.
+  const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && started.exitAt === undefined, 60_000);
+  assert.ok(took, `the started worker didn't take the worker lock within a minute: ${history(c)}`);
   await pass(this, m * 60_000);
   assert.equal(current(c), started, `the worker was started again in those ${m} minutes: ${history(c)}`);
   assert.equal(started.exitAt, undefined, `the started worker exited in those ${m} minutes: ${history(c)}`);

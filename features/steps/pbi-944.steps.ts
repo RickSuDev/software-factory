@@ -331,12 +331,19 @@ Then("the command exits with code {int}", function (code: number) {
   assert.equal(r.code, code, `the command exited with code ${r.code}, signal ${r.signal}:\n${r.out.slice(-4_000)}`);
 });
 
-Then("each of the {int} runs passed", function (n: number) {
-  const r = repeatResult(this);
+/** Whether the scenario ran `npm run bdd:repeat`, so "each of the N runs passed" reads its runs, not PBI 649's. */
+export const ranRepeat = (world: object) => p376(world).result !== undefined;
+
+/**
+ * "each of the N runs passed" for a scenario that ran `npm run bdd:repeat`. PBI 649's step of the same text, which reads
+ * its regression test's runs, hands over to this one when its scenario ran none and this one ran bdd:repeat.
+ */
+export function repeatRunsPassed(world: object, n: number): void {
+  const r = repeatResult(world);
   const m = [...r.out.matchAll(/\b(\d+) of (\d+) runs passed\b/gi)].at(-1);
   assert.ok(m, `bdd:repeat reports no count of runs passed:\n${r.out.slice(-4_000)}`);
   assert.deepEqual([Number(m[1]), Number(m[2])], [n, n], `bdd:repeat reports ${m[0]}`);
-});
+}
 
 Then("its step {string} ran under `long` in every run", function (text: string) {
   const r = repeatResult(this);

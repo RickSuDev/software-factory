@@ -674,6 +674,24 @@ A task that touches one of them follows this section and does not restate it.
    the stage ends its claim with `ciPending` as above,
    re-running nothing,
    and once the cap has passed since `since`, and the read once more still finds a check running, it's `blocked` with the pending-CI question.
+   Since #941 the `blocked` transition for the pending-CI question names the wait in `question.pendingCi`:
+   `{ stageId, sha }`, the stage whose attempt was open and the commit CI stayed pending on,
+   and at address the `fixed` and `seen` threads its wait names, as `ciPending` does.
+   A question about cancelled CI names none.
+   The control plane keeps it in `question.pending_ci` (migration 033),
+   moves the run's `next_stage` to that stage, pr-review included, as `ci_pending` does,
+   and puts `{ stageId, sha }` on the transition's payload.
+   The first claim after the question is answered gets it back from `/context` as its `ciWait`,
+   with `since` the answer's time, so the cap counts from then.
+   That holds while the newest decided question of the run is that one,
+   its stage is the one the run resumes at,
+   and no stage of the run has started since the answer, so a later claim doesn't take it up again.
+   `claimNext` reads the wait off that `blocked` transition as it reads a `ci_pending` one,
+   so a claim at address after the answer keeps the run's `reviews_seen_at` (#808).
+   The claim then goes on as one that resumes a wait:
+   it reads CI on the waited commit, a failure goes back to green with that commit's failed checks,
+   and with `mergeable: true` it merges no base and pushes nothing first (#809).
+   An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
    A re-run's CI is still waited on inside the claim.
@@ -2772,6 +2790,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on every other.
     A question asked before PBI 260 has no `base`,
     and the poller reads it as `main`.
+  - `question.pending_ci jsonb`,
+    added by `db/migrations/033_question_pending_ci.sql` (#941),
+    `{ stageId, sha, fixed?, seen? }` on the pending-CI question,
+    the wait the first claim after its answer takes up as its `ciWait`,
+    and null on every other.
   - `main_break` and `run.waits_on_branch text`,
     added by `db/migrations/013_main_break.sql` (PBI 255).
     A `main_break` row is a merge commit that broke a branch:

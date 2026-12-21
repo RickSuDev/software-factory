@@ -33,6 +33,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { next, type ItemEvent } from "../../src/core/states.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
@@ -58,6 +59,8 @@ type Item = {
   test?: string;
   ciPassed: Set<string>;
   ran: boolean;
+  /** Whether GitHub reports that the item's PR merges cleanly with its base: null until a step says (#941). */
+  mergeable: boolean | null;
 };
 
 type Ctx = { items: Map<number, Item> };
@@ -74,6 +77,10 @@ export const pbi754 = {
     return ((world as { pbi754?: Ctx }).pbi754?.items.size ?? 0) > 0;
   },
   runClaim: (world: object) => runAll(world),
+  /** #941: the next claim of the item waiting in Needs input, at the stage it waits at. */
+  claimAgain: (world: object, stage: string) => { only(world); return claimsAgain(world, stage); },
+  /** #941: GitHub reports that PR <n> merges cleanly with its base. */
+  mergesCleanly: (world: object, pr: number) => mergesCleanly(world, pr),
   resolves: (world: object, path: string) => mergeAgent(world, "resolves", path),
   leavesMarkers: (world: object, path: string) => mergeAgent(world, "markers", path),
   aborts: (world: object, base: string) => { assert.equal(base, "main"); mergeAgent(world, "aborts", "src/app.ts"); },
@@ -133,15 +140,15 @@ function claimed(world: object, n: number, stage: string, pr: number | null): It
   const sub: { pbi18?: CellCtx } = {};
   const cell = setUp(sub, stage, true);
   cell.prNumber = pr;
-  const it: Item = { n, world: sub, cell, stage, labels: new Map(), starts: new Map(), ciPassed: new Set(), ran: false };
+  const it: Item = { n, world: sub, cell, stage, labels: new Map(), starts: new Map(), ciPassed: new Set(), ran: false, mergeable: null };
   it.labels.set("b4se001", git(cell.root, "--git-dir", cell.origin, "rev-parse", "main"));
   cell.repoHost = {
     async openOrUpdatePr(p: { body: string }) { cell.prBodies.push(p.body); return { number: PR, url: `https://github.com/acme/app/pull/${PR}` }; },
     async requestReviewers() { return []; },
     async openReviewComments() { return []; },
     // GitHub can't yet say whether the PR merges cleanly, so a claim at address merges the base: PBI 809 skips that
-    // merge only when the PR is reported to merge cleanly, which its own scenarios cover.
-    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: null, lastChangesRequestedAt: null }; },
+    // merge only when the PR is reported to merge cleanly, which its own scenarios cover. #941's say how it reports.
+    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: it.mergeable, lastChangesRequestedAt: null }; },
   };
   // The cell API: each stage's first `started` report reads the clone and origin, and once the claimed stage began the
   // lease says a restart is being prepared, so the claim ends at the next stage boundary.
@@ -186,8 +193,8 @@ function only(world: object): Item {
  * The item waited in Needs input at `stage`. With `redBase`, its question said the base fails in the cell at b4se001:
  * main gained a failing test "parses the config" there, and the earlier claim merged it into the branch and pushed.
  */
-function waiting(world: object, n: number, stage: string, label: string | null): Item {
-  const it = claimed(world, n, stage, null);
+function waiting(world: object, n: number, stage: string, label: string | null, pr: number | null = null): Item {
+  const it = claimed(world, n, stage, pr);
   if (label !== null) {
     assert.equal(label, "b4se001");
     const cell = it.cell;
@@ -234,6 +241,28 @@ Given("an item with no PR open waits in Needs input at the {word} stage on a que
 
 Given("item {int} with no PR open waits in Needs input at the {word} stage on a question saying the base fails in the cell at commit {string}", function (n: number, stage: string, label: string) {
   waiting(this, n, stage, label);
+});
+
+// #941: the item's run has PR 57 open, as its Background says.
+Given("the item waits in Needs input at the {word} stage on a question saying the base fails in the cell at commit {string}", function (stage: string, label: string) {
+  waiting(this, ITEM, stage, label, PR);
+});
+
+Given("item {int} waits in Needs input at the {word} stage on a question saying the base fails in the cell at commit {string}", function (n: number, stage: string, label: string) {
+  waiting(this, n, stage, label, PR);
+});
+
+function mergesCleanly(world: object, pr: number): void {
+  const mine754 = items(world).filter((it) => it.cell.prNumber === pr);
+  assert.ok(mine754.length > 0, `no item with PR ${pr} open was set up`);
+  for (const it of mine754) it.mergeable = true;
+}
+
+Given("GitHub reports that PR {int} and PR {int} each merge cleanly with their base", function (a: number, b: number) {
+  for (const pr of [a, b]) {
+    if (items(this).some((it) => it.cell.prNumber === pr)) mergesCleanly(this, pr);
+    else pbi941.mergesCleanly(this, pr);
+  }
 });
 
 // ---- main moves on ----
@@ -305,11 +334,23 @@ When("the factory re-queues item {int} after the base passed", function (n: numb
 });
 
 function ownerAnswers(world: object, n: number): void {
-  item(world, n).cell.decision = { kind: "answer", text: "config/app.yml wins." };
+  const it = item(world, n);
+  // The cell API's context marks an answer to a question that blamed the base, the owner's as well as the poller's.
+  it.cell.decision = { kind: "answer", text: "config/app.yml wins.", ...(it.test ? { baseFailure: true } : {}) };
 }
 
 When("the owner answers the item's question", function () {
+  // #941's item asked the pending-CI question on PBI 809's run, which its own steps hold.
+  if (!pbi754.active(this) && pbi941.active(this)) return pbi941.ownerAnswers(this);
   ownerAnswers(this, only(this).n);
+});
+
+// #941: one item on PBI 754's claims, and one on #941's.
+When("the owner answers both items' questions", function () {
+  const all = [...mine(this).items.values()];
+  assert.equal(all.length + pbi941.others(this), 2, "the scenario doesn't have two items");
+  for (const it of all) ownerAnswers(this, it.n);
+  pbi941.ownerAnswersOthers(this);
 });
 
 // ---- the merge agent ----
@@ -364,8 +405,11 @@ When("the cell claims the item again at the {word} stage", LONG, async function 
 });
 
 When("the cells claim both items again at the {word} stage", LONG, async function (stage: string) {
-  assert.equal(items(this).length, 2);
+  // #941 runs one of the two on its own steps, after PBI 754's.
+  const others = pbi941.others(this);
+  assert.equal(items(this).length + others, 2);
   await claimsAgain(this, stage);
+  if (others) await pbi941.claimOthers(this, stage);
 });
 
 // ---- what the claim did ----

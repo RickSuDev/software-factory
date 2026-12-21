@@ -134,16 +134,32 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
     throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
   }
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
-  const counts = (name: "fixed" | "seen") => {
-    const x = r[name];
-    if (x === undefined) return {};
-    const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
-    if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
-      throw new BadRequest(`ciPending.${name} must map each thread id to its comment count`);
-    }
-    return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
-  };
-  return { sha: r.sha, since: since.toISOString(), ...counts("fixed"), ...counts("seen"), ...pr };
+  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr };
+}
+
+/** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
+function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "seen", field: string): { fixed?: Record<string, number>; seen?: Record<string, number> } {
+  const x = r[name];
+  if (x === undefined) return {};
+  const entries = x && typeof x === "object" && !Array.isArray(x) ? Object.entries(x) : null;
+  if (!entries || !entries.every(([id, n]) => /^[\w=-]{1,200}$/.test(id) && Number.isInteger(n) && (n as number) >= 0)) {
+    throw new BadRequest(`${field}.${name} must map each thread id to its comment count`);
+  }
+  return { [name]: Object.fromEntries(entries.slice(0, 100)) as Record<string, number> };
+}
+
+/**
+ * Reads a blocked question's `pendingCi` (#941): the wait PBI 234's pending-CI question ended, the stage that waited
+ * and the commit CI stayed pending on, and at address the threads that wait names as `fixed` and `seen` (#808). The
+ * first claim after the question is answered gets it back as its ciWait. Null when the question names no wait.
+ */
+export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null {
+  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown } | undefined | null;
+  if (p === undefined || p === null) return null;
+  if (typeof p !== "object" || typeof p.stageId !== "string" || !/^[\w-]{1,40}$/.test(p.stageId) || typeof p.sha !== "string" || !/^\w{1,64}$/.test(p.sha)) {
+    throw new BadRequest("question.pendingCi must be { stageId, sha }, a stage and a commit");
+  }
+  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi") };
 }
 
 /**
@@ -561,6 +577,26 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
   return { kill: set.kill, pause: set.pause, restart: set.restart, drain: set.drain, stopRun: set.stop_run, mainRed, atCiStage, reviewCapped };
 }
 
+/**
+ * #941: the wait the first claim after a person answered PBI 234's pending-CI question takes up, so it reads CI on the
+ * commit the question named instead of merging the base and waiting on a new CI run. It's the newest decided question
+ * of the run, when that one named a wait at the stage the run resumes at, and no stage of the run has started since the
+ * answer, so a later claim doesn't take it again. The 60-minute cap counts from the answer.
+ */
+async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: string; started_at: Date; next_stage: string | null }) {
+  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number> } | null; answered_at: Date | null }>(
+    `select q.pending_ci, q.answered_at from question q
+     where q.item_id = $1 and q.decision is not null and q.asked_at >= $2
+     order by q.answered_at desc nulls last limit 1`,
+    [run.item_id, run.started_at],
+  )).rows[0];
+  const p = q?.pending_ci;
+  if (!p || !q.answered_at || p.stageId !== run.next_stage) return null;
+  const since = await c.query("select 1 from stage_run where run_id = $1 and started_at > $2 limit 1", [run.run_id, q.answered_at]);
+  if (since.rowCount) return null;
+  return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}) };
+}
+
 const routes: Record<string, Route> = {
   "POST lease": async (deps, { c, run, now }) => {
     await renewLease(c, run.item_id, run.generation, now);
@@ -656,7 +692,7 @@ const routes: Record<string, Route> = {
     const ciWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
-        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : null;
+        ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}) } : await answeredWait(c, run);
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
@@ -1008,9 +1044,14 @@ const routes: Record<string, Route> = {
       detail = { question: q };
     } else if (event === "blocked") {
       const q = question(body.question, "needs_input");
-      await c.query("insert into question (item_id, kind, body, base_failure) values ($1, 'needs_input', $2, $3)",
-        [run.item_id, q, baseFailure(body.question)]);
-      detail = { question: q };
+      // #941: the pending-CI question names the wait it ended. The run resumes at the stage that waited, pr-review
+      // included, as after a ci_pending, and the first claim after the answer takes the wait up as its ciWait. The
+      // transition names it too, so that claim keeps the run's reviews-seen mark at address, as after address's own wait.
+      const pendingCi = pendingCiOf(body.question);
+      await c.query("insert into question (item_id, kind, body, base_failure, pending_ci) values ($1, 'needs_input', $2, $3, $4)",
+        [run.item_id, q, baseFailure(body.question), pendingCi]);
+      if (pendingCi) await c.query("update run set next_stage = $2 where id = $1", [run.run_id, pendingCi.stageId]);
+      detail = { question: q, ...(pendingCi ? { pendingCi: { stageId: pendingCi.stageId, sha: pendingCi.sha } } : {}) };
     } else if (event === "pr_opened") {
       const prNumber = optional(body.prNumber, (v) => int(v, "prNumber")) ?? run.pr_number;
       if (prNumber === null) throw new BadRequest("pr_opened needs a PR: send /pr first, or prNumber and prUrl");

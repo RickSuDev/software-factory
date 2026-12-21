@@ -171,6 +171,17 @@ class Stop extends Error {}
 class Restarting extends Error {}
 class Blocked extends Error {}
 /**
+ * #941: PBI 234's pending-CI question, which names the commit CI stayed pending on. The `blocked` transition hands the
+ * wait on as the question's `pendingCi`, so the first claim after the answer reads CI on that commit as its `ciWait`.
+ */
+class PendingCi extends Blocked {
+  readonly sha: string;
+  constructor(question: string, sha: string) {
+    super(question);
+    this.sha = sha;
+  }
+}
+/**
  * PBI 215: a Definition of Done line fails the same tests on the base commit, so the base is at fault, not the item.
  * PBI 292: so does a CI failure on the item's commit whose failing tests CI fails on the base commit too.
  */
@@ -1961,8 +1972,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         lastRead = true;
         continue;
       }
-      const question = s.status === "cancelled" ? cancelledCiQuestion(sha, waited) : await pendingCiQuestion(api, sha, waited, ciCapMs);
-      if (question) throw new Blocked(question);
+      if (s.status === "cancelled") {
+        const question = cancelledCiQuestion(sha, waited);
+        if (question) throw new Blocked(question);
+      } else {
+        const question = await pendingCiQuestion(api, sha, waited, ciCapMs);
+        if (question) throw new PendingCi(question, sha);
+      }
       if (first?.endClaim && running) throw new CiRunning(sha, new Date(began), ciCapMinutes);
       // PBI 739: a wait for CI inside an attempt, as a re-run of failed checks in the claim, is the attempt's progress.
       await meter.working(() => sleep(CHECKS_POLL_MS));
@@ -3043,7 +3059,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
         keptNote(head);
         const ci = await readCi(head).catch(async (e: unknown) => {
-          if (e instanceof CiRunning) {
+          // A re-run still pending at the cap ends the claim with a pending-CI question: the next claim takes up that
+          // wait, so it needs the replies posted and the fixed and seen threads handed on as for a claim that ended.
+          if (e instanceof CiRunning || e instanceof PendingCi) {
             const resolved = await answerThreads(replies, new Set());
             const replied = new Set(replies.map((r) => r.threadId));
             pendingFixed = Object.fromEntries([...fixed].filter((id) => byThread.get(id)!.path !== null)
@@ -3437,8 +3455,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // stage runs again on that work instead of from scratch. A commit that changed a locked feature file isn't pushed.
       // The question says the work is on the branch only when this push put it there.
       const body = e instanceof BaseFails ? e.question((await pushWorkInProgress("work in progress, the base fails")).pushed) : e.message;
+      // #941: the pending-CI question names the stage that waited and the commit, and at address the threads its wait
+      // names, as a CiRunning report does, so the first claim after the answer reads CI on that commit.
+      const pendingCi = e instanceof PendingCi && current ? { stageId: current.stageId, sha: e.sha,
+        ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}) } : null;
       await end("failed");
-      await transition({ event: "blocked", question: { kind: "needs_input", body, ...(e instanceof BaseFails ? { baseFailure: e.baseFailure } : {}) } });
+      await transition({ event: "blocked", question: { kind: "needs_input", body, ...(e instanceof BaseFails ? { baseFailure: e.baseFailure } : {}),
+        ...(pendingCi ? { pendingCi } : {}) } });
       return "waiting";
     }
     // PBI 364: the locked files are restored already, so the rest of the stage's work is pushed, then the attempt ends

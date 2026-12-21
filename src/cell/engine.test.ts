@@ -1202,13 +1202,13 @@ describe("runCell", () => {
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
   });
 
-  test("address's re-run still pending at the cap posts its replies and hands the next claim the threads it fixed (#941)", async () => {
+  // #941, #974: a re-run on address's commit ends the claim through ci_pending, as a first CI wait does, after posting
+  // its replies, and hands the next claim the threads it fixed along with the re-run.
+  test("address's re-run still running ends the claim through ci_pending, posts its replies and hands the next claim the threads it fixed (#941, #974)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const comments = [thread("t1", "rename foo"), thread("t2", "split bar"), thread("t3", "name baz")];
-    let t = Date.now();
     let rerun = false;
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 }, trustedBot: "factory[bot]" },
-      deps: { now: () => new Date(t), sleep: async () => { t += 30 * 60_000; } },
       script: (a, stage) => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
@@ -1219,14 +1219,21 @@ describe("runCell", () => {
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" }];
     h.deps.api.rerunFailedChecks = async () => { rerun = true; };
     h.deps.api.pendingChecks = async () => ["unit"];
-    assert.equal(await h.run(), "waiting");
-    const [blocked] = h.transitions();
-    assert.deepEqual(blocked.question.pendingCi.fixed, { t2: 1 });
-    assert.deepEqual(blocked.question.pendingCi.seen, { t2: 1, t3: 1 });
-    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId), ["t1"], "the reply goes out before the question");
-    const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 },
-      ciWait: { ...blocked.question.pendingCi, since: new Date().toISOString() } } });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(h.transitions(), [], "no question: the claim ends instead of waiting on the re-run");
+    const report = stopReport(h, "address");
+    assert.deepEqual(report.ciPending.fixed, { t2: 1 });
+    assert.deepEqual(report.ciPending.seen, { t2: 1, t3: 1 });
+    assert.deepEqual(report.ciPending.rerun.checks, ["unit"]);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId), ["t1"], "the reply goes out before the claim ends");
+    // The next claim: the re-run passed, at a new URL.
+    const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments.filter((c) => c.threadId !== "t1"), threadCommentCounts: { t2: 1, t3: 1 },
+      ciWait: { stageId: "address", ...report.ciPending } } });
+    const asked: string[][] = [];
+    next.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "success", url: "https://ci/unit/2" }];
+    next.deps.api.rerunFailedChecks = async (_sha, checks) => { asked.push(checks); };
     assert.equal(await next.run(), "done");
+    assert.deepEqual(asked, [], "no second re-run");
     assert.deepEqual(next.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t2"]);
   });
 

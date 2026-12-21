@@ -631,6 +631,9 @@ export function deadCellMessage(exit: CellExit): string {
   return `${LEASE_RAN_OUT} ${cellExitDetail(exit)}`;
 }
 
+/** How cellExitDetail begins, after the sentence it's appended to, so a reader can cut the detail off a message. */
+export const CELL_EXIT_DETAIL = " The cell exited with code ";
+
 /** PBI 719: "The cell exited with code N." and the last DEAD_CELL_LINES lines it printed, oldest first. */
 export function cellExitDetail(exit: CellExit): string {
   const lines = exit.output.replace(/\r\n/g, "\n").split("\n");
@@ -641,7 +644,7 @@ export function cellExitDetail(exit: CellExit): string {
   const said = last.length === 0
     ? "It printed nothing."
     : `Its last ${last.length === 1 ? "line" : `${last.length} lines`} of output:\n${kept}`;
-  return `The cell exited with code ${exit.code}. ${said}`;
+  return `${CELL_EXIT_DETAIL.trimStart()}${exit.code}. ${said}`;
 }
 
 /**

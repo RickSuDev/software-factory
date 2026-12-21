@@ -1201,6 +1201,34 @@ describe("runCell", () => {
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
   });
 
+  test("address's re-run still pending at the cap posts its replies and hands the next claim the threads it fixed (#941)", async () => {
+    const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
+    const comments = [thread("t1", "rename foo"), thread("t2", "split bar"), thread("t3", "name baz")];
+    let t = Date.now();
+    let rerun = false;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 }, trustedBot: "factory[bot]" },
+      deps: { now: () => new Date(t), sleep: async () => { t += 30 * 60_000; } },
+      script: (a, stage) => {
+        const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+        if (stage !== "address" || !file) return;
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        writeFileSync(file, '{"threadId":"t1","body":"renamed"}\n{"threadId":"t2","fixed":true}\n');
+      } });
+    h.deps.api.checks = async () => (rerun ? { status: "pending", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" }];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+    h.deps.api.pendingChecks = async () => ["unit"];
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.deepEqual(blocked.question.pendingCi.fixed, { t2: 1 });
+    assert.deepEqual(blocked.question.pendingCi.seen, { t2: 1, t3: 1 });
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId), ["t1"], "the reply goes out before the question");
+    const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 },
+      ciWait: { ...blocked.question.pendingCi, since: new Date().toISOString() } } });
+    assert.equal(await next.run(), "done");
+    assert.deepEqual(next.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t2"]);
+  });
+
   test("address's next claim doesn't run the addresser for an untrusted reply inside a trusted thread (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     // A stranger replied in t3 while CI ran: every author's count grew, the trusted comments didn't.

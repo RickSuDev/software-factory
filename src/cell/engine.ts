@@ -2996,7 +2996,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
         keptNote(head);
         const ci = await readCi(head).catch(async (e: unknown) => {
-          if (e instanceof CiRunning) {
+          // A re-run still pending at the cap ends the claim with a pending-CI question: the next claim takes up that
+          // wait, so it needs the replies posted and the fixed and seen threads handed on as for a claim that ended.
+          if (e instanceof CiRunning || e instanceof PendingCi) {
             const resolved = await answerThreads(replies, new Set());
             const replied = new Set(replies.map((r) => r.threadId));
             pendingFixed = Object.fromEntries([...fixed].filter((id) => byThread.get(id)!.path !== null)

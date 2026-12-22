@@ -2,6 +2,7 @@
 // floor() reads the rows from the database. twoLists puts them in order and makes sure no item shows twice. Today's
 // Floor, the SPA's Floor and GET /v1/floor all show what it returns.
 import type { CiFailure, Issue, OpenPr } from "../api/shapes.ts";
+import type { MergeWithheld } from "../watcher/merge.ts";
 
 /** "Production Line" holds up to this many rows, the InProgress items included. */
 export const PRODUCTION_LINE_ROWS = 10;
@@ -32,6 +33,11 @@ export type WaitingOnYouRow = Issue & OpenPr & {
   feature_change?: boolean;
   /** PBI 960: the live evidence check, what the factory found and the commit it runs, for an item whose evidence is overdue. */
   live_evidence?: { check: string; found: string; commit: string };
+  /**
+   * PBI 985: set while the poller passes the item's PR over because the cell's last Definition of Done check at its
+   * head failed a line: the PR, the head and each failed line.
+   */
+  merge_withheld?: MergeWithheld;
   partOf: PartOf;
 };
 

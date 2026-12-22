@@ -3974,6 +3974,39 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     by `loginKey`,
     so a stranger's approval never merges),
     and the body's `## Definition of Done` section holds no unticked line.
+    The cell's last Definition of Done check at the PR's head must also fail no line (PBI 985):
+    `failedDodAtHead` in `src/watcher/merge.ts` reads the run's `policy_result` rows with `file` `dod` and a `checked_sha`,
+    and `decidingDodCheck` picks the check that decides:
+    the rows with `checked_sha` the head `mergeView` read when there are any,
+    so a line that failed at an older head doesn't hold the merge once the cell has checked the head,
+    and otherwise the rows at the commit of the run's newest row,
+    so a head no check ran at (a person's push or GitHub's Update branch) doesn't lift a hold until a cell checks it.
+    `lastCheckFailures` keeps the failed lines of the chosen rows with the newest `at`,
+    since a check's rows share one.
+    A line left for the person who merges (`status` `person`) isn't a failure,
+    since its unticked box already holds the merge.
+    While a line fails,
+    the poller neither logs an attempt nor calls `mergePr`,
+    the item stays where it is with its question open,
+    and `run.merge_withheld`,
+    added by `db/migrations/034_run_merge_withheld.sql`,
+    holds `prNumber`,
+    `headSha` (the PR's head),
+    `checkedSha` (the commit the deciding check ran at) and `lines`,
+    each failed line's number,
+    text and reason.
+    The poller writes it only when it changes,
+    printing `poller: not merging PR #N while Definition of Done line L fails at its head SHA`,
+    or `... fails at CHECKED, the last commit checked, while no check has run at its head SHA` when the two differ,
+    and clears it once no line fails at the PR's head.
+    `floor` carries it as `merge_withheld` on the item's question or review row under "Waiting on you",
+    and the row says the factory won't merge `PR #N` while those lines fail at its head,
+    naming each line as `line N` with its text and the head in full;
+    when `checkedSha` differs from `headSha`,
+    the row says instead that the lines fail at `checkedSha`,
+    the last commit checked,
+    while no check has run at its head.
+    The worker prints `poller: merges no PR while a Definition of Done line fails at its head` as it starts.
     The factory ticks each line it checked,
     so an unticked one is left for the person who merges,
     and a box outside that section never counts.

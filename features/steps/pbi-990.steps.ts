@@ -8,9 +8,10 @@
 //
 // "The suite runs the scenario" runs that one scenario with cucumber-js, in one worker, in a scratch clone of the repo:
 // its history is the repo's, its files are the repo's as they stand, committed as main, so origin/main and HEAD are
-// that commit, as on main once this item merges. "The code as main holds it now, with #971's deadlock fix merged" asks only that the
-// branch holds the fix, 1ba833e, so a branch behind origin/main that holds it runs these scenarios as main does (#997). On "an item's branch cut from main", HEAD is one commit on top of it,
-// which adds a note and touches no deadlock code. "The list of files the fix changed also names README.md" adds
+// that commit, as on main once this item merges. "The code as main holds it now, with #971's deadlock fix merged"
+// asks only that the branch holds the fix, 1ba833e, so a branch behind origin/main that holds it runs these scenarios
+// as main does (#997). On "an item's branch cut from main", HEAD is one commit on top of it, which adds a note and
+// touches no deadlock code. "The list of files the fix changed also names README.md" adds
 // README.md to DEADLOCK.fixFiles in the clone's src/bdd/deadlock.ts. The nested run takes one of the suite's nested-run
 // slots (features/support/nested-runs.ts), as other nested runs do.
 //

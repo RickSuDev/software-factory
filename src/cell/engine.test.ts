@@ -1199,6 +1199,28 @@ describe("runCell", () => {
       assert.match(String(stopReport(h, "open-pr").message ?? ""), new RegExp(`cancelled[\\s\\S]*${person.slice(0, 7)}`));
     });
 
+    test("a person's push that lands after the claim's clone stops the claim, charging nothing and pushing nothing", async () => {
+      const h = harness({ nextStage: "open-pr" });
+      const waited = git(h.origin, "rev-parse", BRANCH);
+      const other = join(h.root, "late");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+      git(other, "config", "user.email", "p@example.com");
+      git(other, "config", "user.name", "p");
+      writeFileSync(join(other, "person.txt"), "mine\n");
+      git(other, "add", "-A");
+      git(other, "commit", "-q", "-m", "a person's push");
+      git(other, "push", "-q", "origin", BRANCH);
+      const person = git(other, "rev-parse", "HEAD");
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: waited, since: new Date().toISOString() };
+      ci(h, (sha) => (sha === waited ? "failure" : "pending"));
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(h.calls.filter((c) => c.route === "/rerun-checks"), []);
+      assert.equal(git(h.origin, "rev-parse", BRANCH), person, "nothing was pushed");
+      const message = String(stopReport(h, "open-pr").message ?? "");
+      assert.match(message, new RegExp(`after this claim cloned it[\\s\\S]*${person}`));
+      assert.doesNotMatch(message, /cancelled/);
+    });
+
     test("open-pr's claim goes on to the PR review at the person's commit once CI there passes", async () => {
       const h = harness({ nextStage: "open-pr" });
       const { waited, person } = personPushed(h);

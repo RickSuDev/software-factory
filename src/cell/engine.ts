@@ -275,8 +275,9 @@ class ClosedUnmerged extends Error {}
  */
 class Superseded extends Error {
   readonly head: string;
-  constructor(sha: string, head: string) {
-    super(`CI on ${sha} was cancelled, and the branch has moved on to ${head} since, as when a later push cancels a push's run. A cancelled run neither failed nor passed, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${head}.`);
+  /** #947: `message` replaces the cancelled-run wording, for a claim that stops on a push it never saw cancel a run. */
+  constructor(sha: string, head: string, message?: string) {
+    super(message ?? `CI on ${sha} was cancelled, and the branch has moved on to ${head} since, as when a later push cancels a push's run. A cancelled run neither failed nor passed, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${head}.`);
     this.head = head;
   }
 }
@@ -2645,6 +2646,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       });
       if (old?.status === "cancelled") throw new Superseded(w.sha, tip);
       const head = await git.head();
+      // The clone may predate the person's push, as when they push while the base merge or setup runs. A push of it
+      // would be rejected, so the claim stops, charging nothing, and the next claim clones the person's commit.
+      if (head !== tip && (await git.historyFrom(tip)) !== "adds") {
+        throw new Superseded(w.sha, tip, `A person pushed ${tip} to \`${ctx.branch}\` after this claim cloned it, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${tip}.`);
+      }
       if (head !== tip) await push();
       if (current) current.notes = [...(current.notes ?? []), `A person pushed ${tip.slice(0, 7)} to \`${ctx.branch}\` while the factory waited on CI for ${w.sha.slice(0, 7)}, so this claim re-ran no check on ${w.sha.slice(0, 7)} and read CI on ${head.slice(0, 7)} instead.`];
       keptNote(head);

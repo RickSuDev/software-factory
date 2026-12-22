@@ -4,6 +4,7 @@ import type { FactoryItem } from "../adapters/types.ts";
 import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
+import { pipefailed } from "../core/pipefail.ts";
 
 const ids = { uuid: "00000000-0000-0000-0000-000000000000", session_id: "s1" };
 
@@ -372,6 +373,17 @@ describe("a test run the call starts in the background (PBI 437)", () => {
       "t", { signal: new AbortController().signal });
   };
 
+  test("a test run in the agent's own shell runs with pipefail, so it ends with the suite's status (PBI 827)", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    for (const input of [{ command: "npm test 2>&1 | grep -E 'passing|failing'" }, { command: "npm test", run_in_background: false }]) {
+      const out = await hook(input) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecision, "allow");
+      assert.deepEqual(out.hookSpecificOutput.updatedInput, { ...input, command: pipefailed(input.command) });
+    }
+    assert.deepEqual(runs, []);
+  });
+
   test("a background test run goes to the cell, and the agent is told the cell hands it the run's result", async () => {
     const runs: string[] = [];
     const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
@@ -391,8 +403,8 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {
     const runs: string[] = [];
     const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
-    assert.deepEqual(await hook({ command: "npm test" }), {});
-    assert.deepEqual(await hook({ command: "npm test", run_in_background: false }), {});
+    assert.deepEqual(await hook({ command: "ls" }), {});
+    assert.deepEqual(await hook({ command: "npm run lint", run_in_background: false }), {});
     assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
     assert.deepEqual(await hook({ command: `until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, run_in_background: true }), {});
     assert.deepEqual(await hook({ command: "tail -f /tmp/test.log", run_in_background: true }), {});

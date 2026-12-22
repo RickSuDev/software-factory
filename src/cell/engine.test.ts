@@ -11,7 +11,9 @@ import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { backgroundRunResult, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type ReviewThread } from "./engine.ts";
+import { inBashPipefail } from "../core/pipefail.ts";
+import type { CarriedRerun } from "../core/ci-wait.ts";
+import { backgroundRunResult, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -1201,13 +1203,13 @@ describe("runCell", () => {
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
   });
 
-  test("address's re-run still pending at the cap posts its replies and hands the next claim the threads it fixed (#941)", async () => {
+  // #941, #974: a re-run on address's commit ends the claim through ci_pending, as a first CI wait does, after posting
+  // its replies, and hands the next claim the threads it fixed along with the re-run.
+  test("address's re-run still running ends the claim through ci_pending, posts its replies and hands the next claim the threads it fixed (#941, #974)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const comments = [thread("t1", "rename foo"), thread("t2", "split bar"), thread("t3", "name baz")];
-    let t = Date.now();
     let rerun = false;
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 }, trustedBot: "factory[bot]" },
-      deps: { now: () => new Date(t), sleep: async () => { t += 30 * 60_000; } },
       script: (a, stage) => {
         const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
         if (stage !== "address" || !file) return;
@@ -1218,14 +1220,21 @@ describe("runCell", () => {
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" }];
     h.deps.api.rerunFailedChecks = async () => { rerun = true; };
     h.deps.api.pendingChecks = async () => ["unit"];
-    assert.equal(await h.run(), "waiting");
-    const [blocked] = h.transitions();
-    assert.deepEqual(blocked.question.pendingCi.fixed, { t2: 1 });
-    assert.deepEqual(blocked.question.pendingCi.seen, { t2: 1, t3: 1 });
-    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId), ["t1"], "the reply goes out before the question");
-    const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments, threadCommentCounts: { t1: 1, t2: 1, t3: 1 },
-      ciWait: { ...blocked.question.pendingCi, since: new Date().toISOString() } } });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(h.transitions(), [], "no question: the claim ends instead of waiting on the re-run");
+    const report = stopReport(h, "address");
+    assert.deepEqual(report.ciPending.fixed, { t2: 1 });
+    assert.deepEqual(report.ciPending.seen, { t2: 1, t3: 1 });
+    assert.deepEqual(report.ciPending.rerun.checks, ["unit"]);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId), ["t1"], "the reply goes out before the claim ends");
+    // The next claim: the re-run passed, at a new URL.
+    const next = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: comments.filter((c) => c.threadId !== "t1"), threadCommentCounts: { t2: 1, t3: 1 },
+      ciWait: { stageId: "address", ...report.ciPending } } });
+    const asked: string[][] = [];
+    next.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "success", url: "https://ci/unit/2" }];
+    next.deps.api.rerunFailedChecks = async (_sha, checks) => { asked.push(checks); };
     assert.equal(await next.run(), "done");
+    assert.deepEqual(asked, [], "no second re-run");
     assert.deepEqual(next.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t2"]);
   });
 
@@ -1349,6 +1358,138 @@ describe("runCell", () => {
     const [blocked] = h.transitions();
     assert.match(blocked.question.body, /stayed pending for 90 minutes[\s\S]*"ci"/);
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 2);
+  });
+
+  // #974: a re-run still running once CI is read again ends the claim as a first CI wait does, and the next claim acts
+  // on what the re-run left without asking for another.
+  test("a re-run still running once CI is read again ends the claim through ci_pending, carrying the re-run (#974)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), rerun ? { status: "pending", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" }];
+    const asked: string[][] = [];
+    h.deps.api.rerunFailedChecks = async (_sha, checks) => { asked.push(checks); rerun = true; };
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(asked, [["unit"]]);
+    const stop = stopReport(h, "open-pr");
+    assert.deepEqual(stop.ciPending.rerun, { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit" }] });
+    assert.match(stop.message, /re-ran "unit" on [0-9a-f]{40} once, and the re-run is still running/);
+    assert.doesNotMatch(stop.message, /CI failed/);
+    assert.deepEqual(h.transitions(), []);
+  });
+
+  test("a re-run that still shows its old failed run once CI is read again ends the claim too (#974)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+    assert.equal(await h.run(), "stopped");
+    assert.ok(rerun);
+    assert.deepEqual(stopReport(h, "open-pr").ciPending.rerun.checks, ["unit"]);
+  });
+
+  test("a refused check's note goes with the re-run the claim hands on (#974)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async () => (rerun ? { status: "pending", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [
+      { name: "unit", conclusion: rerun ? "pending" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit" },
+      { name: "e2e", conclusion: "failure", url: "https://ci/e2e" },
+    ];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; return { rerun: ["unit"], refused: [{ check: "e2e", reason: "GitHub answered 403" }] }; };
+    assert.equal(await h.run(), "stopped");
+    const r = stopReport(h, "open-pr").ciPending.rerun;
+    assert.deepEqual(r.checks, ["unit"]);
+    assert.equal(r.notes.length, 1);
+    assert.match(r.notes[0], /The check "e2e" failed on [0-9a-f]{7}, and the factory couldn't re-run it \(GitHub answered 403\)/);
+  });
+
+  const rerunWait = (rerun: CarriedRerun, since = new Date().toISOString()) =>
+    ({ stageId: "open-pr", sha: "abc1234", since, rerun });
+
+  test("the next claim after a re-run that failed again charges the failure without a second re-run, naming the re-run (#974)", async () => {
+    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], notes: [note] }) } });
+    h.deps.api.checks = async (sha) => (sha === "abc1234" ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async (sha) => sha === "abc1234" ? [
+      { name: "unit", conclusion: "failure", url: "https://ci/unit/2", failingTests: ["totals"] },
+      { name: "e2e", conclusion: "failure", url: "https://ci/e2e" },
+    ] : [];
+    let asked = 0;
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    await h.run();
+    assert.equal(asked, 0, "the next claim asked for a second re-run");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!;
+    assert.match(failed.body.message, /CI failed on abc1234/);
+    assert.match(failed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it failed again on the re-run\./);
+    assert.ok(failed.body.message.includes(note), "the refused check's note is in the message");
+    const retry = h.agentCalls.find((a) => a.stage === "green" && a.prompt.includes("## Your last attempt failed"))?.prompt ?? "";
+    assert.match(retry, /"unit" failed on abc1234, so the factory re-ran it once, and it failed again/);
+    assert.ok(retry.includes(note));
+  });
+
+  test("the next claim after a re-run that passed goes on as after a pass, without a second re-run (#974)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit" }] }) } });
+    h.deps.api.checks = async () => ({ status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "success", url: "https://ci/unit/2" }];
+    let asked = 0;
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    assert.equal(await h.run(), "done");
+    assert.equal(asked, 0);
+    assert.ok(!h.started().includes("green"));
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "passed")!;
+    assert.match(passed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it passed on the re-run\./);
+  });
+
+  test("the next claim whose re-run check still runs, while another check failed, ends its claim again with the re-run (#974)", async () => {
+    const since = new Date().toISOString();
+    const rerun = { checks: ["unit"], notes: ["The check \"e2e\" failed on abc1234, and the factory couldn't re-run it, so the failure stands."] };
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait(rerun, since) } });
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
+    let asked = 0;
+    h.deps.api.rerunFailedChecks = async () => { asked++; };
+    assert.equal(await h.run(), "stopped");
+    assert.equal(asked, 0);
+    assert.deepEqual(stopReport(h, "open-pr").ciPending, { sha: "abc1234", since, capMinutes: 60, rerun });
+  });
+
+  test("the next claim whose re-run still runs past the cap asks the pending-CI question with what was said about the re-run (#974)", async () => {
+    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], notes: [note] }, new Date(Date.now() - 60 * 60_000).toISOString()) } });
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
+    h.deps.api.pendingChecks = async () => ["unit"];
+    h.deps.api.rerunFailedChecks = async () => { throw new Error("no second re-run"); };
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.match(blocked.question.body, /stayed pending for 60 minutes[\s\S]*"unit"/);
+    assert.ok(blocked.question.body.includes(note));
+  });
+
+  test("the claim after the pending-CI question on a re-run is answered asks for no second re-run and keeps the re-run's notes (#974)", async () => {
+    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
+    const rerun = { checks: ["unit"], notes: [note] };
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait(rerun, new Date(Date.now() - 60 * 60_000).toISOString()) } });
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
+    h.deps.api.pendingChecks = async () => ["unit"];
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.deepEqual(blocked.question.pendingCi, { stageId: "open-pr", sha: "abc1234", rerun });
+    // answeredWait hands the question's pendingCi back, its since the answer.
+    const next = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: { ...blocked.question.pendingCi, since: new Date().toISOString() } } });
+    next.deps.api.checks = async (sha) => (sha === "abc1234" ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
+    next.deps.api.ciChecks = async (sha) => sha === "abc1234"
+      ? [{ name: "unit", conclusion: "failure", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }] : [];
+    const asked: string[][] = [];
+    next.deps.api.rerunFailedChecks = async (_sha, checks) => { asked.push(checks); throw new Error("the checks on abc1234 were already re-run once"); };
+    await next.run();
+    assert.deepEqual(asked, []);
+    const failed = next.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!;
+    assert.match(failed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it failed again on the re-run\./);
+    assert.ok(failed.body.message.includes(note), "the refused e2e note is in the message");
   });
 
   // `/checks` answers failure as soon as one check fails, while others may still run.
@@ -2654,10 +2795,11 @@ describe("runCell", () => {
     assert.doesNotMatch(openPr.body.message, /CI failed on/);
   });
 
+  // #974: without holdClaimOnPendingCi, a re-run not yet shown or still running ends the claim instead (tests below).
   test("CI read right after a re-run that still shows the old failed run is waited past until the re-run reports", async () => {
     let rerun = false;
     let readsSinceRerun = 0;
-    const h = harness({});
+    const h = harness({ deps: { holdClaimOnPendingCi: true } });
     // GitHub hasn't registered the re-run yet on the first two reads after it's asked for: the old failed run still shows.
     const fresh = () => rerun && readsSinceRerun > 2;
     h.deps.api.checks = async () => {
@@ -2705,7 +2847,7 @@ describe("runCell", () => {
     let greens = 0;
     let rerun = false;
     let readsSinceRerun = 0;
-    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
+    const h = harness({ deps: { holdClaimOnPendingCi: true }, script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     // After the re-run, "unit" fails again at once while "e2e" runs for three more reads, then fails too.
     const e2eDone = () => readsSinceRerun > 3;
     h.deps.api.checks = async () => {
@@ -2734,7 +2876,7 @@ describe("runCell", () => {
   test("a re-requested check that finishes again under the same URL counts as re-run once it finished after its old run", async () => {
     let rerun = false;
     let readsSinceRerun = 0;
-    const h = harness({});
+    const h = harness({ deps: { holdClaimOnPendingCi: true } });
     const fresh = () => rerun && readsSinceRerun > 1;
     h.deps.api.checks = async () => {
       if (rerun) readsSinceRerun++;
@@ -3617,6 +3759,60 @@ describe("readReview", () => {
   test("a thread the reviewer didn't judge counts as held, so OPEN with only that is readable", () => {
     assert.ok(!("unreadable" in readReview("OPEN: 1", [open("T1")])));
   });
+
+  test("an APPROVED the reviewer calls provisional for want of a full-suite result is unreadable, and says why (PBI 827)", () => {
+    for (const line of [
+      "Approval is provisional: no full-suite result was available, so I couldn't confirm it.",
+      "Provisionally approved, pending a full-suite run I couldn't get a result for.",
+      "This approval is provisional: no full suite result was available.",
+      "Approving, pending a green full-suite run on CI, which I couldn't get.",
+      "APPROVED assuming the full suite passes; I had no result for it.",
+      "My approval is conditional on the full suite passing in CI.",
+    ]) {
+      const r = readReview(`${line}\nAPPROVED`, []);
+      assert.ok("unreadable" in r, line);
+      assert.match(r.unreadable, /provisional/);
+      assert.match(r.unreadable, /full-suite result/);
+    }
+  });
+
+  test("an APPROVED that cites the full-suite result, or a finding that says provisional, still reads as clean (PBI 827)", () => {
+    assert.ok(!("unreadable" in readReview("The full suite passed in Green's gate at c0ffee1, so I ran only single scenarios.\nAPPROVED", [])));
+    for (const line of [
+      "The full suite passed in Green's gate at c0ffee1, so this approval is not provisional.",
+      "An approval isn't provisional: the full suite passed in the CI check at c0ffee1.",
+      "I didn't call this provisional; the full suite passed at c0ffee1.",
+      "The full suite passed in the CI check ci at c0ffee1, and the pending-CI path in engine.ts has its scenarios.",
+      "I ran single scenarios until each finding was checked; the full suite passed in Green's gate at c0ffee1.",
+    ]) assert.ok(!("unreadable" in readReview(`${line}\nAPPROVED`, [])), line);
+    const r = readReview('{"thread":"T1","settled":true,"reason":"The provisional full suite flag is gone."}\nAPPROVED', [open("T1")]);
+    assert.ok(!("unreadable" in r));
+  });
+});
+
+describe("prReviewSuiteNote (PBI 827)", () => {
+  const gate: GateRun = { sha: "c0ffee1".padEnd(40, "0"), commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 };
+
+  test("names a passing Green gate run at the head, with its command and counts, and says to run no full suite", () => {
+    const n = prReviewSuiteNote({ gate }, gate.sha, "npm run bdd", "@pbi-482");
+    assert.match(n, /The full suite passed in Green's gate at c0ffee1: `npm run bdd` reported 12 scenarios passed and 0 failed/);
+    assert.match(n, /Don't run the full suite\./);
+    assert.match(n, /run a single scenario .*`npm run bdd --tags "@pbi-482 and @ac-1"`/);
+    assert.match(n, /single test files to check a finding/);
+  });
+
+  test("names a passing CI check at the head with its URL", () => {
+    const n = prReviewSuiteNote({ check: { name: "ci", url: "https://ci/7001" }, line: 1 }, gate.sha, "npm run bdd", "@pbi-482");
+    assert.match(n, /The full suite passed in the CI check "ci" at c0ffee1, which Definition of Done line 1 names: https:\/\/ci\/7001/);
+    assert.match(n, /Don't run the full suite\./);
+  });
+
+  test("with no result on record, still says to run no full suite and not to call an approval provisional", () => {
+    const n = prReviewSuiteNote(null, gate.sha, "npm run bdd", "@pbi-482");
+    assert.match(n, /knows of no gate run or CI check where the full suite passed at c0ffee1/);
+    assert.match(n, /Don't run the full suite/);
+    assert.match(n, /provisional/);
+  });
 });
 
 describe("factoryThreadsOnPr (PBI 318)", () => {
@@ -4144,11 +4340,14 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.doesNotMatch(text, /say no more/);
   });
 
+  /** `npm test` as the cell runs it in the background: in bash, with pipefail (PBI 827). */
+  const NPM_TEST = inBashPipefail("npm test");
+
   /** A shell that runs every command at once, answering a background run with `run`, and records each run's limit. */
   const shellFor = (run: { code: number; all: string; stopped?: boolean }, limits: number[]) =>
     async (command: string, cwd: string, limitMs: number) => {
-      if (command === "npm test") limits.push(limitMs);
-      return command === "npm test" ? { ...run, out: run.all.slice(-2000) } : sh(command, cwd, limitMs);
+      if (command === NPM_TEST) limits.push(limitMs);
+      return command === NPM_TEST ? { ...run, out: run.all.slice(-2000) } : sh(command, cwd, limitMs);
     };
 
   /** Green's brief starts `npm test` and then waits on its log until the cell aborts the call. */
@@ -4206,7 +4405,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
       a.backgroundRun("npm run bdd");
       await new Promise((res) => (a.interrupt?.aborted ? res(null) : a.interrupt?.addEventListener("abort", res, { once: true })));
       return { ok: false, text: "[Request interrupted by user for tool use]", sessionId: "s-green" };
-    }, deps: { shell: async (command, cwd, limitMs) => command.startsWith("npm ") ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs) } });
+    }, deps: { shell: async (command, cwd, limitMs) => command.startsWith(inBashPipefail("npm ").slice(0, -1)) ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs) } });
     await h.run();
     const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
     const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
@@ -4252,7 +4451,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
   test("a call that ends abnormally stops its background runs and waits for them before the cell goes on", async () => {
     const seen: { aborted: boolean; settled: boolean }[] = [];
     const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
-      if (command !== "npm test") return sh(command, cwd, limitMs);
+      if (command !== NPM_TEST) return sh(command, cwd, limitMs);
       const run = { aborted: false, settled: false };
       seen.push(run);
       await new Promise((res) => signal?.addEventListener("abort", res, { once: true }));
@@ -4276,7 +4475,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     let over = false;
     const seen: boolean[] = [];
     const shell = async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
-      if (command !== "npm test") return sh(command, cwd, limitMs);
+      if (command !== NPM_TEST) return sh(command, cwd, limitMs);
       // The stop comes once the call is over, while the cell waits on the run.
       await new Promise((res) => setTimeout(res, 100));
       assert.ok(over, "the call wasn't over before the stop");
@@ -4305,7 +4504,7 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     const cwds: string[] = [];
     let root = "";
     const shell = async (command: string, cwd: string, limitMs: number) => {
-      if (command !== "npm test") return sh(command, cwd, limitMs);
+      if (command !== NPM_TEST) return sh(command, cwd, limitMs);
       cwds.push(cwd);
       return { code: 0, out: "ok\n", all: "ok\n" };
     };

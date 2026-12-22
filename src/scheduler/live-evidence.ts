@@ -130,6 +130,9 @@ export function parseLiveEvidence(body: string): LiveEvidence | null {
   return quoted.length ? { kind: "log", line: quoted[0]! } : null;
 }
 
+/** Printed once as the worker starts, as #1012's live evidence: the reading runs only when CI passes on main. */
+export const LIVE_EVIDENCE_READING_LINE = "live evidence: reads a PR's section up to the factory's trailer, and a log line quoted on its own line ahead of code its prose names (#1012)";
+
 /** The check the evidence names, in words, as Floor and the comment say it. */
 export function describeCheck(e: LiveEvidence): string {
   return e.kind === "log"

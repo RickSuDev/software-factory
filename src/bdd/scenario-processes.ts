@@ -14,6 +14,7 @@
 //   exits. Once cucumber-js has ended, however it ended, a signal or a killed worker process included, the run kills
 //   every process still listed, waits until each is gone, and removes the directory. A process the run didn't start is
 //   never listed, so it's left running.
+import { AssertionError } from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -167,7 +168,9 @@ export const GONE_DEADLINE_MS = 5_000;
  * AssertionError naming `pid` as still running if it is still running once `deadlineMs` has passed (#993).
  */
 export async function waitUntilGone(pid: number, deadlineMs = GONE_DEADLINE_MS): Promise<void> {
-  void pid;
-  void deadlineMs;
-  throw new Error("waitUntilGone isn't written yet");
+  const deadline = Date.now() + deadlineMs;
+  while (running(pid)) {
+    if (Date.now() >= deadline) throw new AssertionError({ message: `the process ${pid} is still running ${deadlineMs} ms after the check began` });
+    await sleep(Math.min(50, Math.max(1, deadline - Date.now())));
+  }
 }

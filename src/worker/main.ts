@@ -31,6 +31,7 @@ import { clearRestartOnStart } from "../store/overrides.ts";
 import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -665,6 +666,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
   console.log(DOD_MERGE_HOLD_LINE);
   console.log(CI_RERUN_LINE);
+  // #827: the live evidence for agent test runs, which act only when an agent runs a test command (TEST_RUN_LINE).
+  console.log(TEST_RUN_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

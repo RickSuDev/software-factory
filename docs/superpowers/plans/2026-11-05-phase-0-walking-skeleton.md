@@ -6807,7 +6807,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The lines come from `src/worker/process-output.ts`, which `src/worker/main.ts` imports first, so a line a module prints as it loads counts, and the worker's start is the process's (`performance.timeOrigin`).
     `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
     `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
-    `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (PBI 1012).
+    `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
     Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
     The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
     For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).

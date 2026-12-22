@@ -276,6 +276,9 @@ When("the owner runs `npm run bdd -- --tags \"not @local\"`, as CI runs it", { t
 // ---- Thens: the scenario that takes the fix out ----
 
 Then("that scenario passes", function () {
+  // PBI 876's scenarios word their Then alike, and leave how to judge their own nested run on the world.
+  const other = (this as { thatScenarioPasses?: () => void }).thatScenarioPasses;
+  if (other) return other();
   const n = nestedRun(this);
   assert.equal(n.verdict, "PASSED", `"${SCENARIO}" ${n.verdict}: ${n.failure ?? tail(n.out.out)}`);
 });

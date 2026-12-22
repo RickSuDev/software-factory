@@ -1730,6 +1730,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 466's `startScenarioProxy` in `features/steps/pbi-223.steps.ts` starts PBI 223's scenario's egress proxy through it too,
   and leaves the port the proxy is up on in the scenario's context, which every later step calls.
   The proxy's startup line, "the egress proxy is listening on port <port>", is what it reads to see that the proxy it started is the one listening.
+  PBI 133's Before hook starts its own Postgres, where `FACTORY_PG_BIN` isn't set, as a Docker container bound to one picked host port,
+  so its URL stays the same across the stop and start its scenarios run.
+  PBI 876's `startPgContainer` in `src/bdd/pg-container.ts` starts it, and when Docker refuses the picked port because another program took it after the pick,
+  it starts the container on another free port, up to 5 ports, logging `[pg-container] host port <port> was taken before the Postgres container bound it, so it moves to another free port`.
+  Any other failure fails at once.
+  PBI 876's scenarios start the container through a stand-in for Docker in `features/support/stand-in-docker.ts`,
+  which refuses a host port another program holds, as Docker does, so cells and CI both run them.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.

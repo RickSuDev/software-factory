@@ -13,15 +13,17 @@
 //   parent is 1ba833e's parent, so its history doesn't hold 1ba833e; origin/main is the base, which holds it.
 // - "a branch that is main as it stands": HEAD and origin/main are both the base.
 //
-// The same history gives the same run, so a worker runs each history once and scenarios that share it read that run.
+// The same history gives the same run, so the suite runs each history once, whichever worker meets it first, and
+// scenarios that share it, in any worker, read that run.
 // The nested run takes one of the suite's nested-run slots (features/support/nested-runs.ts), as other nested runs do.
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { DEADLOCK } from "../../src/bdd/deadlock.ts";
+import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { cleanEnv, run } from "./pbi-390.steps.ts";
 import type { Outcome } from "./pbi-649.steps.ts";
@@ -184,10 +186,45 @@ async function runCi(history: History): Promise<CiRun> {
   }
 }
 
+// cucumber-js runs its workers as threads of one process, each with its own module state, so a Map alone would run a
+// history once per worker that meets it, each run holding a nested-run slot for a minute or more. The workers share
+// each history's run through a temp directory of the process's own (src/bdd/process-identity.ts), as the nested-run
+// slots do: the worker whose mkdir of the history's directory succeeds runs it and writes the result there, and the
+// others read that result once it's written. A run that throws writes its error, so no worker waits on it for good.
+const SHARED = join(tmpdir(), `pbi997-runs-${processIdentity()}`);
 const runs = new Map<string, Promise<CiRun>>();
+
+async function sharedRun(history: History): Promise<CiRun> {
+  const key = history.kind === "behind" ? `behind-${history.newer}` : history.kind;
+  const dir = join(SHARED, key);
+  const result = join(dir, "result.json");
+  mkdirSync(SHARED, { recursive: true });
+  let mine = true;
+  try {
+    mkdirSync(dir);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    mine = false;
+  }
+  if (mine) {
+    let written: { ok: CiRun } | { error: string };
+    try {
+      written = { ok: await runCi(history) };
+    } catch (e) {
+      written = { error: e instanceof Error ? (e.stack ?? e.message) : String(e) };
+    }
+    writeFileSync(`${result}.tmp`, JSON.stringify(written));
+    renameSync(`${result}.tmp`, result);
+  }
+  while (!existsSync(result)) await new Promise((r) => setTimeout(r, 500));
+  const read = JSON.parse(readFileSync(result, "utf8")) as { ok: CiRun } | { error: string };
+  if ("error" in read) throw new Error(`the run of ${JSON.stringify(history)} failed: ${read.error}`);
+  return read.ok;
+}
+
 function ciOn(history: History): Promise<CiRun> {
   const key = JSON.stringify(history);
-  if (!runs.has(key)) runs.set(key, runCi(history));
+  if (!runs.has(key)) runs.set(key, sharedRun(history));
   return runs.get(key)!;
 }
 

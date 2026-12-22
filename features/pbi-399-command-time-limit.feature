@@ -11,7 +11,7 @@ Feature: A gate command the cell kills at its time limit says so, and a repo set
   finish. That finding names the scenario or scenarios that were running when it stopped, and it doesn't report
   them as failing scenarios. A repo can set `command_timeout_minutes` in its ".factory/config.yml" to give its
   commands longer. The limit stays 15 minutes when the key is missing, and a bad value is refused like any other
-  bad value in the config. This repo sets 40. A command that ends within its limit is checked as today.
+  bad value in the config. This repo sets 60. A command that ends within its limit is checked as today.
   The scenarios run the cell engine against a fake control plane, agent and repo. The repo's commands are
   stand-ins, and each test sets how long a stand-in runs and how it ends. Time passes on a fake clock, so no
   scenario waits for real minutes. Unless a scenario says otherwise, the run is for item 482, whose scenarios were

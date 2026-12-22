@@ -454,7 +454,11 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       // PR (PBI 181, PBI 395). A
       // NeedsInput item's PR merges under the same rules as an InReview one's (PBI 262).
       await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted);
+      return;
     }
+    // Any other way, the poller didn't weigh the PR for a merge, so it isn't passing it over for a failed Definition of
+    // Done line, and a record of that from an earlier poll goes (PBI 985).
+    if (row.run_id) await clearMergeWithheld(pool, row.run_id);
   });
 
   w.step("checking the items the factory holds");
@@ -805,6 +809,7 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   const view = { ...read, approvedBy: read.approvedBy.filter((a) => keys.has(loginKey(a))) };
   // PBI 985: a Definition of Done line the cell's last check at the PR's head failed holds the merge, whatever GitHub
   // and the approvals say. The run records it for Floor's Waiting on you row, and the item stays where it is.
+  if (row.run_id && !view.headSha) await clearMergeWithheld(pool, row.run_id);
   if (row.run_id && view.headSha && !(await withholdForFailedDod(pool, row.run_id, prNumber, view.headSha))) return;
   if (mergeBlocker(view) !== null) return;
   const mayMerge = async (c: pg.PoolClient) => {
@@ -860,6 +865,11 @@ async function withholdForFailedDod(pool: pg.Pool, runId: string, prNumber: numb
     console.log(`poller: not merging PR #${prNumber} while Definition of Done line ${lines.map((l) => l.line).join(", ")} fails at its head ${headSha}`);
   }
   return withheld === null;
+}
+
+/** PBI 985: drops the run's record of a merge withheld for a failed Definition of Done line, if it holds one. */
+async function clearMergeWithheld(pool: pg.Pool, runId: string): Promise<void> {
+  await pool.query("update run set merge_withheld = null where id = $1 and merge_withheld is not null", [runId]);
 }
 
 /** The newest question the item waits on, still unanswered and open. */

@@ -70,7 +70,14 @@ Before({ tags: "@pbi-985", ...long }, async function () {
   const w = this as Record<string, unknown>;
   w.dodLines = (rows: Record<string, string>[]) => {
     const c = ctx(this);
-    for (const r of rows) c.dod.set(Number(r.line), r.text);
+    assert.ok(rows.length > 0, "the Definition of Done table has no lines");
+    for (const r of rows) {
+      const line = Number(r.line);
+      assert.ok(r.line?.trim() && Number.isInteger(line), `Definition of Done line number "${r.line}" isn't an integer`);
+      assert.ok(r.text?.trim(), `Definition of Done line ${line} has no text`);
+      assert.ok(!c.dod.has(line), `Definition of Done line ${line} appears twice`);
+      c.dod.set(line, r.text);
+    }
   };
   w.prHeadIs = (n: number, sha: string) => {
     prOf(this, n).headSha = sha;

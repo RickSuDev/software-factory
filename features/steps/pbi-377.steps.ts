@@ -56,6 +56,11 @@ type Ctx = {
   /** Cells started, by any worker, at each start, by its index in `starts`. */
   cellsAtStart: number[];
   missing?: string;
+  /**
+   * Intervals that a worker started from here on takes over PBI 156's 100 ms tick and outbox loop. With `undefined`
+   * for an interval, the worker uses its default.
+   */
+  intervals?: { tickMs?: number; outboxMs?: number };
   /** When the minutes a Then counts starts in began: the database went down, or the worker resource started. */
   periodFrom?: number;
   backAt?: number;
@@ -170,7 +175,7 @@ async function startOne(world: object): Promise<SupervisedRun> {
   p17(world).ticked = true;
   let run: Running & SupervisedRun;
   try {
-    run = await mod.startWorker({ pool: s.pool, ...(await fakes(world)), ...w156(world).deps });
+    run = await mod.startWorker({ pool: s.pool, ...(await fakes(world)), ...w156(world).deps, ...c.intervals });
   } catch (e) {
     exited(1, e);
     throw e;
@@ -408,8 +413,14 @@ Given("the database went down and the worker has been started again {int} times"
 });
 
 // `long`: moving the fake clocks on costs real time for the timers that fall due, not for the minutes moved (#944).
+// On PBI 156's 100 ms tick and outbox loop, a timer would fall due in every chunk of the move, so 10 minutes would
+// still cost 2,400 real pauses and about 12,000 timers' work on Postgres. Nothing this step or the steps after it check
+// needs those 100 ms: they check the lock, which the lock check keeps, and the starts, which the supervisor makes. So
+// the worker started once the database is back, and any started after it, runs the scheduler tick and the outbox
+// loop at the worker's defaults, and the move jumps from one of its timers to the next.
 Given("the database came back and the worker has held the worker lock for {int} minutes since", long, async function (m: number) {
   const c = ctx(this);
+  c.intervals = { tickMs: undefined, outboxMs: undefined };
   single(this).proxy.accept();
   const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && current(c)?.exitAt === undefined, 10 * 60_000);
   assert.ok(took, `the database came back, and no worker took the worker lock within 10 minutes: ${history(c)}`);

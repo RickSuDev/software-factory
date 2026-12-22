@@ -6193,6 +6193,7 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     A test run the agent runs in its own shell gets the same <code>pipefail</code>,
 
     and each test run, whichever shell runs it, has <code>FACTORY_PG_BIN</code> and <code>BDD_WORKERS</code> as the cell image sets them (PBI 827).
+    The worker prints a line saying so once as it starts, as the change's live evidence.
 
     When the cell stopped the run at its limit, the stage gets the message a gate command gets then (PBI 437).
 

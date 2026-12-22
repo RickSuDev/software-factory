@@ -12,6 +12,7 @@ import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -820,10 +821,10 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
-  test("prints #974's CI re-run line as main() starts, before it reads its settings", async (t) => {
+  test("prints #974's CI re-run line and #827's test-run line as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
-    assert.deepEqual(logged, [CI_RERUN_LINE]);
+    assert.deepEqual(logged, [CI_RERUN_LINE, TEST_RUN_LINE]);
   });
 });

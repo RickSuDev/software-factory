@@ -5149,6 +5149,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a suite piped through `grep` or `tail` reports its own non-zero exit status,
     and each `bash -c`, `zsh -c` or `ksh -c` call inside the command gets `-o pipefail` after its program (`withShellPipefail`).
     Nothing exports `SHELLOPTS`, so a bash the suite itself starts runs as it does in the gate and CI.
+    An agent's test run is rare in the worker's log, so the worker's `main` prints `TEST_RUN_LINE` from `src/core/pipefail.ts` once as it starts, as #827's live evidence.
     A foreground test run, one the agent runs in its own shell, is allowed with `updatedInput`,
     its command prefixed the same way (`pipefailed`).
     The engine's `commandEnv` gives every run `FACTORY_PG_BIN` and `BDD_WORKERS` as the cell image sets them,

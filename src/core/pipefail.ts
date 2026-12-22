@@ -1,5 +1,8 @@
 // PBI 827: the exit status of an agent's test run is the suite's own, even when its output is piped through a filter.
 
+/** #827's live evidence, printed once as the worker starts: the change acts only when an agent runs a test command. */
+export const TEST_RUN_LINE = "worker: an agent's test run reports the suite's own exit status through a pipe, with FACTORY_PG_BIN and BDD_WORKERS in its environment (#827)";
+
 /**
  * A shell run with `-c` and the quoted string it runs, its options before: `bash -lc "..."`, `/bin/sh -c '...'`,
  * `bash -o pipefail -c "..."`, `bash -euo pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster

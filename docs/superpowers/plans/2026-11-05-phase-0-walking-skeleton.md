@@ -1493,9 +1493,14 @@ A task that touches one of them follows this section and does not restate it.
       `transition`,
       `policyResults`,
       `pr`,
-      `release` and `moveSop`,
+      `release`,
+      `moveSop` and `upload`,
       with a 4xx,
       so a method that handles one on its own fails a test.
+      It also compares the client's methods,
+      less the reads it names,
+      with that list,
+      so a new method with no 4xx test fails too.
       #784, #806: the engine sends each report through `rejecting`,
       which turns a `Rejected` into `ReportRejected`,
       naming the report:
@@ -1504,7 +1509,10 @@ A task that touches one of them follows this section and does not restate it.
       the Definition of Done or PR review verdicts report,
       the `<event>` transition,
       its report of the PR,
-      or the release of its claim.
+      the release of its claim,
+      or an attempt's `transcript` or `report` upload.
+      An upload turned down before a stopped or `endsClaim` report is logged,
+      and the report still goes out.
       The claim's exit reports the attempt `failed`,
       best effort:
       a turned-down `/stage` report's own attempt with no `retryCarry`,

@@ -29,6 +29,7 @@ function read(world: object): LiveEvidence | null {
 }
 
 Given("a merged PR whose body is:", function (body: string) {
+  assert.ok(body.includes("## "), "the PR body has no section heading");
   mine(this).body = body;
 });
 

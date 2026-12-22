@@ -616,6 +616,8 @@ async function fileImprovement(
   const newestClosed = covered.find((i) => !i.open && i.labels.includes(RETRO_LABEL));
   if (newestClosed?.closedAs === "not_planned") {
     await d.tracker.comment(repo, newestClosed.number, retroComment({ imp, source, marker, diff }));
+    // This line holds the Retro's title and the issue's number, so no PR names it as live evidence: the worker never
+    // prints it word for word ahead of time. RETRO_NOT_PLANNED_LINE, printed as main() starts, is the one check.
     console.log(`The Retro on ${JSON.stringify(source.title)} commented on ${repo}#${newestClosed.number}, closed as not planned, and filed nothing.`);
     return { repo, action: "commented", number: newestClosed.number };
   }

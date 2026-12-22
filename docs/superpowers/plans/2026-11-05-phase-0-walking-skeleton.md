@@ -9680,7 +9680,8 @@ from spec §6 rows 1 to 7:
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.
   Otherwise, when the newest closed one that `covering` names, the highest number, has `RetroIssue.closedAs` `"not_planned"` (PBI 1028), it gets `retroComment` too, stays closed, and nothing is filed.
   `githubRetroTracker` reads `closedAs` from a closed issue's `state_reason`, and leaves it out when GitHub records none, so such an issue, like one closed as completed, gets a new retro PBI that links each closed covering issue.
-  Such a comment is rare, so the worker's `main` prints `RETRO_NOT_PLANNED_LINE` from `src/control/retro-filing.ts` once as it starts, as #1028's live evidence.
+  Such a comment is rare, so the worker's `main` prints `RETRO_NOT_PLANNED_LINE` from `src/control/retro-filing.ts` once as it starts, as #1028's live evidence and its only one.
+  The line `fileImprovement` prints for each such comment holds the Retro's title and the issue's number, so a PR names it as no check.
   Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
   For the factory's repo, `writerPrompt` also carries `readFactoryRules` (PBI 752): the spec at `SPEC_PATH` as `specForWriter` gives it, each section's heading and its text as `specSections` in `src/gate/rule-changes.ts` reads it for the readiness check, then each of `FACTORY_POLICY_FILES` that `main` holds, each file in a `<factory-rules path="...">` block.
   The prompt tells the writer how to say a rule change under "## Changes the factory's rules", with a Before quoted from those blocks.

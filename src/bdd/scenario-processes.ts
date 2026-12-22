@@ -158,3 +158,16 @@ export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Pro
   rmSync(dir, { recursive: true, force: true });
   return left;
 }
+
+/** How long waitUntilGone waits for a process to be gone before failing (#993). */
+export const GONE_DEADLINE_MS = 5_000;
+
+/**
+ * Waits until no process with `pid` is running, asking again and again, and settles as soon as it's gone. Fails with an
+ * AssertionError naming `pid` as still running if it is still running once `deadlineMs` has passed (#993).
+ */
+export async function waitUntilGone(pid: number, deadlineMs = GONE_DEADLINE_MS): Promise<void> {
+  void pid;
+  void deadlineMs;
+  throw new Error("waitUntilGone isn't written yet");
+}

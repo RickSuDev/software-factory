@@ -8,8 +8,9 @@ commands:
   setup: npm ci
   test: npm test
   lint: node scripts/prose-lint.mjs $(git ls-files '*.md' '*.html')
-# PBI 399: the minutes a cell gives each command it runs before it stops it. The full suite outgrew the 15 by default.
-command_timeout_minutes: 40
+# PBI 399: the minutes a cell gives each command it runs before it stops it. The full suite outgrew the 15 by default,
+# and PBI 1031 raised it from 40 once the full suite ran past that.
+command_timeout_minutes: 60
 # PBI 853: the minutes the factory waits on CI still running on a commit a stage pushed before it asks the pending-CI
 # question. This repo's full suite in CI can run past the 60 by default.
 ci_pending_minutes: 90

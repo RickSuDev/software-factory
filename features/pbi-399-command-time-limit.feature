@@ -200,13 +200,13 @@ Feature: A gate command the cell kills at its time limit says so, and a repo set
       When the factory checks the repo's readiness for item 482
       Then the readiness check reports the repo's config as invalid
 
-  Rule: This repo gives its commands 40 minutes
+  Rule: This repo gives its commands 60 minutes
 
     @ac-4
-    Scenario: This repo's own config sets `command_timeout_minutes` to 40
+    Scenario: This repo's own config sets `command_timeout_minutes` to 60
       When the factory reads this repo's ".factory/config.yml"
       Then the config is valid
-      And its time limit for each command a cell runs is 40 minutes
+      And its time limit for each command a cell runs is 60 minutes
 
   Rule: A command that ends within its limit is checked as today
 

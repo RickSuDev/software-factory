@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { lastCheckFailures, mergeBlocker, untickedDodLines } from "./merge.ts";
+import { decidingDodCheck, lastCheckFailures, mergeBlocker, untickedDodLines } from "./merge.ts";
 
 const body = (dod: string, extra = "") =>
   `Builds it.\n\n${extra}## Definition of Done\n\nThe factory checked these lines at c1.\n\n${dod}\n\n## Shadow risk tier\n\n**Low**.\n\n- [ ] not a DoD line\n`;
@@ -60,5 +60,27 @@ describe("lastCheckFailures", () => {
 
   test("a line left for the person who merges isn't a failure", () => {
     assert.deepEqual(lastCheckFailures([v(4, "person", 1)]), []);
+  });
+});
+
+describe("decidingDodCheck", () => {
+  const at = (s: number) => new Date(1_700_000_000_000 + s * 1000);
+  const v = (sha: string, line: number, status: string, s: number) => ({ sha, line, text: `line ${line} text`, status, reason: "r", at: at(s) });
+  const failed3 = [{ line: 3, text: "line 3 text", reason: "r" }];
+
+  test("the last check at the head decides, so a line that failed at an older checked head doesn't hold it", () => {
+    assert.deepEqual(decidingDodCheck([v("old", 3, "failed", 1), v("new", 3, "passed", 2)], "new"), { sha: "new", lines: [] });
+  });
+
+  test("a head no check ran at keeps the hold of the run's newest check, naming the commit it ran at", () => {
+    assert.deepEqual(decidingDodCheck([v("c1", 3, "failed", 1), v("c1", 1, "passed", 1)], "c3"), { sha: "c1", lines: failed3 });
+  });
+
+  test("a head no check ran at merges when the run's newest check passed every line", () => {
+    assert.deepEqual(decidingDodCheck([v("c1", 3, "failed", 1), v("c2", 3, "passed", 2)], "c3"), { sha: "c2", lines: [] });
+  });
+
+  test("no check on the run fails no line", () => {
+    assert.deepEqual(decidingDodCheck([], "c1"), { sha: "c1", lines: [] });
   });
 });

@@ -808,7 +808,7 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   const read = await host.mergeView(repo, prNumber);
   const view = { ...read, approvedBy: read.approvedBy.filter((a) => keys.has(loginKey(a))) };
   // PBI 985: a Definition of Done line the cell's last check at the PR's head failed holds the merge, whatever GitHub
-  // and the approvals say. The run records it for Floor's Waiting on you row, and the item stays where it is.
+  // and the approvals say. A head no check ran at doesn't lift a hold: the run's newest check decides until one does. The run records it for Floor's Waiting on you row, and the item stays where it is.
   if (row.run_id && !view.headSha) await clearMergeWithheld(pool, row.run_id);
   if (row.run_id && view.headSha && !(await withholdForFailedDod(pool, row.run_id, prNumber, view.headSha))) return;
   if (mergeBlocker(view) !== null) return;
@@ -851,18 +851,19 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
 }
 
 /**
- * PBI 985: records on the run the Definition of Done lines the cell's last check at the PR's head failed, or clears the
- * record when none did, writing only when it changes. Returns whether the poller may go on to merge: no line failed.
+ * PBI 985: records on the run the Definition of Done lines the deciding check failed (the cell's last check at the PR's
+ * head, or the run's newest check when none ran at the head) and the commit it ran at, or clears the record when none did, writing only when it changes. Returns whether the poller may go on to merge: no line failed.
  */
 async function withholdForFailedDod(pool: pg.Pool, runId: string, prNumber: number, headSha: string): Promise<boolean> {
-  const lines = await failedDodAtHead(pool, runId, headSha);
-  const withheld: MergeWithheld | null = lines.length ? { prNumber, headSha, lines } : null;
+  const { sha, lines } = await failedDodAtHead(pool, runId, headSha);
+  const withheld: MergeWithheld | null = lines.length ? { prNumber, headSha: sha, lines } : null;
   const r = await pool.query(
     "update run set merge_withheld = $2::jsonb where id = $1 and merge_withheld is distinct from $2::jsonb",
     [runId, withheld ? JSON.stringify(withheld) : null],
   );
   if (withheld && r.rowCount) {
-    console.log(`poller: not merging PR #${prNumber} while Definition of Done line ${lines.map((l) => l.line).join(", ")} fails at its head ${headSha}`);
+    const at = sha === headSha ? `its head ${headSha}` : `${sha}, the last commit checked, while no check has run at its head ${headSha}`;
+    console.log(`poller: not merging PR #${prNumber} while Definition of Done line ${lines.map((l) => l.line).join(", ")} fails at ${at}`);
   }
   return withheld === null;
 }

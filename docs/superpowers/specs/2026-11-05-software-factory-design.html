@@ -4212,6 +4212,8 @@ Feature: Export invoices to CSV
 
     and the server's start rejects then instead of ending the process.
 
+    PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
+
     A check over the step definitions names any step that breaks this rule, by file and line.
 
     Each cucumber worker runs its scenarios one after another,

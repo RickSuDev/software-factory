@@ -21,12 +21,22 @@ Feature: PBI 377's worker-restart scenarios pass beside the rest of the suite, s
   "bdd:repeat" is `npm run bdd:repeat` (#376): it runs one scenario a set number of times back to back, exits 0 only
   when every run passes, and names each run that failed with its reason.
   Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run them. Scenarios
-  tagged @local run the whole suite beside the repeated scenario, which would add many minutes to every build, so
-  the owner runs them and the PR records the run.
+  tagged @local repeat a scenario 20 times, on a slow runner or beside the whole suite, which would add many minutes
+  to every build, so the owner runs them and the PR records the run. Cells and CI run each scenario once on a slow
+  runner instead.
 
   Rule: The scenario at line 26 passes on each of 20 runs in a row beside the rest of the suite
 
     @ac-1 @db
+    Scenario: The line-26 scenario passes on a slow runner
+      Given every run that bdd:repeat starts runs on a slow runner
+      When bdd:repeat runs "A worker whose lock connection is ended is started again within 30 seconds and works again" 1 time
+      Then the script exits with code 0
+      And the script reports that 1 of 1 runs passed
+      And the script names no run as failed
+      And the run was slowed for 100 milliseconds out of every 200
+
+    @ac-1 @db @local
     Scenario: The line-26 scenario passes on each of 20 runs back to back on a slow runner
       Given every run that bdd:repeat starts runs on a slow runner
       When bdd:repeat runs "A worker whose lock connection is ended is started again within 30 seconds and works again" 20 times
@@ -46,6 +56,15 @@ Feature: PBI 377's worker-restart scenarios pass beside the rest of the suite, s
   Rule: The scenario at line 82 passes on each of 20 runs in a row beside the rest of the suite
 
     @ac-2 @db
+    Scenario: The line-82 scenario passes on a slow runner
+      Given every run that bdd:repeat starts runs on a slow runner
+      When bdd:repeat runs "A worker that loses the lock a second time, long after the first, is started again within 30 seconds both times" 1 time
+      Then the script exits with code 0
+      And the script reports that 1 of 1 runs passed
+      And the script names no run as failed
+      And the run was slowed for 100 milliseconds out of every 200
+
+    @ac-2 @db @local
     Scenario: The line-82 scenario passes on each of 20 runs back to back on a slow runner
       Given every run that bdd:repeat starts runs on a slow runner
       When bdd:repeat runs "A worker that loses the lock a second time, long after the first, is started again within 30 seconds both times" 20 times

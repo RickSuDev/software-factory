@@ -32,6 +32,7 @@
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import type { CloseReason } from "../adapters/types.ts";
 import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
@@ -49,8 +50,11 @@ export const RETRO_LABEL_DEF: RepoLabel = { name: RETRO_LABEL, color: "c5def5", 
 /** Where an improvement's problem lies: the factory's own process, or the code of the PBI it came from. */
 export type RetroAbout = RetroImprovement["about"];
 
-/** An issue in a repo, as the factory reads it when it looks for one that already covers a problem. */
-export type RetroIssue = { repo: string; number: number; title: string; body: string; open: boolean; labels: string[] };
+/**
+ * An issue in a repo, as the factory reads it when it looks for one that already covers a problem. PBI 1028: a closed
+ * issue's `closedAs` is why it was closed, absent when the repo records no reason.
+ */
+export type RetroIssue = { repo: string; number: number; title: string; body: string; open: boolean; labels: string[]; closedAs?: CloseReason };
 
 /** A label in a repo. */
 export type RepoLabel = { name: string; color: string; description: string };

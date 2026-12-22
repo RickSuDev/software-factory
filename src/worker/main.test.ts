@@ -153,6 +153,31 @@ describe("the worker lock", dbTest, () => {
     assert.deepEqual(at, ["2026-01-01T09:00:15.000Z", "2026-01-01T09:00:16.000Z"]);
   });
 
+  // PBI 944.
+  test("a holder on a fake clock checks its lock connection every lockCheckMs it is given", async () => {
+    const one = deps("lock-check-ms");
+    const start0 = Date.parse("2026-01-01T09:00:00Z");
+    const clock = fakeClock(new Date(start0));
+    const due: number[] = [];
+    clock.onFire((t) => void due.push(t.due - start0));
+    const w = await start({ ...one.d, clock, tickMs: 3_600_000, pollMs: 3_600_000, outboxMs: 3_600_000, lockCheckMs: 60_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    assert.equal(clock.nextDue(), start0 + 60_000, "the first timer due isn't the lock check a minute on");
+    await clock.advance(120_000);
+    assert.deepEqual(due.filter((ms) => ms % 60_000 === 0), [60_000, 120_000]);
+    assert.equal((await lockPids("lock-check-ms")).length, 1);
+  });
+
+  // PBI 944: the first runs start at once, outside a timer, so a move that fires no timer still waits for them.
+  test("a holder on a fake clock ends no move until the first runs of its jobs have ended", async () => {
+    const one = deps("first-runs-held");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 3_600_000, pollMs: 3_600_000, outboxMs: 3_600_000 });
+    await clock.advance(0);
+    assert.equal(ticks(w), 1, "the move ended before the worker's first tick did");
+    assert.equal(w.runs.get("working through the outbox"), 1, "the move ended before the worker's first outbox run did");
+  });
+
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
     await db.pool.query("delete from worker_heartbeat");
     const one = deps("fake-ticks");

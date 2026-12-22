@@ -60,6 +60,7 @@ import {
   type Run,
 } from "./pbi-390.steps.ts";
 import { envSettings } from "./pbi-559.steps.ts";
+import { ranRepeat, repeatRunsPassed } from "./pbi-944.steps.ts";
 
 const repo = process.cwd();
 const MARKER = "PBI649_RUN";
@@ -473,7 +474,10 @@ Then("the regression test was found, and it drives the shared resource the deadl
   assert.ok(touching.length > 0, `no file the fix changed names any of ${names.join(", ")}`);
 });
 
+// PBI 944 uses the same words for the runs of `npm run bdd:repeat`, so a scenario that ran no regression test but ran
+// bdd:repeat is checked by PBI 944's code. One definition keeps the step from matching two.
 Then("each of the {int} runs passed", function (n: number) {
+  if (ctx(this).regression === undefined && ranRepeat(this)) return repeatRunsPassed(this, n);
   const r = ctx(this).regression ?? [];
   assert.equal(r.length, n, `the regression test ran ${r.length} times`);
   const bad = r.map((o, i) => ({ o, i: i + 1 })).filter(({ o }) => !passed(o));

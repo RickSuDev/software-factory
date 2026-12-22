@@ -3486,9 +3486,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // A refusal is logged by the client; any other failure of the failed report is logged here, and the block still goes
     // out. When the report turned down was the attempt's failed report already, the plain one is best effort (PBI 784):
     // the block still ends the claim, and its refusal makes the claim no less reported.
+    // Only a turned-down `/stage` report leaves the failed report unsent: the open attempt's end uploads its transcript
+    // and report after its `/stage` report, and a turned-down upload then comes after a failed report the cell API took.
     const failedReport = (sent: Promise<void>, what: string) => sent.catch((again: unknown) => {
       if (again instanceof LeaseLost) throw again;
       if (!(again instanceof Rejected || again instanceof ReportRejected)) console.error(`reporting ${what} failed, after a report was turned down, failed too:`, again);
+      else if (again instanceof ReportRejected && !again.report) return;
       else if (r?.status !== "failed") unreported.push(what);
     });
     if (r) {

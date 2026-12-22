@@ -114,8 +114,12 @@ server.on("error", (e) => { console.error(String(e)); process.exit(1); });
 server.listen(port, () => console.log("the other process listens on port " + port));
 `;
 
-/** Starts another process, outside any BDD run, that opens a server on `port`, and waits until it listens. */
-async function openOther(world: object, port: number): Promise<void> {
+/**
+ * Starts another process, outside any BDD run, that opens a server on `port`, and waits until it listens. Resolves
+ * false when the port was taken already: between a BFF's exit and this listen, a scenario in another cucumber worker
+ * may pick the freed port for a server of its own, which leaves the port taken, as the scenarios set up.
+ */
+async function openOther(world: object, port: number): Promise<boolean> {
   const c = ctx(world);
   const child = spawn(process.execPath, ["--input-type=module", "-e", OTHER_SERVER], {
     cwd: repo,
@@ -124,8 +128,18 @@ async function openOther(world: object, port: number): Promise<void> {
   });
   c.children.push(child);
   const out = capture(child);
-  await waitForLine(child, out, `listens on port ${port}`, 30_000, `the other process on port ${port}`);
+  const closed = new Promise((resolve) => child.once("close", resolve));
+  try {
+    await waitForLine(child, out, `listens on port ${port}`, 30_000, `the other process on port ${port}`);
+  } catch (e) {
+    if (child.exitCode === null) throw e;
+    // Its "exit" can come before the last of its stderr is read.
+    await closed;
+    if (out.join("").includes("EADDRINUSE")) return false;
+    throw e;
+  }
   c.others.push({ child, port });
+  return true;
 }
 
 /** The run's BFFs: those of the last run in #468's context. */
@@ -155,12 +169,19 @@ const ONE_PORT = /^another process opens a server on the port (?:one|another) of
 When(ONE_PORT, { timeout: 60_000 }, async function () {
   const list = await exitedBffs(this);
   assert.ok(list.length > 0, "no BFF of the run has exited whose port is still to take");
-  await openOther(this, list[0].port);
+  // A port another worker's scenario took first is passed over for the next one; the run has 2 or 4 of them.
+  const tried: number[] = [];
+  for (const port of new Set(list.map((b) => b.port))) {
+    if (await openOther(this, port)) return;
+    tried.push(port);
+  }
+  assert.fail(`every port the run's exited BFFs freed was taken by another process first: ${tried.join(", ")}`);
 });
 
 When("another process opens a server on each port the run's BFFs listened on, after the BFF on it has exited", { timeout: 120_000 }, async function () {
   const ports = [...new Set((await exitedBffs(this)).map((b) => b.port))];
   assert.ok(ports.length > 0, "no BFF of the run has exited");
+  // A port some process outside the run took first is taken already, which is the state this step sets up.
   for (const port of ports) await openOther(this, port);
 });
 

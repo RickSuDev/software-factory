@@ -1523,14 +1523,21 @@ describe("runCell", () => {
     assert.match(r.notes[0], /The check "e2e" failed on [0-9a-f]{7}, and the factory couldn't re-run it \(GitHub answered 403\)/);
   });
 
-  const rerunWait = (rerun: CarriedRerun, since = new Date().toISOString()) =>
-    ({ stageId: "open-pr", sha: "abc1234", since, rerun });
+  // #947: the wait names the branch's head, so the claim reads CI on it and doesn't take it for a person's push.
+  const rerunWait = (h: ReturnType<typeof harness>, rerun: CarriedRerun, since = new Date().toISOString()) => {
+    h.deps.ctx.ciWait = { stageId: "open-pr", sha: "", since, rerun };
+    const sha = waitOnHead(h);
+    return { sha, short: sha.slice(0, 7) };
+  };
+  const refusedE2e = (short: string) => `The check "e2e" failed on ${short}, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
 
   test("the next claim after a re-run that failed again charges the failure without a second re-run, naming the re-run (#974)", async () => {
-    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
-    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], notes: [note] }) } });
-    h.deps.api.checks = async (sha) => (sha === "abc1234" ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
-    h.deps.api.ciChecks = async (sha) => sha === "abc1234" ? [
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    const { sha, short } = rerunWait(h, { checks: [], notes: [] });
+    const note = refusedE2e(short);
+    h.deps.ctx.ciWait!.rerun = { checks: ["unit"], notes: [note] };
+    h.deps.api.checks = async (s) => (s === sha ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async (s) => s === sha ? [
       { name: "unit", conclusion: "failure", url: "https://ci/unit/2", failingTests: ["totals"] },
       { name: "e2e", conclusion: "failure", url: "https://ci/e2e" },
     ] : [];
@@ -1539,16 +1546,17 @@ describe("runCell", () => {
     await h.run();
     assert.equal(asked, 0, "the next claim asked for a second re-run");
     const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!;
-    assert.match(failed.body.message, /CI failed on abc1234/);
-    assert.match(failed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it failed again on the re-run\./);
+    assert.ok(failed.body.message.includes(`CI failed on ${sha}`), failed.body.message);
+    assert.ok(failed.body.message.includes(`The check "unit" failed on ${short}, so the factory re-ran it once, and it failed again on the re-run.`));
     assert.ok(failed.body.message.includes(note), "the refused check's note is in the message");
     const retry = h.agentCalls.find((a) => a.stage === "green" && a.prompt.includes("## Your last attempt failed"))?.prompt ?? "";
-    assert.match(retry, /"unit" failed on abc1234, so the factory re-ran it once, and it failed again/);
+    assert.ok(retry.includes(`"unit" failed on ${short}, so the factory re-ran it once, and it failed again`));
     assert.ok(retry.includes(note));
   });
 
   test("the next claim after a re-run that passed goes on as after a pass, without a second re-run (#974)", async () => {
-    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit" }] }) } });
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    const { short } = rerunWait(h, { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit" }] });
     h.deps.api.checks = async () => ({ status: "success", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "success", url: "https://ci/unit/2" }];
     let asked = 0;
@@ -1557,25 +1565,29 @@ describe("runCell", () => {
     assert.equal(asked, 0);
     assert.ok(!h.started().includes("green"));
     const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "passed")!;
-    assert.match(passed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it passed on the re-run\./);
+    assert.ok(passed.body.message.includes(`The check "unit" failed on ${short}, so the factory re-ran it once, and it passed on the re-run.`), passed.body.message);
   });
 
   test("the next claim whose re-run check still runs, while another check failed, ends its claim again with the re-run (#974)", async () => {
     const since = new Date().toISOString();
-    const rerun = { checks: ["unit"], notes: ["The check \"e2e\" failed on abc1234, and the factory couldn't re-run it, so the failure stands."] };
-    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait(rerun, since) } });
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    const { sha, short } = rerunWait(h, { checks: [] }, since);
+    const rerun = { checks: ["unit"], notes: [`The check "e2e" failed on ${short}, and the factory couldn't re-run it, so the failure stands.`] };
+    h.deps.ctx.ciWait!.rerun = rerun;
     h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
     let asked = 0;
     h.deps.api.rerunFailedChecks = async () => { asked++; };
     assert.equal(await h.run(), "stopped");
     assert.equal(asked, 0);
-    assert.deepEqual(stopReport(h, "open-pr").ciPending, { sha: "abc1234", since, capMinutes: 60, rerun });
+    assert.deepEqual(stopReport(h, "open-pr").ciPending, { sha, since, capMinutes: 60, rerun });
   });
 
   test("the next claim whose re-run still runs past the cap asks the pending-CI question with what was said about the re-run (#974)", async () => {
-    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
-    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait({ checks: ["unit"], notes: [note] }, new Date(Date.now() - 60 * 60_000).toISOString()) } });
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    const { short } = rerunWait(h, { checks: [] }, new Date(Date.now() - 60 * 60_000).toISOString());
+    const note = refusedE2e(short);
+    h.deps.ctx.ciWait!.rerun = { checks: ["unit"], notes: [note] };
     h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
     h.deps.api.pendingChecks = async () => ["unit"];
@@ -1587,26 +1599,31 @@ describe("runCell", () => {
   });
 
   test("the claim after the pending-CI question on a re-run is answered asks for no second re-run and keeps the re-run's notes (#974)", async () => {
-    const note = `The check "e2e" failed on abc1234, and the factory couldn't re-run it (GitHub answered 403), so the failure stands.`;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    const { sha, short } = rerunWait(h, { checks: [] }, new Date(Date.now() - 60 * 60_000).toISOString());
+    const note = refusedE2e(short);
     const rerun = { checks: ["unit"], notes: [note] };
-    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: rerunWait(rerun, new Date(Date.now() - 60 * 60_000).toISOString()) } });
+    h.deps.ctx.ciWait!.rerun = rerun;
     h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "pending", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }];
     h.deps.api.pendingChecks = async () => ["unit"];
     assert.equal(await h.run(), "waiting");
     const [blocked] = h.transitions();
-    assert.deepEqual(blocked.question.pendingCi, { stageId: "open-pr", sha: "abc1234", rerun });
-    // answeredWait hands the question's pendingCi back, its since the answer.
-    const next = harness({ nextStage: "open-pr", ctx: { prNumber: 7, ciWait: { ...blocked.question.pendingCi, since: new Date().toISOString() } } });
-    next.deps.api.checks = async (sha) => (sha === "abc1234" ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
-    next.deps.api.ciChecks = async (sha) => sha === "abc1234"
+    assert.deepEqual(blocked.question.pendingCi, { stageId: "open-pr", sha, rerun });
+    // answeredWait hands the question's pendingCi back, its since the answer. The next claim's origin holds the same
+    // commit at the branch's head, so its wait names that head.
+    const next = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    rerunWait(next, blocked.question.pendingCi.rerun);
+    const nextSha = next.deps.ctx.ciWait!.sha;
+    next.deps.api.checks = async (s) => (s === nextSha ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
+    next.deps.api.ciChecks = async (s) => s === nextSha
       ? [{ name: "unit", conclusion: "failure", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "failure", url: "https://ci/e2e" }] : [];
     const asked: string[][] = [];
-    next.deps.api.rerunFailedChecks = async (_sha, checks) => { asked.push(checks); throw new Error("the checks on abc1234 were already re-run once"); };
+    next.deps.api.rerunFailedChecks = async (_sha, checks) => { asked.push(checks); throw new Error(`the checks on ${nextSha} were already re-run once`); };
     await next.run();
     assert.deepEqual(asked, []);
     const failed = next.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!;
-    assert.match(failed.body.message, /The check "unit" failed on abc1234, so the factory re-ran it once, and it failed again on the re-run\./);
+    assert.ok(failed.body.message.includes(`The check "unit" failed on ${nextSha.slice(0, 7)}, so the factory re-ran it once, and it failed again on the re-run.`), failed.body.message);
     assert.ok(failed.body.message.includes(note), "the refused e2e note is in the message");
   });
 

@@ -28,8 +28,10 @@ import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
-import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
+import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
+import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -80,6 +82,8 @@ export type WorkerDeps = {
   pollMs?: number;
   /** How often a standby tries for the worker lock again. LOCK_RETRY_MS by default. */
   lockRetryMs?: number;
+  /** How often the holder checks its lock connection. LOCK_CHECK_MS by default (PBI 944). */
+  lockCheckMs?: number;
   /** PBI 960: the factory as it runs now, which the tick's live evidence check reads. Absent, none is checked. */
   runningFactory?: RunningFactory;
   /** Where the worker's log lines go. The console by default. */
@@ -151,7 +155,10 @@ function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown
     })();
     return Promise.race([current, gone]);
   };
+  // The first run starts at once, outside a timer, so a fake clock is told to wait for it as it waits for each run after
+  // (PBI 944): a move ends only once it has ended, and a step's next check sees what it did.
   const first = run();
+  clock.hold?.(first);
   return Object.assign(async () => {
     stopped = true;
     clock.clearTimeout(timer);
@@ -387,9 +394,9 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
   // the worker's clock, as every other timer of the worker does. Abandoning the jobs lets a fake clock move on past a
   // run stuck on the database, as every() says, so the limit still passes as the clock moves on. A fake clock that
-  // stands still never passes it, though, and a run every() started at once, not on a timer, holds no clock back, so
-  // when a run is under way the limit also runs on the real clock. A worker that fails with no run under way has
-  // nothing to wait for and sets no timer on the real clock, as PBI 396 has a worker on a fake clock do.
+  // stands still never passes it, though, so when a run is under way the limit also runs on the real clock. A worker
+  // that fails with no run under way has nothing to wait for and sets no timer on the real clock, as PBI 396 has a
+  // worker on a fake clock do.
   let failed = false;
   const fail = (e: Error) => {
     if (state === "stopped") return;
@@ -478,7 +485,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   const checkLater = () => {
     check = clock.setTimeout(() => held.check().then(() => {
       if (state === "holding") checkLater();
-    }, (e: Error) => lost(e.message, "error")), LOCK_CHECK_MS);
+    }, (e: Error) => lost(e.message, "error")), d.lockCheckMs ?? LOCK_CHECK_MS);
   };
   const tryAgain = () => {
     retry = clock.setTimeout(() => {
@@ -661,6 +668,11 @@ function jobs(
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
 export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
+  // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
+  console.log(DOD_MERGE_HOLD_LINE);
+  console.log(CI_RERUN_LINE);
+  // #827: the live evidence for agent test runs, which act only when an agent runs a test command (TEST_RUN_LINE).
+  console.log(TEST_RUN_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

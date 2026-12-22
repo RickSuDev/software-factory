@@ -163,6 +163,9 @@ function pollPr(world: object, n: number) {
 }
 
 Given("PR {int}'s head is commit {string}", function (n: number, label: string) {
+  // PBI 985's scenarios set the head on their own PRs, with no cell, through `prHeadIs`.
+  const own = (this as { prHeadIs?: (n: number, label: string) => void }).prHeadIs;
+  if (own) return own(n, label);
   assert.equal(n, PR, `the cell's PR is ${PR}`);
   cellOf(this);
   pollPr(this, n).headSha = label;

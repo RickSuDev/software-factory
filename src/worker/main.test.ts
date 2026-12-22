@@ -11,7 +11,10 @@ import { createPool, withTx } from "../store/db.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
+import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
+import { TEST_RUN_LINE } from "../core/pipefail.ts";
+import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
@@ -149,6 +152,31 @@ describe("the worker lock", dbTest, () => {
     await clock.advance(1_000);
     assert.equal(ticks(second), 2);
     assert.deepEqual(at, ["2026-01-01T09:00:15.000Z", "2026-01-01T09:00:16.000Z"]);
+  });
+
+  // PBI 944.
+  test("a holder on a fake clock checks its lock connection every lockCheckMs it is given", async () => {
+    const one = deps("lock-check-ms");
+    const start0 = Date.parse("2026-01-01T09:00:00Z");
+    const clock = fakeClock(new Date(start0));
+    const due: number[] = [];
+    clock.onFire((t) => void due.push(t.due - start0));
+    const w = await start({ ...one.d, clock, tickMs: 3_600_000, pollMs: 3_600_000, outboxMs: 3_600_000, lockCheckMs: 60_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    assert.equal(clock.nextDue(), start0 + 60_000, "the first timer due isn't the lock check a minute on");
+    await clock.advance(120_000);
+    assert.deepEqual(due.filter((ms) => ms % 60_000 === 0), [60_000, 120_000]);
+    assert.equal((await lockPids("lock-check-ms")).length, 1);
+  });
+
+  // PBI 944: the first runs start at once, outside a timer, so a move that fires no timer still waits for them.
+  test("a holder on a fake clock ends no move until the first runs of its jobs have ended", async () => {
+    const one = deps("first-runs-held");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 3_600_000, pollMs: 3_600_000, outboxMs: 3_600_000 });
+    await clock.advance(0);
+    assert.equal(ticks(w), 1, "the move ended before the worker's first tick did");
+    assert.equal(w.runs.get("working through the outbox"), 1, "the move ended before the worker's first outbox run did");
   });
 
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
@@ -816,4 +844,13 @@ describe("the worker's default policies", dbTest, () => {
       }
     });
   }
+});
+
+describe("the worker's start", () => {
+  test("prints #985's merge-hold line, #974's CI re-run line and #827's test-run line as main() starts, before it reads its settings", async (t) => {
+    const logged: string[] = [];
+    t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
+    await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
+    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, TEST_RUN_LINE]);
+  });
 });

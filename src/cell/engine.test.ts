@@ -1066,6 +1066,21 @@ describe("runCell", () => {
     assert.match(blocked.question.body, /its report of PR #\d+ with 404: "no such run"/);
   });
 
+  test("Red's scenario results upload turned down with 400 after its passed report blocks the item, without crashing (#806)", async () => {
+    const h = harness({ nextStage: "red" });
+    const upload = h.deps.api.upload;
+    h.deps.api.upload = async (b) => {
+      await upload(b);
+      if (b.kind === "report" && b.stageId === "red") throw new Rejected("POST /upload-url", 400, "attempt is not the run's");
+    };
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.calls.filter((c) => c.route === "/upload-url" && c.body.kind === "report" && c.body.stageId === "red").length, 1);
+    const [blocked, ...rest] = h.transitions();
+    assert.deepEqual(rest, []);
+    assert.equal(blocked.event, "blocked");
+    assert.match(blocked.question.body, /turned down red attempt 1's report upload with 400: "attempt is not the run's"/);
+  });
+
   test("a block turned down is sent no second time, and the claim ends ClaimUnreported (#806)", async () => {
     const h = harness({ nextStage: "open-pr" });
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });

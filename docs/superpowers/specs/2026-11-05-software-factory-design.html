@@ -8820,8 +8820,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     the Definition of Done verdicts,
     a transition,
     the PR the cell opened,
-    the release of its claim
-    and the run's move to another SOP.
+    the release of its claim,
+    the run's move to another SOP
+    and the upload of an attempt's transcript or scenario results.
     The cell sends the report no second time.
     It reports the attempt failed instead,
     without what was turned down,
@@ -8835,9 +8836,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The cell logs each refusal with its route,
     the run's id,
     the status and the reason.
-    When the failed-attempt report or the block is turned down as well,
+    When the block is turned down as well,
+    or the failed-attempt report that follows any report but a failed one,
     the cell exits with a non-zero code and no stack trace,
     and the expiry sweep ends the claim if the block didn't.
+    When the report turned down first was already the attempt's failed report,
+    the plain failed report after it is best effort,
+    so the cell ends <code>waiting</code> once the block goes through.
 
     When GitHub answers the cell API 5xx or can't be reached,
 

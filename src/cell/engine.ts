@@ -1556,7 +1556,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // Uploads before a report that ends the claim are best effort: a failed blob PUT must not keep that report from going
     // out, or the item stays InProgress until its lease runs out. A lost lease still ends the run, since nothing more may be sent.
     const upload = async (kind: "transcript" | "report", body: string) => {
-      const sent = api.upload({ kind, stageId: c.stageId, attempt: c.attempt, body });
+      // #806: a turned-down `/upload-url` is a report turned down like any other. After the stage report it blocks the item.
+      const sent = rejecting(api.upload({ kind, stageId: c.stageId, attempt: c.attempt, body }), () => `${c.stageId} attempt ${c.attempt}'s ${kind} upload`, { stageId: c.stageId });
       if (!uploadsFirst) return sent;
       await sent.catch((e) => {
         if (e instanceof LeaseLost) throw e;
@@ -3484,7 +3485,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const r = e.report;
     // A refusal is logged by the client; any other failure of the failed report is logged here, and the block still goes
     // out. When the report turned down was the attempt's failed report already, the plain one is best effort (PBI 784):
-    // the attempt's end was reported, and its refusal makes the claim no less reported.
+    // the block still ends the claim, and its refusal makes the claim no less reported.
     const failedReport = (sent: Promise<void>, what: string) => sent.catch((again: unknown) => {
       if (again instanceof LeaseLost) throw again;
       if (!(again instanceof Rejected || again instanceof ReportRejected)) console.error(`reporting ${what} failed, after a report was turned down, failed too:`, again);

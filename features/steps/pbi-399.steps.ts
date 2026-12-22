@@ -706,3 +706,10 @@ Then("its time limit for each command a cell runs is {int} minutes", function (n
   assert.ok(r?.config, "the factory didn't read a valid config");
   assert.equal(r.config.commandTimeoutMinutes, n, `the config's time limit is ${r.config.commandTimeoutMinutes ?? "not set"}`);
 });
+
+// ---- the parts PBI 1031's steps run on this file's harness with ----
+
+export const pbi399Parts = {
+  ctx: mine, cell, key, plan, report, entries, outcome, findingsOf, briefs, lastFailed, items, saysStopped, failingScenario, runsOf,
+};
+export type { Ctx as Pbi399Ctx, Row as Pbi399Row };

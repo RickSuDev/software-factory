@@ -6023,7 +6023,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   unless `WorkerDeps.now` is set.
   The holder's lock check is a timer set again once each check has answered,
   in place of a `setInterval`,
-  still every 5 seconds.
+  still every 5 seconds,
+  unless `WorkerDeps.lockCheckMs` sets another interval (PBI 944).
   Every interval keeps its value.
   `fakeClock(start)` stands still until `advance(ms)` moves it on.
   That fires each timer that falls due in the time it moves through,
@@ -6040,8 +6041,26 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   PBI 156's single worker too.
   A step that slept or polled for a tick,
   a poll or a lock retry moves every one of the scenario's clocks on instead,
-  250 ms at a time with a 5 ms real pause between,
   until what it waits for holds.
+  PBI 944 has each move go to the next time a timer of any of the scenario's clocks falls due,
+  which `nextDue()` on the fake clock tells,
+  so a move of minutes costs real time for the timers that fall due in it,
+  not for the minutes it covers.
+  A chunk of `pass()` covers at least 250 ms,
+  so timers that fall due more often than that, as PBI 377's 100 ms tick does,
+  cost no more pauses than they did before.
+  A 5 ms real pause follows each chunk that fired a timer, and the last,
+  so work a timer starts outside a timer
+  reaches the database before the clocks move further on.
+  The first run of each of the worker's jobs starts at once, not on a timer,
+  so `every()` hands it to `hold(work)` on the clock.
+  A fake clock fires no timer, and ends no move, until the work it holds has settled,
+  as it waits for a timer's work.
+  The real clock has no `hold`.
+  A check that waits, `passWithin()`, moves the clocks 250 ms at a time with a pause after each chunk, as before PBI 944,
+  since what it waits for may run on the real clock and hold no clock,
+  as a worker the supervisor starts again takes the lock.
+  So PBI 377's 10-minute step runs under `long`, the shared 300 seconds.
   A Then that gives the workers some seconds keeps a real deadline,
   so PBI 376's faults still fail it once those seconds are up.
   `features/support/real-timers.ts` records the timers the factory's own code sets on the real clock,

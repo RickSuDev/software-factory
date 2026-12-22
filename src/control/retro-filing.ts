@@ -43,8 +43,12 @@ import { currentEffort } from "../store/effort.ts";
 import { repoName } from "../store/runs.ts";
 import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
 
-// PBI 1028: a comment on a closed not-planned issue is rare, so the worker says once, as this module loads, that it can make one.
-console.log("The Retro's filing comments on the newest covering closed retro issue when it was closed as not planned.");
+/**
+ * #1028: a comment on a closed not-planned issue is rare, so the worker prints this line as main() starts, to show the
+ * factory it runs can make one. It isn't printed as this module loads, so a process that only imports it, such as
+ * cucumber's dry run, keeps a clean stdout.
+ */
+export const RETRO_NOT_PLANNED_LINE = "worker: the Retro's filing comments on the newest covering closed retro issue when it was closed as not planned (#1028)";
 
 /** The label every retro PBI carries, and that makes a closed issue count when the factory looks for one covering a problem. */
 export const RETRO_LABEL = "retro";

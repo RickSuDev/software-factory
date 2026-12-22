@@ -9,6 +9,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { inBashPipefail } from "../core/pipefail.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
@@ -684,9 +685,75 @@ export function readReview(text: string, threads: ReviewThread[]):
   const last = lastLine(text);
   const open = /^OPEN:\s*(\d+)$/.exec(last);
   if (last !== "APPROVED" && !open) return { unreadable: `its last line is neither APPROVED nor OPEN: <n>: ${last.slice(0, 200)}` };
+  const provisional = last === "APPROVED" ? provisionalLine(text) : null;
+  if (provisional !== null) {
+    return { unreadable: `it ends with APPROVED but calls the approval provisional for want of a full-suite result, or makes it wait on one: "${provisional.slice(0, 200)}". An approval doesn't wait on anything: end with APPROVED, and call it nothing else, when your review leaves nothing open, or with OPEN: <n> when it does` };
+  }
   const held = threads.filter((t) => verdicts.get(t.threadId)?.settled !== true).length;
   if (open && Number(open[1]) > 0 && !findings.length && !held) return { unreadable: `it answered ${last} with no new finding and no thread held` };
   return { findings, verdicts };
+}
+
+/** PBI 827: a word that makes an approval wait on something it doesn't have. */
+const WAITS_ON = String.raw`provisional(?:ly)?|pending|assuming|assumes?|until|conditional(?:ly)?|contingent|subject\s+to|depend(?:s|ing|ent)?\s+on`;
+/** The same word negated, such as "not provisional" or "isn't a provisional", which says the approval doesn't wait. */
+const NEGATED_WAIT = new RegExp(String.raw`\b(?:\w+n't|not|never|no\s+longer|nothing)\s+(?:\w+\s+){0,2}(?:${WAITS_ON})\b`, "gi");
+
+/**
+ * PBI 827: the line of a PR reviewer's prose, outside its JSON lines, that calls its approval provisional for want of a
+ * full-suite result, or makes it wait on one, such as "pending a green full-suite run" or "assuming the full suite
+ * passes", or null. Such an APPROVED isn't read as one. The line names the approval, so a waiting word used in passing,
+ * such as "the pending-CI path", doesn't count, and nor does a line that says the approval is not provisional.
+ */
+function provisionalLine(text: string): string | null {
+  const waits = new RegExp(String.raw`\b(?:${WAITS_ON})\b`, "i");
+  return text.split(/\r?\n/).map((l) => l.trim()).find((l) => {
+    if (l.startsWith("{") || !/\bsuite\b/i.test(l) || !/\bapprov/i.test(l)) return false;
+    return waits.test(l.replace(NEGATED_WAIT, " "));
+  }) ?? null;
+}
+
+/**
+ * PBI 827: the PR reviewer's note on the full suite at the head it reviews: where it passed, from `suitePassedAt`, so the
+ * reviewer runs none, and how to run a single scenario or test file to check a finding. With no result on record, it still
+ * runs none, since CI runs the suite on the PR's head, and doesn't call its approval provisional for want of one.
+ */
+export function prReviewSuiteNote(found: SuitePassed, head: string, bddRun: string, tag: string): string {
+  return suiteNote(found, head, bddRun, tag, {
+    none: [
+      `The factory knows of no gate run or CI check where the full suite passed at ${head.slice(0, 7)}.`,
+      "Don't run the full suite: CI runs it on the PR's head. Your verdict rests on your review, so don't call an approval provisional or make it wait on a full-suite result.",
+    ],
+    inThisRun: "",
+    after: "",
+  });
+}
+
+/**
+ * The "## The full suite" section a reviewer's brief holds: where the suite passed at `sha`, or `none` when it passed
+ * nowhere the factory knows of, then how to run a single scenario or test file. `inThisRun`, when set, says where the gate
+ * ran: in place of the commit for a gate on CI, after it otherwise. `after` follows "Don't run the full suite.", so each
+ * brief says what runs the suite next in its own words. Shared by the PR review (PBI 827) and the self-review (PBI 680).
+ */
+function suiteNote(found: SuitePassed, sha: string, bddRun: string, tag: string, words: { none: string[]; inThisRun: string; after: string }): string {
+  const short = sha.slice(0, 7);
+  const dont = `Don't run the full suite.${words.after}`;
+  const where = found === null ? words.none : "gate" in found && found.gate.ci ? [
+    `The full suite passed in Green's gate on CI${words.inThisRun || ` at ${short}`}: ${ciPassed(found.gate)}.`,
+    dont,
+  ] : "gate" in found ? [
+    `The full suite passed in Green's gate at ${short}${words.inThisRun}: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and \`${found.gate.commands[1]}\` and \`${found.gate.commands[2]}\` passed there too.`,
+    dont,
+  ] : [
+    `The full suite passed in the CI check "${found.check.name}" at ${short}, which Definition of Done line ${found.line} names: ${found.check.url}`,
+    dont,
+  ];
+  return [
+    "## The full suite",
+    ...where,
+    `To check a finding, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${bddRun} --tags "${tag} and @ac-1"\`.`,
+    "You may also run single test files to check a finding.",
+  ].join("\n\n");
 }
 
 /**
@@ -1077,26 +1144,14 @@ export type SuitePassed = { gate: GateRun } | { check: { name: string; url: stri
  * the Definition of Done check will run it. Either way it tells the reviewer to run no full suite.
  */
 export function handBackNote(found: SuitePassed, sha: string, bddRun: string, tag: string): string {
-  const short = sha.slice(0, 7);
-  const where = found === null ? [
-    "The factory knows of no gate run or CI check where the full suite passed at the commit under review.",
-    "Don't run the full suite: the Definition of Done check will run it before the PR opens, and CI runs it again on the PR's head.",
-  ] : "gate" in found && found.gate.ci ? [
-    `The full suite passed in Green's gate on CI, in an earlier claim of this run: ${ciPassed(found.gate)}.`,
-    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
-  ] : "gate" in found ? [
-    `The full suite passed in Green's gate at ${short}, in an earlier claim of this run: \`${found.gate.commands[0]}\` reported ${found.gate.passed} scenarios passed and ${found.gate.failed} failed, and \`${found.gate.commands[1]}\` and \`${found.gate.commands[2]}\` passed there too.`,
-    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
-  ] : [
-    `The full suite passed in the CI check "${found.check.name}" at ${short}, which Definition of Done line ${found.line} names: ${found.check.url}`,
-    "Don't run the full suite. A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
-  ];
-  return [
-    "## The full suite",
-    ...where,
-    `To check a finding, run a single scenario with the repo's tag filter added to its bdd.run, such as \`${bddRun} --tags "${tag} and @ac-1"\`.`,
-    "You may also run single test files to check a finding.",
-  ].join("\n\n");
+  return suiteNote(found, sha, bddRun, tag, {
+    none: [
+      "The factory knows of no gate run or CI check where the full suite passed at the commit under review.",
+      "Don't run the full suite: the Definition of Done check will run it before the PR opens, and CI runs it again on the PR's head.",
+    ],
+    inThisRun: ", in an earlier claim of this run",
+    after: " A fix commit gets the Definition of Done check before the PR opens, and CI runs the full suite again on the PR's head.",
+  });
 }
 
 /**
@@ -1525,7 +1580,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const runSignal = AbortSignal.any([abort.signal, cancel.signal]);
       let over = false;
       const backgroundRun = (command: string, cwd?: string) => {
-        const ended = exec(command, withinCheckout(cwd), runSignal).then((r) => backgroundRunResult(command, r, limitMinutes));
+        const ended = exec(inBashPipefail(command), withinCheckout(cwd), runSignal).then((r) => backgroundRunResult(command, r, limitMinutes));
         runs.push(ended);
         // The call is interrupted first, so it still ends with its result and the stage's meter counts what it spent.
         // Only a call the interrupt doesn't end is aborted, at RUN_GRACE_MS, so the stage still goes on within it.
@@ -1797,6 +1852,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return r;
   };
 
+  // PBI 827: the checks the last Definition of Done check read from CI, and the commit it read them on.
+  let dodChecks: { sha: string; checks: CiCheck[] } | null = null;
   // PBI 807: the head Open PR pushed and read CI on before its Definition of Done check, so a `ci:` line is judged by CI.
   let ciReadAt: string | null = null;
   // PBI 960: the summary Open PR's agent wrote, which the Definition of Done's PR body lines are checked against.
@@ -1813,7 +1870,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const shared: { criterion: string; tests: string[] }[] = [];
     const sharedIdx = new Set<number>();
     let baseSha = "";
-    const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks ? api.ciChecks.bind(api) : null;
+    // PBI 827: what it read is kept, so the PR review's brief at the same head needn't ask CI again.
+    const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks
+      ? async (sha: string) => { const checks = await api.ciChecks!(sha); if (checks) dodChecks = { sha, checks }; return checks; } : null;
     const prBody = prSummary ?? opened?.summary ?? undefined;
     const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
       dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
@@ -2776,6 +2835,23 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // A line for the attempt's message that outlasts the stage's later agent calls (PBI 266).
   const note = (line: string) => { if (current) current.notes = [...(current.notes ?? []), line]; };
 
+  // PBI 827: where the full suite passed at the head a PR review round reviews: a passing Green gate run there, this
+  // claim's or an earlier one's, or else a passing CI check a Definition of Done `ci:` line names. CI is asked only when
+  // no gate run stands in, and a failed read leaves the note to say the factory knows of none.
+  const prSuiteNote = async (head: string) => {
+    const gateRuns = [...(ctx.gateRuns ?? []), ...(gateRun ? [gateRun] : [])].filter((g) => g.failed === 0);
+    // A pass the Definition of Done check already read from CI at this head stands, without asking CI again.
+    const known = dodChecks?.sha === head ? suitePassedAt(head, gateRuns, policies.dod, dodChecks.checks) : null;
+    if (known) return prReviewSuiteNote(known, head, config.bdd.run, tag);
+    const ask = !gateRuns.some((g) => g.sha === head) && policies.dod.criteria.some((x) => x.ci) && api.ciChecks;
+    const checks = ask ? await api.ciChecks!(head).catch((e: unknown) => {
+      if (e instanceof LeaseLost) throw e;
+      console.error("reading CI's checks for the PR review's brief failed, so it names none:", e);
+      return null;
+    }) : null;
+    return prReviewSuiteNote(suitePassedAt(head, gateRuns, policies.dod, checks), head, config.bdd.run, tag);
+  };
+
   // Returns findings that send the item back to green, or null once a review brings no new finding and none of the
   // factory's threads is open. Then `pass` ends the stage and moves the item to InReview.
   const prReview = async (pr: { number: number; url: string }, pass: () => Promise<void>): Promise<string[] | null> => {
@@ -2817,6 +2893,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const head = await git.head();
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
+        await prSuiteNote(head),
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
         pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);

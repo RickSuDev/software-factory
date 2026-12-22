@@ -4241,6 +4241,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `commandTimeoutMinutes` is the YAML key `command_timeout_minutes`,
     15 (`DEFAULT_COMMAND_TIMEOUT_MINUTES`) when it's missing.
     A value that isn't a whole number above zero throws `ConfigError` naming it (PBI 399).
+    This repo's own `.factory/config.yml` sets 60, since its full BDD suite ran past 40 (PBI 1031).
     `liveEvidenceHours` is the YAML key `live_evidence_hours`,
     24 (`DEFAULT_LIVE_EVIDENCE_HOURS`) when it's missing.
     A value that isn't a whole number above zero throws `ConfigError` naming it,

@@ -11,6 +11,7 @@ import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/ov
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeLauncher } from "./launcher.ts";
 import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
+import { STALL_TIMEOUT_MS } from "./stall.ts";
 
 // The scenarios in features/pbi-17-scheduler.feature cover WIP, the brake, the kill switch, stop and re-queue. These
 // cover the rest of plan Task 13's list.
@@ -82,12 +83,12 @@ describe("scheduler", dbTest, () => {
   }
 
   // PBI 515: an item whose stage ended its claim while CI on its commit still ran.
-  const waitingOnCi = async (externalId: string, sha: string, since: Date, set = "backlog_rank = 1") => {
+  const waitingOnCi = async (externalId: string, sha: string, since: Date, set = "backlog_rank = 1", extra: Record<string, unknown> = {}) => {
     const id = await item(externalId, "Queued", set);
     const runId = await openRun(id, `next_stage = 'open-pr', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'open-pr', 1, 'stopped')", [runId]);
     await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: runId, itemId: id, kind: "transition", at: since,
-      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "open-pr", attempt: 1, sha, since: since.toISOString() } }));
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "open-pr", attempt: 1, sha, since: since.toISOString(), ...extra } }));
     return id;
   };
 
@@ -113,6 +114,18 @@ describe("scheduler", dbTest, () => {
     await run();
     assert.equal(started.length, 0, "a failed check beside a running one is CI still running");
     repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }, { name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
+  });
+
+  test("an item whose stage re-ran a failed check is passed over while the check still shows its old run, and claimed once CI shows the re-run (#974)", async () => {
+    const rerun = { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit/1" }] };
+    const waiting = await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 60_000), "backlog_rank = 1", { rerun });
+    repoHost.checks.set(`${REPO}@c0ffee1`, "failure");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/1" }]);
+    await run();
+    assert.equal(started.length, 0, "the re-run doesn't show yet, so CI is still running");
+    repoHost.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/2" }]);
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [waiting]);
   });
@@ -156,6 +169,83 @@ describe("scheduler", dbTest, () => {
     await tick({ ...deps, claimTx });
     assert.deepEqual(tx, ["claim"]);
     assert.deepEqual(started.map((e) => e.ITEM_ID), [a]);
+  });
+
+  test("a tick fails an attempt silent past the stall timeout, or whose cell the launcher says exited, and sends its item back to Queued (PBI 739)", async () => {
+    const leased = `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 60_000).toISOString()}'`;
+    const silent = await item("1", "InProgress", leased);
+    const exited = await item("2", "InProgress", leased);
+    const working = await item("3", "InProgress", leased);
+    const attempt = async (itemId: string, cell: string, progressAt: Date) => {
+      const runId = await openRun(itemId, `next_stage = 'green', execution_name = '${cell}', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)", [runId, progressAt]);
+      return runId;
+    };
+    const runs = [
+      await attempt(silent, "cell-silent", new Date(NOW.getTime() - STALL_TIMEOUT_MS)),
+      await attempt(exited, "cell-gone", NOW),
+      await attempt(working, "cell-busy", new Date(NOW.getTime() - STALL_TIMEOUT_MS + 1)),
+    ];
+    launcher.hasExited = async (name) => name === "cell-gone";
+    await run();
+    const status = async (runId: string) => (await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status;
+    assert.deepEqual([await status(runs[0]), await status(runs[1]), await status(runs[2])], ["failed", "failed", "started"]);
+    // The working item holds the WIP slot, so both wait in Queued, their leases released, for the next claim.
+    const lease = async (id: string) => (await db.pool.query("select state, lease_owner from item where id = $1", [id])).rows[0];
+    assert.deepEqual([await lease(silent), await lease(exited), await lease(working)],
+      [{ state: "Queued", lease_owner: null }, { state: "Queued", lease_owner: null }, { state: "InProgress", lease_owner: "cell-x" }]);
+  });
+
+  test("a cell that reported started, printed boom and exited 1 leaves its exit code and output on the attempt the stall check fails (PBI 719)", async () => {
+    const id = await item("1", "InProgress", `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 4 * 60_000).toISOString()}'`);
+    const runId = await openRun(id, `next_stage = 'green', execution_name = 'cell-dead', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)",
+      [runId, new Date(NOW.getTime() - 60_000)]);
+    launcher.hasExited = async () => true;
+    let exit: { code: number; output: string } | null = null;
+    launcher.exited = async () => exit;
+    launcher.watching = async () => exit === null;
+    // --rm has removed the container, but the watch hasn't read its exit yet: the attempt waits for it.
+    await run(NOW);
+    const row = async () => (await db.pool.query("select status, message from stage_run where run_id = $1", [runId])).rows[0];
+    assert.equal((await row()).status, "started");
+    exit = { code: 1, output: "boom\n" };
+    await run(new Date(NOW.getTime() + 15_000));
+    const a = await row();
+    assert.equal(a.status, "failed");
+    assert.match(a.message, /exited without reporting a result/);
+    assert.match(a.message, /exited with code 1\. Its last line of output:\nboom$/);
+  });
+
+  test("a cell whose watch ended without its exit is failed at once without the exit detail, as before (PBI 719)", async () => {
+    const id = await item("1", "InProgress", `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 4 * 60_000).toISOString()}'`);
+    const runId = await openRun(id, `next_stage = 'green', execution_name = 'cell-gone', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)",
+      [runId, new Date(NOW.getTime() - 60_000)]);
+    // The cell exited while the worker was down and --rm removed it, so the watch tidy started read nothing.
+    launcher.hasExited = async () => true;
+    launcher.exited = async () => null;
+    launcher.watching = async () => false;
+    await run(NOW);
+    const a = (await db.pool.query("select status, message from stage_run where run_id = $1", [runId])).rows[0];
+    assert.equal(a.status, "failed");
+    assert.match(a.message, /exited without reporting a result/);
+    assert.doesNotMatch(a.message, /exited with code/);
+  });
+
+  test("a cell the kill switch stopped costs no try when the switch is cleared before its lease runs out (PBI 739)", async () => {
+    const id = await item("1", "InProgress", `lease_owner = 'cell-x', lease_expires = '${new Date(NOW.getTime() + 5 * 60_000).toISOString()}'`);
+    const runId = await openRun(id, `next_stage = 'green', execution_name = 'cell-k', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)", [runId, NOW]);
+    await run(NOW, true);
+    assert.deepEqual(stopped, ["cell-k"]);
+    // The switch is cleared a minute later: the cell is gone, but its exit was the factory's doing.
+    launcher.hasExited = async (name) => name === "cell-k";
+    await run(new Date(NOW.getTime() + 60_000));
+    assert.equal((await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status, "started");
+    // Lease expiry then stops the attempt, which spends no try, as before.
+    await run(new Date(NOW.getTime() + 6 * 60_000));
+    assert.equal((await db.pool.query("select status from stage_run where run_id = $1", [runId])).rows[0].status, "stopped");
   });
 
   test("a cell gets exactly the six Run contract 5 variables, and the first claim pins the run", async () => {
@@ -1289,6 +1379,53 @@ describe("scheduler", dbTest, () => {
     });
     await run();
     assert.deepEqual(await state(stuck), { state: "Queued", held: false });
+  });
+
+  test("an expired item whose cell exited gets the exit code and output on its started attempt, and one still running doesn't (PBI 719)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const attempts: Record<string, string> = {};
+    for (const [ext, cell] of [["1", "cell-dead"], ["2", "cell-alive"]]) {
+      const id = await item(ext, "InProgress", `lease_owner = 'x', lease_expires = '${ago(1).toISOString()}'`);
+      attempts[cell] = await openRun(id, `execution_name = '${cell}'`);
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'started')", [attempts[cell]]);
+    }
+    const asked: string[] = [];
+    launcher.exited = async (name) => {
+      asked.push(name);
+      return name === "cell-dead" ? { code: 1, output: "boom\n" } : null;
+    };
+    await run();
+    assert.deepEqual(asked.sort(), ["cell-alive", "cell-dead"]);
+    const message = async (runId: string) => (await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message;
+    assert.match(await message(attempts["cell-dead"]!), /exited with code 1\..*\nboom$/s);
+    assert.equal(await message(attempts["cell-alive"]!), "The cell's lease ran out before it reported this attempt.");
+  });
+
+  test("a launcher that can't read a dead cell still lets its lease expire, with the lease message (PBI 719)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const id = await item("1", "InProgress", `lease_owner = 'x', lease_expires = '${ago(1).toISOString()}'`);
+    const runId = await openRun(id, "execution_name = 'cell-a'");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'green', 1, 'started')", [runId]);
+    launcher.exited = async () => {
+      throw new Error("Docker is down");
+    };
+    assert.deepEqual((await run()).expired, [id]);
+    assert.equal((await db.pool.query("select message from stage_run where run_id = $1", [runId])).rows[0].message,
+      "The cell's lease ran out before it reported this attempt.");
+  });
+
+  test("the tick tidies away exited cells, keeping those of InProgress items (PBI 719)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const live = await item("1", "InProgress", `lease_owner = 'x', lease_expires = '${new Date(NOW.getTime() + 60_000).toISOString()}'`);
+    await openRun(live, "execution_name = 'cell-live'");
+    const expired = await item("2", "InProgress", `lease_owner = 'x', lease_expires = '${ago(1).toISOString()}'`);
+    await openRun(expired, "execution_name = 'cell-expired'");
+    const done = await item("3", "Done");
+    await openRun(done, "execution_name = 'cell-done'");
+    const kept: string[][] = [];
+    launcher.tidy = async (keep) => void kept.push([...keep].sort());
+    await run();
+    assert.deepEqual(kept, [["cell-live"]]);
   });
 
   test("after a re-queue reopens a question, its reminders come again", async () => {

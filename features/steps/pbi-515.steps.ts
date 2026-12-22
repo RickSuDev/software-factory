@@ -34,7 +34,8 @@
 // - The cell "waited on CI for <commit> no more than <n> minute" when, from its first read of CI on the commit in that
 //   claim to the claim's last report, the clock moved no more than n minutes.
 // - The item's event log "holds a ci_superseded transition for <commit>" when an attempt in the run was reported
-//   stopped with `supersededBy` and its message names the commit, from which the cell API makes that transition.
+//   stopped with `supersededBy` and its message names the commit, from which the cell API makes that transition. It
+//   "holds a ci_pending transition" for it when an attempt was reported stopped with `ciPending` naming it (#974).
 // - The item's latest claim "started on" the commit its clone of the item's branch was at.
 import { BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
@@ -50,6 +51,9 @@ import { addRule, checksAt, ctx as ci292, install as install292, keyOf, settled,
 import { install as install423, nextClaim, pushWhileWaiting, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi550 } from "./pbi-550.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi941 } from "./pbi-941.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
+import { pbi974 } from "./pbi-974.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -334,6 +338,7 @@ Given("the PR addresser's fix is the commit {string}", function (label: string) 
 });
 
 Given("CI has since passed on {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.ciPassed(this, label);
   const m = mine(this);
   const r = m.running.get(label);
   assert.ok(r, `no check was running on "${label}"`);
@@ -343,6 +348,7 @@ Given("CI has since passed on {string}", function (label: string) {
 });
 
 Given("CI has since reported the check {string} failed on {string} at {string}, failing the test {string}", function (check: string, label: string, url: string, test: string) {
+  if (pbi928.active(this)) return pbi928.ciFailed(this, check, label, url);
   const r = mine(this).running.get(label);
   assert.ok(r, `no check was running on "${label}"`);
   const role = ci292(this).roles.get(label)!;
@@ -380,7 +386,9 @@ Given("the PR reviewer found {string} on its first review", function (body: stri
 
 Given("the PR reviewer finds nothing on its next review", function () {
   const c = pr128(this);
-  review(c, c.reviewerCalls.length + 1).clean = true;
+  // #974 says it before any claim ran, after a step scripted the first review: the next review is the one after those.
+  const n = pbi974.active(this) ? Math.max(c.reviewerCalls.length, ...c.reviews.keys()) + 1 : c.reviewerCalls.length + 1;
+  review(c, n).clean = true;
 });
 
 // ---- a person's push ----
@@ -405,6 +413,8 @@ When("a person pushes the commit {string} to the item's branch", function (label
 // ---- the next claim ----
 
 When("the next claim's cell runs from pr-review", LONG, async function () {
+  // #941's next claim comes after a person answered the pending-CI question.
+  if (pbi941.active(this)) return pbi941.nextClaim(this, "pr-review");
   await runNextClaim(this, "pr-review");
 });
 
@@ -478,6 +488,7 @@ Then("no address attempt counts against the stage's retries", function () {
 });
 
 Then("the item's event log holds a {string} transition for {string}", function (event: string, label: string) {
+  if (event === "ci_pending") return ciPendingTransitions(this, label, 1);
   assert.equal(event, "ci_superseded", `the cell API makes no "${event}" transition from a cell's reports`);
   const run = cell(this);
   settled(run);
@@ -487,6 +498,21 @@ Then("the item's event log holds a {string} transition for {string}", function (
   assert.ok(superseded.some((x) => String(x.body.message ?? "").includes(short(sha))),
     `no attempt was stopped because a later push cancelled CI on ${short(sha)}: ${JSON.stringify(superseded.map((x) => x.body))}; the run ${describeEnd(all)}`);
 });
+
+/**
+ * #974: the item's event log holds `n` ci_pending transitions for the commit when `n` attempts in the run were reported
+ * stopped with `ciPending` naming it, from each of which the cell API makes that transition. `n` of 1 is at least one.
+ */
+export function ciPendingTransitions(world: object, label: string, n: number, exactly = false) {
+  const run = cell(world);
+  settled(run);
+  const sha = shaOf(world, label);
+  const all = [...(run.earlierCalls ?? []), ...run.calls];
+  const waits = all.filter((x) => x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending);
+  const got = waits.filter((x) => x.body.ciPending.sha === sha).length;
+  const ok = exactly ? got === n : got >= n;
+  assert.ok(ok, `the run ended ${got} claims on running CI on ${short(sha)}, not ${n}: ${JSON.stringify(waits.map((x) => x.body.ciPending))}; the run ${describeEnd(all)}`);
+}
 
 // ---- Thens: the next claim ----
 
@@ -542,6 +568,7 @@ Then("in the next claim the PR reviewer ran {int} times before Green", function 
 });
 
 Then("in the next claim the PR reviewer reviewed {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.reviewerReviewed(this, label);
   const sha = shaOf(this, label);
   const reviews = since(this, "reviewerCalls");
   assert.ok(reviews.length > 0, "the PR reviewer didn't run in the next claim");

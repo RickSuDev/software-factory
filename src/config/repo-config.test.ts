@@ -93,6 +93,8 @@ describe("parseRepoConfig", () => {
   test("this repo's own .factory/config.yml parses", () => {
     const c = parseRepoConfig(readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8"));
     assert.equal(c.bdd.report, "reports/bdd.ndjson");
+    // PBI 1031: the full BDD suite runs past 40 minutes in a cell.
+    assert.equal(c.commandTimeoutMinutes, 90);
   });
 });
 

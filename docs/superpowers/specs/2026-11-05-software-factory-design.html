@@ -6170,6 +6170,8 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
 
     It's 15 when the key is missing.
 
+    This repo sets it to 90, since its full BDD suite runs past 40 minutes in a cell (PBI 1031).
+
     Unlike <code>failed_recheck_hours</code>,
 
     a value that isn't a whole number above zero makes the config invalid,

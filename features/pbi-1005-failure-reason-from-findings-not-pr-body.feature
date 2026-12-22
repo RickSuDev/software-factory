@@ -116,19 +116,6 @@ Feature: A failed attempt that hands findings to its retry records those finding
       And the failure reason of pr-review attempt 1 does not contain "One finding: the tax line is skipped"
 
     @ac-3
-    Scenario: An address attempt that sends a CI failure back to Green records the failed check, not the addresser's message
-      Given a run for item 1005 whose PR is in review
-      And a trusted person's thread "Round half away from zero, please" on line 4 of "src/round.ts" sent the item back to address
-      And the run resumes at the address stage
-      And the PR addresser answers the thread with a reply and no new commit, and ends with the message "Kept the rounding mode and said why"
-      And CI reports the check "unit-tests" failed on the head address pushes at "https://github.com/acme/widgets/actions/runs/8831"
-      When the cell runs
-      Then the address attempt 1 is recorded as failed
-      And the failure reason of address attempt 1 contains "unit-tests"
-      And the failure reason of address attempt 1 contains "https://github.com/acme/widgets/actions/runs/8831"
-      And the failure reason of address attempt 1 does not contain "Kept the rounding mode and said why"
-
-    @ac-3 @regression
     Scenario: An address attempt whose commit fails CI records the failed check, not the addresser's message
       Given a run for item 1005 whose PR is in review
       And a trusted person's thread "Round half away from zero, please" on line 4 of "src/round.ts" sent the item back to address

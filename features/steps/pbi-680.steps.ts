@@ -161,7 +161,7 @@ Given("no CI check has passed on {string}", function (label: string) {
 // ---- When ----
 
 /** The fake cell API's lease, which sets a drain once a `/stage` report of `drainAfter` was sent, and its CI by commit. */
-function wire(world: object): void {
+export function wire(world: object): void {
   const m = mine(world);
   const m389 = ctx389(world);
   const c = cell(world);
@@ -191,22 +191,30 @@ function attemptsOf(calls: CellCtx["calls"]): Record<string, number> {
 }
 
 When("the factory claims the run and its cell runs self-review", LONG, async function () {
-  const m = mine(this);
-  const m389 = ctx389(this);
-  const c = cell(this);
+  await claimAgain(this, true);
+});
+
+/**
+ * The earlier claim, then the next claim from self-review. With `drainAfterSelfReview`, the next claim ends at the
+ * boundary after self-review, so no PR opens; without it (PBI 827), it goes on through open-pr to the PR review.
+ */
+export async function claimAgain(world: object, drainAfterSelfReview: boolean): Promise<void> {
+  const m = mine(world);
+  const m389 = ctx389(world);
+  const c = cell(world);
   assert.ok(m.earlier, "the scenario said nothing of a gate run before this claim");
-  prepare(this);
-  wire(this);
+  prepare(world);
+  wire(world);
 
   let earlierCalls: CellCtx["calls"] = [];
   let attempts: Record<string, number> = { red: 1, green: 1 };
   if (m.earlier.kind === "passed") {
     // The earlier claim: Green from its start, handed back under a drain at the boundary after Green passes.
     m.drainAfter = { stageId: "green", once: "passed" };
-    await runTheCell(this);
+    await runTheCell(world);
     assert.equal(c.error, null, `the earlier claim failed: ${c.error instanceof Error ? c.error.stack : String(c.error)}`);
     const state = endState(c);
-    const at = resumesFrom(this);
+    const at = resumesFrom(world);
     assert.ok(state === "Queued" && at === "self-review", `the earlier claim left the item ${state}, its run resuming from ${at}`);
     earlierCalls = c.calls;
     attempts = attemptsOf(c.calls);
@@ -214,7 +222,7 @@ When("the factory claims the run and its cell runs self-review", LONG, async fun
   } else if (m.earlier.kind === "failed") {
     // The earlier claim: Green from its start, whose gate fails at <c>, handed back under a drain at the attempt boundary.
     m.drainAfter = { stageId: "green", once: "started" };
-    await runTheCell(this);
+    await runTheCell(world);
     assert.equal(c.error, null, `the earlier claim failed: ${c.error instanceof Error ? c.error.stack : String(c.error)}`);
     const state = endState(c);
     assert.equal(state, "Queued", `the earlier claim left the item ${state}, not handed back`);
@@ -248,9 +256,9 @@ When("the factory claims the run and its cell runs self-review", LONG, async fun
     earlierCalls, startHead: head, leaseAnswers: [],
   });
   c.context = { ...c.context, stageAttempts: attempts, gateRuns };
-  m.drainAfter = { stageId: "self-review", once: "passed" };
-  await runTheCell(this);
-});
+  m.drainAfter = drainAfterSelfReview ? { stageId: "self-review", once: "passed" } : null;
+  await runTheCell(world);
+}
 
 // ---- Then: the self-reviewer's brief ----
 

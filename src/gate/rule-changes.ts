@@ -46,6 +46,41 @@ export function judgedRules(raw: unknown): string[] {
   return out;
 }
 
+/**
+ * PBI 687: the spec sections whose changes aren't the factory's rules. dor.md's rules line names WIP and scheduling in
+ * §7 and the dashboard in §8 as needing no "Changes the factory's rules" section.
+ */
+const NOT_RULES = new Set(["§7", "§8"]);
+
+/** True when a change to the place `key` names ("§N" or a policy file's path) is a change to the factory's own rules. */
+export function isFactoryRule(key: string): boolean {
+  return !NOT_RULES.has(key);
+}
+
+/** A rule the judge found, by its place's key, with its name as a finding gives it. */
+export type JudgedRule = { key: string; name: string };
+
+const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
+const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
+
+/**
+ * The judge's `rules` list as judgedRules reads it, each with its name: "spec section §N", or for a stage in spec §6's
+ * stage table, such as "§6 address stage", "the address stage in spec section §6" (PBI 687). Repeats are dropped.
+ */
+export function judgedRuleNames(raw: unknown): JudgedRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: JudgedRule[] = [];
+  for (const r of raw) {
+    const [key] = judgedRules([r]);
+    if (key === undefined) continue;
+    const stage = key === "§6" ? STAGE.exec(String(r)) : null;
+    const place = key.startsWith("§") ? `spec section ${key}` : key;
+    const name = stage && !NOT_STAGE.has(stage[1].toLowerCase()) ? `the ${stage[1]} stage in ${place}` : place;
+    if (!out.some((o) => o.name === name)) out.push({ key, name });
+  }
+  return out;
+}
+
 /** The section's lines, from the line after its heading up to the next heading of level one or two, or null when it has none. */
 export function rulesSection(body: string): string[] | null {
   const lines = body.split(/\r?\n/);

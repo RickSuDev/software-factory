@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkRuleChanges, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, wordDiff,
+  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, wordDiff,
 } from "./rule-changes.ts";
 
 const section = (s: string) => `Lead.\n\n## Acceptance criteria\n\n- One\n\n${s}\n`;
@@ -110,6 +110,11 @@ test("the hash covers each rule's place, Before and After, and nothing else", ()
 test("the judge's rules are read as spec sections and policy paths", () => {
   assert.deepEqual(judgedRules(["§6", "spec § 5", "Spec §7.2", " policy/dor.md ", 3, ""]), ["§6", "§5", "§7", "policy/dor.md"]);
   assert.deepEqual(judgedRules(undefined), []);
+  // PBI 687: a stage in spec §6's stage table keeps its name, and §7 and §8 aren't the factory's rules.
+  assert.deepEqual(judgedRuleNames(["§6 address stage", "§6", "the Specify stage in §6"]), [
+    { key: "§6", name: "the address stage in spec section §6" }, { key: "§6", name: "spec section §6" }, { key: "§6", name: "the Specify stage in spec section §6" },
+  ]);
+  assert.deepEqual(["§5", "§6", "§7", "§8", "policy/dor.md"].map(isFactoryRule), [true, true, false, false, true]);
   assert.equal(placeName({ kind: "spec", section: "§6" }), "spec section §6");
 });
 

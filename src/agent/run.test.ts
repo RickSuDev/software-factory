@@ -248,6 +248,9 @@ test("the judge prompt fences the item so its text can't close the fence", () =>
   // PBI 395: the last line names each factory rule the item changes, whether its rules section lists it or not.
   assert.match(p, /Add "rules":\[\.\.\.\] to that last line too/);
   assert.match(p, /## Changes the factory's rules/);
+  // PBI 687: a §6 stage is named with its stage, and §7 and §8 aren't the factory's rules.
+  assert.match(p, /"§6 address stage"/);
+  assert.match(p, /WIP and scheduling in spec §7 and the dashboard in spec §8 aren't among the factory's rules\./);
 });
 
 test("the judge prompt flags a credential, CI change or outside access only when building or testing the item needs it (PBI 433)", () => {

@@ -2,12 +2,12 @@
 import type { BacklogAdapter, FactoryItem } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult, JudgeSpend } from "../agent/run.ts";
 import type { CheckVerdict, ReadinessCheck, ReadinessCheckKind } from "../store/readiness-checks.ts";
-import { jsonLines, parseJudgement, type Policy, type Verdict } from "../policy/policy.ts";
+import { jsonLines, parseJudgement, type Criterion, type Policy, type Verdict } from "../policy/policy.ts";
 import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
-import { checkRuleChanges, judgedRules, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, type RuleChangeRead } from "./rule-changes.ts";
+import { checkRuleChanges, isFactoryRule, judgedRuleNames, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
 import { itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
@@ -154,8 +154,8 @@ function recordedSplit(item: FactoryItem, ctx: GateContext, deps: SplitDeps): Pr
   return recorded(item, ctx, "split", (spent) => proposeSplit(item, { ...deps, agent: spending(deps.agent, spent) }, ctx.dor ?? undefined));
 }
 
-/** `rules` is each factory rule the judge finds the item changes, as "§N" or a policy file's path (PBI 395). */
-type Judgement = { results: Verdict[]; oversized: boolean; rules: string[]; verdict: CheckVerdict };
+/** `rules` is each factory rule the judge finds the item changes, keyed "§N" or by a policy file's path (PBI 395). */
+type Judgement = { results: Verdict[]; oversized: boolean; rules: JudgedRule[]; verdict: CheckVerdict };
 
 /** Reads the judge's reply on `dor`: its verdicts, its reading of the subject's size, and the call's verdict as recorded. */
 function readJudgement(reply: string, dor: Policy): Judgement {
@@ -180,7 +180,7 @@ function readJudgement(reply: string, dor: Policy): Judgement {
   return {
     results: [...lines, ...flags.map((f) => ({ ...engine(`The item text ${f}`), criterion: "readiness flag" }))],
     oversized: flagLines.at(-1)!.oversized === true,
-    rules: judgedRules(flagLines.at(-1)!.rules),
+    rules: judgedRuleNames(flagLines.at(-1)!.rules),
     verdict: failed.length === 0 && flags.length === 0 ? { outcome: "passed" } : { outcome: "failed", lines: failed, flags },
   };
 }
@@ -190,7 +190,7 @@ function readJudgement(reply: string, dor: Policy): Judgement {
  * `judge` check against `owner`, the item whose row pays for it: the subject itself, or the parent of a proposed child,
  * whose check then names the child (PBI 348).
  */
-async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: string[]; readable: boolean }> {
+async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, ctx: GateContext): Promise<{ results: Verdict[]; oversized: boolean; rules: JudgedRule[]; readable: boolean }> {
   const { results, oversized, rules, verdict } = await recorded(owner, ctx, "judge", async (spent) => readJudgement(await ctx.judge(subject, dor, spent), dor),
     { verdict: (j) => j.verdict, child: subject === owner ? undefined : subject.title });
   return { results, oversized, rules, readable: verdict.outcome !== "unreadable" };
@@ -200,7 +200,6 @@ async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, 
 const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
 
 const names = (places: string[]) => (places.length <= 1 ? places.join("") : `${places.slice(0, -1).join(", ")} and ${places.at(-1)}`);
-const named = (key: string) => (key.startsWith("§") ? `spec section ${key}` : key);
 
 /**
  * PBI 395: the item's "Changes the factory's rules" section, held to `main` and to what the judge found. An entry that
@@ -213,15 +212,16 @@ const named = (key: string) => (key.startsWith("§") ? `spec section ${key}` : k
  * `awaitApproval` is false: a proposed split child can't be approved before it's filed, so its section is held to `main`
  * and to what the judge found, and the approval is asked for once it's filed (PBI 444).
  */
-async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict[], found: string[], readable: boolean, awaitApproval = true): Promise<{ results: Verdict[]; changes: RuleChangeRead[]; approved: boolean }> {
+async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict[], found: JudgedRule[], readable: boolean, awaitApproval = true): Promise<{ results: Verdict[]; changes: RuleChangeRead[]; approved: boolean }> {
   const changes = await checkRuleChanges(parseRuleChanges(item.body), ctx.factoryRules);
   const results = judged.map((r) => ({ ...r }));
   for (const c of changes) if (c.problem) results.push({ ...engine(c.problem), criterion: "rule change" });
   const covered = new Set(changes.map((c) => placeKey(c.place)));
-  const missing = found.filter((f) => !covered.has(f));
+  // PBI 687: WIP and scheduling in spec §7 and the dashboard in §8 aren't the factory's rules, so no section covers them.
+  const missing = found.filter((f) => isFactoryRule(f.key) && !covered.has(f.key));
+  const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
   if (missing.length > 0) {
-    const cover = `The item changes ${names(missing.map(named))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
-    const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
+    const cover = `The item changes ${names(missing.map((m) => m.name))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
     if (line) {
       line.reason = line.status === "passed" ? cover : `${line.reason} ${cover}`;
       line.status = "failed";
@@ -230,11 +230,15 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
     // PBI 414: for an item with the section, the engine alone decides the rules line once every entry holds against
     // main and the section covers every rule the judge found, whatever verdict the judge gave it. A judge that reads
     // the line as "the owner hasn't approved this yet" would otherwise fail the item instead of leaving it to wait.
-    const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
     if (line) {
       line.status = "passed";
       line.reason = `The engine held each entry's Before to main and found it there word for word, and the item's "${RULES_HEADING.slice(3)}" section covers every rule the judge named.`;
     }
+  } else if (readable && changes.length === 0 && found.length > 0 && line) {
+    // PBI 687: an item with no section whose every judged change is to §7 or §8 changes none of the factory's rules,
+    // so the engine passes the rules line, whatever the judge said of a missing section.
+    line.status = "passed";
+    line.reason = `The item changes only ${names(found.map((f) => f.name))}, which ${found.length === 1 ? "isn't" : "aren't"} among the factory's own rules, so it needs no "${RULES_HEADING.slice(3)}" section.`;
   }
   const approved = changes.length > 0 && ctx.ruleApproval === ruleChangesHash(changes);
   if (awaitApproval && changes.length > 0 && !approved && results.every((r) => r.status === "passed")) {
@@ -345,10 +349,22 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   const asked = await ctx.rewrites.asked(item);
   if (asked !== null || !ctx.rewrites.fresh) return asked === "standing";
   const heading = deps.file?.criteriaHeading ?? "Acceptance criteria";
-  const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item");
-  const body = text === null ? null : proposedBody(item.body, item.acceptanceCriteria, text, failed);
+  // PBI 687: an item with no rules section that passed dor.md's rules line needs no section. The coding model isn't
+  // given that line to meet, and a section it adds anyway is dropped from the proposal.
+  const rulesLine = ctx.dor.criteria.find((c) => RULES_LINE.test(c.text));
+  const needsNoRules = !!rulesLine && rulesSection(item.body) === null && !failed.some((r) => r.index === rulesLine.index);
+  const dor = needsNoRules ? withoutCriterion(ctx.dor, rulesLine) : ctx.dor;
+  const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, dor, ctx, deps, "item");
+  const own = text !== null && needsNoRules ? withoutSection(text, RULES_HEADING.slice(3)) : text;
+  const body = own === null ? null : proposedBody(item.body, item.acceptanceCriteria, own, failed);
   await ctx.rewrites.keep(item, body);
   return body !== null;
+}
+
+/** `dor` without the criterion `c`, in its text and its criteria, as a rewrite is asked to meet it. */
+function withoutCriterion(dor: Policy, c: Criterion): Policy {
+  const text = dor.text.split(/\r?\n/).filter((l) => !(/^\s*[-*]\s*\[[ xX]?\]/.test(l) && l.includes(c.text))).join("\n");
+  return { ...dor, text, criteria: dor.criteria.filter((k) => k !== c) };
 }
 
 /** The readiness comment's paragraph when a rewrite is proposed for the owner to accept (PBI 439). */
@@ -371,7 +387,7 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
   let ruleChanges: RuleChangeRead[] = [];
   let rulesApproved = false;
   if (results.length === 0 && ctx.dor) {
-    let found: string[];
+    let found: JudgedRule[];
     let readable: boolean;
     ({ results, oversized, rules: found, readable } = await judgement(item, item, ctx.dor, ctx));
     ({ results, changes: ruleChanges, approved: rulesApproved } = await ruleVerdicts(item, ctx, results, found, readable));

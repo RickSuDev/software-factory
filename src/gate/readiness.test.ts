@@ -691,6 +691,26 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     assert.deepEqual([out.results.find((r) => r.index === 2)?.status, out.results.find((r) => r.index === 2)?.reason], ["failed", "Reads like a rule change."]);
   });
 
+  test("PBI 687: an item with no section that changes only spec §7 or §8 passes the rules line the judge failed", async () => {
+    for (const rules of [["§7"], ["§8"], ["Spec §7", "§8"]]) {
+      const s = await setup(DOR, { body: "Lead.\n" });
+      const out = await gate(s.item, s.ctx(reply(rules, { index: 2, reason: "The item has no rules section." }), { factoryRules }));
+      const line = out.results.find((r) => r.index === 2)!;
+      assert.equal(line.status, "passed", rules.join());
+      assert.ok(!line.reason.includes("no rules section"), line.reason);
+      assert.equal(out.ready, true);
+    }
+  });
+
+  test("PBI 687: a §6 stage the judge finds fails the rules line, naming the stage and not a §7 it also found", async () => {
+    const s = await setup(DOR, { body: "Lead.\n" });
+    const out = await gate(s.item, s.ctx(reply(["§7", "§6 address stage"]), { factoryRules }));
+    const line = out.results.find((r) => r.index === 2)!;
+    assert.equal(line.status, "failed");
+    assert.match(line.reason, /the address stage in spec section §6/);
+    assert.doesNotMatch(line.reason, /§7/);
+  });
+
   test("an item that changes no rule and has no section is gated as before", async () => {
     const s = await setup(DOR, { body: "Lead.\n" });
     const out = await gate(s.item, s.ctx(reply([]), { factoryRules }));
@@ -764,6 +784,19 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     assert.equal(out.proposed, undefined);
     assert.deepEqual(st.kept, [null]);
     assert.doesNotMatch((await s.fake.comments(s.id))[0], /proposed a rewrite/);
+  });
+
+  test("PBI 687: a proposal for an item that passed the rules line with no section adds no rules section", async () => {
+    const dor = "- [ ] Every acceptance criterion can be tested\n- [ ] An item that changes the factory's own rules says so in its section\n";
+    const s = await setup(dor, item);
+    const c = coder(JSON.stringify({ body: "Make the checkout page faster.\n\n## Changes the factory's rules\n\n### Spec §7\n**Before**\n> a\n\n**After**\n> b\n" }));
+    const st = store();
+    const judged = `${fails(1, "Paying takes one click has no measure")}\n${JSON.stringify({ flags: [], rules: ["§7"] })}`;
+    const out = await gate(s.item, s.ctx(judged, { split: c.deps, rewrites: st.rewrites }));
+    assert.equal(out.proposed, true);
+    assert.ok(!c.asked[0].prompt.includes("factory's own rules"), "the coding model was given the rules line to meet");
+    assert.doesNotMatch(st.kept[0] ?? "", /Changes the factory's rules/);
+    assert.match(st.kept[0] ?? "", /^Make the checkout page faster\./);
   });
 
   test("a flag, an engine rule or a split's child gets no proposal", async () => {

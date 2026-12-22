@@ -4191,6 +4191,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
+    `judgedRuleNames` keeps a §6 stage's name from an entry such as `§6 address stage`,
+    so the reason names the stage (PBI 687).
+    A found §7 or §8 is never one to cover, since `isFactoryRule` leaves out WIP and scheduling and the dashboard,
+    and when the item has no section and every found rule is §7 or §8,
+    the engine sets the rules line to passed with its own reason.
+    `proposeRewrite` then gives the coding model `dor.md` without that line,
+    and drops any rules section from the body it proposes.
     When the section has entries,
     none of them off,
     and it covers every found rule,
@@ -4214,7 +4221,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Holding the section's Before to `main` and holding an item that changes the rules for the owner are engine rules,
     so PBI 395 raised `READINESS_VERSION` to 4.
     The engine passing the rules line (PBI 414) is an engine rule too,
-    so `READINESS_VERSION` is 5,
+    so PBI 414 raised `READINESS_VERSION` to 5.
+    PBI 687's pass for a §7 or §8 item is one too,
+    so `READINESS_VERSION` is 6,
     and each raise re-checks every NotReady item under the new rules.
   - **Oversized items (PBI 143).**
     The judge's last line is `{"flags":[...],"oversized":true|false}`.

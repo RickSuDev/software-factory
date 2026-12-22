@@ -82,10 +82,10 @@ export type FailedDodLine = { line: number; text: string; reason: string | null 
 
 /**
  * What the poller records on the run while it passes a PR over for a failed Definition of Done line (PBI 985), which
- * Floor's "Waiting on you" row shows: the PR, the commit the deciding check ran at (its head, or the last commit checked
- * when no check ran at the head) and each line that check failed.
+ * Floor's "Waiting on you" row shows: the PR, its head, the commit the deciding check ran at (the head, or the last
+ * commit checked when no check ran at the head) and each line that check failed.
  */
-export type MergeWithheld = { prNumber: number; headSha: string; lines: FailedDodLine[] };
+export type MergeWithheld = { prNumber: number; headSha: string; checkedSha: string; lines: FailedDodLine[] };
 
 /**
  * The lines the cell's last Definition of Done check at a commit failed, in line order (PBI 985). A check's rows share

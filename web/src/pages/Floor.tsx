@@ -53,12 +53,18 @@ function LiveEvidenceLine({ e }: { e: WaitingOnYouRow["live_evidence"] }) {
 /**
  * PBI 985: the poller passes the item's PR over while the cell's last Definition of Done check at its head failed a
  * line. Names the PR, each failed line with its text, and the head in full, since a later attempt's head replaces it.
+ * When no check has run at the head, the run's newest check decides, and the row names the commit it ran at apart from
+ * the head.
  */
 function MergeWithheldLine({ m }: { m: NonNullable<WaitingOnYouRow["merge_withheld"]> }) {
   const one = m.lines.length === 1;
+  const atHead = m.checkedSha === m.headSha;
   return (
     <>
-      The factory won't merge PR #{m.prNumber} while Definition of Done {one ? "line" : "lines"} {m.lines.map((l) => l.line).join(", ")} {one ? "fails" : "fail"} at its head <code>{m.headSha}</code>:
+      The factory won't merge PR #{m.prNumber} while Definition of Done {one ? "line" : "lines"} {m.lines.map((l) => l.line).join(", ")} {one ? "fails" : "fail"}{" "}
+      {atHead
+        ? <>at its head <code>{m.headSha}</code></>
+        : <>at <code>{m.checkedSha}</code>, the last commit checked, while no check has run at its head <code>{m.headSha}</code></>}:
       <ul className="ml-6 list-disc">{m.lines.map((l) => <li key={l.line}>line {l.line} “{l.text}”{l.reason ? `: ${l.reason}` : ""}</li>)}</ul>
     </>
   );

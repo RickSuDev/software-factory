@@ -3373,7 +3373,15 @@ stateDiagram-v2
 
       so a line that passed and then failed at the same head holds the merge,
 
-      and a line that failed at an older head doesn't.
+      and once the cell has checked the head, a line that failed at an older head doesn't.
+
+      A head no check ran at,
+
+      such as one a person's push or GitHub's Update branch moved the PR to,
+
+      doesn't lift a hold,
+
+      since the run's newest check at any head decides until a cell checks that head.
 
       When a later attempt pushes a new head and every line passes there,
 
@@ -3385,7 +3393,11 @@ stateDiagram-v2
 
       each failed line with its text,
 
-      and the head.
+      and the head,
+
+      and when no check has run at the head,
+
+      it names the last commit checked, where the line fails, apart from the head.
 
       It leaves the PR alone while a required check is pending or failing,
 
@@ -6749,7 +6761,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       A question or review row whose PR the poller passes over for a failed Definition of Done line also says the factory won't merge the PR,
 
-      naming each failed line and the PR's head (PBI 985).
+      naming each failed line and the PR's head,
+
+      and, when no check has run at that head, the last commit checked, where the line fails (PBI 985).
 
       "Production Line" holds the factory's own work,
 

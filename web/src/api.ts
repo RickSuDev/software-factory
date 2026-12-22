@@ -104,7 +104,7 @@ export type WaitingOnYouRow = Named & OpenPr & {
    * PBI 985: set while the poller passes the item's PR over because the cell's last Definition of Done check at its
    * head failed a line: the PR, the head and each failed line with its text and the cell's reason.
    */
-  merge_withheld?: { prNumber: number; headSha: string; lines: { line: number; text: string; reason: string | null }[] };
+  merge_withheld?: { prNumber: number; headSha: string; checkedSha: string; lines: { line: number; text: string; reason: string | null }[] };
   partOf: PartOf;
 };
 

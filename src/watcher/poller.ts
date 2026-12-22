@@ -852,11 +852,11 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
 
 /**
  * PBI 985: records on the run the Definition of Done lines the deciding check failed (the cell's last check at the PR's
- * head, or the run's newest check when none ran at the head) and the commit it ran at, or clears the record when none did, writing only when it changes. Returns whether the poller may go on to merge: no line failed.
+ * head, or the run's newest check when none ran at the head), the PR's head and the commit the check ran at, or clears the record when none did, writing only when it changes. Returns whether the poller may go on to merge: no line failed.
  */
 async function withholdForFailedDod(pool: pg.Pool, runId: string, prNumber: number, headSha: string): Promise<boolean> {
   const { sha, lines } = await failedDodAtHead(pool, runId, headSha);
-  const withheld: MergeWithheld | null = lines.length ? { prNumber, headSha: sha, lines } : null;
+  const withheld: MergeWithheld | null = lines.length ? { prNumber, headSha, checkedSha: sha, lines } : null;
   const r = await pool.query(
     "update run set merge_withheld = $2::jsonb where id = $1 and merge_withheld is distinct from $2::jsonb",
     [runId, withheld ? JSON.stringify(withheld) : null],

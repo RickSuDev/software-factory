@@ -1476,23 +1476,60 @@ A task that touches one of them follows this section and does not restate it.
       which covers a refused or reset connection and a try with no answer within `CALL_TIMEOUT_MS`,
       90 seconds.
       Each try sends the same request.
-      A 409 is `LeaseLost` at once,
-      a 400 is `Refused` at once,
-      whose `why` is the answer's `error`,
-      and any other 4xx fails at once with its status and body,
-      as before.
-      PBI 784: when an attempt's `started` `/stage` report,
-      or the one that ends it,
-      is `Refused`,
-      the engine's `begin` or `end` throws `ReportRefused`,
-      and the claim's exit reports the attempt `failed` with no `retryCarry`,
-      `ciPending` or other part of the turned-down report,
-      best effort,
-      then sends `blocked` with a `needs_input` question naming the attempt,
-      the report's status and `why`.
+      #806: every 4xx answer goes to the shared rejected-report handler,
+      `rejectedReport(route, status, text)`.
+      A 409 is `LeaseLost` at once.
+      Any other 4xx is `Rejected` at once,
+      with its `route` as `POST /stage`,
+      its `status`,
+      and its `why`,
+      the answer's `error`,
+      or its text when it names none.
+      The client logs each `Rejected` as one line naming the route,
+      the run's id,
+      the status and the quoted reason.
+      `api-client.test.ts` answers each report method,
+      `stage`,
+      `transition`,
+      `policyResults`,
+      `pr`,
+      `release`,
+      `moveSop` and `upload`,
+      with a 4xx,
+      so a method that handles one on its own fails a test.
+      It also compares the client's methods,
+      less the reads it names,
+      with that list,
+      so a new method with no 4xx test fails too.
+      #784, #806: the engine sends each report through `rejecting`,
+      which turns a `Rejected` into `ReportRejected`,
+      naming the report:
+      `<stage> attempt <n>'s <status> report`,
+      or its `ci_pending` or `gate-run` report when it carries `ciPending` or `gateRun`,
+      the Definition of Done or PR review verdicts report,
+      the `<event>` transition,
+      its report of the PR,
+      the release of its claim,
+      or an attempt's `transcript` or `report` upload.
+      An upload turned down before a stopped or `endsClaim` report is logged,
+      and the report still goes out.
+      The claim's exit reports the attempt `failed`,
+      best effort:
+      a turned-down `/stage` report's own attempt with no `retryCarry`,
+      `ciPending` or other part of what was turned down,
+      or else the attempt still open.
+      It then sends `blocked` with a `needs_input` question naming the report,
+      the status and the quoted `why`.
       The outcome is `waiting`,
       the item is NeedsInput at once,
       and the cell doesn't crash.
+      A turned-down block is never sent again.
+      When the block,
+      or the failed report after another report,
+      is turned down too,
+      the claim ends with `ClaimUnreported`,
+      which `fail` prints as one line with no stack trace before it exits 1.
+      `resumeOnImageSop` blocks the item the same way when `/sop-move` is `Rejected`.
       The blob `PUT` of an upload isn't a cell API call and isn't retried.
       `lease({ once: true })` tries once:
       the engine's renewal loop uses it,

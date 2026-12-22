@@ -46,7 +46,7 @@ import { apiApp } from "../../src/api/main.ts";
 import { ConfigError, parseRepoConfig } from "../../src/config/repo-config.ts";
 import { gate } from "../../src/gate/readiness.ts";
 import { loadPolicy } from "../../src/policy/policy.ts";
-import { checkLiveEvidence, type OutputLine, type RunningFactory } from "../../src/scheduler/live-evidence.ts";
+import { checkLiveEvidence, type OutputLine, parseLiveEvidence, type RunningFactory } from "../../src/scheduler/live-evidence.ts";
 import { pollMergedCi } from "../../src/scheduler/scheduler.ts";
 import { withTx } from "../../src/store/db.ts";
 import { appendEvent } from "../../src/store/events.ts";
@@ -94,6 +94,8 @@ type Ctx = {
   comment?: string;
   /** The Waiting on you row a Then last found, as its text values. */
   row?: string;
+  /** The merged PR's body. */
+  body?: string;
 };
 
 type World = { pbi960?: Ctx; pbi960Cell?: CellWorld; pbi960Config?: ConfigWorld; holdsItemIn?: (n: number, state: string) => Promise<void> };
@@ -179,6 +181,7 @@ async function factoryPass(m: Ctx): Promise<void> {
 export async function acceptedItem(world: object, n: number, body: string): Promise<void> {
   const m = mine(world);
   const ext = String(n);
+  m.body = body;
   await m.fake.seed({ externalId: ext, title: `Item ${n}`, labels: ["factory"], repo: REPO, acceptanceCriteria: ["It works"] });
   m.itemId = (await pool().query<{ id: string }>(
     "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, 'Accepted', $4) returning id",
@@ -442,8 +445,10 @@ Then("Floor lists item {int} under Waiting on you", long, async function (_n: nu
 
 Then("Floor doesn't list item {int} under Waiting on you", long, async function (_n: number) {
   const m = mine(this);
-  // An item that left Accepted waits on no evidence, so its absence there would show nothing.
-  assert.equal(await stateNow(m), "Accepted", "item 482 isn't held Accepted for its live evidence");
+  // An item that left Accepted waits on no evidence, so its absence there would show nothing. One whose PR names no
+  // live evidence (PBI 1012) is Done once CI passes on main, and Floor must not list it either.
+  const expected = m.body !== undefined && parseLiveEvidence(m.body) === null ? "Done" : "Accepted";
+  assert.equal(await stateNow(m), expected, `item 482 isn't ${expected === "Done" ? "Done" : "held Accepted for its live evidence"}`);
   const row = await waitingRow(this);
   assert.equal(row, undefined, `Floor lists item 482 under Waiting on you: ${JSON.stringify(row)}`);
 });

@@ -1053,6 +1053,10 @@ async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
       "select r.next_stage, r.config_sha, i.source_id, i.external_id from run r join item i on i.id = r.item_id where r.id = $1",
       [claim.runId],
     )).rows[0];
+    // A claimed run is the cell's again, so the poller isn't passing its PR over for a failed Definition of Done line
+    // any more: the record of that goes, and the next poll at the PR's head writes it again if a line still fails
+    // there (PBI 985).
+    await c.query("update run set merge_withheld = null where id = $1 and merge_withheld is not null", [claim.runId]);
     // A run's first claim pins the repo, its config commit and the SOP, and records the criteria it started from.
     // Any failure rolls the claim back, so the item stays where it was.
     if (run.config_sha === null) {

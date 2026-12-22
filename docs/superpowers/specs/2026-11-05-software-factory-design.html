@@ -3363,6 +3363,42 @@ stateDiagram-v2
 
       and every Definition of Done line left for the person who merges is ticked.
 
+      It also leaves the PR alone while the cell's last Definition of Done check at the PR's head failed a line,
+
+      whatever GitHub and the approvals say,
+
+      and the item stays where it is with its question open (PBI 985).
+
+      The last check at a commit is the newest one the cell recorded there,
+
+      so a line that passed and then failed at the same head holds the merge,
+
+      and once the cell has checked the head, a line that failed at an older head doesn't.
+
+      A head no check ran at,
+
+      such as one a person's push or GitHub's Update branch moved the PR to,
+
+      doesn't lift a hold,
+
+      since the run's newest check at any head decides until a cell checks that head.
+
+      When a later attempt pushes a new head and every line passes there,
+
+      the poller merges the PR at that head.
+
+      While it passes a PR over for a failed line,
+
+      the item's row under Waiting on you on Floor names the PR,
+
+      each failed line with its text,
+
+      and the head,
+
+      and when no check has run at the head,
+
+      it names the last commit checked, where the line fails, apart from the head.
+
       It leaves the PR alone while a required check is pending or failing,
 
       while a trusted review requesting changes is unaddressed,
@@ -3955,6 +3991,16 @@ Feature: Export invoices to CSV
 
     and waits for the work each one starts before it fires the next.
 
+    A scenario moves its clocks on together, from one timer due to the next, with a short real pause after each,
+
+    so a move of minutes costs real time for the timers that fall due in it, not for the minutes it covers (PBI 944).
+
+    A step that waits for work on the real clock, such as a worker started again taking the lock, moves them 250 ms at a time instead, with a pause after each.
+
+    A worker's first tick, and the first run of each of its other jobs, starts at once, outside a timer,
+
+    so the worker hands it to its fake clock to hold, and a move ends only once that run has ended.
+
     A closed lock connection still reaches the worker as an event,
 
     so a worker whose fake clock never moves still exits when it loses the lock.
@@ -4153,6 +4199,8 @@ Feature: Export invoices to CSV
     A step that starts a server in its own process does the same when the listen fails because the port is taken,
 
     and the server's start rejects then instead of ending the process.
+
+    PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
 
     A check over the step definitions names any step that breaks this rule, by file and line.
 
@@ -6722,6 +6770,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and an item that failed on <code>main</code> from its move to Failed.
 
       Each row says why it waits.
+
+      A question or review row whose PR the poller passes over for a failed Definition of Done line also says the factory won't merge the PR,
+
+      naming each failed line and the PR's head,
+
+      and, when no check has run at that head, the last commit checked, where the line fails (PBI 985).
 
       "Production Line" holds the factory's own work,
 

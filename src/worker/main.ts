@@ -28,7 +28,7 @@ import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
-import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
+import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
@@ -668,7 +668,8 @@ function jobs(
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
 export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
-  // #974: the live evidence for a rare event, printed once as the worker starts (CI_RERUN_LINE).
+  // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
+  console.log(DOD_MERGE_HOLD_LINE);
   console.log(CI_RERUN_LINE);
   // #827: the live evidence for agent test runs, which act only when an agent runs a test command (TEST_RUN_LINE).
   console.log(TEST_RUN_LINE);

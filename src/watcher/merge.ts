@@ -73,3 +73,58 @@ export async function logAttemptedMerge(c: pg.ClientBase, itemId: string, prNumb
   await appendEvent(c, { ...actor, itemId, kind: "factory_merged", payload: { repo, prNumber, mergeSha, approvers, ...waiting } });
   return true;
 }
+
+/** One Definition of Done verdict the cell recorded at a commit (PBI 985): a `policy_result` row with `file` 'dod'. */
+export type DodVerdict = { line: number; text: string; status: string; reason: string | null; at: Date };
+
+/** A line the cell's last check at the PR's head failed, which holds the factory's merge (PBI 985). */
+export type FailedDodLine = { line: number; text: string; reason: string | null };
+
+/**
+ * What the poller records on the run while it passes a PR over for a failed Definition of Done line (PBI 985), which
+ * Floor's "Waiting on you" row shows: the PR, its head, the commit the deciding check ran at (the head, or the last
+ * commit checked when no check ran at the head) and each line that check failed.
+ */
+export type MergeWithheld = { prNumber: number; headSha: string; checkedSha: string; lines: FailedDodLine[] };
+
+/**
+ * The lines the cell's last Definition of Done check at a commit failed, in line order (PBI 985). A check's rows share
+ * their `at`, so the last check is the rows with the latest `at`. A line left for the person who merges isn't a
+ * failure: the PR body's unticked box holds the merge for it. No check at the commit fails no line.
+ */
+export function lastCheckFailures(verdicts: DodVerdict[]): FailedDodLine[] {
+  if (verdicts.length === 0) return [];
+  const last = Math.max(...verdicts.map((v) => v.at.getTime()));
+  return verdicts
+    .filter((v) => v.at.getTime() === last && v.status === "failed")
+    .sort((a, b) => a.line - b.line)
+    .map(({ line, text, reason }) => ({ line, text, reason }));
+}
+
+/** A Definition of Done verdict with the commit its check ran at (PBI 985). */
+export type ShaDodVerdict = DodVerdict & { sha: string };
+
+/**
+ * The check that decides whether the poller may merge the PR at `head` (PBI 985), and the lines it failed. The cell's
+ * last check at the head decides when there is one, so a line that failed at an older head doesn't hold it. A head no
+ * check ran at, such as one a person's "Update branch" or push moved the PR to, doesn't lift a hold: the run's newest
+ * check at any head decides, and the record names the commit it ran at, until a cell checks the new head. No check on
+ * the run fails no line.
+ */
+export function decidingDodCheck(verdicts: ShaDodVerdict[], head: string): { sha: string; lines: FailedDodLine[] } {
+  const atHead = verdicts.filter((v) => v.sha === head);
+  if (atHead.length) return { sha: head, lines: lastCheckFailures(atHead) };
+  if (verdicts.length === 0) return { sha: head, lines: [] };
+  const newest = verdicts.reduce((a, b) => (b.at.getTime() > a.at.getTime() ? b : a));
+  return { sha: newest.sha, lines: lastCheckFailures(verdicts.filter((v) => v.sha === newest.sha)) };
+}
+
+/** The commit whose Definition of Done check decides the merge at `head` on the run, and the lines it failed (PBI 985). */
+export async function failedDodAtHead(c: pg.ClientBase | pg.Pool, runId: string, head: string): Promise<{ sha: string; lines: FailedDodLine[] }> {
+  const rows = (await c.query<ShaDodVerdict>(
+    `select criterion_index as line, criterion as text, status, reason, at, checked_sha as sha from policy_result
+     where run_id = $1 and file = 'dod' and checked_sha is not null and criterion_index > 0`,
+    [runId],
+  )).rows;
+  return decidingDodCheck(rows, head);
+}

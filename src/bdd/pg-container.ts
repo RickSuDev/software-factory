@@ -1,7 +1,8 @@
 // Starting PBI 133's Postgres as a container on a host port of its own (PBI 876). PBI 133's scenarios stop and start
 // their Postgres, so its container is bound to one host port that it keeps across a stop and a start, and its URL stays
 // the same. The port is picked free, then the container binds it. The suite runs in parallel workers (PBI 390), so
-// between the pick and the bind another worker's server can take the port, and the container can't start on it.
+// between the pick and the bind another worker's server can take the port, and the container can't start on it. Then
+// startPgContainer picks another free port and starts the container there, as PBI 418 does for the BFF.
 
 /** A Postgres container, as Docker runs one. */
 export type PgContainer = {
@@ -28,16 +29,41 @@ export type ContainerHost = {
 /** A Postgres a scenario can stop and start, on a URL that stays the same. */
 export type StartedPg = { url: string; stop(): Promise<void>; start(): Promise<void>; shutdown(): Promise<void> };
 
-/** Starts a Postgres container on a host port `pick` gives, so its URL survives a stop and a start. */
-export async function startPgContainer(host: ContainerHost, pick: () => Promise<number>): Promise<StartedPg> {
-  const port = await pick();
-  const container = await host.run(port);
-  return {
-    url: container.url(),
-    stop: () => container.stop(),
-    start: () => container.start(),
-    shutdown: () => container.remove(),
-  };
+/**
+ * Whether `e` is Docker's refusal to bind a host port another program holds: "address already in use" when the port's
+ * holder is outside Docker, "port is already allocated" when it's another container.
+ */
+export function portTakenByAnother(e: unknown): boolean {
+  return e instanceof Error && /address already in use|port is already allocated/i.test(e.message);
+}
+
+/**
+ * Starts a Postgres container on a host port `pick` gives, so its URL survives a stop and a start. When another program
+ * takes the picked port before the container binds it, it picks another port and starts the container there, up to
+ * `tries` ports. Any other failure fails at once.
+ */
+export async function startPgContainer(host: ContainerHost, pick: () => Promise<number>, tries = 5): Promise<StartedPg> {
+  const taken: number[] = [];
+  for (let i = 0; i < tries; i++) {
+    const port = await pick();
+    let container: PgContainer;
+    try {
+      container = await host.run(port);
+    } catch (e) {
+      if (!portTakenByAnother(e)) throw e;
+      console.log(`[pg-container] host port ${port} was taken before the Postgres container bound it, so it moves to another free port`);
+      taken.push(port);
+      continue;
+    }
+    // The container keeps its chosen host port across a stop and a start, so the URL read now stays right.
+    return {
+      url: container.url(),
+      stop: () => container.stop(),
+      start: () => container.start(),
+      shutdown: () => container.remove(),
+    };
+  }
+  throw new Error(`the Postgres container found every host port it tried taken: ${taken.join(", ")}`);
 }
 
 /** Docker, through Testcontainers, running postgres:17. */

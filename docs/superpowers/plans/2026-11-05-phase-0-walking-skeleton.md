@@ -631,7 +631,7 @@ A task that touches one of them follows this section and does not restate it.
    the claim re-runs none of the waited commit's checks,
    which would cancel CI on the person's commit.
    It reads `/checks` on the waited commit once, only to find a run the push cancelled,
-   which ends the attempt through `ci_superseded` as before (PBI 423).
+   which ends the attempt through `ci_superseded` as before (#423).
    It reads CI on the head instead, as on a commit it pushed:
    CI still running ends the claim with `ciPending` naming the head and `since` now,
    and a failure is re-run once there and charged on the head.

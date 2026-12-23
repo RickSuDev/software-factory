@@ -49,7 +49,16 @@ export type AgentArgs = {
    * message, so its cost and tokens are counted. `signal` stays the hard stop.
    */
   interrupt?: AbortSignal;
+  /**
+   * #701: the session's CI status tool, which the cell hands an open-pr session. It reads CI on `sha` once and answers
+   * at once, without waiting, sleeping or polling: `pending` while CI there is queued or in progress. A session told
+   * CI is pending ends its claim through CI pending, and the item isn't failed. A call given none has no such tool.
+   */
+  ciStatus?: (sha: string) => Promise<CiStatusAnswer>;
 };
+
+/** #701: what the CI status tool answers about CI on `sha`, read once. */
+export type CiStatusAnswer = { sha: string; status: "pending" | "success" | "failure" | "cancelled" | "none" };
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 

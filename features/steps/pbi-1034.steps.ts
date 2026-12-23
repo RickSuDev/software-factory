@@ -5,8 +5,8 @@
 // fake running factory, and the fake clock. Its steps for the running factory, the worker's output, the API's answers,
 // the check, the issue's comments and Floor serve these scenarios as they are.
 //
-// "Item <n> is Accepted and its merged PR's body is:" puts item <n> in place as PBI 960's items are, Accepted with its
-// open run recording PR 57 merged into main as "m3rge01", the PR's body being the doc string.
+// "Item <n> is Accepted and its merged PR's body is:" is PBI 1012's step, which puts item <n> in place as PBI 960's items
+// are, Accepted with its open run recording PR 57 merged into main as "m3rge01", the PR's body being the doc string.
 // "The factory kept <evidence> as item <n>'s live evidence when CI passed on main" is what the factory read from the PR
 // body when CI passed on main, as an older parser read it: CI's checks on "m3rge01" pass, and the open run records
 // that evidence as the live evidence pollMergedCi keeps. The kept evidence is written straight to the run, since the
@@ -17,12 +17,7 @@ import { Given, Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { LiveEvidence } from "../../src/scheduler/live-evidence.ts";
 import { long, need } from "./pbi-8.steps.ts";
-import { acceptedItem, ciPassed, entry, MERGE, mine } from "./pbi-960.steps.ts";
-
-Given("item {int} is Accepted and its merged PR's body is:", long, async function (n: number, body: string) {
-  await acceptedItem(this, n, body);
-  mine(this).doneLeavesWaiting = true;
-});
+import { ciPassed, entry, MERGE, mine } from "./pbi-960.steps.ts";
 
 async function kept(world: object, n: number, evidence: LiveEvidence): Promise<void> {
   const m = mine(world);

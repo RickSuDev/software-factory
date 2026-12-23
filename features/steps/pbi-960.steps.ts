@@ -114,8 +114,10 @@ export function mine(world: object): Ctx {
 }
 
 // PBI 1034's scenarios run on this same running factory's harness.
-Before({ tags: "(@pbi-960 and not @ac-1 and not @ac-2 and not @ac-8) or @pbi-1034", ...long }, async function () {
+// Its items leave Waiting on you by moving to Done.
+Before({ tags: "(@pbi-960 and not @ac-1 and not @ac-2 and not @ac-8) or @pbi-1034", ...long }, async function ({ pickle }) {
   await setUpRunningFactory(this);
+  if (pickle.tags.some((t) => t.name === "@pbi-1034")) mine(this).doneLeavesWaiting = true;
 });
 
 /**

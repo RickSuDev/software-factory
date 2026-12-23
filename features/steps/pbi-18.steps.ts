@@ -209,6 +209,9 @@ Given("the repo's Definition of Done has the line {string}", function (line: str
 });
 
 Given("the repo's Definition of Done has these lines:", function (table: DataTable) {
+  // PBI 985's scenarios run no cell. They keep the lines for their own verdicts, through `dodLines`.
+  const own = (this as { dodLines?: (rows: Record<string, string>[]) => void }).dodLines;
+  if (own) return own(table.hashes());
   const c = ctx(this);
   c.dod = table.hashes().map((r) => `- [ ] ${r.line}`).join("\n") + "\n";
   // PBI 215's tables say what each line does "on the item's branch": a judged line reads "judged <status>", and its

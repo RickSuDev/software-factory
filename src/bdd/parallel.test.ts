@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canAssign, serialLast } from "./parallel.ts";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { canAssign, LONGEST_FIRST, serialLast } from "./parallel.ts";
 
 const p = (...tags: string[]) => ({ tags: tags.map((name) => ({ name })) });
 
@@ -29,4 +31,21 @@ test("the @serial scenarios go to the end of the queue, and every scenario keeps
   ];
   assert.deepEqual(serialLast(q).map((x) => x.id), ["b", "d", "a", "c"]);
   assert.deepEqual(q.map((x) => x.id), ["a", "b", "c", "d"], "the queue it was given is left as it was");
+});
+
+test("the longest scenarios go to the front of their kind's queue, and the rest keep their order (#661)", () => {
+  const named = (name: string, ...tags: string[]) => ({ name, ...p(...tags) });
+  const long = LONGEST_FIRST[0]!;
+  const q = [
+    { id: "a", pickle: named("a") },
+    { id: "b", pickle: named("b", "@serial") },
+    { id: "long", pickle: named(long, "@db") },
+    { id: "c", pickle: named("c") },
+  ];
+  assert.deepEqual(serialLast(q).map((x) => x.id), ["long", "a", "c", "b"]);
+});
+
+test("every scenario LONGEST_FIRST names is a scenario of the suite", () => {
+  const text = readdirSync("features").filter((f) => f.endsWith(".feature")).map((f) => readFileSync(join("features", f), "utf8")).join("\n");
+  for (const n of LONGEST_FIRST) assert.ok(text.includes(`Scenario: ${n}\n`), `no scenario is named "${n}"`);
 });

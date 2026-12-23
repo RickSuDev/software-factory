@@ -30,7 +30,8 @@
 //   reads the suite as it stands and writes its report and memory record to the scratch directory's own reports.
 // Each practice run takes one of the suite's nested-run slots (features/support/nested-runs.ts), and a run of the
 // suite's own scenarios, which start nested runs of their own, takes every slot. A run of one suite scenario runs in one
-// worker. A practice run is killed, with every process under it, if it outlives its time. The After here kills whatever a run left running.
+// worker, and the scenarios that ask for a run of the same suite scenarios share one (sharedSuiteRun). A practice run
+// is killed, with every process under it, if it outlives its time. The After here kills whatever a run left running.
 //
 // The @local scenarios start their cell through PBI 798's startCell, with a memory cap of 4 GiB in place of the
 // launcher's, and run the suite through PBI 798's "the cell runs `npm run bdd -- --tags {string}` on this checkout".
@@ -38,13 +39,15 @@
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as harness from "../../src/bdd/memory.ts";
 import { MEMORY_BUDGET_ENV, MEMORY_RECORD, type MemoryRecord, type ScenarioMemory } from "../../src/bdd/memory.ts";
 import { exactName } from "../../src/bdd/repeat.ts";
+import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { REGISTRY_ENV } from "../../src/store/test-db-registry.ts";
 import { RUN_PROCESSES } from "../../src/bdd/scenario-processes.ts";
 import { inAllNestedSlots, inNestedSlot } from "../support/nested-runs.ts";
@@ -471,6 +474,77 @@ async function suiteRun(world: object, names: string[]): Promise<Run> {
   return bddIn(world, dir, args, env, SUITE_RUN_MS, true);
 }
 
+/**
+ * `ndjson` without what it holds of the whole suite: the feature files' sources and parsed documents, the step
+ * definitions, and the pickles of scenarios the run made no test case for. cucumber-js writes those for every scenario,
+ * some 25 MB, and what the Thens read of a run is its selected scenarios' pickles, test cases and results. So the file
+ * a shared run leaves in the temp directory after the test process ends is some tens of KB.
+ */
+function selectedOnly(ndjson: string): string {
+  const lines = ndjson.split("\n");
+  const selected = new Set<string>();
+  for (const l of lines) {
+    if (!l.startsWith('{"testCase":')) continue;
+    try {
+      selected.add((JSON.parse(l) as { testCase: { pickleId: string } }).testCase.pickleId);
+    } catch {
+      // a line cut short: kept below as it is
+    }
+  }
+  return lines.filter((l) => {
+    if (l.startsWith('{"source":') || l.startsWith('{"gherkinDocument":') || l.startsWith('{"stepDefinition":')) return false;
+    if (!l.startsWith('{"pickle":')) return true;
+    try {
+      return selected.has((JSON.parse(l) as { pickle: { id: string } }).pickle.id);
+    } catch {
+      return true;
+    }
+  }).join("\n");
+}
+
+/** Where the test process keeps the practice runs of suite scenarios its scenarios share, named for the process. */
+const SHARED_RUNS = join(tmpdir(), `pbi661-shared-runs-${processIdentity()}`);
+
+/**
+ * A practice run on the suite's own scenarios `names`, shared by every scenario of this test process that asks for a run
+ * of the same scenarios. #661's @ac-2, @ac-3 and @ac-4 scenarios each read a different part of one run of #157's
+ * standby takeover, and each such run holds every nested-run slot for a minute or more on a cell's 2 CPUs. The first
+ * scenario to ask runs it and keeps what it left, its output, report and memory record, in SHARED_RUNS; one that asks
+ * while it runs waits for it. cucumber-js's workers are threads with module state of their own, so the run is kept in a
+ * file, and a directory made with mkdir marks the one running it. A run whose step failed is kept by no one, so the next
+ * scenario to ask runs it again.
+ */
+async function sharedSuiteRun(world: object, names: string[]): Promise<Run> {
+  const c = ctx(world);
+  c.selected = names;
+  mkdirSync(SHARED_RUNS, { recursive: true });
+  const key = createHash("sha256").update(names.join("\n")).digest("hex").slice(0, 16);
+  const file = join(SHARED_RUNS, `${key}.json`);
+  const lock = join(SHARED_RUNS, `${key}.running`);
+  for (;;) {
+    if (existsSync(file)) {
+      const run = JSON.parse(readFileSync(file, "utf8")) as Run;
+      c.run = run;
+      return run;
+    }
+    try {
+      mkdirSync(lock);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      await new Promise((r) => setTimeout(r, 1000));
+      continue;
+    }
+    try {
+      const run = await suiteRun(world, names);
+      writeFileSync(`${file}.tmp`, JSON.stringify({ ...run, report: selectedOnly(run.report) }));
+      renameSync(`${file}.tmp`, file);
+      return run;
+    } finally {
+      rmSync(lock, { recursive: true, force: true });
+    }
+  }
+}
+
 // ---- reading what a run left ----
 
 function lastRun(world: object): Run {
@@ -706,7 +780,7 @@ When("a practice run runs those three scenarios", practiceStep, async function (
 });
 
 When("a practice run runs the scenario {string}", suiteStep, async function (name: string) {
-  await suiteRun(this, [name]);
+  await sharedSuiteRun(this, [name]);
 });
 
 // With no scenario listed there is nothing to run, and the run's whole suite would take hours, so nothing runs and the

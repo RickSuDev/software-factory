@@ -1754,6 +1754,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   or in a feature tagged `@serial`,
   starts only when no other runs,
   and none starts while it runs.
+  `src/bdd/serial-last.ts` queues the `@serial` scenarios last,
+  and, within each kind, the scenarios `LONGEST_FIRST` in `src/bdd/parallel.ts` names first (#661),
+  so #798's 20 runs of the takeover scenario run beside the rest rather than after it, with the other workers idle.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -1851,6 +1854,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run of the suite's own scenarios or of the factory's workers,
   and `src/bdd/memory.test.ts` checks each is a scenario of the suite.
   PBI 390's, PBI 419's, PBI 468's and PBI 486's nested runs, of small practice projects of their own, aren't listed.
+  #661's scenarios that ask for a practice run of the same suite scenarios, as its @ac-2, @ac-3 and @ac-4 runs of PBI 157's standby takeover do,
+  share one run per test process, kept in a file named for the process.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.

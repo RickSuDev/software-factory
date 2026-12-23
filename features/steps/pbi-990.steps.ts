@@ -46,7 +46,7 @@ type Ctx = {
   suite?: Run;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi990?: Ctx };
   w.pbi990 ??= { extraFixFiles: [] };
   return w.pbi990;

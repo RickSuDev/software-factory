@@ -93,13 +93,31 @@ export function liveEvidenceSection(body: string): string | null {
 }
 
 /**
+ * The section without the trailer the factory adds after the cell's summary (PBI 1012): a line "Refs #N" followed by
+ * "Reviewed against" the review policy, which names the policy file in backticks. When "Live evidence" is the summary's
+ * last section the trailer sits under its heading, and everything from it on is the factory's, not the section's.
+ */
+function withoutTrailer(section: string): string {
+  const lines = section.split("\n");
+  const at = lines.findIndex((l, i) => {
+    if (!/^Refs #\d+\s*$/.test(l.trim())) return false;
+    const next = lines.slice(i + 1).find((n) => n.trim() !== "");
+    return next !== undefined && next.trim().startsWith("Reviewed against ");
+  });
+  return at < 0 ? section : lines.slice(0, at).join("\n").trim();
+}
+
+/**
  * What the PR body's "Live evidence" section names. A route is written `GET /route` in backticks, followed by what its
- * answer holds in backticks. A log line is the first text in backticks. Null when there's no section, or it names
- * neither, as a section saying the change touches no file the factory runs does: such an item is Done when CI passes on main.
+ * answer holds in backticks. A log line is the text in backticks on a line of its own, ahead of code the section's prose
+ * names (PBI 1012), or else the first text in backticks. The factory's trailer is never read. Null when there's no
+ * section, or it names neither, as a section saying the change touches no file the factory runs does: such an item is
+ * Done when CI passes on main.
  */
 export function parseLiveEvidence(body: string): LiveEvidence | null {
-  const section = liveEvidenceSection(body);
-  if (section === null) return null;
+  const found = liveEvidenceSection(body);
+  if (found === null) return null;
+  const section = withoutTrailer(found);
   const quoted = [...section.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).filter((q) => q !== "");
   const at = quoted.findIndex((q) => /^GET\s+\/\S*$/i.test(q));
   if (at >= 0) {
@@ -107,8 +125,13 @@ export function parseLiveEvidence(body: string): LiveEvidence | null {
     const holds = quoted[at + 1];
     return holds === undefined ? null : { kind: "route", route, holds };
   }
+  const own = section.split("\n").map((l) => /^`([^`\n]+)`$/.exec(l.trim())?.[1]?.trim()).find((q) => q);
+  if (own) return { kind: "log", line: own };
   return quoted.length ? { kind: "log", line: quoted[0]! } : null;
 }
+
+/** Printed once as the worker starts, as #1012's live evidence: the reading runs only when CI passes on main. */
+export const LIVE_EVIDENCE_READING_LINE = "live evidence: reads a PR's section up to the factory's trailer, and a log line quoted on its own line ahead of code its prose names (#1012)";
 
 /** The check the evidence names, in words, as Floor and the comment say it. */
 export function describeCheck(e: LiveEvidence): string {

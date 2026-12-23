@@ -9,11 +9,11 @@ import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
-import { LeaseLost, Refused, type CheckAnswer } from "./api-client.ts";
+import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
-import { backgroundRunResult, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 
@@ -999,7 +999,7 @@ describe("runCell", () => {
     const stage = h.deps.api.stage;
     h.deps.api.stage = async (b) => {
       await stage(b);
-      if (refuse(b)) throw new Refused(`POST /stage: 400 {"error":"no good"}`, "no good");
+      if (refuse(b)) throw new Rejected("POST /stage", 400, "no good");
     };
   };
 
@@ -1012,18 +1012,97 @@ describe("runCell", () => {
     assert.deepEqual(ended.map((b) => b.status), ["stopped", "failed"]);
     assert.equal(ended[1]!.attempt, ended[0]!.attempt);
     assert.equal(ended[1]!.ciPending, undefined, "the failed report carries none of what was turned down");
-    assert.match(ended[1]!.message, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+    assert.match(ended[1]!.message, /turned down open-pr attempt \d+'s ci_pending report with 400: "no good"/);
     const [blocked] = h.transitions();
     assert.equal(blocked.event, "blocked");
     assert.equal(blocked.question.kind, "needs_input");
-    assert.match(blocked.question.body, /turned down open-pr attempt \d+'s stopped report with 400: no good/);
+    assert.match(blocked.question.body, /turned down open-pr attempt \d+'s ci_pending report with 400: "no good"/);
   });
 
-  test("a failed report turned down with 400 still blocks the item when its plain failed report is turned down too (PBI 784)", async () => {
+  test("a failed report turned down with 400 still blocks the item when its plain failed report is turned down too, then ends ClaimUnreported (PBI 784, #806)", async () => {
     const h = harness({ nextStage: "open-pr" });
     h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
     refusing(h, (b) => b.status !== "started");
+    await assert.rejects(h.run(), (e: unknown) => e instanceof ClaimUnreported && /open-pr attempt \d+'s failed report/.test(e.message));
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+  });
+
+  // #806: any report the cell API turns down with a 4xx other than 409 is sent once, fails the attempt and blocks the item.
+  test("a Definition of Done verdicts report turned down with 422 is sent once, fails Green's attempt and blocks the item (#806)", async () => {
+    const h = harness({ nextStage: "green" });
+    const policyResults = h.deps.api.policyResults;
+    h.deps.api.policyResults = async (b) => {
+      await policyResults(b);
+      if (b.file === "dod") throw new Rejected("POST /policy-results", 422, "checkedSha is not on the run's branch");
+    };
     assert.equal(await h.run(), "waiting");
+    assert.equal(h.calls.filter((c) => c.route === "/policy-results").length, 1);
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").map((c) => c.body);
+    assert.deepEqual(green.map((b) => b.status), ["started", "failed"]);
+    assert.match(green[1]!.failureReason, /the Definition of Done verdicts report of green attempt 1 with 422: "checkedSha is not on the run's branch"/);
+    const [blocked, ...rest] = h.transitions();
+    assert.deepEqual(rest, []);
+    assert.equal(blocked.event, "blocked");
+    assert.match(blocked.question.body, /Definition of Done verdicts report .* 422: "checkedSha is not on the run's branch"/);
+  });
+
+  test("Green's gate-run report turned down with 403 starts no further Green try and blocks the item (#806)", async () => {
+    const h = harness({ nextStage: "green" });
+    refusing(h, (b) => b.stageId === "green" && b.status === "passed");
+    assert.equal(await h.run(), "waiting");
+    const green = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green").map((c) => c.body);
+    assert.deepEqual(green.map((b) => b.status), ["started", "passed", "failed"]);
+    assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
+    assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId === "self-review"), "no stage after Green ran");
+  });
+
+  test("the PR report turned down with 404 fails open-pr's attempt and blocks the item (#806)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.pr = async (b) => { h.calls.push({ route: "/pr", body: b }); throw new Rejected("POST /pr", 404, "no such run"); };
+    assert.equal(await h.run(), "waiting");
+    const ended = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(ended.map((b) => b.status), ["failed"]);
+    const [blocked] = h.transitions();
+    assert.match(blocked.question.body, /its report of PR #\d+ with 404: "no such run"/);
+  });
+
+  test("an upload turned down after the failed report the cell API took still ends waiting, with the item blocked (#806)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.pr = async (b) => { h.calls.push({ route: "/pr", body: b }); throw new Rejected("POST /pr", 404, "no such run"); };
+    const upload = h.deps.api.upload;
+    h.deps.api.upload = async (b) => {
+      await upload(b);
+      if (b.stageId === "open-pr") throw new Rejected("POST /upload-url", 400, "attempt is not the run's");
+    };
+    assert.equal(await h.run(), "waiting");
+    const ended = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(ended.map((b) => b.status), ["failed"]);
+    const [blocked, ...rest] = h.transitions();
+    assert.deepEqual(rest, []);
+    assert.match(blocked.question.body, /its report of PR #\d+ with 404: "no such run"/);
+  });
+
+  test("Red's scenario results upload turned down with 400 after its passed report blocks the item, without crashing (#806)", async () => {
+    const h = harness({ nextStage: "red" });
+    const upload = h.deps.api.upload;
+    h.deps.api.upload = async (b) => {
+      await upload(b);
+      if (b.kind === "report" && b.stageId === "red") throw new Rejected("POST /upload-url", 400, "attempt is not the run's");
+    };
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.calls.filter((c) => c.route === "/upload-url" && c.body.kind === "report" && c.body.stageId === "red").length, 1);
+    const [blocked, ...rest] = h.transitions();
+    assert.deepEqual(rest, []);
+    assert.equal(blocked.event, "blocked");
+    assert.match(blocked.question.body, /turned down red attempt 1's report upload with 400: "attempt is not the run's"/);
+  });
+
+  test("a block turned down is sent no second time, and the claim ends ClaimUnreported (#806)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), { status: "pending", failedChecks: [] });
+    refusing(h, (b) => b.status === "stopped");
+    h.deps.api.transition = async (b) => { h.calls.push({ route: "/transition", body: b }); throw new Rejected("POST /transition", 400, "question body is too long"); };
+    await assert.rejects(h.run(), (e: unknown) => e instanceof ClaimUnreported && /the block/.test(e.message));
     assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
   });
 
@@ -1034,7 +1113,7 @@ describe("runCell", () => {
     const sent = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr").map((c) => c.body);
     assert.deepEqual(sent.map((b) => b.status), ["started", "failed"]);
     assert.equal(sent[1]!.attempt, sent[0]!.attempt);
-    assert.match(sent[1]!.message, /turned down open-pr attempt \d+'s started report with 400: no good/);
+    assert.match(sent[1]!.message, /turned down open-pr attempt \d+'s started report with 400: "no good"/);
     assert.deepEqual(h.transitions().map((t) => t.event), ["blocked"]);
   });
 

@@ -3088,6 +3088,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let ciBack: string[] | null = null;
     // The head address started from, so a thread is only taken as fixed when some attempt's agent committed a change.
     const start = await git.head();
+    // The tip address last pushed, or the head it started from. Whether the agent changed what CI ran on is judged
+    // against it, not against the attempt's own start: an unfinished attempt's commits aren't pushed, so a later attempt
+    // that adds nothing still pushes them, and CI failing on them is a failure on the addresser's fix (PBI 292, 545).
+    let pushedTip = start;
     // PBI 515: an earlier claim's address pushed a commit and ended while CI on it still ran. This claim's first attempt
     // reads CI on that commit, from when address began waiting on it, without the addresser running again. That claim
     // posted the addresser's replies. A failure goes back to Green, as one on a commit the agent didn't change does,
@@ -3142,7 +3146,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const replyDir = await mkdtemp(join(tmpdir(), "factory-replies-"));
       const replyFile = join(replyDir, "replies.jsonl");
       try {
-        const before = await git.head();
         let said = "";
         let unfinished: string | null = null;
         // A summary has no path: it's the reviewer's top-level summary, not a line comment (Run contract 10).
@@ -3176,7 +3179,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (unfinished) return [unfinished];
         await push();
         const head = await git.head();
-        const agentChanged = head !== before;
+        const agentChanged = head !== pushedTip;
+        pushedTip = head;
         // This attempt's replies are read before anything returns, so the replies posted are always the last attempt's.
         const lines = existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : [];
         const asked = new Set(briefed.map((c) => c.threadId));

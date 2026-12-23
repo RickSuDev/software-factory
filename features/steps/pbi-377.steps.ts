@@ -23,7 +23,7 @@ import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import pg from "pg";
-import type { FakeClock } from "../../src/clock.ts";
+import type { Clock, FakeClock } from "../../src/clock.ts";
 import type { Supervisor, SupervisedRun } from "../../src/worker/restart.ts";
 import { LOCK_CHECK_MS, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { startedWorker } from "../support/started-workers.ts";
@@ -69,6 +69,12 @@ type Ctx = {
   endedAt?: number;
   startsAtEnd?: number;
   second?: Second;
+  /**
+   * PBI 976's faults, set by its hooks in a run bdd:repeat starts: the clock the worker resource waits on before each
+   * new start, in place of the fake clock, and more of the worker's deps for the nth start, 1 the first.
+   */
+  supervisorClock?: (clock: FakeClock) => Clock;
+  depsFor?: (n: number) => object;
 };
 
 export function ctx(world: object): Ctx {
@@ -175,7 +181,7 @@ async function startOne(world: object): Promise<SupervisedRun> {
   p17(world).ticked = true;
   let run: Running & SupervisedRun;
   try {
-    run = await mod.startWorker({ pool: s.pool, ...(await fakes(world)), ...w156(world).deps, ...c.intervals });
+    run = await mod.startWorker({ pool: s.pool, ...(await fakes(world)), ...w156(world).deps, ...c.intervals, ...c.depsFor?.(c.starts.length) });
   } catch (e) {
     exited(1, e);
     throw e;
@@ -198,7 +204,8 @@ async function startResource(world: object): Promise<void> {
   }
   await rehome(world);
   const s = single(world);
-  c.supervisor = mod.superviseWorker({ start: () => startOne(world), clock: clock(world), log: s.log.sink });
+  const waitsOn = c.supervisorClock ? c.supervisorClock(clock(world)) : clock(world);
+  c.supervisor = mod.superviseWorker({ start: () => startOne(world), clock: waitsOn, log: s.log.sink });
   const sup = c.supervisor;
   // Halting it closes the worker's proxy, which cuts every connection, so no worker it started can work on (PBI 419).
   startedWorker(world, { name: "the worker resource", stop: () => sup.stop(), halt: () => s.proxy.close() });

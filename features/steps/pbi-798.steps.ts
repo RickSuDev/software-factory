@@ -76,6 +76,8 @@ type Ctx = {
   check?: Check;
   /** The branch's changes against main, as `git diff --name-status` lines. */
   diff?: string[];
+  /** The item whose own commits the diff reads: the number of the scenario's @pbi- tag, 798 or another's (#976). */
+  item?: string;
   /** @local: the cell, every container started, and the last command run in the cell. */
   cell?: string;
   containers: string[];
@@ -84,7 +86,7 @@ type Ctx = {
   pair?: [string, string];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi798?: Ctx };
   w.pbi798 ??= { asks: 0, containers: [] };
   return w.pbi798;
@@ -285,6 +287,11 @@ function git(args: string[]): string {
   return execFileSync("git", args, { cwd: repo, encoding: "utf8" });
 }
 
+// The diff steps serve #976's scenario too, which reads its own item's commits.
+Before({ tags: "@pbi-798 or @pbi-976" }, function ({ pickle }) {
+  ctx(this).item = pickle.tags.map((t) => /^@pbi-(\d+)$/.exec(t.name)?.[1]).find(Boolean);
+});
+
 Given("this item's branch", function () {
   assert.ok(git(["rev-parse", "HEAD"]).trim(), "the checkout has no commit");
 });
@@ -295,7 +302,8 @@ When("its diff against its merge base with main is read, every commit included",
   const base = git(["merge-base", main, "HEAD"]).trim();
   // Only this item's own commits, those whose message names it, so the check still reads #798's diff once it has
   // merged: on main and on every later item's branch no commit names it, and their src/ changes aren't its own.
-  const own = git(["log", "--no-merges", "--format=%H", "-E", "--grep=(#|@pbi-)798([^0-9]|$)", `${base}..HEAD`]).split("\n").filter(Boolean);
+  const item = ctx(this).item ?? "798";
+  const own = git(["log", "--no-merges", "--format=%H", "-E", `--grep=(#|@pbi-)${item}([^0-9]|$)`, `${base}..HEAD`]).split("\n").filter(Boolean);
   ctx(this).diff = own.flatMap((sha) => git(["diff-tree", "--no-commit-id", "--name-status", "--no-renames", "-r", sha]).split("\n").filter(Boolean));
 });
 

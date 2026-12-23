@@ -233,7 +233,8 @@ AfterAll({ timeout: REPEAT_TIMEOUT_MS }, async function () {
   await Promise.allSettled(startedHere.splice(0));
 });
 
-async function repeat(world: object, args: string[]): Promise<void> {
+/** Runs `npm run bdd:repeat -- <args>` for the scenario, as this file's Whens do, and keeps its result in the context. */
+export async function repeat(world: object, args: string[]): Promise<void> {
   const c = ctx(world);
   const run = c.fault && !c.practice && !c.env ? faultRun(c.fault, args) : startRepeat(args, { practiceDir: c.practice?.dir, fault: c.fault, env: c.env });
   c.result = await run;
@@ -391,7 +392,7 @@ Then("each run failed because the second worker launched no cell for item {strin
 // ---- PBI 157's faults, read in the inner run ----
 
 /** The environment other features' scenarios hand the script's runs, which a run of the script doesn't inherit unless set. */
-const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT"];
+const EXTRA_ENV = ["PBI435_LATE_NOTICE_S", "PBI581_KEEP_FROM_CLAIMING", "PBI581_CI", "PBI571_NEWS_THROUGH", "PBI571_NEWS_RUN", "PBI571_RUN_COUNT", "PBI976_SLOW", "PBI976_FAULT", "PBI976_LATE_MS"];
 
 /** The fault of the run: PBI376_FAULT in a run of the script, or the PBI 435 scenario's own. */
 const fault = (world: object, tags: readonly { name: string }[] = []) =>

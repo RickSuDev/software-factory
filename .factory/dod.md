@@ -6,8 +6,11 @@ An Increment of the software factory is done when every line below holds. The fa
 - [ ] Prose rules hold in every Markdown and HTML file. `run: node scripts/prose-lint.mjs $(git ls-files '*.md' '*.html')`
 - [ ] The spec and the Phase 0 plan describe any behaviour this change adds or alters, in the same PR.
 - [ ] The diff holds no real credential: any secret, token or connection string in it is a test placeholder.
+- [ ] The PR body's "Live evidence" section names one check that proves the change in the running factory: a log line the worker prints, or an API route and what its answer holds. A change that acts only on a rare event logs a line when its code loads, and names that line. A change to no file the factory runs, such as docs or tests alone, says so there, naming nothing in backticks.
 
 No line asks the PR body to name its plan task or spec section. `dor.md` already requires that of every item before the factory takes it, and the PR links its item with `Refs #n`. The cell checks these lines in a container without `gh`, mostly before the PR opens, so such a line was usually left for the person who merges, and the factory then waited for a person to tick it before it merged.
+
+The factory checks the "Live evidence" line against the PR body before the PR opens, and a body without the section fails it. Once CI passes on main, an item whose section names a log line or a route stays Accepted until the running factory, on a commit that contains the merge, prints that line or answers that route with what the section says. A log line is written in backticks. A route is written `GET /route` in backticks, followed by what its answer holds in backticks.
 
 The AppHost half of the first line runs only in the `ci` check, which stands in for the line once it reports. Its types come from `aspire restore`, which fetches the AppHost's integrations from NuGet, and a cell's egress allowlist doesn't reach NuGet.
 

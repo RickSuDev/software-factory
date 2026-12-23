@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { ConfigError, failedRecheckHours, parseRepoConfig } from "./repo-config.ts";
+import { ciPendingCapMs, ConfigError, failedRecheckHours, liveEvidenceHours, parseRepoConfig } from "./repo-config.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -64,6 +64,25 @@ describe("parseRepoConfig", () => {
     }
   });
 
+  test("ci_pending_minutes is 60 when it's missing, and reads through when set (PBI 853)", () => {
+    assert.equal(parseRepoConfig(valid).ciPendingMinutes, 60);
+    assert.equal(parseRepoConfig(`${valid}ci_pending_minutes: 90\n`).ciPendingMinutes, 90);
+  });
+
+  test("a ci_pending_minutes that isn't a whole number above zero makes the config invalid, naming it (PBI 853)", () => {
+    for (const bad of ["0", "-5", "2.5", "'ninety'", "'90'", "[90]", ".inf", "null"]) {
+      assert.throws(() => parseRepoConfig(`${valid}ci_pending_minutes: ${bad}\n`),
+        (e: unknown) => e instanceof ConfigError && e.key === "ci_pending_minutes" && e.message.includes("ci_pending_minutes"), bad);
+    }
+  });
+
+  test("ciPendingCapMs reads ci_pending_minutes alone, 60 minutes when it's missing or wrong (PBI 853)", () => {
+    assert.equal(ciPendingCapMs(null), 60 * 60_000);
+    assert.equal(ciPendingCapMs("ci_pending_minutes: 90\n"), 90 * 60_000);
+    assert.equal(ciPendingCapMs("ci_pending_minutes: 0\n"), 60 * 60_000);
+    assert.equal(ciPendingCapMs("ci_pending_minutes: [\n"), 60 * 60_000);
+  });
+
   test("a failed_recheck_hours that isn't a number above zero counts as 8 and leaves the config valid (PBI 369)", () => {
     for (const bad of ["0", "-1", "'8'", "8h", "[8]", ".nan", ".inf"]) {
       assert.equal(parseRepoConfig(`${valid}failed_recheck_hours: ${bad}\n`).failedRecheckHours, 8, bad);
@@ -75,4 +94,24 @@ describe("parseRepoConfig", () => {
     const c = parseRepoConfig(readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8"));
     assert.equal(c.bdd.report, "reports/bdd.ndjson");
   });
+});
+
+describe("live_evidence_hours (PBI 960)", () => {
+  test("24 when the key is missing", () => {
+    assert.equal(parseRepoConfig(valid).liveEvidenceHours, 24);
+    assert.equal(liveEvidenceHours(null), 24);
+  });
+
+  test("a whole number above zero is taken", () => {
+    assert.equal(parseRepoConfig(`${valid}live_evidence_hours: 6\n`).liveEvidenceHours, 6);
+    assert.equal(liveEvidenceHours(`${valid}live_evidence_hours: 6\n`), 6);
+  });
+
+  for (const bad of ["0", "-3", "2.5", '"a day"']) {
+    test(`${bad} makes the config invalid, naming the key`, () => {
+      assert.throws(() => parseRepoConfig(`${valid}live_evidence_hours: ${bad}\n`),
+        (e: unknown) => e instanceof ConfigError && e.key === "live_evidence_hours" && e.message.includes("live_evidence_hours"));
+      assert.equal(liveEvidenceHours(`${valid}live_evidence_hours: ${bad}\n`), 24);
+    });
+  }
 });

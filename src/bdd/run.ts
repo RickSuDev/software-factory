@@ -16,6 +16,13 @@
 // The run lists the processes its scenarios start in a directory of its own, named to cucumber-js in RUN_PROCESSES, and
 // once cucumber-js has ended, however it ended, it kills any still running (PBI 468, src/bdd/scenario-processes.ts).
 //
+// A watchdog keeps the run from hanging (#649, src/bdd/watchdog.ts). The run says at its start the idle window it
+// watches for, and the longer window it allows while the suite loads, before its first scenario starts. It passes
+// cucumber-js's output on, and reads the progress src/bdd/watch-plugin.ts writes. Once the window
+// passes with no output and no scenario finished, it asks cucumber-js for a diagnostic report, says which worker was
+// blocked in which scenario and step and where its thread was waiting, kills cucumber-js and every process under it,
+// and exits STOPPED_EXIT.
+//
 // The run holds to a memory budget (#661, src/bdd/memory.ts). While cucumber-js runs, the run samples the resident
 // memory of the test process, cucumber-js's own, and every process under it, and the test process writes a line of each
 // scenario to a directory the run names in RUN_MEMORY (features/support/memory.ts). Once cucumber-js has ended, the run
@@ -29,9 +36,15 @@ import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
 import { budgetFrom, MEMORY_RECORD, memoryRecord, overBudget, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
+import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
+import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, loadingWindow, Progress, STOPPED_EXIT, stopReport, takeReport, workerStacks, type Envelope } from "./watchdog.ts";
+
+export { IDLE_SETTING };
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
 const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
+/** The plugin that writes the run's progress for the watchdog (#649). */
+const WATCH_PLUGIN = pathToFileURL(join(import.meta.dirname, "watch-plugin.ts")).href;
 
 export const SETTING = "BDD_WORKERS";
 /** More than one, so an unset count still runs in parallel, and few enough for a cell's or CI's two to four cores. */
@@ -59,7 +72,10 @@ export function cucumberArgs(workers: number, extra: string[]): string[] {
   ];
 }
 
-/** Runs the suite from `cwd`, and gives back cucumber-js's exit code, or 2 when the worker count is refused. */
+/**
+ * Runs the suite from `cwd`, and gives back cucumber-js's exit code, 2 when the worker count or the idle window is
+ * refused, or STOPPED_EXIT when the watchdog stopped the run.
+ */
 export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<number> {
   const count = workerCount(env);
   if ("error" in count) {
@@ -71,35 +87,104 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     process.stderr.write(`npm run bdd: ${budget.error}\n`);
     return 2;
   }
+  const idle = idleWindow(env);
+  if ("error" in idle) {
+    process.stderr.write(`npm run bdd: ${idle.error}\n`);
+    return 2;
+  }
+  process.stdout.write(`npm run bdd: the watchdog stops the run after an idle window of ${idle.seconds} seconds in which no worker produces output and no scenario finishes (${IDLE_SETTING}), and after ${loadingWindow(idle.seconds)} seconds while the suite loads, before its first scenario starts.\n`);
   const registry = mkdtempSync(join(tmpdir(), "bdd-pg-"));
   const guard = startGuard(registry);
   const bin = join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
   const listed = mkdtempSync(join(tmpdir(), "bdd-run-processes-"));
   const memory = mkdtempSync(join(tmpdir(), "bdd-run-memory-"));
-  const child = spawn(process.execPath, [bin, ...cucumberArgs(count.workers, argv)], {
-    cwd,
-    env: { ...env, [REGISTRY_ENV]: registry, [RUN_PROCESSES]: listed, [RUN_MEMORY]: `${process.pid}:${memory}` },
-    stdio: "inherit",
-  });
+  const watch = mkdtempSync(join(tmpdir(), "bdd-watch-"));
+  const progressFile = join(watch, "progress.ndjson");
+  writeFileSync(progressFile, "");
+  const reports = join(watch, "reports");
+  const child = spawn(
+    process.execPath,
+    ["--report-on-signal", "--report-signal=SIGUSR2", `--report-directory=${reports}`, bin, ...cucumberArgs(count.workers, argv), "--plugin", WATCH_PLUGIN],
+    {
+      cwd,
+      env: { ...env, [REGISTRY_ENV]: registry, [RUN_PROCESSES]: listed, [WATCH_FILE]: progressFile, [WATCH_PARENT]: String(process.pid), [RUN_MEMORY]: `${process.pid}:${memory}` },
+      stdio: ["inherit", "pipe", "pipe"],
+    },
+  );
   const samples: Sample[] = [];
   const sampler = setInterval(() => {
     if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) samples.push(sample(child.pid));
   }, SAMPLE_MS);
-  let killed = false;
+  const clock = new IdleClock(idle.seconds * 1000, Date.now, loadingWindow(idle.seconds) * 1000);
+  const progress = new Progress();
+  const threads = new Map<string, number>();
+  const tail = new FileTail(progressFile);
+  const readProgress = () => {
+    for (const line of tail.lines()) {
+      let m: Envelope & { thread?: { workerId: string; threadId: number } };
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (m.thread) threads.set(m.thread.workerId, m.thread.threadId);
+      else {
+        if (m.testCaseStarted) clock.scenarioStarted();
+        if (progress.add(m)) clock.activity();
+      }
+    }
+  };
+  for (const [from, to] of [[child.stdout!, process.stdout], [child.stderr!, process.stderr]] as const) {
+    from.on("data", (b: Buffer) => {
+      clock.activity();
+      to.write(b);
+    });
+  }
   const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
   const handlers = (["SIGINT", "SIGTERM"] as const).map((s) => [s, forward(s)] as const);
   for (const [s, h] of handlers) process.on(s, h);
+  let stopped = false;
+  const stop = async () => {
+    // Whatever goes wrong in saying why, the run is still stopped.
+    try {
+      const report = await takeReport(child, reports).catch((e: unknown) => ({ report: undefined, why: `the diagnostic report couldn't be read: ${String(e)}` }));
+      readProgress();
+      process.stderr.write(stopReport({ seconds: clock.windowMs() / 1000, running: progress.running(), stacks: workerStacks(report.report), threads, why: report.why, loading: clock.loading() }));
+    } catch (e) {
+      process.stderr.write(`npm run bdd: stopping the run, but couldn't say what it was waiting on: ${String(e)}\n`);
+    }
+    // Every process under cucumber-js first, while they can still be found by their parent.
+    for (const pid of [...descendants(child.pid!), child.pid!]) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // gone already
+      }
+    }
+  };
+  const watching = setInterval(() => {
+    if (stopped) return;
+    readProgress();
+    if (!clock.idle()) return;
+    stopped = true;
+    void stop();
+  }, Math.min(1000, idle.seconds * 100));
+  let killed = false;
   let code: number;
   try {
     code = await new Promise<number>((resolve, reject) => {
       child.on("error", reject);
-      child.on("close", (c, signal) => {
-        killed = signal === "SIGKILL";
+      child.on("exit", (c, signal) => {
+        // A SIGKILL the watchdog didn't send, as from the out-of-memory killer.
+        killed = signal === "SIGKILL" && !stopped;
         resolve(c ?? (signal ? 1 : 0));
       });
     });
+    await drained(child);
+    if (stopped) code = STOPPED_EXIT;
   } finally {
     clearInterval(sampler);
+    clearInterval(watching);
     await stopRegistered(registry);
     // The guard finds the registry empty, removes it, and exits. One that never started leaves it to this process.
     if (guard.pid === undefined) rmSync(registry, { recursive: true, force: true });
@@ -107,6 +192,7 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     for (const [s, h] of handlers) process.off(s, h);
     const left = await endRunProcesses(listed);
     if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
+    rmSync(watch, { recursive: true, force: true });
   }
   const record = writeRecord(cwd, memoryRecord({ budgetBytes: budget.bytes, testPid: child.pid ?? -1, samples, lines: readLines(memory), testKilled: killed }));
   rmSync(memory, { recursive: true, force: true });
@@ -139,6 +225,18 @@ function writeRecord(cwd: string, record: MemoryRecord): MemoryRecord {
     process.stderr.write(`npm run bdd: couldn't write the run's memory record to ${MEMORY_RECORD}: ${String(e)}\n`);
   }
   return record;
+}
+
+/**
+ * Settles once cucumber-js's output has been read to its end, or after a second: a process it started that outlives it
+ * may hold its output open, and endRunProcesses ends that.
+ */
+function drained(child: ChildProcess): Promise<void> {
+  const ends = [child.stdout!, child.stderr!].map((s) => new Promise<void>((resolve) => (s.closed ? resolve() : s.once("close", () => resolve()))));
+  return Promise.race([Promise.all(ends), new Promise((resolve) => setTimeout(resolve, 1000))]).then(() => {
+    child.stdout!.destroy();
+    child.stderr!.destroy();
+  });
 }
 
 /** PBI 486's guard, src/bdd/pg-guard.ts, in a session of its own, reading a pipe this process holds until it ends. */

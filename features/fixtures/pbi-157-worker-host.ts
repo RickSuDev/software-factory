@@ -13,6 +13,8 @@
 //   { t: "start", id, worker, app, url, tickMs, pollMs, clockAt, plain, methods, sourceId }
 //   { t: "advance", id, worker, ms }, { t: "stop", id, worker }, { t: "exit" }, { t: "answer", id, ok, value | error }
 //   { t: "fault", fault: { name: "first-keeps-working", firstWorker, through } }: #376's fault, set in this process
+// The replies to "start" and "advance" carry the worker's clock news: its time, when its next timer falls due, and the
+// timers that fired, so the test process moves the scenario's clocks on in chunks that end where a timer falls due.
 // Messages to it:
 //   { t: "reply", id, ok, value | error }, { t: "call", id, worker, target, method, args }
 //   { t: "runs", worker, runs }, { t: "log", worker, level, line }, { t: "done", worker, error }
@@ -24,7 +26,8 @@ import { startWorker, type Worker } from "../../src/worker/main.ts";
 import { keepFirstWorking } from "./pbi-376-first-keeps-working.ts";
 
 type Msg = Record<string, unknown> & { t: string };
-type Hosted = { clock: FakeClock; pool: pg.Pool; app: string; worker?: Worker; sent: string };
+type Firing = { due: number; at: number };
+type Hosted = { clock: FakeClock; pool: pg.Pool; app: string; worker?: Worker; sent: string; fired: Firing[] };
 
 const hosted = new Map<string, Hosted>();
 const asked = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
@@ -67,12 +70,19 @@ setInterval(() => {
   for (const name of hosted.keys()) tellRuns(name);
 }, 20);
 
-async function start(m: Msg): Promise<void> {
+/** What the test process's stand-in for a worker's clock needs to know of it: when its next timer falls due, and which fired. */
+function clockNews(h: Hosted): { now: number; nextDue: number | null; fired: Firing[] } {
+  const fired = h.fired.splice(0);
+  return { now: h.clock.now().getTime(), nextDue: h.clock.nextDue() ?? null, fired };
+}
+
+async function start(m: Msg): Promise<ReturnType<typeof clockNews>> {
   const name = m.worker as string;
   const methods = m.methods as Record<string, string[]>;
   const clock = fakeClock(new Date(m.clockAt as number));
-  const h: Hosted = { clock, pool: createPool(m.url as string), app: m.app as string, sent: "" };
+  const h: Hosted = { clock, pool: createPool(m.url as string), app: m.app as string, sent: "", fired: [] };
   hosted.set(name, h);
+  clock.onFire((t) => void h.fired.push(t));
   const line = (level: "log" | "warn" | "error") => (...args: unknown[]) => send({ t: "log", worker: name, level, line: format(...args) });
   const deps = {
     ...(m.plain as Record<string, unknown>),
@@ -93,6 +103,7 @@ async function start(m: Msg): Promise<void> {
     (e: unknown) => send({ t: "done", worker: name, error: errorOf(e) }),
   );
   tellRuns(name);
+  return clockNews(h);
 }
 
 async function handle(m: Msg): Promise<unknown> {
@@ -104,7 +115,7 @@ async function handle(m: Msg): Promise<unknown> {
       if (!h) throw new Error(`no worker ${String(m.worker)} runs in the host`);
       await h.clock.advance(m.ms as number);
       tellRuns(m.worker as string);
-      return { now: h.clock.now().getTime() };
+      return clockNews(h);
     case "stop":
       await h?.worker?.stop();
       if (h) tellRuns(m.worker as string);

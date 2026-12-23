@@ -18,6 +18,11 @@ export type Git = {
    * that conflicts takes the branch's side, as when the branch already holds an agent's resolution (PBI 614).
    */
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;
+  /**
+   * PBI 928: whether merging `commit` into HEAD would leave no conflict, asked without touching the checkout or the
+   * index, through `git merge-tree --write-tree`. A commit already merged merges cleanly.
+   */
+  mergesCleanly(commit: string): Promise<boolean>;
   /** Commits every change, deletions included. Returns HEAD, unchanged when there's nothing to commit. */
   commitAll(msg: string): Promise<string>;
   /**
@@ -122,6 +127,16 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       } catch (e) {
         const paths = await unmerged();
         if (paths.length) return paths;
+        throw e;
+      }
+    },
+    async mergesCleanly(commit) {
+      try {
+        await git("merge-tree", "--write-tree", "--no-messages", "HEAD", commit);
+        return true;
+      } catch (e) {
+        // Exit code 1 is a conflict. Anything else, such as an unknown commit, is a failure of its own.
+        if ((e as { code?: unknown }).code === 1) return false;
         throw e;
       }
     },

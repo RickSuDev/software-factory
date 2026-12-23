@@ -210,9 +210,13 @@ function failedOutput(world: object, run = 1): string {
   return r.text;
 }
 
-/** The text of the step a failed run's scenario failed on, as cucumber-js reports it: "✖ Then …". */
+/**
+ * The text of the steps a failed run's scenarios failed on, as cucumber-js lists them under "Failed scenarios:", each
+ * with the step definition it ran: "And <text> # features/steps/<file>.ts:<line>".
+ */
 function failedSteps(output: string): string[] {
-  return [...output.matchAll(/✖\s+(?:Given|When|Then|And|But)\s+(.*?)(?:\s+#\s.*)?$/gm)].map((m) => m[1].trim());
+  const failed = output.split(/^Failed scenarios:$/m)[1] ?? "";
+  return [...failed.matchAll(/^\s+(?:Given|When|Then|And|But)\s+(.*?)\s+#\s+\S+\.ts:\d+\s*$/gm)].map((m) => m[1]);
 }
 
 // ---- Given ----

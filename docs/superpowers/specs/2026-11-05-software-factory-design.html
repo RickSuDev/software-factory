@@ -1904,6 +1904,18 @@ stateDiagram-v2
 
     and files nothing.
 
+    When no open issue covers the problem and the newest covering closed <code>retro</code> issue was closed as not planned,
+
+    the factory comments on that issue with the new occurrence and a link back to the PBI the Retro was on (PBI 1028).
+
+    It files nothing then, and that issue stays closed, since the owner already decided not to do that work.
+
+    Such a comment is rare, so the worker prints one line as it starts saying the filing comments on a closed not-planned issue this way, which is the change's live evidence.
+
+    When the newest covering closed <code>retro</code> issue was closed as completed, the factory files a new retro PBI that links each closed covering issue,
+
+    and it files one the same way when the newest has no recorded close reason.
+
     Otherwise it files one retro PBI,
 
     carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,

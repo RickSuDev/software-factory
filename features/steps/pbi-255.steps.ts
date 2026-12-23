@@ -189,7 +189,8 @@ function ci(world: object, sha: string, set: { name: string; status: CheckRun["s
   c.host.checks.set(key, status);
 }
 
-const specLog = (passing: string[], failing: string[]) =>
+/** A GitHub Actions log of `npm test` that names the failing tests. Exported for #1058's steps. */
+export const specLog = (passing: string[], failing: string[]) =>
   ["##[group]Run npm test", "> node --test \"src/**/*.test.ts\"", "##[endgroup]",
     ...passing.map((t) => `✔ ${t} (0.4ms)`), ...failing.map((t) => `✖ ${t} (1.2ms)`),
     `ℹ tests ${passing.length + failing.length}`, `ℹ pass ${passing.length}`, `ℹ fail ${failing.length}`, "", "✖ failing tests:", "",

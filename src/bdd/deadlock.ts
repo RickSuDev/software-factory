@@ -88,6 +88,19 @@ export function putBackWithoutFix(root: string, dir: string, files: string[] = D
   return { putBack, problems };
 }
 
+/**
+ * What a branch that doesn't hold the fix is told (#997): null when `ref` in the git repo at `root` holds `fix`, the
+ * fix's commit, whether or not it holds main's newest commit; otherwise that the branch doesn't hold #971's deadlock fix.
+ */
+export function missingFix(root: string, ref = "HEAD", fix: string = FIX_COMMIT): string | null {
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", fix, ref], { cwd: root, stdio: "ignore" });
+    return null;
+  } catch {
+    return `this branch doesn't hold #971's deadlock fix, ${fix}`;
+  }
+}
+
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 }

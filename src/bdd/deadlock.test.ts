@@ -81,6 +81,9 @@ test("missingFix says nothing of a branch that holds the fix, however far main h
     }).trim();
   git("checkout", "--quiet", "-b", "item");
   git("commit", "--quiet", "--allow-empty", "--no-verify", "-m", "the item's own commit");
+  git("checkout", "--quiet", "-B", "main", fix);
+  for (const n of [1, 2, 3]) git("commit", "--quiet", "--allow-empty", "--no-verify", "-m", `main's newer commit ${n}`);
+  git("checkout", "--quiet", "item");
   assert.equal(missingFix(root, "HEAD", fix), null);
 });
 

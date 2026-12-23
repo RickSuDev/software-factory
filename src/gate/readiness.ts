@@ -354,9 +354,20 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   if (asked !== null || !ctx.rewrites.fresh) return asked === "standing";
   const heading = deps.file?.criteriaHeading ?? "Acceptance criteria";
   const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item");
-  const body = text === null ? null : proposedBody(item.body, item.acceptanceCriteria, text, failed);
+  const proposed = text === null ? null : proposedBody(item.body, item.acceptanceCriteria, text, failed);
+  // PBI 880: the proposed body's rules section is held to main as the item's own is. One entry that fails keeps no
+  // proposal, so the owner is never offered a rules section to approve with one click that doesn't hold. The attempt
+  // is still kept, so this version of the text doesn't ask the coding model again.
+  const body = proposed !== null && (await rulesHold(proposed, ctx)) ? proposed : null;
+  if (proposed !== null && body === null) (ctx.log ?? console.error)(`readiness: the rewrite proposed for item ${item.externalId} quotes a rule that doesn't hold against main, so it isn't kept`);
   await ctx.rewrites.keep(item, body);
   return body !== null;
+}
+
+/** PBI 880: true when every entry of `body`'s rules section holds against main, or it has none. */
+async function rulesHold(body: string, ctx: GateContext): Promise<boolean> {
+  const changes = await checkRuleChanges(parseRuleChanges(body), ctx.factoryRules);
+  return changes.every((c) => !c.problem);
 }
 
 /** The readiness comment's paragraph when a rewrite is proposed for the owner to accept (PBI 439). */

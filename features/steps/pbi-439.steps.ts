@@ -558,10 +558,13 @@ When("{string} sends an acceptance of the proposal item {string} had before the 
   await postAcceptance(this, login, { rewrite: ctx(this).proposalId ?? "" });
 });
 
-Then("the acceptance is refused", function () {
+// While a proposal stands, only a refusal of the sender (403) counts. With none kept (PBI 880), the acceptance names no
+// proposal the item has, so it is refused as naming none (400) or an unknown one (404).
+Then("the acceptance is refused", async function () {
   const a = ctx(this).acceptance;
   assert.ok(a, "no acceptance was sent");
-  assert.equal(a.status, 403, `the acceptance answered ${a.status}: ${a.text.slice(0, 200)}`);
+  const refusals = (await proposals(this)).length > 0 ? [403] : [400, 403, 404];
+  assert.ok(refusals.includes(a.status), `the acceptance answered ${a.status}: ${a.text.slice(0, 200)}`);
 });
 
 Then("the acceptance is refused because the proposal was withdrawn", function () {

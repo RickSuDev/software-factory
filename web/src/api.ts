@@ -89,7 +89,7 @@ export type PartOf = { id: string; external_id: string } | null;
 export type WaitingOnYouRow = Named & OpenPr & {
   state: string;
   since: string | null;
-  why: "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change";
+  why: "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
   /** The open question's text, for a question. */
   question?: string | null;
   /** The readiness lines it failed, for an item that's Not ready. */
@@ -98,6 +98,13 @@ export type WaitingOnYouRow = Named & OpenPr & {
   rechecked?: string | null;
   /** PBI 366: true for an item in FeatureChangeRequest, waiting on the Product Owner's decision. */
   feature_change?: boolean;
+  /** PBI 960: the live evidence check, what the factory found and the commit it runs, for an item whose evidence is overdue. */
+  live_evidence?: { check: string; found: string; commit: string };
+  /**
+   * PBI 985: set while the poller passes the item's PR over because the cell's last Definition of Done check at its
+   * head failed a line: the PR, the head and each failed line with its text and the cell's reason.
+   */
+  merge_withheld?: { prNumber: number; headSha: string; checkedSha: string; lines: { line: number; text: string; reason: string | null }[] };
   partOf: PartOf;
 };
 

@@ -13,14 +13,14 @@
 // bearer token PBI 89's test sign-in provider issues.
 import { After, AfterAll, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { promisify, format } from "node:util";
+import { format } from "node:util";
 import pg from "pg";
 import { freePort } from "../../src/bdd/ports.ts";
 import { attempt } from "../../src/worker/main.ts";
 import { createPool, migrate, withTx } from "../../src/store/db.ts";
 import { appendEvent } from "../../src/store/events.ts";
 import { restartableLocalPg, type RestartablePg } from "../../src/store/test-db.ts";
+import { startPgContainer, testcontainersHost, type ContainerHost } from "../../src/bdd/pg-container.ts";
 import { fakeLauncher } from "../../src/scheduler/launcher.ts";
 import { tick } from "../../src/scheduler/scheduler.ts";
 import { pollOnce } from "../../src/watcher/poller.ts";
@@ -29,7 +29,6 @@ import type { Server } from "node:http";
 import { long } from "./pbi-8.steps.ts";
 import { headers, usePool } from "./pbi-89.steps.ts";
 
-const run = promisify(execFile);
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const REASON = "terminating connection due to administrator command (pbi-133)";
 const REPO = "octo/repo";
@@ -39,22 +38,27 @@ const LOST = /lost/i;
 
 type OwnPg = RestartablePg;
 
-/** From FACTORY_PG_BIN, as in a cell, or a Testcontainers Postgres on a fixed host port, so its URL survives a restart. */
-async function ownPostgres(): Promise<OwnPg> {
+/**
+ * How this file's Before hook starts its Postgres. Unset, it's from FACTORY_PG_BIN, as in a cell, or a container on a
+ * fixed host port, so its URL survives a restart. PBI 876's nested runs set `docker` to its stand-in for Docker, which
+ * starts a container whatever FACTORY_PG_BIN holds, and `pick` to hand out first the ports another program takes.
+ */
+export type OwnPgOptions = { docker?: ContainerHost; pick?: () => Promise<number> };
+
+/** The options PBI 876's nested runs pass in the environment: PBI876_STAND_IN_DOCKER and PBI876_FIRST_PICKS. */
+async function optionsFromEnv(): Promise<OwnPgOptions> {
+  if (!process.env.PBI876_STAND_IN_DOCKER) return {};
+  const { standInDocker } = await import("../support/stand-in-docker.ts");
+  const first = (process.env.PBI876_FIRST_PICKS ?? "").split(",").filter(Boolean).map(Number);
+  return { docker: standInDocker(), pick: async () => first.shift() ?? (await freePort()) };
+}
+
+export async function ownPostgres(o?: OwnPgOptions): Promise<OwnPg> {
+  o ??= await optionsFromEnv();
   const bin = process.env.FACTORY_PG_BIN;
   // Recorded in the BDD run's registry, so the run stops it even if this file's AfterAll never runs (PBI 486).
-  if (bin) return restartableLocalPg(bin, "pg133-");
-  const { PostgreSqlContainer } = await import("@testcontainers/postgresql");
-  const port = await freePort();
-  const container = await new PostgreSqlContainer("postgres:17").withExposedPorts({ container: 5432, host: port }).start();
-  const id = container.getId();
-  return {
-    url: container.getConnectionUri(),
-    // The image stops Postgres with SIGINT, a fast shutdown.
-    stop: async () => void (await run("docker", ["stop", id])),
-    start: async () => void (await run("docker", ["start", id])),
-    shutdown: async () => void (await container.stop()),
-  };
+  if (bin && !o.docker) return restartableLocalPg(bin, "pg133-");
+  return startPgContainer(o.docker ?? testcontainersHost(), o.pick ?? freePort);
 }
 
 let server: OwnPg | null = null;

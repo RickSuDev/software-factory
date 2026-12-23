@@ -40,6 +40,7 @@ import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as dashCtx, escapeRe, get, text } from "./pbi-175.steps.ts";
 import { db as baseFailDb, prepare } from "./pbi-215.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
+import { pbi941 } from "./pbi-941.steps.ts";
 
 /** The kind of the event that logs a re-queue after CI passed on the base. */
 const REQUEUED = "requeued_after_base_passed";
@@ -286,6 +287,8 @@ function ci(world: object, sha: string, base: string, status: "success" | "failu
 
 Given("CI passes on commit {string} of {string}", function (sha: string, base: string) {
   if (pbi754.active(this)) return pbi754.ciPasses(this, sha, base);
+  // #941's runs have no poller: CI passes on main's commits, as on every commit its steps say nothing about.
+  if (pbi941.active(this)) return;
   ci(this, sha, base, "success");
 });
 

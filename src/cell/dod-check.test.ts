@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { parseCriteria, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
-import { checkDefinitionOfDone, gateCover, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
+import { checkDefinitionOfDone, ciGateBriefNote, gateCover, gateNote, handBackNote, suitePassedAt, type CiCheck, type GateRun } from "./engine.ts";
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -215,6 +215,30 @@ describe("gateNote", () => {
   });
   test("is empty with no gate run", () => {
     assert.equal(gateNote(null, "@pbi-7"), "");
+  });
+});
+
+// PBI 958: with a Definition of Done that names a CI check, Green's brief leaves the full suite to CI.
+describe("ciGateBriefNote", () => {
+  const cmds = [`npx cucumber-js --tags "not @wip"`, "pnpm vitest run", "pnpm eslint ."];
+  test("names each command as config gives it, and that CI runs them after Green hands over", () => {
+    const n = ciGateBriefNote(["ci"], cmds);
+    const p = n.split(/\n\s*\n/).find((x) => /\bCI\b/.test(x) && /\bafter you hand over\b/.test(x));
+    assert.ok(p, n);
+    for (const c of cmds) assert.ok(p.includes(`\`${c}\``), p);
+    assert.ok(p.includes(`"ci"`), p);
+  });
+  test("says a scenario CI finds failing elsewhere comes back on Green's next claim, as CI reported it", () => {
+    const n = ciGateBriefNote(["ci"], cmds);
+    assert.ok(/failing elsewhere comes back on your next claim, named as CI reported it/.test(n), n);
+  });
+  test("tells Green to run only the scenarios and unit tests its change touches, not the full suite", () => {
+    const n = ciGateBriefNote(["ci", "build"], cmds);
+    assert.ok(n.split("\n").some((l) => /Run only the scenarios and unit tests your change touches/.test(l) && /not the full suite/.test(l)), n);
+    assert.ok(n.includes(`"ci" or "build"`), n);
+  });
+  test("is empty when the Definition of Done names no CI check", () => {
+    assert.equal(ciGateBriefNote([], cmds), "");
   });
 });
 

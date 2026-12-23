@@ -35,7 +35,7 @@ import { Before, Given, Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import type { CiCheck } from "../../src/adapters/types.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
@@ -75,6 +75,12 @@ type Mine = {
   mainTip: string | null;
   claimFile: string;
   ran: boolean;
+  /** PBI 928: how CI answers on a commit no step names: still running unless a scenario says it passes. */
+  ciDefault: "running" | "passed";
+  /** PBI 928: files Green's commit adds beside its own, such as one a base commit can conflict with. */
+  branchFiles: Record<string, string>;
+  /** PBI 928: runs once the run's earlier commits are on origin, just before the claim runs. */
+  afterBranch: ((world: object) => void) | null;
 };
 
 function mine(world: object): Mine {
@@ -95,12 +101,20 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-Before({ tags: "@pbi-807" }, function () {
-  start389(this);
-  (this as { pbi807?: Mine }).pbi807 = {
+/** Starts this file's context, and PBI 389's under it, on a world: PBI 928's scenarios run on this harness too. */
+function start(world: object): Mine {
+  start389(world);
+  const m: Mine = {
     t: T0, claim: 1, resumesFrom: null, approved: null, mainMoves: false, mergeLabel: null, earlier: false, pr: null, prHead: null,
     ci: new Map(), reruns: new Set(), runningReads: new Map(), seen: [], mainTip: null, claimFile: "", ran: false,
+    ciDefault: "running", branchFiles: {}, afterBranch: null,
   };
+  (world as { pbi807?: Mine }).pbi807 = m;
+  return m;
+}
+
+Before({ tags: "@pbi-807" }, function () {
+  start(this);
 });
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -225,7 +239,7 @@ function pushed(c: CellCtx, sha: string): boolean {
 function ciOn(world: object, sha: string): Ci {
   const label = labelOf(world, sha);
   const named = label ? mine(world).ci.get(label) : undefined;
-  return named ?? { check: "ci", status: "running", url: `https://github.com/acme/widgets/actions/runs/${short(sha)}` };
+  return named ?? { check: "ci", status: mine(world).ciDefault, url: `https://github.com/acme/widgets/actions/runs/${short(sha)}` };
 }
 
 function see(world: object, route: string, sha: string, status?: string) {
@@ -326,6 +340,10 @@ function setUpBranch(world: object) {
   mkdirSync(join(c.dir, "scripts"), { recursive: true });
   writeFileSync(join(c.dir, "scripts", "prose-lint.mjs"), proseLint(p.logFile, m.claimFile));
   writeFileSync(join(c.dir, "app.txt"), "green\n");
+  for (const [path, text] of Object.entries(m.branchFiles)) {
+    mkdirSync(dirname(join(c.dir, path)), { recursive: true });
+    writeFileSync(join(c.dir, path), text);
+  }
   git(c.dir, "add", "-A");
   git(c.dir, "commit", "-q", "-m", `work for ${p.greenLabel}`);
   p.labels.set(p.greenLabel, git(c.dir, "rev-parse", "HEAD"));
@@ -353,6 +371,7 @@ function setUpBranch(world: object) {
     git(c.dir, "push", "-q", "origin", BRANCH);
   }
   c.startHead = git(c.dir, "rev-parse", "HEAD");
+  m.afterBranch?.(world);
 }
 
 async function runFromOpenPr(world: object) {
@@ -546,6 +565,10 @@ function findings(world: object): string[] {
 
 export const pbi807 = {
   active: (world: object) => (world as { pbi807?: Mine }).pbi807 !== undefined,
+  /** PBI 928 runs its scenarios on this harness, and sets it up through these. */
+  start: (world: object) => start(world),
+  ctx: (world: object) => mine(world),
+  shaOf: (world: object, label: string) => shaOf(world, label),
   async runFromOpenPr(world: object) {
     await runFromOpenPr(world);
   },

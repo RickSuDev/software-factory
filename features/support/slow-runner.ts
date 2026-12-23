@@ -3,9 +3,12 @@
 // slowed, so the rest of the suite beside it runs at its usual pace.
 //
 // A scenario sets it with PBI976_SLOW, "<stopMs>/<everyMs>", which bdd:repeat passes on to each run. The run slows its
-// own process from its first hook to its last, and then says, in a bdd:repeat note, how it was slowed: how many times it
+// own process from the load of its first step file to its last hook, and then says, in a bdd:repeat note, how it was slowed: how many times it
 // was kept from running and over how long, and how many times its own event loop was seen to stall for most of
 // `stopMs`, so a run that only claims to be slowed is caught.
+
+import { spawn } from "node:child_process";
+import { Worker } from "node:worker_threads";
 
 /** The environment that sets the slow runner on each run bdd:repeat starts: "<stopMs>/<everyMs>". */
 export const SLOW_ENV = "PBI976_SLOW";
@@ -42,10 +45,76 @@ export type Slowing = { stop(): Promise<Slowed | undefined> };
  * this process's event loop for the stalls that makes.
  */
 export function slowDown(pid: number, slow: Slow): Slowing {
-  void pid;
-  void slow;
-  return { stop: async () => undefined };
+  // A process can't wake itself once stopped, so a helper process of its own stops and wakes it.
+  const helper = spawn(process.execPath, ["-e", HELPER, String(pid), String(slow.stopMs), String(slow.everyMs)], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  let out = "";
+  helper.stdout.setEncoding("utf8").on("data", (d: string) => (out += d));
+  const ended = new Promise<void>((resolve) => helper.on("close", () => resolve()));
+  helper.on("error", () => {});
+  // Watches for the stalls from a thread of its own, which runs whatever the main thread is busy with, as a long
+  // synchronous load would hide every pause in it from the main thread's timers. A gap in its 2 ms waits of at least
+  // STALL_SEEN of stopMs is a stall: the whole process stood still.
+  const shared = new Int32Array(new SharedArrayBuffer(8));
+  const watch = new Worker(WATCH, { eval: true, workerData: { shared, stallMs: slow.stopMs * STALL_SEEN } });
+  watch.unref();
+  helper.unref();
+  (helper.stdout as unknown as { unref?: () => void }).unref?.();
+  return {
+    async stop() {
+      if (helper.exitCode === null && helper.signalCode === null) helper.kill("SIGTERM");
+      await ended;
+      Atomics.store(shared, 0, 1);
+      Atomics.notify(shared, 0);
+      await new Promise((resolve) => watch.once("exit", resolve));
+      const m = /^(\d+) (\d+)$/m.exec(out);
+      if (!m) return undefined;
+      return { ...slow, pauses: Number(m[1]), ranMs: Number(m[2]), stalls: Atomics.load(shared, 1) };
+    },
+  };
 }
+
+/** The stall watch: shared[0] set to 1 ends it, and it counts its stalls in shared[1]. */
+const WATCH = `
+const { workerData } = require("node:worker_threads");
+const { shared, stallMs } = workerData;
+let last = performance.now();
+while (Atomics.load(shared, 0) === 0) {
+  Atomics.wait(shared, 0, 0, 2);
+  const t = performance.now();
+  if (t - last >= stallMs) Atomics.add(shared, 1, 1);
+  last = t;
+}
+`;
+
+/**
+ * The helper: from its start until SIGTERM, stops the process at the start of each `everyMs` and wakes it `stopMs`
+ * later, on a schedule kept against its own start, so no drift adds up. It always wakes the process as it ends, and
+ * ends once the process is gone. Its last line says how many times it stopped the process, and over how long.
+ */
+const HELPER = `
+const [pid, stopMs, everyMs] = process.argv.slice(1).map(Number);
+const t0 = Date.now();
+let pauses = 0, k = 0, timer, ended = false;
+const wake = () => { try { process.kill(pid, "SIGCONT"); } catch {} };
+const end = () => {
+  if (ended) return;
+  ended = true;
+  clearTimeout(timer);
+  wake();
+  process.stdout.write(pauses + " " + (Date.now() - t0) + "\\n", () => process.exit(0));
+};
+process.on("exit", wake);
+process.on("SIGTERM", end);
+process.on("SIGINT", end);
+const pause = () => {
+  try { process.kill(pid, "SIGSTOP"); } catch { return end(); }
+  pauses++;
+  timer = setTimeout(() => { wake(); k++; timer = setTimeout(pause, Math.max(0, t0 + k * everyMs - Date.now())); }, stopMs);
+};
+pause();
+`;
 
 /** The note a run writes of how it was slowed. */
 export function slowedNote(s: Slowed): string {

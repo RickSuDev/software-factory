@@ -5,7 +5,8 @@
 // names as failed read it. What a scenario sets for the runs it repeats goes to bdd:repeat in the environment, which
 // bdd:repeat passes on to each run, and this file's hooks read it in that run:
 // - PBI976_SLOW, "<stopMs>/<everyMs>", the slow runner (features/support/slow-runner.ts): the run slows its own process
-//   from its first hook to its last, and says in a bdd:repeat note how it was slowed.
+//   from the load of its first step file, features/steps/0-slow-runner.ts, to its last hook, and says in a bdd:repeat
+//   note how it was slowed.
 // - PBI976_FAULT, for #377's scenarios only, a fault in every run:
 //   - "no-restart": the worker resource sets no wait before a new start after an exit, so it starts no worker again;
 //   - "late": every wait before a new start lasts PBI976_LATE_MS on the worker resource's clock, whatever it chose;
@@ -25,18 +26,17 @@
 // The @local scenarios beside the whole suite start `npm run bdd -- --tags "not @local"` as a child process of this one,
 // and run bdd:repeat while it runs. The suite run isn't killed once the scenario ends, as the Postgres servers its
 // scenarios start would outlive it: the After waits for it to end.
-import { After, AfterAll, Before, BeforeAll, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
+import { After, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import type pg from "pg";
 import type { Clock, FakeClock } from "../../src/clock.ts";
-import { NOTE } from "../../src/bdd/repeat.ts";
 import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { need } from "./pbi-8.steps.ts";
 import { ctx as p376, repeat } from "./pbi-376.steps.ts";
 import { ctx as p377 } from "./pbi-377.steps.ts";
 import { ctx as p798 } from "./pbi-798.steps.ts";
-import { parseSlow, readSlowed, SLOW_ENV, slowDown, slowedNote, STALL_SEEN, type Slowing } from "../support/slow-runner.ts";
+import { readSlowed, SLOW_ENV, STALL_SEEN } from "../support/slow-runner.ts";
 
 const repo = process.cwd();
 const FAULT_ENV = "PBI976_FAULT";
@@ -63,22 +63,6 @@ function ctx(world: object): Ctx {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// ---- In a run bdd:repeat starts: the slow runner ----
-
-let slowing: Slowing | undefined;
-
-BeforeAll(function () {
-  const slow = parseSlow(process.env[SLOW_ENV]);
-  if (slow) slowing = slowDown(process.pid, slow);
-});
-
-AfterAll(async function () {
-  if (!slowing) return;
-  const s = await slowing.stop();
-  slowing = undefined;
-  if (s) process.stderr.write(`${NOTE}${slowedNote(s)}\n`);
-});
 
 // ---- In a run bdd:repeat starts: the faults in #377's worker resource ----
 

@@ -44,6 +44,8 @@
 //   233 reads an attempt's message: a sentence names <c>, says "re-run" and holds the commit's first 7 characters, and
 //   a sentence names <c>, says "re-run" and says "again". A brief is read without the text of Green's prompt file.
 //   "That attempt" is the one attempt in the run that says CI failed on the commit the scenario's re-run is on.
+// - #1053's scenarios run on PBI 550's harness with their own re-runs, so the Thens on ending a claim on a re-run and on
+//   the next claim's re-run requests hand over to pbi-1053.steps.ts for them.
 //
 // The @db scenario runs on PBI 711's harness, whose hooks also run for it: PBI 89's control plane on PBI 4's test
 // database, with a fake board and a fake repo host, the real scheduler ticking with a launcher that records each cell
@@ -68,6 +70,7 @@ import { brief, ctx as ci292, ended, install as install292, keyOf, namesWord, sa
 import { runAsCell } from "./pbi-301.steps.ts";
 import { lease, openPr, run as newRun, stages } from "./pbi-320.steps.ts";
 import { install as install420 } from "./pbi-420.steps.ts";
+import { pbi1053 } from "./pbi-1053.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
 import { beginNextClaim, ciPendingTransitions, mine as mine515, prepare as prepare515 } from "./pbi-515.steps.ts";
 import { BEFORE, ciRunning, ctx as p515db, host, repo } from "./pbi-515-db.steps.ts";
@@ -388,10 +391,12 @@ function endedOnRerun(world: object, which: "only" | "first" | "next", label: st
 }
 
 Then(re(`the cell ended its claim while ${RE_CHECK} was still running`), function (check: string, label: string) {
+  if (pbi1053.active(this)) return pbi1053.endedOnRerun(this, "only", label, check);
   endedOnRerun(this, "only", label, [check]);
 });
 
 Then(re(`the cell ended its first claim while ${RE_CHECK} was still running`), function (check: string, label: string) {
+  if (pbi1053.active(this)) return pbi1053.endedOnRerun(this, "first", label, check);
   endedOnRerun(this, "first", label, [check]);
 });
 
@@ -400,6 +405,7 @@ Then(re(`the cell ended its first claim while the re-runs on "([^"]+)" were stil
 });
 
 Then(re(`the next claim ended while ${RE_CHECK} was still running`), function (check: string, label: string) {
+  if (pbi1053.active(this)) return pbi1053.endedOnRerun(this, "next", label, check);
   endedOnRerun(this, "next", label, [check]);
 });
 
@@ -441,6 +447,7 @@ Then("the cell made no work-in-progress commit", function () {
 // ---- Thens: the re-run requests ----
 
 Then("in the next claim the factory asked for no re-run", function () {
+  if (pbi1053.active(this)) return pbi1053.noRerunInNext(this);
   const calls = nextClaim(this).calls;
   const asked = mine(this).asks.filter((a) => a.claim === 2).map((a) => ({ sha: short(a.sha), checks: a.checks }));
   assert.deepEqual(asked, [], "the next claim asked GitHub to re-run checks");

@@ -31,6 +31,18 @@ test("lists the issues carrying the label, open and closed, without pull request
   assert.deepEqual(calls[0].params, { owner: "acme", repo: "shop", labels: "retro", state: "all", per_page: 100, page: 1 });
 });
 
+test("a closed issue carries why it was closed, when GitHub records a reason it knows (PBI 1028)", async () => {
+  const { tracker } = stub(() => [
+    { number: 1, title: "a", state: "closed", state_reason: "not_planned", labels: ["retro"] },
+    { number: 2, title: "b", state: "closed", state_reason: "completed", labels: ["retro"] },
+    { number: 3, title: "c", state: "closed", state_reason: null, labels: ["retro"] },
+    { number: 4, title: "d", state: "closed", state_reason: "reopened", labels: ["retro"] },
+    { number: 5, title: "e", state: "open", state_reason: "reopened", labels: ["retro"] },
+  ]);
+  assert.deepEqual((await tracker.issuesWithLabel("acme/shop", "retro")).map((i) => i.closedAs), ["not_planned", "completed", undefined, undefined, undefined]);
+  assert.ok(!("closedAs" in (await tracker.issuesWithLabel("acme/shop", "retro"))[2]));
+});
+
 test("lists every open issue whatever its labels, without pull requests (PBI 547)", async () => {
   const { tracker, calls } = stub(() => [
     { number: 1, title: "a", body: null, state: "open", labels: [] },

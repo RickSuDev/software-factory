@@ -625,6 +625,20 @@ A task that touches one of them follows this section and does not restate it.
    so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
    CI still running on the merged head ends this claim too,
    with `ciPending` naming that commit.
+   Since #947 the claim first reads the branch's head on origin with `ls-remote`.
+   When a person pushed there while the item waited,
+   so the head is no longer the waited commit,
+   the claim re-runs none of the waited commit's checks,
+   which would cancel CI on the person's commit.
+   It reads `/checks` on the waited commit once, only to find a run the push cancelled,
+   which ends the attempt through `ci_superseded` as before (#423).
+   A clone that predates the person's push, as when they push while setup runs,
+   ends the attempt the same way, charging no retry,
+   rather than pushing a head GitHub would reject.
+   It reads CI on the head instead, as on a commit it pushed:
+   CI still running ends the claim with `ciPending` naming the head and `since` now,
+   and a failure is re-run once there and charged on the head.
+   The attempt gets a note naming both commits.
    Since PBI 809 a claim at address,
    or a claim at any stage that resumes a `ciWait` on a PR,
    whether the wait is green's, open-pr's, pr-review's or address's,
@@ -1796,6 +1810,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.
   It once put them back as they stood on main, which held the fix once it merged, so the copy was the fixed code and the scenario failed on main.
   A file named as one the fix changed that `1ba833e` never changed fails the scenario, which names that file alone.
+  #990's scenarios that start from main's code ask only that the branch holds `1ba833e`, not origin/main's newest commit, so an item branch cut before main moved on still passes them (#997).
+  `missingFix` in `src/bdd/deadlock.ts` tells a branch without the fix that it doesn't hold #971's deadlock fix, `1ba833e`.
   Its unit tests build a git repo of their own with a commit before a fix and the fix on top, since `npm test` also runs in copies of the code that hold no git history.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   #661 runs every nested suite or factory run through `startNestedRun` in `src/bdd/nested-runs.ts`:
@@ -9760,6 +9776,10 @@ from spec §6 rows 1 to 7:
   `agentCovering` asks about every candidate in one call, and an ordinary open issue gets 200 characters of body in the prompt, a `retro` one 800.
   A closed issue without `retro` is never a candidate.
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.
+  Otherwise, when the newest closed one that `covering` names, the highest number, has `RetroIssue.closedAs` `"not_planned"` (PBI 1028), it gets `retroComment` too, stays closed, and nothing is filed.
+  `githubRetroTracker` reads `closedAs` from a closed issue's `state_reason`, and leaves it out when GitHub records none, so such an issue, like one closed as completed, gets a new retro PBI that links each closed covering issue.
+  Such a comment is rare, so the worker's `main` prints `RETRO_NOT_PLANNED_LINE` from `src/control/retro-filing.ts` once as it starts, as #1028's live evidence and its only one.
+  The line `fileImprovement` prints for each such comment holds the Retro's title and the issue's number, so a PR names it as no check.
   Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
   For the factory's repo, `writerPrompt` also carries `readFactoryRules` (PBI 752): the spec at `SPEC_PATH` as `specForWriter` gives it, each section's heading and its text as `specSections` in `src/gate/rule-changes.ts` reads it for the readiness check, then each of `FACTORY_POLICY_FILES` that `main` holds, each file in a `<factory-rules path="...">` block.
   The prompt tells the writer how to say a rule change under "## Changes the factory's rules", with a Before quoted from those blocks.
@@ -9771,7 +9791,7 @@ from spec §6 rows 1 to 7:
   After `MAX_TRIES` (8) sweeps that left some improvement unhandled, as when a repo has issues turned off, the filing is given up:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
-- Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature` and `features/pbi-752-retro-writer-gets-current-rules.feature`.
+- Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
 
 **The Retro skips problems a later stage fixed (PBI 917).**
 A later stage can change what an earlier one made, so the Retro is asked only for problems the merged result still has, and a code problem's retro PBI quotes the merged diff.

@@ -32,6 +32,7 @@ import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "
 import { realClock, type Clock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
+import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -673,6 +674,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(CI_RERUN_LINE);
   // #827: the live evidence for agent test runs, which act only when an agent runs a test command (TEST_RUN_LINE).
   console.log(TEST_RUN_LINE);
+  // #1028: the live evidence for a comment on a closed not-planned retro issue (RETRO_NOT_PLANNED_LINE).
+  console.log(RETRO_NOT_PLANNED_LINE);
   // #1012: how the live evidence check reads a PR body, which it does only when CI passes on main.
   console.log(LIVE_EVIDENCE_READING_LINE);
   loadAppKey(env);

@@ -3292,7 +3292,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate" }>; // the issue itself, read directly (PBI 520), and how it was closed (PBI 426)
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), and whether it was deleted (PBI 579)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -3443,7 +3443,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       and answers whether it's closed and which labels it carries (PBI 520).
       A closed issue also says how it was closed, from its `state_reason`: completed, not planned or a duplicate (PBI 426).
       One closed before GitHub kept a reason says nothing.
-      Any failed read throws, a 404 too, since GitHub answers 404 for a repo the App can no longer see.
+      A deleted issue answers as closed, with no labels and `deleted: true` (PBI 579):
+      one GitHub answers 410 Gone or 404 for while `GET /repos/{owner}/{repo}` reads with `has_issues: true`.
+      Any other failed read throws: a 404 in a repo that answers 404 too,
+      since GitHub answers 404 for a repo the App can no longer see,
+      or a 410 or 404 in a repo with Issues turned off,
+      since GitHub answers 410 for every issue in such a repo.
       With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
       `comment`,
@@ -3727,6 +3732,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 reads its issue through `readIssue`,
     with the repo the item stores,
     and withdraws it only if the issue is closed or has lost the opt-in label.
+    A deleted issue counts as closed,
+    so its item is withdrawn, its PR closed and its WIP slot freed (PBI 579).
     A read that fails or finds no issue leaves the item put, and the poll logs it.
     A read that holds fewer than 90% of the items in `backlog_source.board_count`,
     the count the last read held,

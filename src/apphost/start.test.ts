@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { APPHOST_CHANGED, appHostResources, DOCKER_NOT_INSTALLED, DOCKER_TIMED_OUT, DOCKER_WAIT_MS, StartStopped, startAppHost, type GitResult, type StartDeps } from "./start.ts";
+import { appHostChanged, appHostResources, DOCKER_NOT_INSTALLED, DOCKER_TIMED_OUT, DOCKER_WAIT_MS, StartStopped, startAppHost, type GitResult, type StartDeps } from "./start.ts";
 
 type Fake = {
   deps: StartDeps;
@@ -70,25 +70,44 @@ test("on main it pulls fast-forward-only, then checks Docker, then starts the re
     "git branch --show-current",
     "git rev-parse HEAD",
     "git pull --ff-only",
-    "git diff --name-only abc123 HEAD -- aspire-apphost/",
+    "git diff --name-only abc123 HEAD -- aspire-apphost/ src/apphost/",
     "docker up",
     "start",
   ]);
   assert.deepEqual(f.warned, []);
 });
 
-test("a pull that changes aspire-apphost/ asks for aspire run again, and still starts", async () => {
+test("a pull that changes aspire-apphost/ stops the start, naming the file and asking for aspire run again", async () => {
   const f = fake({ diff: { status: 0, stdout: "aspire-apphost/apphost.mts\n", stderr: "" } });
-  await startAppHost(f.deps);
-  assert.deepEqual(f.warned, [APPHOST_CHANGED]);
-  assert.match(f.warned[0]!, /aspire run/);
-  assert.ok(f.log.includes("start"));
+  const e = await stops(f);
+  assert.equal(e.message, appHostChanged(["aspire-apphost/apphost.mts"]));
+  assert.match(e.message, /aspire-apphost\/apphost\.mts/);
+  assert.match(e.message, /run `aspire run` again/i);
+  assert.ok(!f.log.includes("start"));
+  assert.ok(!f.log.some((l) => l.startsWith("docker")), "it checked Docker after deciding to stop");
 });
 
-test("a pull that changes only src/ asks for no restart", async () => {
+test("a pull that changes src/apphost/ stops the start and names each changed file", async () => {
+  const f = fake({ diff: { status: 0, stdout: "aspire-apphost/apphost.mts\nsrc/apphost/node-start.ts\n", stderr: "" } });
+  const e = await stops(f);
+  assert.match(e.message, /aspire-apphost\/apphost\.mts/);
+  assert.match(e.message, /src\/apphost\/node-start\.ts/);
+  assert.ok(!f.log.includes("start"));
+});
+
+test("a pull that changes nothing in the AppHost starts the resources", async () => {
   const f = fake({ diff: { status: 0, stdout: "", stderr: "" } });
   await startAppHost(f.deps);
   assert.deepEqual(f.warned, []);
+  assert.ok(f.log.includes("start"));
+});
+
+test("a diff git can't run warns and still starts", async () => {
+  const f = fake({ diff: { status: 128, stdout: "", stderr: "fatal: bad revision\n" } });
+  await startAppHost(f.deps);
+  assert.equal(f.warned.length, 1);
+  assert.match(f.warned[0]!, /fatal: bad revision/);
+  assert.ok(f.log.includes("start"));
 });
 
 test("a failed pull runs no diff", async () => {

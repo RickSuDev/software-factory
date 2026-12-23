@@ -760,11 +760,12 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
   for (const b of breaks.rows) {
     await isolated(`checking whether ${b.merge_sha}'s break cleared`, async () => {
       const green = await greenSince(repoName(b.repo_url), b.branch, b.merge_sha);
-      // #1058: a break that cleared with no change of its bug item merged owes the bug item's issue a comment.
+      // #1058: a break that cleared with no change of its bug item merged owes the bug item's issue a comment. A bug item
+      // the poller hasn't brought in yet has no run, so nothing of it merged: its comment waits until the break links it.
       if (green) {
         await d.pool.query(
           `update main_break set cleared_at = $2, cleared_sha = $3,
-             cause_comment_due = bug_item_id is not null and not exists (select from run where run.item_id = main_break.bug_item_id and run.merge_sha is not null)
+             cause_comment_due = bug_item_id is null or not exists (select from run where run.item_id = main_break.bug_item_id and run.merge_sha is not null)
            where id = $1`,
           [b.id, d.now, green]);
       }

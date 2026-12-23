@@ -2892,7 +2892,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `failed_checks` as `[{ name, url, tests }]`,
     the bug item's `bug_external_id` once filed and `bug_item_id` once the poller holds it,
     and `cleared_at` and `cleared_sha` once CI passes on a later commit, or on a re-run of the broken one.
-    `cause_comment_due`, added by `db/migrations/035_main_break_cause_comment.sql`, is set as the break clears when its bug item has no run with a `merge_sha`.
+    `cause_comment_due`, added by `db/migrations/035_main_break_cause_comment.sql`, is set as the break clears when its bug item has no run with a `merge_sha`, or isn't linked yet, so its comment waits for the link.
     The tick then comments once on the bug item's issue with `causeStandsComment`,
     naming the green commit and saying the cause still stands,
     keyed `break-cleared:<break id>`,

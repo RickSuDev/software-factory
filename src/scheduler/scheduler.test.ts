@@ -831,6 +831,22 @@ describe("scheduler", dbTest, () => {
     assert.match(comments[0], /green at commit `f1`.*cause that broke `main` still stands/s);
   });
 
+  test("a break that clears before the poller brings its bug item in comments once the bug item is linked (#1058)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    await run();
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await run();
+    assert.equal((await db.pool.query("select cleared_sha from main_break")).rows[0]?.cleared_sha, "f1");
+    assert.deepEqual(await backlog.comments(backlog.filed[0]), []);
+    await item(backlog.filed[0], "Queued");
+    await run();
+    await run();
+    const comments = await backlog.comments(backlog.filed[0]);
+    assert.equal(comments.length, 1);
+    assert.match(comments[0], /green at commit `f1`.*cause that broke `main` still stands/s);
+  });
+
   test("a break cleared by a merged change of its bug item comments nothing on it (#1058)", async () => {
     await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
     await run();

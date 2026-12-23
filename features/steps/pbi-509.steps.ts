@@ -67,7 +67,7 @@ function hookOf(a: any): ((input: unknown, cwd: string) => Promise<any>) | null 
 }
 
 // `sh` in place of bash and zsh, a login flag and any other option left out: `bash -lc "..."` and the cell's own
-// `bash -o pipefail -c "..."` (#998) run as `sh -c "..."`, since dash, the cell's `sh`, has no `pipefail` and stops on it.
+// `bash -o pipefail -c "..."` (#827, #998) run as `sh -c "..."`, since dash, the cell's `sh`, has no `pipefail` and stops on it.
 const FAKE_SHELL = `#!/bin/sh
 while [ $# -gt 0 ]; do
   case "$1" in

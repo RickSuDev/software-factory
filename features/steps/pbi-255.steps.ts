@@ -28,6 +28,7 @@
 // its sha, and the bug item by "#" and its external id, as Floor names any item.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import { pbi578, runTimes } from "./pbi-578.steps.ts";
 import type { Server } from "node:http";
 import type { CheckRun } from "../../src/adapters/types.ts";
 import { pollMergedCi } from "../../src/scheduler/scheduler.ts";
@@ -344,6 +345,8 @@ Given("the factory holds item {int} in state {string} with priority {int} and ba
 
 When("the poller runs {int} times", long, async function (times: number) {
   assert.ok(times > 0, "the poller must run at least once");
+  // PBI 578 polls its stand-in board, where a first-page-only read may fail.
+  if (pbi578(this)) return runTimes(this, times);
   const c = pollCtx(this);
   for (let i = 0; i < times; i++) await poll(c);
   // A poll that failed fails here, so no Then reads the state a broken poll left.

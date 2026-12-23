@@ -339,10 +339,10 @@ const secs = (ms: number) => `${(ms / 1_000).toFixed(1)} seconds`;
 
 function assertStepKilled(r: Observed, from: number | undefined, min: number, max: number, after: string): void {
   assert.ok(from !== undefined, `the workers of the nested run ${r.name ? `of "${r.name}" ` : ""}didn't all exit: ${JSON.stringify(entries(r))}`);
-  assert.ok(r.guardKilled === undefined, `the step didn't kill the coordinator: it was still running ${secs(r.guardKilled! - from)} after ${after}, when the test killed it`);
+  if (r.guardKilled !== undefined) assert.fail(`the step didn't kill the coordinator: it was still running ${secs(r.guardKilled - from)} after ${after}, when the test killed it`);
   assert.ok(r.gone !== undefined, "the coordinator is still running");
   const own = entries(r).find((x) => x.coordinatorExited !== undefined);
-  assert.ok(!own, `the coordinator wasn't killed: it ended of itself ${secs(own!.at - from)} after ${after}`);
+  if (own) assert.fail(`the coordinator wasn't killed: it ended of itself ${secs(own.at - from)} after ${after}`);
   const ms = r.gone - from;
   assert.ok(ms >= min * 1_000, `the step killed the coordinator ${secs(ms)} after ${after}, sooner than ${min} seconds`);
   assert.ok(ms <= max * 1_000, `the step killed the coordinator ${secs(ms)} after ${after}, later than ${max} seconds`);
@@ -431,7 +431,8 @@ Then("its failure says the nested run's workers had all exited and its coordinat
 
 function assertNoneRunning(r: Observed): void {
   const left = [...(r.pid ? [r.pid] : []), ...r.processes].filter((p) => running(p));
-  assert.deepEqual(left, [], `processes of the nested run still running: ${left.join(", ")}`);
+  const ps = left.length ? spawnSync("ps", ["-o", "pid,ppid,pgid,stat,args", "-p", left.join(",")], { encoding: "utf8" }).stdout.replace(/\s+/g, " ").slice(0, 3000) : "";
+  assert.deepEqual(left, [], `processes of the nested run still running: ${left.join(", ")}\n${ps}`);
 }
 
 Then("no process of the nested run is still running", RUN, async function () {

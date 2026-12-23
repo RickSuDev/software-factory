@@ -7,10 +7,14 @@
 // a NestedRunUnfinished that names the run by the feature files and tags it was started with. A run whose workers are
 // still running isn't killed for it, and a coordinator that ends within the time limit isn't killed.
 import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROBE_FD } from "./nested-run-probe.ts";
 import { running } from "./scenario-processes.ts";
 import { descendants } from "./watchdog.ts";
+import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 
 const PROBE = fileURLToPath(new URL("./nested-run-probe.ts", import.meta.url));
 
@@ -54,13 +58,28 @@ const seconds = (ms: number) => `${Number((ms / 1_000).toFixed(3))} seconds`;
 /**
  * Runs cucumber-js's bin with `run.args`, and gives back how it ended and all it printed. Once every worker the
  * coordinator started has exited, it has NESTED_RUN_LIMITS.coordinatorMs to end; if it hasn't, it's killed with every
- * process under it, and this rejects with a NestedRunUnfinished naming the run.
+ * process under it, and this rejects with a NestedRunUnfinished naming the run. The test servers its scenarios left
+ * running are stopped once it has ended.
  */
 export async function runNested(bin: string, run: NestedRun): Promise<NestedResult> {
   const limitMs = NESTED_RUN_LIMITS.coordinatorMs;
+  // The run's test servers go in a registry of its own, inside the outer run's when there is one, so the outer run's
+  // guard still stops them should it be killed first. A server can outlive a coordinator that was killed, since a
+  // daemon is no longer under it, so whatever is left there is stopped once the coordinator has ended.
+  const outer = run.env[REGISTRY_ENV];
+  const registry = mkdtempSync(join(outer && existsSync(outer) ? outer : tmpdir(), "nested-run-"));
+  try {
+    return await coordinate(bin, run, limitMs, registry);
+  } finally {
+    await stopRegistered(registry);
+    rmSync(registry, { recursive: true, force: true });
+  }
+}
+
+async function coordinate(bin: string, run: NestedRun, limitMs: number, registry: string): Promise<NestedResult> {
   const child = spawn(process.execPath, ["--import", PROBE, bin, ...run.args], {
     cwd: run.cwd,
-    env: run.env,
+    env: { ...run.env, [REGISTRY_ENV]: registry },
     stdio: ["ignore", "pipe", "pipe", ...Array.from({ length: PROBE_FD - 2 }, () => "pipe" as const)],
   });
   let out = "";

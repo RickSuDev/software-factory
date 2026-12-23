@@ -4336,6 +4336,8 @@ Feature: Export invoices to CSV
 
     or the step kills it with every process under it and fails, naming the nested run's feature files and tags.
 
+    The test servers the nested run's scenarios left running are stopped once its coordinator has ended.
+
     A worker the kernel kills at the cell's memory cap used to leave its coordinator running for good,
 
     so the cell's run hung until its command timeout with nothing to say which nested run it waited on.

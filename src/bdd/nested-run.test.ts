@@ -1,12 +1,13 @@
 // runNested's coordinator time limit (#695). Each test runs a small stand-in for cucumber-js: a script whose main
 // thread starts worker threads, as cucumber-js's coordinator does with --parallel, and then ends, or keeps running.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, NestedRunUnfinished, runNested } from "./nested-run.ts";
 import { running } from "./scenario-processes.ts";
+import { REGISTRY_ENV } from "../store/test-db-registry.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "nested-run-test-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -92,4 +93,14 @@ test("a coordinator that starts no worker has no time limit", async () => {
   const r = await runNested(coordinator({ workers: 0, workerMs: 0, afterMs: 0 }), run(["a.feature"]));
   // With no worker, nothing ends the stand-in but its own event loop running dry.
   assert.equal(r.code, 0);
+});
+
+test("a nested run records its test servers in a registry of its own inside the run's, removed once it ends", async () => {
+  const outer = mkdtempSync(join(scratch, "registry-"));
+  const bin = join(scratch, "registry.mjs");
+  writeFileSync(bin, `console.log("registry " + process.env.${REGISTRY_ENV});`);
+  const r = await runNested(bin, { ...run(["a.feature"]), env: { ...process.env, [REGISTRY_ENV]: outer } });
+  const nested = /registry (\S+)/.exec(r.out)?.[1] ?? "";
+  assert.ok(nested.startsWith(`${outer}/`), r.out);
+  assert.equal(existsSync(nested), false);
 });

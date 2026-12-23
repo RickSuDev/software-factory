@@ -2206,7 +2206,9 @@ stateDiagram-v2
 
       The factory records the reply exactly as written, such as <code>/approve</code> or <code>/changes &lt;note&gt;</code>, with the time it was answered.
 
-      An answer with empty text isn't recorded as the answer. The factory logs an error, and the question stays open.
+      An answer with empty text isn't recorded as the answer.
+
+      The factory logs an error, and the question stays open.
 
       The factory then locks the feature files at that commit.
 

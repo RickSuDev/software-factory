@@ -242,7 +242,11 @@ async function currentReading(d: LiveEvidenceDeps, repo: string, row: Row): Prom
     d.memo?.reread.add(row.run_id);
     return row.live_evidence;
   }
-  console.log(`live evidence: PR ${repo}#${row.pr_number}'s body now reads ${now ? describeCheck(now) : "no evidence"}, not ${describeCheck(row.live_evidence)} as kept when CI passed on main, so the check looks for the current reading`);
+  // The worker's output is what a log line check reads, so this line names no evidence: one naming the current reading
+  // would show that evidence itself, and the item would be Done without the line the PR names ever being printed.
+  console.log(now
+    ? `live evidence: PR ${repo}#${row.pr_number}'s body now reads otherwise than as kept when CI passed on main, so run ${row.run_id} keeps and looks for the current reading`
+    : `live evidence: PR ${repo}#${row.pr_number}'s body now names no evidence, so its item is Done, as CI passed on main`);
   if (now) {
     await d.pool.query("update run set live_evidence = $2 where id = $1", [row.run_id, JSON.stringify(now)]);
     d.memo?.reread.add(row.run_id);

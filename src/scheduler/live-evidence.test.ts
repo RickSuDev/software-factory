@@ -187,6 +187,19 @@ describe("checkLiveEvidence reads the merged PR's body with the current parser (
     }
   });
 
+  test("what it prints as it changes the reading doesn't show the evidence it now looks for", async (t) => {
+    // The worker's output holds the worker's own lines, so a line naming the evidence would show it.
+    const s = setup();
+    const printed: string[] = [];
+    t.mock.method(console, "log", (...a: unknown[]) => { printed.push(a.map(String).join(" ")); });
+    await checkLiveEvidence(s.deps());
+    assert.equal(printed.length, 1);
+    for (const line of printed) {
+      assert.doesNotMatch(line, /outbox drained 0 rows/);
+      assert.doesNotMatch(line, /outbox started/);
+    }
+  });
+
   test("with a memo, reads each run's PR body once over many ticks", async () => {
     const s = setup();
     const memo = liveEvidenceMemo();

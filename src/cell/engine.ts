@@ -275,8 +275,9 @@ class ClosedUnmerged extends Error {}
  */
 class Superseded extends Error {
   readonly head: string;
-  constructor(sha: string, head: string) {
-    super(`CI on ${sha} was cancelled, and the branch has moved on to ${head} since, as when a later push cancels a push's run. A cancelled run neither failed nor passed, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${head}.`);
+  /** #947: `message` replaces the cancelled-run wording, for a claim that stops on a push it never saw cancel a run. */
+  constructor(sha: string, head: string, message?: string) {
+    super(message ?? `CI on ${sha} was cancelled, and the branch has moved on to ${head} since, as when a later push cancels a push's run. A cancelled run neither failed nor passed, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${head}.`);
     this.head = head;
   }
 }
@@ -2668,7 +2669,31 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // claim's base merge moved the head on from it, the merged head is pushed, as every other claim's stage pushes it,
   // and CI is read on it. So the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
   // CI still running on the merged head ends this claim too, and the next one waits on that commit.
+  // #947: a person may have pushed to the branch while the item waited. CI on the waited commit no longer judges the
+  // branch then, and re-running its failed checks would start CI on the branch again and cancel the run on the person's
+  // commit. So the claim leaves the waited commit's checks alone and reads CI on the head instead, as on any commit: CI still
+  // running ends the claim waiting on it, from now, and a failure is re-run there once and charged on it.
   const ciAfterWait = async (w: { sha: string; since: string }): Promise<{ sha: string; ci: CheckAnswer }> => {
+    const tip = await git.branchHead({ signal: fence.signal });
+    if (tip && tip !== w.sha) {
+      // PBI 515: a push that cancelled CI on the waited commit still sends the item back through ci_superseded. The
+      // waited commit's CI is only read for that, never re-run, and a read that fails leaves it to the head's CI.
+      const old = await api.checks(w.sha).catch((e: unknown) => {
+        if (e instanceof LeaseLost) throw e;
+        return null;
+      });
+      if (old?.status === "cancelled") throw new Superseded(w.sha, tip);
+      const head = await git.head();
+      // The clone may predate the person's push, as when they push while the base merge or setup runs. A push of it
+      // would be rejected, so the claim stops, charging nothing, and the next claim clones the person's commit.
+      if (head !== tip && (await git.historyFrom(tip)) !== "adds") {
+        throw new Superseded(w.sha, tip, `A person pushed ${tip} to \`${ctx.branch}\` after this claim cloned it, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${tip}.`);
+      }
+      if (head !== tip) await push();
+      if (current) current.notes = [...(current.notes ?? []), `A person pushed ${tip.slice(0, 7)} to \`${ctx.branch}\` while the factory waited on CI for ${w.sha.slice(0, 7)}, so this claim re-ran no check on ${w.sha.slice(0, 7)} and read CI on ${head.slice(0, 7)} instead.`];
+      keptNote(head);
+      return { sha: head, ci: await readCi(head) };
+    }
     keptNote(w.sha);
     const ci = await readCi(w.sha, w.since);
     const head = await git.head();

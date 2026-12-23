@@ -2806,6 +2806,34 @@ stateDiagram-v2
 
       and CI still running on that head ends the claim again.
 
+      A person may push to the item's branch while it waits (#947).
+
+      So a claim that resumes a wait first reads the branch's head on GitHub,
+
+      and when a person moved it on from the commit the stage waited on,
+
+      the claim leaves that commit alone, re-running none of its failed checks,
+
+      since a re-run there would start CI on the branch again and cancel the run on the person's commit.
+
+      It reads CI on the branch's head instead and acts on it as on any commit a stage pushed:
+
+      CI still running there ends the claim waiting on that commit, its <code>ci_pending_minutes</code> cap counted from then,
+
+      a pass moves on,
+
+      and a failure has its failed checks re-run once there and is charged on that commit.
+
+      A person's push that cancelled CI on the waited commit still sends the item back through <code>ci_superseded</code>, from the person's commit.
+
+      So does a person's push that lands after the claim cloned the branch,
+
+      since the clone lacks the person's commit and GitHub would reject a push of it.
+
+      The attempt stops without charging a retry, and the next claim clones the person's commit.
+
+      When nobody pushed, the claim reads CI on the commit it waited on, as above.
+
       A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,
 
       or can't yet say whether it does (PBI 809).

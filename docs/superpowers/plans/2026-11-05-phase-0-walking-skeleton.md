@@ -5712,6 +5712,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the attempt's findings,
     the agent's last reply,
     and then the fallback.
+    An attempt that sends the run back to Green, from open-pr, pr-review or address,
+    ends through the engine's `failOn`,
+    which makes the findings it hands Green the attempt's findings,
+    as `attempts()` does for a stage's own retry (#1005).
+    So open-pr's reason names the failed check and its URL, or the failed Definition of Done line,
+    and never holds the PR body.
+    Such a failure is rare, so the worker's `main` prints `FINDINGS_REASON_LINE` from `src/core/failure-reason.ts` once as it starts,
+    as #1005's live evidence (#960).
     When `usage.utilization` is at or above `wip_policy.usage_reserve_at`,
     it sets `wip_policy.usage_paused_until` to `usage.resetsAt`,
     or to now plus 5 hours when the event gave no reset time.

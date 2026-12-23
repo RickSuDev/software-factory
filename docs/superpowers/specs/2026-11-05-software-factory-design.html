@@ -6499,6 +6499,16 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
 
   or the agent's last reply.
 
+  An attempt that hands findings to its retry, at any stage, gives those findings as its reason (#1005).
+
+  So an open-pr attempt whose head fails CI, or fails a Definition of Done line, names the failed check and its URL, or the line,
+
+  and never the PR body its agent drafted.
+
+  The same holds for a PR review or an address attempt that sends a CI failure back to Green.
+
+  Such a failure is rare, so the worker prints one line naming this rule as it starts, as the change's live evidence.
+
   With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
 
   An address attempt whose addresser ends by saying it failed now fails,

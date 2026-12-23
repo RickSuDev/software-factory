@@ -304,9 +304,11 @@ When("its diff against its merge base with main is read, every commit included",
   const main = ["origin/main", "main"].find((ref) => spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: repo }).status === 0);
   assert.ok(main, "the checkout has neither origin/main nor main");
   const base = git(["merge-base", main, "HEAD"]).trim();
-  // Only this item's own commits, those whose message names it, so the check still reads #798's diff once it has
-  // merged: on main and on every later item's branch no commit names it, and their src/ changes aren't its own.
-  const own = git(["log", "--no-merges", "--format=%H", "-E", "--grep=(#|@pbi-)798([^0-9]|$)", `${base}..HEAD`]).split("\n").filter(Boolean);
+  // Only this item's own commits, those whose message names it as their item, by its tag or a `Refs` line, so the
+  // check still reads #798's diff once it has merged: on main and on every later item's branch no commit names it as
+  // its item, and their src/ changes aren't its own. A later item's commit that only mentions #798 in its prose,
+  // such as one explaining how it changed the takeover scenario's runs, isn't #798's.
+  const own = git(["log", "--no-merges", "--format=%H", "-E", "--grep=(@pbi-798|^Refs #798)([^0-9]|$)", `${base}..HEAD`]).split("\n").filter(Boolean);
   ctx(this).diff = own.flatMap((sha) => git(["diff-tree", "--no-commit-id", "--name-status", "--no-renames", "-r", sha]).split("\n").filter(Boolean));
 });
 

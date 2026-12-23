@@ -2814,6 +2814,12 @@ stateDiagram-v2
 
       A person's push that cancelled CI on the waited commit still sends the item back through <code>ci_superseded</code>, from the person's commit.
 
+      So does a person's push that lands after the claim cloned the branch,
+
+      since the clone lacks the person's commit and GitHub would reject a push of it.
+
+      The attempt stops without charging a retry, and the next claim clones the person's commit.
+
       When nobody pushed, the claim reads CI on the commit it waited on, as above.
 
       A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,

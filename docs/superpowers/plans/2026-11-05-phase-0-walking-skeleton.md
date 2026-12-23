@@ -632,6 +632,9 @@ A task that touches one of them follows this section and does not restate it.
    which would cancel CI on the person's commit.
    It reads `/checks` on the waited commit once, only to find a run the push cancelled,
    which ends the attempt through `ci_superseded` as before (#423).
+   A clone that predates the person's push, as when they push while setup runs,
+   ends the attempt the same way, charging no retry,
+   rather than pushing a head GitHub would reject.
    It reads CI on the head instead, as on a commit it pushed:
    CI still running ends the claim with `ciPending` naming the head and `since` now,
    and a failure is re-run once there and charged on the head.

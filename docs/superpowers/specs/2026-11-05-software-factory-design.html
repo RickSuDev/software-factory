@@ -9339,6 +9339,24 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and no resource starts.
 
+    By the time it pulls,
+
+    <code>aspire run</code> has loaded <code>aspire-apphost/apphost.mts</code> and the start code under <code>src/apphost/</code>,
+
+    so a pull that changes any file under <code>aspire-apphost/</code> or <code>src/apphost/</code> stops the start too,
+
+    before any resource starts (PBI 957).
+
+    The console names each changed AppHost file and says to run <code>aspire run</code> again.
+
+    The checkout stays at the pulled commit,
+
+    so the next <code>aspire run</code> loads the pulled AppHost,
+
+    its pull finds nothing new,
+
+    and the resources start.
+
     On any other branch,
 
     or a detached commit,

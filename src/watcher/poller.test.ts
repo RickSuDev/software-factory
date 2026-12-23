@@ -360,6 +360,45 @@ describe("pollOnce", dbTest, () => {
     assert.ok(await row(late), "the read in full at the board's new size lists the change the short reads missed");
   });
 
+  test("a read that grew lists a missed item again on the next poll when it failed to go in (PBI 578)", async () => {
+    const a = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    const late = await fake.seed({ labels: [], repo: REPO });
+    let onBoard = [...a, late];
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    onBoard = [...a.slice(0, 8), late];
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    await poll();
+    onBoard = a.slice(0, 5);
+    await seed({ externalId: late });
+    await seed({ externalId: a[0], title: "edited" });
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    onBoard = [...a.slice(0, 8), late];
+    const query = db.pool.query.bind(db.pool);
+    let failOnce = true;
+    (db.pool as unknown as { query: unknown }).query = (text: unknown, params?: unknown[]) => {
+      if (failOnce && typeof text === "string" && text.includes("insert into item (source_id, external_id") && params?.[1] === late) {
+        failOnce = false;
+        return Promise.reject(new Error("transient"));
+      }
+      return query(text as string, params);
+    };
+    const error = console.error;
+    console.error = () => {};
+    try {
+      await poll();
+    } finally {
+      (db.pool as unknown as { query: unknown }).query = query;
+      console.error = error;
+    }
+    assert.equal(failOnce, false);
+    assert.equal(await row(late), undefined);
+    await poll();
+    assert.ok(await row(late), "the next poll's read grows again and lists the item that failed to go in");
+  });
+
   test("a run of reads climbing back through a count still short of the full one keeps the missed changes listed (PBI 578)", async () => {
     const a = await Promise.all(Array.from({ length: 10 }, () => seed()));
     const late = await fake.seed({ labels: [], repo: REPO });

@@ -316,6 +316,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   let missed: FactoryItem[] = [];
   // The count of a read in full after short ones, saved with the cursor once this poll has listed what they missed.
   let caughtUp: number | undefined;
+  // The count of a read that grew by more than 10% but stays short of the full count, saved with the cursor.
+  let grewTo: number | undefined;
   if (listed.board) {
     // A read holding fewer than 90% of the items the last one held is short, a page GitHub never served for example,
     // so the poll ends here, before anything is withdrawn or closed, and the next poll reads the board again (PBI 520).
@@ -338,9 +340,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
         [sourceId, held, full, src.cursor],
       );
     } else if (src.short_cursor !== null) {
-      await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
       missed = listed.since?.(src.short_cursor) ?? [];
-      if (!below) caughtUp = held;
+      // A read that grew but stays under 90% of the full count keeps the old count until the poll saves its cursor, so
+      // a poll that fails to list a missed item leaves the next read growing again, and that read lists it again.
+      if (below) grewTo = held;
+      else {
+        await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
+        caughtUp = held;
+      }
     } else {
       await pool.query("update backlog_source set board_count = $2, full_count = $2 where id = $1", [sourceId, held]);
     }
@@ -652,6 +659,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
 
   w.step("saving the cursor");
   if (unlisted > 0) return { seen: listed.items.length, cursor: src.cursor ?? "" };
+  if (grewTo !== undefined) await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, grewTo]);
   await pool.query("update backlog_source set cursor = $2 where id = $1", [sourceId, listed.cursor]);
   // What short reads missed is listed, so the next poll lists from its cursor alone again.
   if (caughtUp !== undefined) await pool.query("update backlog_source set short_cursor = null, full_count = $2 where id = $1", [sourceId, caughtUp]);

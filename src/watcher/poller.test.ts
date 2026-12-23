@@ -337,6 +337,52 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await source()).board_count, 8);
   });
 
+  test("a board that really shrank still lists what two short reads missed once it reads in full at its new size (PBI 578)", async () => {
+    const a = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    const late = await fake.seed({ labels: [], repo: REPO });
+    let onBoard = [...a, late];
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    // The board really shrinks from 11 items to 9 and stays there.
+    onBoard = [...a.slice(0, 8), late];
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    await poll();
+    // Two first-page-only reads of the 9-item board move the cursor past a label added off that page.
+    onBoard = a.slice(0, 5);
+    await seed({ externalId: late });
+    await seed({ externalId: a[0], title: "edited" });
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    assert.equal(await row(late), undefined);
+    onBoard = [...a.slice(0, 8), late];
+    await poll();
+    assert.ok(await row(late), "the read in full at the board's new size lists the change the short reads missed");
+  });
+
+  test("a run of reads climbing back through a count still short of the full one keeps the missed changes listed (PBI 578)", async () => {
+    const a = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    const late = await fake.seed({ labels: [], repo: REPO });
+    const all = [...a, late];
+    let onBoard = all;
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    const before = (await source()).cursor;
+    onBoard = a.slice(0, 5);
+    await assert.rejects(poll(), /under 90%/);
+    await seed({ externalId: late });
+    await seed({ externalId: a[0], title: "edited" });
+    await poll();
+    // 8 items grew past 110% of 5, but is short of 90% of 11, so the cursor from before the short reads is kept.
+    onBoard = a.slice(0, 8);
+    await poll();
+    assert.equal((await source()).short_cursor, before);
+    onBoard = all;
+    await poll();
+    assert.ok(await row(late));
+    assert.equal((await source()).short_cursor, null);
+  });
+
   test("a read within 10% of the last read's count lists from its cursor and keeps its count as the full one (PBI 578)", async () => {
     const rest = await Promise.all(Array.from({ length: 10 }, () => seed()));
     let onBoard = rest;

@@ -3484,8 +3484,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The first read that holds 90% or more of `full_count` again also lists the opted-in items the read's `since` finds changed since `short_cursor`,
     older than the cursor though they are,
     and once the poll has listed them it clears `short_cursor` and sets `full_count` to that read's count (PBI 578).
-    A board that really shrank never reads in full again,
-    so each of its polls lists from its cursor alone,
+    A board that really shrank stays under 90% of `full_count`,
+    so a read that holds more than 110% of the last read's count also lists what changed since `short_cursor`,
+    and keeps `short_cursor` until a read reaches 90% of `full_count`.
+    A board that shrank and holds its new size lists from each poll's cursor alone,
     as does a read within 10% of the last read's count.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);

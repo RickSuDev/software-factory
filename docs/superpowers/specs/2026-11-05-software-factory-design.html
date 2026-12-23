@@ -592,7 +592,7 @@ flowchart LR
 
       Once a read holds 90% or more of that count, the board reads in full again, and the poll also lists each opted-in item changed since the cursor kept from before the short reads, even one whose change is older than the cursor it reads from (PBI 578).
 
-      A board that really shrank never reads in full again, so each of its polls lists only the items changed since its cursor and never the whole board again.
+      A board that really shrank stays under 90% of that count, so a read that holds more than 110% of the last read's count also lists what changed since the kept cursor, and keeps it until a read reaches 90% of the count again. A board that shrank and holds its new size lists only the items changed since each poll's cursor and never the whole board again.
 
       A read within 10% of the last read's count lists from its cursor.
 

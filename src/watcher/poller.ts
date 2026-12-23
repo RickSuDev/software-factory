@@ -327,8 +327,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     // A read short of the last full one, whether short of the last read or not, may have missed a page, and the poll
     // after it moves the cursor past that page's changes. So the cursor before the first such read is kept, with the
     // full read's count, and a read that holds 90% or more of that count again also lists what changed since that
-    // cursor (PBI 578). A board that really shrank never reads in full again, so it lists from each poll's cursor.
-    if (short || (src.short_cursor !== null && full !== null && held * 10 < full * 9)) {
+    // cursor (PBI 578). A board that really shrank stays under 90% of that count, so a read that holds more than 110%
+    // of the last read's count also lists what changed since that cursor, while keeping it, since the board may not
+    // have climbed back in full yet. A board that shrank and holds its new size lists from each poll's cursor.
+    const grew = last !== null && held * 10 > last * 11;
+    const below = src.short_cursor !== null && full !== null && held * 10 < full * 9;
+    if (short || (below && !grew)) {
       await pool.query(
         "update backlog_source set board_count = $2, full_count = coalesce(full_count, $3), short_cursor = coalesce(short_cursor, $4) where id = $1",
         [sourceId, held, full, src.cursor],
@@ -336,7 +340,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     } else if (src.short_cursor !== null) {
       await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
       missed = listed.since?.(src.short_cursor) ?? [];
-      caughtUp = held;
+      if (!below) caughtUp = held;
     } else {
       await pool.query("update backlog_source set board_count = $2, full_count = $2 where id = $1", [sourceId, held]);
     }

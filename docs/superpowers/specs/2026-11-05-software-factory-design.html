@@ -6449,6 +6449,8 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
 
   The same holds for a PR review or an address attempt that sends a CI failure back to Green.
 
+  Such a failure is rare, so the worker prints one line naming this rule as it starts, as the change's live evidence.
+
   With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
 
   An address attempt whose addresser ends by saying it failed now fails,

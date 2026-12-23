@@ -46,7 +46,7 @@ import { apiApp } from "../../src/api/main.ts";
 import { ConfigError, parseRepoConfig } from "../../src/config/repo-config.ts";
 import { gate } from "../../src/gate/readiness.ts";
 import { loadPolicy } from "../../src/policy/policy.ts";
-import { checkLiveEvidence, type OutputLine, type RunningFactory } from "../../src/scheduler/live-evidence.ts";
+import { checkLiveEvidence, type OutputLine, parseLiveEvidence, type RunningFactory } from "../../src/scheduler/live-evidence.ts";
 import { pollMergedCi } from "../../src/scheduler/scheduler.ts";
 import { withTx } from "../../src/store/db.ts";
 import { appendEvent } from "../../src/store/events.ts";
@@ -101,6 +101,8 @@ type Ctx = {
   comment?: string;
   /** The Waiting on you row a Then last found, as its text values. */
   row?: string;
+  /** The merged PR's body. */
+  body?: string;
 };
 
 type World = { pbi960?: Ctx; pbi960Cell?: CellWorld; pbi960Config?: ConfigWorld; holdsItemIn?: (n: number, state: string) => Promise<void> };
@@ -113,6 +115,14 @@ export function mine(world: object): Ctx {
 
 // PBI 1034's scenarios run on this same running factory's harness.
 Before({ tags: "(@pbi-960 and not @ac-1 and not @ac-2 and not @ac-8) or @pbi-1034", ...long }, async function () {
+  await setUpRunningFactory(this);
+});
+
+/**
+ * Sets up the running factory's harness on `world`: the test database emptied, a fake board and repo host, main's
+ * commits and a running factory that runs nothing yet. PBI 1012's steps set it up through here too.
+ */
+export async function setUpRunningFactory(world: object): Promise<void> {
   const d = await testDb();
   assert.ok(d, "the test database isn't available");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
@@ -132,10 +142,10 @@ Before({ tags: "(@pbi-960 and not @ac-1 and not @ac-2 and not @ac-8) or @pbi-103
   });
   host.heads.set(REPO, MAIN.at(-1)!);
   const m: Ctx = { now: new Date(NOW), sourceId, fake, host, repoId, factory: { ran: [], workerStarted: null, lines: [], routes: new Map() } };
-  const w = this as World;
+  const w = world as World;
   w.pbi960 = m;
-  w.holdsItemIn = (n, state) => holdsItemIn(this, n, state);
-});
+  w.holdsItemIn = (n, state) => holdsItemIn(world, n, state);
+}
 
 onTimeSet.push(async (world, at) => {
   const m = (world as World).pbi960;
@@ -180,6 +190,7 @@ export async function acceptedItem(world: object, n: number, body: string): Prom
   const m = mine(world);
   m.n = n;
   const ext = String(n);
+  m.body = body;
   await m.fake.seed({ externalId: ext, title: `Item ${n}`, labels: ["factory"], repo: REPO, acceptanceCriteria: ["It works"] });
   m.itemId = (await pool().query<{ id: string }>(
     "insert into item (source_id, external_id, title, state, repo) values ($1, $2, $3, 'Accepted', $4) returning id",
@@ -443,9 +454,13 @@ Then("Floor lists item {int} under Waiting on you", long, async function (_n: nu
 
 Then("Floor doesn't list item {int} under Waiting on you", long, async function (_n: number) {
   const m = mine(this);
-  // An item that left Accepted waits on no evidence, so its absence there would show nothing. PBI 1034's items leave
+  // An item that left Accepted waits on no evidence, so its absence there would show nothing. One whose PR names no
+  // live evidence (PBI 1012) is Done once CI passes on main, and Floor must not list it either. PBI 1034's items leave
   // Waiting on you by moving to Done, which its scenarios check first.
-  if (!m.doneLeavesWaiting) assert.equal(await stateNow(m), "Accepted", "item 482 isn't held Accepted for its live evidence");
+  if (!m.doneLeavesWaiting) {
+    const expected = m.body !== undefined && parseLiveEvidence(m.body) === null ? "Done" : "Accepted";
+    assert.equal(await stateNow(m), expected, `item 482 isn't ${expected === "Done" ? "Done" : "held Accepted for its live evidence"}`);
+  }
   const row = await waitingRow(this);
   assert.equal(row, undefined, `Floor lists item 482 under Waiting on you: ${JSON.stringify(row)}`);
 });

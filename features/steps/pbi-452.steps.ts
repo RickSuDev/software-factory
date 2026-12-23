@@ -10,8 +10,8 @@
 // - The Retro agent's reply is PBI 451's JSON object. Each row of a scenario's improvements table is an entry under
 //   "What can be improved", its `about` cell included and an empty cell left out, and "What went well" holds one entry.
 // - deps.factoryRepo is the factory's own repo, deps.optInLabel its opt-in label, and deps.tracker a fake issue host:
-//   - Each repo holds issues by number, each with its title, body, labels, whether it is open, and its comments in
-//     order. A retro PBI filed is an issue fileIssue made; a comment is one comment made. issuesWithLabel answers the
+//   - Each repo holds issues by number, each with its title, body, labels, whether it is open, (PBI 1028) why it was
+//     closed when the repo records a reason, and its comments in order. A retro PBI filed is an issue fileIssue made; a comment is one comment made. issuesWithLabel answers the
 //     issues carrying the label, open and closed, and openIssues (PBI 547) every open issue, whatever its labels.
 //   - Each repo holds its labels. createLabel adds one, and is counted. A repo "refuses" an issue by throwing from
 //     fileIssue, once.
@@ -93,12 +93,12 @@ export function tracker(world: object): RetroTracker {
     async issuesWithLabel(name, label) {
       return [...repo(world, name).issues.values()]
         .filter((i) => i.labels.includes(label))
-        .map(({ repo: r, number, title, body, open, labels }) => ({ repo: r, number, title, body, open, labels: [...labels] }));
+        .map(({ repo: r, number, title, body, open, labels, closedAs }) => ({ repo: r, number, title, body, open, labels: [...labels], ...(closedAs ? { closedAs } : {}) }));
     },
     async openIssues(name) {
       return [...repo(world, name).issues.values()]
         .filter((i) => i.open)
-        .map(({ repo: r, number, title, body, open, labels }) => ({ repo: r, number, title, body, open, labels: [...labels] }));
+        .map(({ repo: r, number, title, body, open, labels, closedAs }) => ({ repo: r, number, title, body, open, labels: [...labels], ...(closedAs ? { closedAs } : {}) }));
     },
     async fileIssue(name, { title, body, labels }) {
       const r = repo(world, name);
@@ -165,7 +165,7 @@ onSweep.push(async (world) => {
   if ((world as { pbi452?: Ctx }).pbi452) await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028" }, function () {
   ctx(this);
 });
 

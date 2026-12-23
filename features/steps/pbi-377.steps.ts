@@ -27,7 +27,7 @@ import type { FakeClock } from "../../src/clock.ts";
 import type { Supervisor, SupervisedRun } from "../../src/worker/restart.ts";
 import { LOCK_CHECK_MS, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { startedWorker } from "../support/started-workers.ts";
-import { pass, passWithin, workerClock } from "../support/worker-clocks.ts";
+import { clockStats, pass, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running } from "./pbi-156.steps.ts";
@@ -57,10 +57,10 @@ type Ctx = {
   cellsAtStart: number[];
   missing?: string;
   /**
-   * Intervals that a worker started from here on takes over PBI 156's 100 ms tick and outbox loop. With `undefined`
-   * for an interval, the worker uses its default.
+   * Intervals that a worker started from here on takes over PBI 156's 100 ms tick and outbox loop and PBI 157's
+   * 1-second poll. With `undefined` for an interval, the worker uses its default.
    */
-  intervals?: { tickMs?: number; outboxMs?: number };
+  intervals?: { tickMs?: number; outboxMs?: number; pollMs?: number };
   /** When the minutes a Then counts starts in began: the database went down, or the worker resource started. */
   periodFrom?: number;
   backAt?: number;
@@ -318,8 +318,20 @@ function logLines(world: object, from = 0): string[] {
 const borrowed = (pickle: { tags: readonly { name: string }[]; steps: readonly { text: string }[] }) =>
   pickle.tags.some((t) => t.name === "@pbi-944") && pickle.steps.some((s) => /^the worker resource is running under `aspire run`/.test(s.text));
 
+/**
+ * A scenario whose started worker runs with the worker lock for minutes (#976). On PBI 156's 100 ms tick and outbox loop
+ * and PBI 157's 1-second poll, its 10-minute move fired 18,720 timers, each with its work on Postgres, and took 171 real
+ * seconds on an idle machine. Beside the rest of the suite on a CI runner it outran cucumber's 300-second step limit.
+ * That scenario checks only the lock, which the lock check keeps every 5 seconds, and the starts, which the supervisor
+ * makes. So its workers run the scheduler tick and the poll at the worker's defaults, and the outbox once a minute, much
+ * as the workers started once the database is back do (below). The same move then fires 212 timers.
+ */
+const longRun = (pickle: { steps: readonly { text: string }[] }) =>
+  pickle.steps.some((s) => /^the started worker has run with the worker lock for \d+ minutes$/.test(s.text));
+
 Before({ tags: "(@pbi-377 and not @local) or (@pbi-944 and @ac-3)", ...long }, async function ({ pickle }) {
-  ctx(this);
+  const c = ctx(this);
+  if (longRun(pickle)) c.intervals = { tickMs: undefined, outboxMs: 60_000, pollMs: undefined };
   if (borrowed(pickle)) await setUpSingle(this);
 });
 
@@ -474,7 +486,15 @@ When("the started worker has run with the worker lock for {int} minutes", long, 
   // to its end in one chunk (PBI 944), so the worker holds the lock before the 10 minutes start.
   const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && started.exitAt === undefined, 60_000);
   assert.ok(took, `the started worker didn't take the worker lock within a minute: ${history(c)}`);
+  const from = Date.now();
+  const before = clockStats(this).fired;
   await pass(this, m * 60_000);
+  const fired = clockStats(this).fired - before;
+  // In the run's report, so a move that grows slower shows there while the step still passes (#976).
+  this.log(`the ${m}-minute move took ${((Date.now() - from) / 1000).toFixed(1)} real seconds and fired ${fired} timers`);
+  // The count is the same on any machine. Should the hook above stop matching this step, the workers run their 100 ms
+  // loops again and a 10-minute move fires 18,720 timers, so this fails on every run instead of only on a busy CI runner.
+  assert.ok(fired < 200 * m, `the ${m}-minute move fired ${fired} timers, so this scenario's workers run PBI 156's 100 ms loops again (#976)`);
   assert.equal(current(c), started, `the worker was started again in those ${m} minutes: ${history(c)}`);
   assert.equal(started.exitAt, undefined, `the started worker exited in those ${m} minutes: ${history(c)}`);
   assert.ok(await lockHeld(this), `the started worker didn't hold the worker lock ${m} minutes on: ${history(c)}`);

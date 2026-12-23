@@ -1476,23 +1476,60 @@ A task that touches one of them follows this section and does not restate it.
       which covers a refused or reset connection and a try with no answer within `CALL_TIMEOUT_MS`,
       90 seconds.
       Each try sends the same request.
-      A 409 is `LeaseLost` at once,
-      a 400 is `Refused` at once,
-      whose `why` is the answer's `error`,
-      and any other 4xx fails at once with its status and body,
-      as before.
-      PBI 784: when an attempt's `started` `/stage` report,
-      or the one that ends it,
-      is `Refused`,
-      the engine's `begin` or `end` throws `ReportRefused`,
-      and the claim's exit reports the attempt `failed` with no `retryCarry`,
-      `ciPending` or other part of the turned-down report,
-      best effort,
-      then sends `blocked` with a `needs_input` question naming the attempt,
-      the report's status and `why`.
+      #806: every 4xx answer goes to the shared rejected-report handler,
+      `rejectedReport(route, status, text)`.
+      A 409 is `LeaseLost` at once.
+      Any other 4xx is `Rejected` at once,
+      with its `route` as `POST /stage`,
+      its `status`,
+      and its `why`,
+      the answer's `error`,
+      or its text when it names none.
+      The client logs each `Rejected` as one line naming the route,
+      the run's id,
+      the status and the quoted reason.
+      `api-client.test.ts` answers each report method,
+      `stage`,
+      `transition`,
+      `policyResults`,
+      `pr`,
+      `release`,
+      `moveSop` and `upload`,
+      with a 4xx,
+      so a method that handles one on its own fails a test.
+      It also compares the client's methods,
+      less the reads it names,
+      with that list,
+      so a new method with no 4xx test fails too.
+      #784, #806: the engine sends each report through `rejecting`,
+      which turns a `Rejected` into `ReportRejected`,
+      naming the report:
+      `<stage> attempt <n>'s <status> report`,
+      or its `ci_pending` or `gate-run` report when it carries `ciPending` or `gateRun`,
+      the Definition of Done or PR review verdicts report,
+      the `<event>` transition,
+      its report of the PR,
+      the release of its claim,
+      or an attempt's `transcript` or `report` upload.
+      An upload turned down before a stopped or `endsClaim` report is logged,
+      and the report still goes out.
+      The claim's exit reports the attempt `failed`,
+      best effort:
+      a turned-down `/stage` report's own attempt with no `retryCarry`,
+      `ciPending` or other part of what was turned down,
+      or else the attempt still open.
+      It then sends `blocked` with a `needs_input` question naming the report,
+      the status and the quoted `why`.
       The outcome is `waiting`,
       the item is NeedsInput at once,
       and the cell doesn't crash.
+      A turned-down block is never sent again.
+      When the block,
+      or the failed report after another report,
+      is turned down too,
+      the claim ends with `ClaimUnreported`,
+      which `fail` prints as one line with no stack trace before it exits 1.
+      `resumeOnImageSop` blocks the item the same way when `/sop-move` is `Rejected`.
       The blob `PUT` of an upload isn't a cell API call and isn't retried.
       `lease({ once: true })` tries once:
       the engine's renewal loop uses it,
@@ -6190,6 +6227,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
+  PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
+  which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
+  A port a BFF freed that another process took afterwards doesn't fail it,
+  since a server another scenario starts beside the run may land there (PBI 829).
+  `src/bdd/run-end-check.test.ts` covers it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,
@@ -6810,6 +6852,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The lines come from `src/worker/process-output.ts`, which `src/worker/main.ts` imports first, so a line a module prints as it loads counts, and the worker's start is the process's (`performance.timeOrigin`).
     `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
     `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
+    `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
+    Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
+    The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
     For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
@@ -9681,6 +9726,10 @@ from spec §6 rows 1 to 7:
   `agentCovering` asks about every candidate in one call, and an ordinary open issue gets 200 characters of body in the prompt, a `retro` one 800.
   A closed issue without `retro` is never a candidate.
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.
+  Otherwise, when the newest closed one that `covering` names, the highest number, has `RetroIssue.closedAs` `"not_planned"` (PBI 1028), it gets `retroComment` too, stays closed, and nothing is filed.
+  `githubRetroTracker` reads `closedAs` from a closed issue's `state_reason`, and leaves it out when GitHub records none, so such an issue, like one closed as completed, gets a new retro PBI that links each closed covering issue.
+  Such a comment is rare, so the worker's `main` prints `RETRO_NOT_PLANNED_LINE` from `src/control/retro-filing.ts` once as it starts, as #1028's live evidence and its only one.
+  The line `fileImprovement` prints for each such comment holds the Retro's title and the issue's number, so a PR names it as no check.
   Otherwise the writer gets `writerPrompt` with the repo's `dor.md` through `loadPolicy`, and replies with `{"title", "body", "acceptanceCriteria"}`.
   For the factory's repo, `writerPrompt` also carries `readFactoryRules` (PBI 752): the spec at `SPEC_PATH` as `specForWriter` gives it, each section's heading and its text as `specSections` in `src/gate/rule-changes.ts` reads it for the readiness check, then each of `FACTORY_POLICY_FILES` that `main` holds, each file in a `<factory-rules path="...">` block.
   The prompt tells the writer how to say a rule change under "## Changes the factory's rules", with a Before quoted from those blocks.
@@ -9692,7 +9741,7 @@ from spec §6 rows 1 to 7:
   After `MAX_TRIES` (8) sweeps that left some improvement unhandled, as when a repo has issues turned off, the filing is given up:
   `filing_given_up_at` is set, the sweep never takes that Retro again, so its writer isn't called again, and the worker logs it.
   An issue holding the improvement's `filingMarker` counts as filed, so a filing the worker didn't record isn't made twice.
-- Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature` and `features/pbi-752-retro-writer-gets-current-rules.feature`.
+- Tests: `src/control/retro-filing.test.ts`, `src/gate/rule-changes.test.ts`, `src/adapters/github/retro-tracker.test.ts`, `src/worker/main-defaults.test.ts`, `features/pbi-452-retro-files-or-comments.feature`, `features/pbi-547-retro-comments-on-open-ordinary-pbi.feature`, `features/pbi-752-retro-writer-gets-current-rules.feature` and `features/pbi-1028-retro-comments-on-closed-not-planned-issue.feature`.
 
 **The Retro skips problems a later stage fixed (PBI 917).**
 A later stage can change what an earlier one made, so the Retro is asked only for problems the merged result still has, and a code problem's retro PBI quotes the merged diff.

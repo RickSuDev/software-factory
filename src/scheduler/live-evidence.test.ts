@@ -41,6 +41,17 @@ describe("parseLiveEvidence", () => {
     assert.equal(parseLiveEvidence(body("None.")), null);
   });
 
+  test("the factory's trailer ends the section, so the policy it names isn't the log line", () => {
+    const trailer = "\n\nRefs #482\n\nReviewed against [`.factory/pr-review.md`](https://github.com/a/b/blob/c/.factory/pr-review.md).";
+    assert.equal(parseLiveEvidence(body(`None.${trailer}`)), null);
+    assert.equal(parseLiveEvidence("## Live evidence\n\nNone.\n\nRefs #482\n\nReviewed against the factory's default `pr-review.md`."), null);
+    assert.deepEqual(parseLiveEvidence(body(`The worker prints \`a b\`.${trailer}`)), { kind: "log", line: "a b" });
+  });
+
+  test("a span on a line of its own is the log line, ahead of code the prose names", () => {
+    assert.deepEqual(parseLiveEvidence(body("The `check` pass logs. It prints:\n\n`checked 3 items`")), { kind: "log", line: "checked 3 items" });
+  });
+
   test("no section names no evidence", () => {
     assert.equal(parseLiveEvidence("## Problem\n\nThe `x` file."), null);
   });

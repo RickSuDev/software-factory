@@ -57,7 +57,7 @@ import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 const REPO = "acme/widgets";
 const REPO_URL = `https://github.com/${REPO}`;
 const MAIN = ["0ld0001", "m3rge01", "n3wer01"];
-const MERGE = "m3rge01";
+export const MERGE = "m3rge01";
 const PR = 57;
 const ISSUER = "https://issuer.pbi-960.test";
 const OPERATOR = "olga-960";
@@ -87,6 +87,13 @@ type Ctx = {
   host: ReturnType<typeof fakeRepoHost>;
   repoId: string;
   itemId?: string;
+  /** The item's number, its issue's: 482 unless PBI 1034's scenarios name another. */
+  n?: number;
+  /**
+   * Set by PBI 1034's harness, whose items leave Waiting on you by moving to Done: Floor not listing such an item then
+   * needn't find it still Accepted.
+   */
+  doneLeavesWaiting?: boolean;
   factory: Factory;
   /** The item's state when the scenario's When began. */
   before?: string;
@@ -98,13 +105,14 @@ type Ctx = {
 
 type World = { pbi960?: Ctx; pbi960Cell?: CellWorld; pbi960Config?: ConfigWorld; holdsItemIn?: (n: number, state: string) => Promise<void> };
 
-function mine(world: object): Ctx {
+export function mine(world: object): Ctx {
   const w = world as World;
   assert.ok(w.pbi960, "the running factory's harness isn't set up");
   return w.pbi960;
 }
 
-Before({ tags: "@pbi-960 and not @ac-1 and not @ac-2 and not @ac-8", ...long }, async function () {
+// PBI 1034's scenarios run on this same running factory's harness.
+Before({ tags: "(@pbi-960 and not @ac-1 and not @ac-2 and not @ac-8) or @pbi-1034", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "the test database isn't available");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
@@ -168,8 +176,9 @@ async function factoryPass(m: Ctx): Promise<void> {
 // ---- the item and its PR ----
 
 /** Item 482, Accepted, its open run recording PR 57 merged into main as "m3rge01", with `body` as the PR's body. */
-async function acceptedItem(world: object, n: number, body: string): Promise<void> {
+export async function acceptedItem(world: object, n: number, body: string): Promise<void> {
   const m = mine(world);
+  m.n = n;
   const ext = String(n);
   await m.fake.seed({ externalId: ext, title: `Item ${n}`, labels: ["factory"], repo: REPO, acceptanceCriteria: ["It works"] });
   m.itemId = (await pool().query<{ id: string }>(
@@ -212,7 +221,7 @@ Given("item {int} is Accepted and its PR body has no {string} section", long, as
 
 // ---- CI on main ----
 
-function ciPassed(m: Ctx, sha: string): void {
+export function ciPassed(m: Ctx, sha: string): void {
   assert.ok(MAIN.includes(sha), `commit "${sha}" isn't on main`);
   m.host.runs.set(`${REPO}@${sha}`, ["test", "bdd", "lint", "build"].map((name, i) => ({ name, status: "success" as const, url: `${REPO_URL}/runs/${900 + i}` })));
   m.host.checks.set(`${REPO}@${sha}`, "success");
@@ -329,7 +338,7 @@ When("the factory checks item {int}'s live evidence twice", long, async function
 // PBI 168's "the factory holds item <n> in state" hands over here.
 async function holdsItemIn(world: object, n: number, state: string): Promise<void> {
   const m = mine(world);
-  assert.equal(n, 482, `the scenario holds item 482, not ${n}`);
+  assert.equal(n, m.n ?? 482, `the scenario holds item ${m.n ?? 482}, not ${n}`);
   const now = await stateNow(m);
   assert.equal(now, state, `item ${n} is ${now}, not ${state}`);
   if (state === "Done") {
@@ -342,7 +351,7 @@ async function holdsItemIn(world: object, n: number, state: string): Promise<voi
 const quotesEvidence = (body: string) => /live evidence/i.test(body) || body.includes("outbox drained 0 rows") || body.includes("/api/floor");
 
 async function evidenceComments(m: Ctx): Promise<string[]> {
-  return (await m.fake.comments("482")).filter(quotesEvidence);
+  return (await m.fake.comments(String(m.n ?? 482))).filter(quotesEvidence);
 }
 
 Then("item {int}'s issue has no comment quoting live evidence", long, async function (_n: number) {
@@ -434,13 +443,14 @@ Then("Floor lists item {int} under Waiting on you", long, async function (_n: nu
 
 Then("Floor doesn't list item {int} under Waiting on you", long, async function (_n: number) {
   const m = mine(this);
-  // An item that left Accepted waits on no evidence, so its absence there would show nothing.
-  assert.equal(await stateNow(m), "Accepted", "item 482 isn't held Accepted for its live evidence");
+  // An item that left Accepted waits on no evidence, so its absence there would show nothing. PBI 1034's items leave
+  // Waiting on you by moving to Done, which its scenarios check first.
+  if (!m.doneLeavesWaiting) assert.equal(await stateNow(m), "Accepted", "item 482 isn't held Accepted for its live evidence");
   const row = await waitingRow(this);
   assert.equal(row, undefined, `Floor lists item 482 under Waiting on you: ${JSON.stringify(row)}`);
 });
 
-async function entry(world: object): Promise<string> {
+export async function entry(world: object): Promise<string> {
   const row = await waitingRow(world);
   assert.ok(row, "Floor doesn't list item 482 under Waiting on you");
   const text = strings(row).join("\n");

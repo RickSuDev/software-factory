@@ -364,6 +364,9 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   return body !== null;
 }
 
+// PBI 880: a rewrite whose rules section doesn't hold is rare, so the worker says on load that it holds them to main.
+console.log("readiness: a proposed rewrite is kept only when its rules section holds against main");
+
 /** PBI 880: true when every entry of `body`'s rules section holds against main, or it has none. */
 async function rulesHold(body: string, ctx: GateContext): Promise<boolean> {
   const changes = await checkRuleChanges(parseRuleChanges(body), ctx.factoryRules);

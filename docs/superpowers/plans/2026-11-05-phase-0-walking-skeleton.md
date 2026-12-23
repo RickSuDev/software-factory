@@ -4825,7 +4825,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     PBI 880: `rulesHold` runs `checkRuleChanges` over the proposal's "Changes the factory's rules" section with `ctx.factoryRules`,
     as `ruleVerdicts` does for the item's own section,
     and a proposal with any entry that has a problem is dropped,
-    logging `readiness: the rewrite proposed for item <id> quotes a rule that doesn't hold against main, so it isn't kept`.
+    logging `readiness: the rewrite proposed for item <id> quotes a rule that doesn't hold against main, so it isn't kept`,
+    and the module logs `readiness: a proposed rewrite is kept only when its rules section holds against main` as it loads.
     `ctx.rewrites.keep` inserts it into `item_rewrite`,
     with a null body when the reply carried none or the proposal was dropped,
     so the text asks the coding model nothing again.

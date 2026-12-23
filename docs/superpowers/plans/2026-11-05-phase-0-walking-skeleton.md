@@ -1754,6 +1754,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   a cucumber-js killed while it held a slot left the slot's directory behind,
   process ids come round again,
   and a later cucumber-js given that id found both slots taken for good, so each of its workers waited at its first nested run with no output.
+  PBI 396's `runSuite` starts its cucumber-js through `src/bdd/nested-run.ts`'s `runNested` (#695),
+  which preloads `src/bdd/nested-run-probe.ts` into that coordinator with `node --import`.
+  The probe writes a line to fd 3 as each worker thread starts and exits, since only the coordinator's own process sees its workers.
+  Once every worker has exited, the coordinator has `NESTED_RUN_LIMITS.coordinatorMs`, 60 seconds by default, to end.
+  If it's still running then, `runNested` kills it with every process under it,
+  and fails with a `NestedRunUnfinished` that names the run's feature files and tags and says its workers had all exited.
+  A run whose workers are still running isn't killed for it, so a quiet worker isn't cut short.
   `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
   #649's scenario that takes the fix out checks that.
   `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.

@@ -7,6 +7,12 @@
 // a NestedRunUnfinished that names the run by the feature files and tags it was started with. A run whose workers are
 // still running isn't killed for it, and a coordinator that ends within the time limit isn't killed.
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { PROBE_FD } from "./nested-run-probe.ts";
+import { running } from "./scenario-processes.ts";
+import { descendants } from "./watchdog.ts";
+
+const PROBE = fileURLToPath(new URL("./nested-run-probe.ts", import.meta.url));
 
 /** How long a nested run's coordinator has to end once its workers have all exited, unless a test sets less. */
 export const DEFAULT_COORDINATOR_MS = 60_000;
@@ -28,12 +34,81 @@ export type NestedResult = { code: number | null; signal: NodeJS.Signals | null;
 /** The failure of a nested run whose coordinator was still running past its time limit after its workers had all exited. */
 export class NestedRunUnfinished extends Error {
   override name = "NestedRunUnfinished";
+  /** How the killed coordinator ended, and all it printed. */
+  readonly result: NestedResult;
+  constructor(message: string, result: NestedResult) {
+    super(message);
+    this.result = result;
+  }
 }
 
-/** Runs cucumber-js's bin with `run.args`, and gives back how it ended and all it printed. */
+/** The nested run as its failure names it: its feature files, and the tags it was started with. */
+export function describeRun(run: NestedRun): string {
+  const at = run.args.lastIndexOf("--tags");
+  const tags = at >= 0 && at + 1 < run.args.length ? ` with --tags "${run.args[at + 1]}"` : "";
+  return `the nested cucumber run of ${run.files.join(" ")}${tags}`;
+}
+
+const seconds = (ms: number) => `${Number((ms / 1_000).toFixed(3))} seconds`;
+
+/**
+ * Runs cucumber-js's bin with `run.args`, and gives back how it ended and all it printed. Once every worker the
+ * coordinator started has exited, it has NESTED_RUN_LIMITS.coordinatorMs to end; if it hasn't, it's killed with every
+ * process under it, and this rejects with a NestedRunUnfinished naming the run.
+ */
 export async function runNested(bin: string, run: NestedRun): Promise<NestedResult> {
-  const child = spawn(process.execPath, [bin, ...run.args], { cwd: run.cwd, env: run.env, stdio: ["ignore", "pipe", "pipe"] });
+  const limitMs = NESTED_RUN_LIMITS.coordinatorMs;
+  const child = spawn(process.execPath, ["--import", PROBE, bin, ...run.args], {
+    cwd: run.cwd,
+    env: run.env,
+    stdio: ["ignore", "pipe", "pipe", ...Array.from({ length: PROBE_FD - 2 }, () => "pipe" as const)],
+  });
   let out = "";
-  for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => void (out += b.toString()));
-  return new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal, out })));
+  for (const s of [child.stdout, child.stderr]) s?.on("data", (b: Buffer) => void (out += b.toString()));
+  const workers = new Set<number>();
+  let started = 0;
+  let timer: NodeJS.Timeout | undefined;
+  let killed = false;
+  const kill = () => {
+    killed = true;
+    // Every process under the coordinator first, while they can still be found by their parent.
+    for (const pid of [...descendants(child.pid!), child.pid!]) {
+      try {
+        if (running(pid)) process.kill(pid, "SIGKILL");
+      } catch {
+        // gone
+      }
+    }
+  };
+  let buffered = "";
+  child.stdio[PROBE_FD]!.on("data", (b: Buffer) => {
+    buffered += b.toString();
+    const lines = buffered.split("\n");
+    buffered = lines.pop() ?? "";
+    for (const line of lines) {
+      let m: { workerStarted?: number; workerExited?: number };
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (m.workerStarted !== undefined) {
+        started++;
+        workers.add(m.workerStarted);
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (m.workerExited !== undefined) workers.delete(m.workerExited);
+      if (started > 0 && workers.size === 0 && timer === undefined && !killed) timer = setTimeout(kill, limitMs);
+    }
+  });
+  const result = await new Promise<NestedResult>((resolve) => child.on("close", (code, signal) => resolve({ code, signal, out })));
+  clearTimeout(timer);
+  if (killed) {
+    throw new NestedRunUnfinished(
+      `${describeRun(run)} didn't finish: its workers had all exited and its coordinator was still running after ${seconds(limitMs)}, so it was killed. What it printed:\n${out.slice(-4_000)}`,
+      result,
+    );
+  }
+  return result;
 }

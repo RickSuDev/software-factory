@@ -4330,6 +4330,16 @@ Feature: Export invoices to CSV
 
     and each of its workers waited at its first nested run until the cell's command timeout.
 
+    A nested cucumber run a scenario starts has a coordinator time limit (#695):
+
+    once its workers have all exited, its coordinator has 60 seconds to end,
+
+    or the step kills it with every process under it and fails, naming the nested run's feature files and tags.
+
+    A worker the kernel kills at the cell's memory cap used to leave its coordinator running for good,
+
+    so the cell's run hung until its command timeout with nothing to say which nested run it waited on.
+
     The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
 
     since main holds the fix once it merges (#990).

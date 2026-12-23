@@ -75,9 +75,9 @@ Then("no Definition of Done line reads {string}", function (text: string) {
   assert.deepEqual(hits.map((x) => x.index), [], `Definition of Done line ${hits.map((x) => x.index).join(", ")} still reads "${text}"`);
 });
 
-Then("the Definition of Done has {int} lines", function (n: number) {
+Then("the Definition of Done has at least {int} lines", function (n: number) {
   const lines = policy(this).criteria;
-  assert.equal(lines.length, n, `the Definition of Done has ${lines.length} lines:\n${lines.map((x) => `${x.index}. ${x.text}`).join("\n")}`);
+  assert.ok(lines.length >= n, `the Definition of Done has ${lines.length} lines:\n${lines.map((x) => `${x.index}. ${x.text}`).join("\n")}`);
 });
 
 // PBI 229 owns "Definition of Done line 1 still has the command {string}".
@@ -105,29 +105,59 @@ When("this repo's {string} is compared with its copy on `main`", function (path:
   c.main = git("show", `${mainBefore()}:${path}`).split(/\r?\n/);
 });
 
-/** The file's line numbers, from 1, that differ from main's, with a line only one side has counted as differing. */
-function differing(c: Ctx): number[] {
+/**
+ * A line diff of main's copy against the file here. Each change is a run of main's lines (from 0) that the file no
+ * longer holds, and the lines here (from 0) that stand in their place. Lines a later item only added, with none of
+ * main's lines gone, aren't a change of a line main had, so they're left out.
+ */
+type Change = { removed: number[]; added: number[] };
+
+function changes(c: Ctx): Change[] {
   assert.ok(c.path, "the file wasn't compared with main");
-  const out: number[] = [];
-  for (let i = 0; i < Math.max(c.here.length, c.main.length); i++) if (c.here[i] !== c.main[i]) out.push(i + 1);
+  const a = c.main;
+  const b = c.here;
+  // Longest common subsequence, filled from the end.
+  const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  const out: Change[] = [];
+  let cur: Change = { removed: [], added: [] };
+  const flush = () => {
+    if (cur.removed.length) out.push(cur);
+    cur = { removed: [], added: [] };
+  };
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      flush();
+      i++;
+      j++;
+    } else if (j < b.length && (i >= a.length || lcs[i]![j + 1]! >= lcs[i + 1]![j]!)) cur.added.push(j++);
+    else cur.removed.push(i++);
+  }
+  flush();
   return out;
 }
 
-Then("exactly one line of the file differs", function () {
+Then("exactly one of the lines main had differs", function () {
   const c = mine(this);
-  const d = differing(c);
-  assert.equal(d.length, 1, `${d.length} lines of ${c.path} differ from main: ${d.map((i) => `\n${i}: ${JSON.stringify(c.main[i - 1])} -> ${JSON.stringify(c.here[i - 1])}`).join("")}`);
+  const d = changes(c);
+  const gone = d.flatMap((x) => x.removed);
+  assert.equal(gone.length, 1, `${gone.length} of the lines main had differ in ${c.path}: ${d.map((x) => `\n${x.removed.map((i) => JSON.stringify(c.main[i])).join(", ")} -> ${x.added.map((i) => JSON.stringify(c.here[i])).join(", ")}`).join("")}`);
 });
 
-Then("the line that differs is Definition of Done line {int}", function (n: number) {
+Then("the line that replaces it is Definition of Done line {int}", function (n: number) {
   const c = mine(this);
-  const d = differing(c);
-  assert.equal(d.length, 1, `${d.length} lines of ${c.path} differ from main`);
-  const at = d[0]! - 1;
+  const d = changes(c);
+  assert.equal(d.length, 1, `${d.length} runs of the lines main had differ in ${c.path}`);
+  // The line in the old one's place is the first of the run: a later item's line added right after it follows it.
+  const at = d[0]!.added[0];
+  assert.ok(at !== undefined, `no line stands in place of main's ${JSON.stringify(c.main[d[0]!.removed[0]!])}`);
   const text = c.here[at] ?? "";
-  assert.ok(text.startsWith("- [ ] "), `the line that differs, ${JSON.stringify(text)}, isn't a Definition of Done line`);
+  assert.ok(text.startsWith("- [ ] "), `the line that replaces it, ${JSON.stringify(text)}, isn't a Definition of Done line`);
   const index = c.here.slice(0, at + 1).filter((x) => x.startsWith("- [ ] ")).length;
-  assert.equal(index, n, `the line that differs is Definition of Done line ${index}: ${text}`);
+  assert.equal(index, n, `the line that replaces it is Definition of Done line ${index}: ${text}`);
 });
 
 // ---- The cell's check of this repo's Definition of Done ----

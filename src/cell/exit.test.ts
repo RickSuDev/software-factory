@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { ClaimUnreported } from "./engine.ts";
 import { fail, finish, type ExitDeps } from "./exit.ts";
 
 function deps(flush = true) {
@@ -33,6 +34,12 @@ describe("how the cell's process ends (PBI 503)", () => {
     fail(new Error("/context: 401"), d);
     assert.match(seen[0], /^err:Error: \/context: 401/);
     assert.deepEqual(seen.slice(1), ["stop", "exit 1"]);
+  });
+
+  test("a claim whose end the cell API turned down prints one line, no stack trace, and exits non-zero (#806)", () => {
+    const { d, seen } = deps();
+    fail(new ClaimUnreported("the cell API turned down the block"), d);
+    assert.deepEqual(seen, ["err:ClaimUnreported: the cell API turned down the block\n", "stop", "exit 1"]);
   });
 
   test("a cell whose last line never goes out still exits", async (t) => {

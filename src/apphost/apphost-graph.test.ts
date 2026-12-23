@@ -19,6 +19,7 @@ const repo = join(import.meta.dirname, "..", "..");
 const FAKE_ASPIRE = String.raw`
 import { writeFileSync } from 'node:fs';
 const apps = [];
+const scripts = {};
 const waits = [];
 const names = new WeakMap();
 function stub(name) {
@@ -28,7 +29,7 @@ function stub(name) {
       if (prop === 'then') return undefined;
       if (typeof prop === 'symbol') return undefined;
       return (...args) => {
-        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, waits })) };
+        if (prop === 'build') return { run: async () => writeFileSync(process.env.GRAPH_OUT, JSON.stringify({ apps, scripts, waits })) };
         if (prop === 'isRunMode') return process.env.FAKE_RUN_MODE === '1';
         if (prop === 'waitFor' || prop === 'waitForCompletion') {
           waits.push({ from: name, to: names.get(args[0]) ?? null, kind: prop, options: args[1] ?? null });
@@ -36,7 +37,7 @@ function stub(name) {
         }
         if (/^add/.test(prop) && typeof args[0] === 'string') {
           const child = stub(args[0]);
-          if (prop === 'addNodeApp') apps.push(args[0]);
+          if (prop === 'addNodeApp') { apps.push(args[0]); scripts[args[0]] = args[2]; }
           return child;
         }
         return p;
@@ -63,7 +64,7 @@ export async function runAppHostStart(_repo, startResources) {
 }
 `;
 
-type Graph = { apps: string[]; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
+type Graph = { apps: string[]; scripts: Record<string, string>; waits: { from: string | null; to: string | null; kind: string; options: { exitCode?: number } | null }[] };
 
 /** Runs the real apphost.mts against the fakes, in run mode or not, and returns what it wired up. */
 function runAppHost(runMode: boolean): Graph {
@@ -115,6 +116,14 @@ test("under aspire run, the worker waits for cell-image to complete with exit co
   assert.ok(wait, "the worker doesn't wait for cell-image");
   assert.equal(wait.kind, "waitForCompletion");
   assert.equal(wait.options?.exitCode, 0);
+});
+
+test("under aspire run, the worker resource runs src/worker/restart.ts, which starts it again after a lost lock", () => {
+  assert.equal(runAppHost(true).scripts.worker, "src/worker/restart.ts");
+});
+
+test("aspire publish runs src/worker/main.ts itself, so the platform restarts the worker's container after a lost lock", () => {
+  assert.equal(runAppHost(false).scripts.worker, "src/worker/main.ts");
 });
 
 test("aspire publish adds no cell-image, and keeps the other listed waits", () => {

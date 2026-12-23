@@ -439,7 +439,9 @@ mermaid.initialize({ startOnLoad: true, theme: dark ? "dark" : "neutral" });
 
       the factory merges only once every one is ticked (PBI 181),
 
-      and stage 10 confirms the factory's own line on main.
+      and stage 10 confirms the factory's own line on main
+
+      and, when the PR names live evidence, that the running factory shows it.
 
       <span class="tag yours">Yours</span></td></tr>
 
@@ -845,11 +847,11 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
-  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main
+  Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
+  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -915,11 +917,92 @@ stateDiagram-v2
 
     and an item that went to Failed through <code>cell_died</code> gets three more deaths before it fails again.
 
+    When the cell of an item whose lease ran out has already exited, the attempt's message also gives the cell's exit code
+
+    and holds the last 100 lines the cell printed, stdout and stderr together, oldest first (PBI 719).
+
+    Docker removes a cell's container once it exits, so the factory watches each cell it starts, following its output and waiting for its exit code,
+
+    and the scheduler reads what the watch saw before it expires the lease.
+
+    It forgets the exits of cells no InProgress item's open run names.
+
+    A cell started before the factory restarted is watched again from the next tick, and one that exited while nothing watched it leaves only the lease message.
+
+    A cell still running when its lease runs out leaves only the lease message,
+
+    and a cell that ends its claim and exits 0 changes no attempt's message.
+
+    The Container Apps launcher reads no exit yet, so a cell in Azure leaves only the lease message.
+
     After a failed attempt with retries left,
 
     the item waits in Queued at the same stage,
 
     and the next claim spends only the retries left (PBI 393).
+
+    A live cell renews its lease whether or not its agent writes anything,
+
+    so the lease alone can't tell a silent attempt from a working one (PBI 739).
+
+    An attempt shows progress only through its cell's output:
+
+    the transcript it uploads, its <code>started</code> report,
+
+    or that report sent again when its agent writes, at once for the first message and then at most once a minute.
+
+    A step the engine runs itself inside the attempt, a gate or bdd command, a Definition of Done command or a wait for CI,
+
+    sends that report again once a minute while it runs, since only the command limit bounds it.
+
+    A step run during an agent call sends none, so a silent agent is still caught.
+    An agent call waiting on a tool call it made, such as a test run of the repo's full suite,
+    sends that report again once a minute until every tool call it has open has its result,
+    even when the agent made several at once and some answered first.
+    An agent call silent for any other reason, such as a model request that hangs, sends none.
+
+    A lease renewal isn't progress.
+
+    Every scheduler tick runs the stall check,
+
+    which fails a started attempt of any stage once the stall timeout, 10 minutes, passes with no progress,
+
+    or once its cell has exited without reporting a result.
+
+    The attempt ends failed with a message giving the reason,
+
+    and when its cell has exited, the message also gives the cell's exit code
+
+    and holds the last 100 lines it printed, as a lease expiry's does (PBI 719).
+
+    Docker can say a cell is gone before the factory's watch on it has read its exit,
+
+    so while that watch still runs the check waits for a later tick,
+
+    and an attempt whose exit never comes is failed at the stall timeout.
+
+    When the watch ended without an exit, as for a cell that exited while the factory was down,
+
+    or the launcher can tell that the cell exited but not how, the attempt fails at once with the reason alone.
+
+    The item leaves InProgress at once, its lease released,
+
+    so the stalled cell's next renewal is refused.
+
+    With tries left, the item goes back to Queued through <code>stalled</code> and the next claim tries again;
+
+    without, the stage's <code>on_fail</code> applies, as for any failed attempt.
+    A stall counts the stage's tries as a failed attempt does, the claim's, as the engine counts them:
+    the failed attempts in a row in the current claim, plus what the stage's last attempt before the claim carried into it,
+    and an attempt that used up the stage's tries carries none, so a re-queue or an answered question gives the next claim the stage's full tries;
+    green's are the claim's, as the engine counts them, so every earlier green attempt that wasn't stopped and started in the current claim counts, a passed one too,
+    since a later stage sending the item back to green within the claim spends the same tries;
+    an attempt from an earlier claim counts only through the carry the run's last failed green attempt hands the claim.
+    The stall check skips a claim the factory stopped, under the kill switch, a pause or an operator's stop:
+    the kill switch marks each claim before it stops the cell,
+    so that cell's exit costs no try, and the attempt is left to lease expiry, which spends none, even when the switch is cleared first.
+
+    A stalled attempt of a step the SOP doesn't list, such as a base merge, goes to NeedsInput with a question, as a merge the engine can't finish does.
 
     Each lease carries a generation number that goes up on every claim,
 
@@ -1247,13 +1330,21 @@ stateDiagram-v2
 
     and marks each waiting bug item as coming first as a bug item (PBI 491).
 
-    A Queued item whose stage ended its claim while CI on the commit it pushed was still running is passed over
+    A Queued item whose stage ended its claim while CI on the commit it pushed was still running, or while a re-run of that commit's failed checks was still running, is passed over
 
-    until that CI run finishes or 60 minutes have passed since the stage began waiting on the commit.
+    until that CI run finishes or the repo's <code>ci_pending_minutes</code>, 60 by default, have passed since the stage began waiting on the commit (PBI 853).
+
+    A re-run counts as still running while a check it re-ran is pending, or still shows its old failed run, by the same URL and no later finish,
+    as the item's claim counts it, so the item isn't claimed again on CI GitHub hasn't updated yet (#974).
 
     The control plane takes a start of waiting later than its own clock as its own clock,
 
-    since a cell's clock may be skewed and a wait that began in the future would never reach the 60 minutes.
+    since a cell's clock may be skewed and a wait that began in the future would never reach the cap.
+
+    The cap is the <code>ci_pending_minutes</code> the cell waited under, from the run's pinned config,
+    which the control plane reads itself when the cell ends its claim, rather than take the cell's word for it, and the <code>ci_pending</code> transition records,
+    so the scheduler frees the item when the cell would ask, even when <code>main</code>'s config has changed since the run began.
+    Only for a wait that recorded no cap does the scheduler read the repo's <code>ci_pending_minutes</code> from its <code>.factory/config.yml</code> on <code>main</code>, as §6 "Repo config" describes.
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
@@ -1833,6 +1924,18 @@ stateDiagram-v2
 
     and files nothing.
 
+    When no open issue covers the problem and the newest covering closed <code>retro</code> issue was closed as not planned,
+
+    the factory comments on that issue with the new occurrence and a link back to the PBI the Retro was on (PBI 1028).
+
+    It files nothing then, and that issue stays closed, since the owner already decided not to do that work.
+
+    Such a comment is rare, so the worker prints one line as it starts saying the filing comments on a closed not-planned issue this way, which is the change's live evidence.
+
+    When the newest covering closed <code>retro</code> issue was closed as completed, the factory files a new retro PBI that links each closed covering issue,
+
+    and it files one the same way when the newest has no recorded close reason.
+
     Otherwise it files one retro PBI,
 
     carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
@@ -2147,7 +2250,17 @@ stateDiagram-v2
 
       The failing run is kept as evidence,
 
-      and the feature files match the lock.</td>
+      and the feature files match the lock.
+
+      Red runs <code>bdd.run</code> with the item's tag added to its filter,
+
+      such as <code>--tags "@pbi-N"</code>,
+
+      so only the item's own scenarios run in the cell,
+
+      its <code>@regression</code> ones among them.
+
+      CI's run of the full suite at Green checks every other scenario.</td>
       
       <td>Retry up to 2 times,
 
@@ -2189,6 +2302,10 @@ stateDiagram-v2
 
       and runs none of <code>bdd.run</code>, <code>commands.test</code> and <code>commands.lint</code>.
 
+      Green's brief tells its agent so: the agent runs the scenarios and unit tests its change touches,
+
+      and leaves the full suite, <code>commands.test</code> and <code>commands.lint</code> to CI, which names any scenario failing elsewhere on Green's next claim.
+
       CI still running on the commit ends the claim as at stage 7 (PBI 515):
 
       the attempt counts against no retries,
@@ -2218,9 +2335,13 @@ stateDiagram-v2
 
       and the next attempt's brief names each scenario CI failed, as the control plane reads them from the run's job log, and links the run.
 
-      CI still running 60 minutes after the push makes the item claimable,
+      CI still running <code>ci_pending_minutes</code> after the push, 60 by default, makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI on the commit once more before it asks the pending-CI question:
+
+      CI that passed by then goes on as after a pass, CI that failed goes back to Green with its failed checks as findings,
+
+      and only CI still running then is asked about.
 
       When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
 
@@ -2444,7 +2565,7 @@ stateDiagram-v2
 
       for a re-run or a push,
 
-      and after 60 minutes asks a person instead.
+      and after a fixed hour, whatever the repo's <code>ci_pending_minutes</code>, asks a person instead.
 
       A pass on the re-run counts as green,
 
@@ -2488,7 +2609,7 @@ stateDiagram-v2
 
       so a check that fails later is re-run too.
 
-      It waits until each re-run check shows a new run,
+      It reads a re-run check as finished only once it shows a new run,
 
       either at a new URL or finished later than its old run,
 
@@ -2623,9 +2744,9 @@ stateDiagram-v2
 
       then goes to Needs input (PBI 216).
 
-      CI still pending 60 minutes after the cell began waiting on a commit goes to Needs input,
+      CI still pending <code>ci_pending_minutes</code> after the cell began waiting on a commit, 60 by default, goes to Needs input,
 
-      with a question naming each check still pending.
+      with a question naming each check still pending, once a last read of CI on the commit finds it still running.
 
       While a break on main stands, as Red main in §10 describes,
 
@@ -2643,7 +2764,7 @@ stateDiagram-v2
 
       so it never goes back to stage 5 or uses up a retry,
 
-      and each commit gets its own 60 minutes (PBI 234).
+      and each commit gets its own <code>ci_pending_minutes</code> (PBI 234, PBI 853).
 
       A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
 
@@ -2721,11 +2842,38 @@ stateDiagram-v2
 
       and builds the addresser's fix on the PR's head.
 
+      A claim at Open PR that resumes such a wait before any PR exists has no PR for GitHub to judge,
+
+      so the cell asks git whether the base merges cleanly into the branch, and merges it only when it conflicts (PBI 928).
+
+      A clean base stays unmerged, and a pass on the waited commit opens the PR from that commit.
+
       A claim that resumes no wait and isn't at address,
 
       such as a claim at PR review that a restart cut short,
 
       merges the base as before.
+
+      The pending-CI question names the commit CI stayed pending on and the stage that waited,
+
+      and the first claim after a person answers it resumes that wait, from the time of the answer,
+
+      at PR review, Open PR, address or Green alike (#941).
+
+      When that wait was on a re-run of the commit's failed checks, the question names the re-run too,
+      so the claim after the answer reads the re-run without asking for a second one, and what the factory said about it goes with its question or failure (#974).
+
+      It reads CI on that commit instead of merging the base and waiting on a new CI run:
+
+      a failure goes back to stage 5 with that commit's failed checks,
+
+      a pass goes on as after a pass on that commit,
+
+      and when GitHub reports that the PR merges cleanly the claim leaves the branch as it is on GitHub and pushes nothing.
+
+      At address the threads the addresser already fixed are resolved once CI passes, without the PR addresser running again.
+
+      A claim after an answer to a question that blamed the base still merges the base (PBI 754).
 
       The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
 
@@ -2753,13 +2901,49 @@ stateDiagram-v2
 
       so its next claim reads CI rather than run the stage's agent again on a commit already pushed.
 
-      The 60 minutes run from when the stage began waiting on the commit, across claims,
+      The repo's <code>ci_pending_minutes</code> run from when the stage began waiting on the commit, across claims,
 
       so CI still running then makes the item claimable,
 
-      and its claim asks the pending-CI question.
+      and its claim reads CI on the commit once more before it asks the pending-CI question (PBI 853).
 
-      A re-run's CI is still waited on inside the claim</td></tr>
+      CI that passed by then goes on as after a pass,
+
+      and CI that failed goes back to Green with its failed checks as findings, with no pending-CI question asked.
+
+      Only CI still running at that last read is asked about, and the question names each check still pending then.
+
+      A re-run ends the claim the same way (#974).
+
+      Once the stage has asked for the re-run, it reads CI on the commit once more, at once.
+
+      A re-run that has finished by then is acted on in the claim.
+
+      One still running, or still showing its old run, ends the claim through <code>ci_pending</code>,
+
+      charging nothing,
+
+      and the repo's <code>ci_pending_minutes</code> run from when the re-run was asked for.
+
+      The stopped attempt's wait names the checks re-run, their old runs and what the factory said about the re-run,
+
+      such as a check GitHub refused and why,
+
+      and the next claim gets them back with the wait.
+
+      That claim reads CI on the commit as the re-run leaves it and asks for no second re-run.
+
+      A re-run that passed goes on as after a pass.
+
+      One that failed again is charged as before,
+
+      and the failure's message, Green's brief and any question asked about it say the check was re-run and failed again.
+
+      The pending-CI question asked while a re-run still runs carries what the factory said about the re-run too.
+
+      A re-run is rare, so the worker prints one line as it starts saying a re-run ends its claim this way, which is the change's live evidence.
+
+      A cell that holds its claim on pending CI still waits on a re-run inside the claim</td></tr>
 
       <tr><td class="num">8</td>
 
@@ -3113,11 +3297,11 @@ stateDiagram-v2
 
       as before.
 
-      CI still pending on a fix 60 minutes after the cell began waiting on it,
+      CI still pending on a fix <code>ci_pending_minutes</code> after the cell began waiting on it,
 
       here or in address,
 
-      goes to Needs input as at stage 7 (PBI 234).
+      goes to Needs input as at stage 7, after the same last read of CI (PBI 234).
 
       A finding still held after 2 replies,
 
@@ -3181,6 +3365,20 @@ stateDiagram-v2
 
       which is the factory's own DoD line.
 
+      When the PR body has a Live evidence section,
+
+      the item stays Accepted until the running factory runs a commit that contains the merge and shows that evidence,
+
+      a log line in the named resource's output or the named route's answer,
+
+      and the factory quotes it on the item's issue.
+
+      Evidence not shown live_evidence_hours after the factory began running such a commit,
+
+      24 by default,
+
+      lists the item under Waiting on you.
+
       The cell recorded its <code>dod.md</code> verdicts before the PR opened.
 
       A person ticks the lines left for them in the PR body.
@@ -3196,6 +3394,42 @@ stateDiagram-v2
       as with requested changes),
 
       and every Definition of Done line left for the person who merges is ticked.
+
+      It also leaves the PR alone while the cell's last Definition of Done check at the PR's head failed a line,
+
+      whatever GitHub and the approvals say,
+
+      and the item stays where it is with its question open (PBI 985).
+
+      The last check at a commit is the newest one the cell recorded there,
+
+      so a line that passed and then failed at the same head holds the merge,
+
+      and once the cell has checked the head, a line that failed at an older head doesn't.
+
+      A head no check ran at,
+
+      such as one a person's push or GitHub's Update branch moved the PR to,
+
+      doesn't lift a hold,
+
+      since the run's newest check at any head decides until a cell checks that head.
+
+      When a later attempt pushes a new head and every line passes there,
+
+      the poller merges the PR at that head.
+
+      While it passes a PR over for a failed line,
+
+      the item's row under Waiting on you on Floor names the PR,
+
+      each failed line with its text,
+
+      and the head,
+
+      and when no check has run at the head,
+
+      it names the last commit checked, where the line fails, apart from the head.
 
       It leaves the PR alone while a required check is pending or failing,
 
@@ -3631,6 +3865,26 @@ Feature: Export invoices to CSV
 
     since nothing then proves it red.
 
+    Red runs only the item's own scenarios (PBI 961).
+
+    Its command is <code>bdd.run</code> with <code>--tags "&lt;tag&gt;"</code> added,
+
+    such as <code>npm run bdd -- --tags "not @local" --tags "@pbi-482"</code>.
+
+    cucumber-js ANDs every <code>--tags</code> it gets,
+
+    so <code>bdd.run</code>'s own filter still holds,
+
+    and no scenario without the item's tag runs in the cell.
+
+    Another item's scenario that fails or hangs on main then can't sway Red's verdict,
+
+    and doesn't hold a WIP slot while it runs.
+
+    CI runs the full suite on the pushed commit.
+
+    Red's stage on Run detail names the command it ran.
+
     Traceability still counts every scenario,
 
     filtered or not.
@@ -3769,6 +4023,16 @@ Feature: Export invoices to CSV
 
     and waits for the work each one starts before it fires the next.
 
+    A scenario moves its clocks on together, from one timer due to the next, with a short real pause after each,
+
+    so a move of minutes costs real time for the timers that fall due in it, not for the minutes it covers (PBI 944).
+
+    A step that waits for work on the real clock, such as a worker started again taking the lock, moves them 250 ms at a time instead, with a pause after each.
+
+    A worker's first tick, and the first run of each of its other jobs, starts at once, outside a timer,
+
+    so the worker hands it to its fake clock to hold, and a move ends only once that run has ended.
+
     A closed lock connection still reaches the worker as an event,
 
     so a worker whose fake clock never moves still exits when it loses the lock.
@@ -3867,6 +4131,58 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Starting the worker again after it exits.</b>
+
+    Under <code>aspire run</code>, the worker resource runs <code>src/worker/restart.ts</code>,
+
+    which runs <code>src/worker/main.ts</code> as a child process and starts it again after it exits with a non-zero code,
+
+    as it does when it loses the worker lock (PBI 377).
+
+    Published, the worker resource runs <code>src/worker/main.ts</code> itself, so a lost lock still exits its container with code 1 and the platform starts it again (PBI 157).
+
+    Before PBI 377 nothing started it again, so one database timeout long enough to end the lock connection stopped the factory.
+
+    The first wait before a new start is 5 seconds.
+
+    Each exit that comes within 10 minutes of its start doubles the next wait, up to 5 minutes,
+
+    so a database that stays down doesn't start the worker in a tight loop,
+
+    and the factory comes back on its own within 5 minutes of the database.
+
+    A worker that ran 10 minutes or more counts as well again, so its next wait is 5 seconds.
+
+    A started worker takes the worker lock, or stands by for it, as any worker does.
+
+    A worker that exits with code 0 isn't started again.
+
+    The worker exits with code 0 when it gets SIGTERM or SIGINT, or when the supervisor that started it goes away,
+
+    and it gives the lock back first.
+
+    A worker stuck on a database that stopped answering, in its start or its stop, still exits with code 0 15 seconds after the signal (<code>STOP_WAIT_MS</code>),
+
+    so the supervisor isn't left waiting on it; its lock connection closes with the process, which gives the lock back.
+
+    When <code>aspire run</code> ends, the supervisor clears any wait, stops the worker, and starts none after.
+
+    A worker still starting then is stopped once it's up.
+
+    The dashboard shows the <code>worker</code> resource as running throughout, since that resource is the supervisor.
+
+    The worker's exits, waits and new starts show in that resource's log.
+
+    A worker that loses the lock exits once its lock connection has closed and the job under way has ended, or 5 seconds after, whichever comes first,
+
+    so a tick that claimed an item records the cell it launched, where the kill switch finds it,
+
+    and a tick stuck on a database that stopped answering doesn't hold back its exit, nor the next start.
+
+    Each exit, each wait and each start is a line in the worker's console in the Aspire dashboard.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Running the suite in parallel.</b>
 
     <code>npm run bdd</code> runs the scenarios in cucumber-js's own parallel workers (PBI 390),
@@ -3915,6 +4231,8 @@ Feature: Export invoices to CSV
     A step that starts a server in its own process does the same when the listen fails because the port is taken,
 
     and the server's start rejects then instead of ending the process.
+
+    PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
 
     A check over the step definitions names any step that breaks this rule, by file and line.
 
@@ -3980,6 +4298,16 @@ Feature: Export invoices to CSV
 
     A BFF the run didn't start is never listed, so it's left running.
 
+    PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
+
+    and the failure names each one by its process id, its port and the scenario that started it.
+
+    They don't ask whether each port such a BFF listened on is free:
+
+    once a BFF has exited, its port is the machine's again,
+
+    and a server another scenario starts beside the run may take it (PBI 829).
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.
@@ -4001,6 +4329,54 @@ Feature: Export invoices to CSV
     so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
 
     A server another run, or no run, started is in no registry of this run's, so it keeps running.
+
+    A run never hangs silently (#649).
+
+    It has an idle window, <code>BDD_IDLE_SECONDS</code> seconds, 600 when unset,
+
+    and says at its start the window it watches for.
+
+    Each time cucumber-js prints or a scenario finishes, the window starts again.
+
+    Until the first scenario starts, a loading window of 600 seconds applies instead, or the idle window when that is longer,
+
+    since loading the suite prints nothing and can take far longer than a short idle window.
+
+    Once it passes with neither,
+
+    the run says it was stopped because no worker produced output and no scenario finished for that long,
+
+    names each worker that was running a scenario, with the scenario, the step it was in and its thread's JavaScript stack,
+
+    kills cucumber-js and every process under it,
+
+    and exits 124.
+
+    The stacks come from a diagnostic report Node writes when the run signals cucumber-js,
+
+    which holds even a thread blocked for good.
+
+    A run that keeps printing or finishing scenarios is never stopped,
+
+    and its exit status is cucumber-js's.
+
+    The worker threads share the nested-run slots in a temp directory named for the cucumber-js process's id and start time,
+
+    not its id alone.
+
+    A process killed while it held a slot leaves the slot's directory behind,
+
+    and process ids come round again,
+
+    so a later run that got that id found both slots taken for good,
+
+    and each of its workers waited at its first nested run until the cell's command timeout.
+
+    The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
+
+    since main holds the fix once it merges (#990).
+
+    Its checks ask that the branch holds the fix's merge, not main's newest commit, so a branch cut before main moved on passes them too (#997).
 
     <span class="tag call">My call</span></li>
 
@@ -4973,6 +5349,20 @@ Feature: Export invoices to CSV
 
     so Run detail shows the reviewer needed a second ask (PBI 190).
 
+    An <code>APPROVED</code> the reviewer calls provisional, for want of a full-suite result, or makes wait on one, such as "pending a green full-suite run" or "assuming the full suite passes", isn't read as one, though one that says it is not provisional is, and so is one whose waiting word, such as "the pending-CI path", sits on a line that doesn't name the approval:
+
+    it gets the same one restate, and one still provisional sends the item to NeedsInput.
+
+    Each round's brief names where the full suite passed at the head it reviews,
+
+    a passing Green gate run there, this claim's or an earlier one's, or else a passing CI check that a <code>dod.md</code> <code>ci:</code> line names, with its URL,
+
+    and tells the reviewer to run no full suite,
+
+    while it may run a single scenario with the repo's tag filter, or a single test file, to check a finding.
+
+    With no such result on record, the brief still tells it to run no full suite, since CI runs it on the PR's head (PBI 827).
+
     The repo host posts its findings as one review at that commit,
 
     with a body and line comments,
@@ -5706,7 +6096,9 @@ commands:                       # what the SOP's cmd checks call
   test: npm test
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
-command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs</pre>
+command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
+live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence
+ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks</pre>
 
   <ul>
 
@@ -5884,6 +6276,17 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
 
     and a run that sent its output to a file is told to read that file.
 
+    The cell runs it in bash with <code>pipefail</code> set, not exported, so a bash the suite itself starts runs as it does in the gate and CI,
+
+    so a suite that fails reports its own exit status even when a filter later in the pipe, such as <code>grep</code>, exits 0,
+
+    and a <code>bash -c</code> call inside it does the same, given <code>-o pipefail</code> in its own options.
+
+    A test run the agent runs in its own shell gets the same <code>pipefail</code>,
+
+    and each test run, whichever shell runs it, has <code>FACTORY_PG_BIN</code> and <code>BDD_WORKERS</code> as the cell image sets them (PBI 827).
+    The worker prints a line saying so once as it starts, as the change's live evidence.
+
     When the cell stopped the run at its limit, the stage gets the message a gate command gets then (PBI 437).
 
     The run starts in the agent's working directory when that lies inside the checkout, and at the checkout root otherwise.
@@ -5901,6 +6304,44 @@ command_timeout_minutes: 15     # optional: the minutes a cell gives each comman
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
 
     This repo sets 40.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Live evidence hours.</b>
+
+    <code>live_evidence_hours</code> sets how many hours after the running factory began running a commit with an item's merge
+
+    the factory waits for the item's live evidence before Floor lists it under Waiting on you.
+
+    It's 24 when the key is missing.
+
+    As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
+
+    and the readiness check's failed line names <code>live_evidence_hours</code> (PBI 960).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Pending-CI cap.</b>
+
+    <code>ci_pending_minutes</code> sets how many minutes the factory waits on CI still running on a commit a stage pushed before it asks the pending-CI question.
+
+    The scheduler passes the item over while that CI runs, until the cap has passed since the stage began waiting on the commit,
+    using the cap the cell read from the run's pinned config and recorded on its <code>ci_pending</code> transition,
+    and the config on <code>main</code> only for a wait that recorded none,
+
+    and a cell that waits on CI on a fix inside its claim, in PR review or address, waits that long too.
+
+    The claim made once the cap has passed reads CI once more first,
+
+    and asks only when CI is still running then.
+
+    It's 60 when the key is missing.
+
+    As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
+
+    and the readiness check's reason names <code>ci_pending_minutes</code>.
+
+    This repo sets 90, since its full suite in CI can run past an hour (PBI 853).
 
     <span class="tag call">My call</span></li>
 
@@ -6009,6 +6450,46 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   And <code>wall_clock</code> counts each cell's own time from its start,
 
   because a clock across claims needs the control plane to keep it.
+
+  <span class="tag call">My call</span></p>
+
+  <p><b>Time limits and failure reasons.</b>
+
+  A stage's <code>timeout</code>, such as <code>90m</code> or <code>2h</code>, limits how long its own agent call may run (#756).
+
+  The limit counts from the call's start on the cell's clock.
+
+  A call still running at the limit is stopped,
+
+  and its attempt fails as timed out.
+
+  Within a stage's retries the next attempt runs,
+
+  and anywhere else the item is blocked with the reason.
+
+  Every attempt the engine reports failed carries a <code>failureReason</code>,
+
+  which the cell API keeps in <code>stage_run.failure_reason</code>.
+
+  The engine picks the first of these that it knows:
+
+  the time limit,
+
+  the text of an error it didn't expect,
+
+  the exit code of an agent process that died before it said anything,
+
+  the last message of an agent call that ended in failure,
+
+  what the attempt's gate found,
+
+  or the agent's last reply.
+
+  With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
+
+  An address attempt whose addresser ends by saying it failed now fails,
+
+  and nothing it left is pushed or posted.
 
   <span class="tag call">My call</span></p>
 
@@ -6333,6 +6814,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and an item that failed on <code>main</code> from its move to Failed.
 
       Each row says why it waits.
+
+      A question or review row whose PR the poller passes over for a failed Definition of Done line also says the factory won't merge the PR,
+
+      naming each failed line and the PR's head,
+
+      and, when no check has run at that head, the last commit checked, where the line fails (PBI 985).
 
       "Production Line" holds the factory's own work,
 
@@ -7860,6 +8347,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
 
+    A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
+
     A conflict the agent can't resolve goes to Needs input.
 
     The cell fetches the base once per claim,
@@ -8081,6 +8570,52 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so a re-check that changes nothing makes no noise.
 
     Floor and Run detail show when each such item was last re-checked (PBI 369).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Live evidence before Done.</b>
+
+    CI passing on <code>main</code> proves a change passes its tests, not that the factory now running it behaves as the change meant.
+
+    So a repo's <code>dod.md</code> can require a section of the PR body: a line naming the PR body and a quoted section, such as this repo's <code>"Live evidence"</code> line.
+
+    The cell checks such a line against the summary Open PR's agent wrote, before the PR opens.
+
+    A summary without the section fails the line, naming the missing section, and no PR opens until a later attempt adds it.
+
+    One with the section goes to the judge with the summary.
+
+    Before Open PR the cell holds no summary, so the line passes there, saying Open PR checks it.
+
+    The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
+
+    A backtick span on a line of its own is the log line, ahead of code the section's prose names, such as a function; otherwise the first backtick span is.
+
+    The trailer the factory adds after the cell's summary, a line <code>Refs #N</code> followed by "Reviewed against" the review policy, ends the section, so the policy file it names is never read as the log line.
+
+    When CI passes on <code>main</code> for an item whose merged PR names such evidence, the item stays Accepted, and the run records the evidence.
+
+    On each tick the factory then reads the commit it runs.
+
+    While that commit is older than the merge, nothing moves.
+
+    Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
+
+    The worker asks the route of the API's own app, which it builds in its own process, so the answer is the one the commit it runs gives.
+
+    That app reads the same database, never listens on a port, answers GET only, and reads every <code>/v1</code> request as a viewer's, with no token.
+
+    It won't answer <code>/v1/blobs/*</code>, whose transcripts mustn't be quoted on an issue, or <code>/v1/events</code>, which never ends, and it asks a BFF path <code>/bff/v1/*</code> as <code>/v1/*</code>.
+
+    Only items of the repo the factory runs are held: a change merged into another repo the factory serves never runs in the factory, so such an item is Done when CI passes on <code>main</code>, as before.
+
+    When it shows, the item moves to Done, and its issue gets one comment quoting the line with its time, or the answer, and naming the commit the factory runs.
+
+    When it hasn't shown <code>live_evidence_hours</code> after the factory first ran a commit with the merge, the item stays Accepted,
+
+    and Floor lists it under Waiting on you, naming the check, what the factory found and the commit it runs.
+
+    A PR body with no such section, one naming nothing in backticks, or one the factory can't read moves the item to Done when CI passes, as before (PBI 960).
 
     <span class="tag call">My call</span></li>
 
@@ -8349,17 +8884,67 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
-    When the cell API turns down an attempt's <code>started</code> stage report,
-    or the one that ends it,
-    with 400,
+    A stage attempt whose push fails ends its claim at once (PBI 634),
+    whether GitHub rejected the push,
+    a repository rule on GitHub declined it,
+    or the network still failed it after its retries.
+    The cell reports the attempt failed with the push's error as its message,
+    ahead of any note the stage made, such as the command Red ran,
+    since the cell API keeps only a message's first 500 characters,
+    and that report ends the claim,
+    since the cell exits on the error next.
+    The item goes back to Queued at the same stage through the event <code>attempt_failed</code>,
+    which names the attempt and carries its message,
+    so its history says the push failed rather than that a lease ran out,
+    and its WIP slot is free at the next tick.
+    A push GitHub declines every time,
+    as a rule requiring signed commits does,
+    would otherwise loop through claim, stage and failed push.
+    So the third claim in a row of the run to end on a failed push at one stage
+    sends the item to Failed through <code>retries_exhausted</code> instead of to Queued,
+    with the number of failed pushes,
+    the run's attempts,
+    and a question that names the stage and carries the push's error,
+    so a person looks at it.
+    Any other end of a claim,
+    or a failed push at another stage,
+    breaks the row.
+    An operator's stop on the item keeps the claim, as it does for a stopped attempt.
+    A cell that can't reach the cell API to report the failure,
+    or that stops answering,
+    still has its claim ended by the expiry sweep once its lease runs out.
+    When the cell API turns down one of the cell's reports with a 4xx other than 409,
     the report changed nothing,
-    and sending it again would get the same answer (PBI 784).
-    The cell reports the attempt failed instead,
+    and sending it again would get the same answer (PBI 784, #806).
+    That covers an attempt's <code>started</code> stage report and the one that ends it,
+    the <code>ci_pending</code> report of an attempt that ends its claim on running CI,
+    Green's gate-run report,
+    the Definition of Done verdicts,
+    a transition,
+    the PR the cell opened,
+    the release of its claim,
+    the run's move to another SOP
+    and the upload of an attempt's transcript or scenario results.
+    The cell sends the report no second time.
+    It reports the attempt failed instead,
     without what was turned down,
-    and blocks the item with a question that quotes the cell API's reason.
+    and blocks the item with a question that names the report and the status and quotes the cell API's reason.
     The item leaves InProgress at once,
     so its WIP slot goes to the next item at the next tick rather than at lease expiry,
     and a person looks at the fault before a later claim sends the report again.
+    A 409 is still a lost lease:
+    the cell stops and asks nothing.
+    A 503 is still retried after 10, 20, 40 and 80 seconds.
+    The cell logs each refusal with its route,
+    the run's id,
+    the status and the reason.
+    When the block is turned down as well,
+    or the failed-attempt report that follows any report but a failed one,
+    the cell exits with a non-zero code and no stack trace,
+    and the expiry sweep ends the claim if the block didn't.
+    When the report turned down first was already the attempt's failed report,
+    the plain failed report after it is best effort,
+    so the cell ends <code>waiting</code> once the block goes through.
 
     When GitHub answers the cell API 5xx or can't be reached,
 
@@ -9853,7 +10438,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       transcript_ref,
 
-      message</td></tr>
+      message,
+
+      failure_reason.
+
+      A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
+
+      Any other attempt's is null.</td></tr>
 
       <tr><td>readiness_check</td>
 

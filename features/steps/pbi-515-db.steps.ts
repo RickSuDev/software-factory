@@ -57,6 +57,7 @@ const WAITING_ON_CI = /waiting on CI/i;
 
 /** The stages each stage's run has passed before it, as the run reaches it. */
 export const BEFORE: Record<string, string[]> = {
+  red: ["understand", "specify", "sign-off"],
   green: ["understand", "specify", "sign-off", "red"],
   "open-pr": ["understand", "specify", "sign-off", "red", "green", "self-review"],
   "pr-review": ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr"],
@@ -80,7 +81,7 @@ export function ctx(world: object): Ctx {
 
 const floor = (world: object) => ((world as { pbi515floor?: boolean }).pbi515floor === true);
 
-Before({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-853) and @db) or (@pbi-853 and @ac-2)", ...long }, async function ({ pickle }) {
+Before({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853) and @db) or (@pbi-853 and @ac-2)", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -99,7 +100,7 @@ Before({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-853) and @db) or (@pb
   p17(this).ticked = true;
 });
 
-After({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-853) and @db) or (@pbi-853 and @ac-2)", ...long }, async function () {
+After({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853) and @db) or (@pbi-853 and @ac-2)", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {

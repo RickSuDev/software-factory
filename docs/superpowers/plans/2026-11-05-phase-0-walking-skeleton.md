@@ -2133,10 +2133,13 @@ Azure comes in Task 19.
     which runs `startAppHost` from `src/apphost/start.ts` first,
     so the checks finish before any resource starts.
     On `main` it runs `git pull --ff-only` in the repo root and stops on a failed pull with git's stderr.
-    The AppHost has built its resource graph before it pulls,
+    The AppHost has loaded `aspire-apphost/apphost.mts` and `src/apphost/` before it pulls,
     so it reads `git rev-parse HEAD` before the pull and,
     after one that succeeds,
-    warns asking for `aspire run` again when `git diff --name-only <before> HEAD -- aspire-apphost/` lists anything.
+    stops the start before any resource starts when `git diff --name-only <before> HEAD -- aspire-apphost/ src/apphost/` lists anything (PBI 957).
+    Its message names each listed file and says to run `aspire run` again.
+    The checkout stays at the pulled commit, so the next start's pull finds nothing new and the resources start.
+    When git can't run that diff, it warns and carries on.
     On any other branch,
     or none,
     it warns and pulls nothing.
@@ -2156,7 +2159,7 @@ Azure comes in Task 19.
     so `tsconfig.apphost.json`,
     rooted in `aspire-apphost/`,
     never compiles `src/`.
-    `src/apphost/start.test.ts` and `features/pbi-205-apphost-pull-and-docker.feature` cover the checks against fake git,
+    `src/apphost/start.test.ts`, `features/pbi-205-apphost-pull-and-docker.feature` and `features/pbi-957-apphost-change-pulled-stops-the-start.feature` cover the checks against fake git,
     Docker and clock,
     and `src/apphost/node-start.test.ts` covers the real deps.
     Cell image at start (PBI 206).
@@ -3289,7 +3292,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate" }>; // the issue itself, read directly (PBI 520), and how it was closed (PBI 426)
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), and whether it was deleted (PBI 579)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -3440,7 +3443,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       and answers whether it's closed and which labels it carries (PBI 520).
       A closed issue also says how it was closed, from its `state_reason`: completed, not planned or a duplicate (PBI 426).
       One closed before GitHub kept a reason says nothing.
-      Any failed read throws, a 404 too, since GitHub answers 404 for a repo the App can no longer see.
+      A deleted issue answers as closed, with no labels and `deleted: true` (PBI 579):
+      one GitHub answers 410 Gone or 404 for while `GET /repos/{owner}/{repo}` reads with `has_issues: true`.
+      Any other failed read throws: a 404 in a repo that answers 404 too,
+      since GitHub answers 404 for a repo the App can no longer see,
+      or a 410 or 404 in a repo with Issues turned off,
+      since GitHub answers 410 for every issue in such a repo.
       With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
       `comment`,
@@ -3724,6 +3732,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 reads its issue through `readIssue`,
     with the repo the item stores,
     and withdraws it only if the issue is closed or has lost the opt-in label.
+    A deleted issue counts as closed,
+    so its item is withdrawn, its PR closed and its WIP slot freed (PBI 579).
     A read that fails or finds no issue leaves the item put, and the poll logs it.
     A read that holds fewer than 90% of the items in `backlog_source.board_count`,
     the count the last read held,

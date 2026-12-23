@@ -576,7 +576,13 @@ flowchart LR
 
       and is withdrawn only if that issue is closed or has lost the opt-in label.
 
-      If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
+      An issue that was deleted counts as closed, so its item is withdrawn as a closed issue's is, its PR closed and its WIP slot freed (PBI 579).
+
+      An issue read that answers 410 Gone means the issue was deleted, when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 410 for every issue in a repo with Issues turned off.
+
+      An issue read that answers 404 means the issue was deleted only when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 404 for an issue in a repo the App can't see.
+
+      If the issue can't be read, its repo answering 404 too or the read failing any other way, the item stays put, the poll logs the failed read and the next poll looks again.
 
       A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
 
@@ -9344,6 +9350,24 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     stops the start with git's own message,
 
     and no resource starts.
+
+    By the time it pulls,
+
+    <code>aspire run</code> has loaded <code>aspire-apphost/apphost.mts</code> and the start code under <code>src/apphost/</code>,
+
+    so a pull that changes any file under <code>aspire-apphost/</code> or <code>src/apphost/</code> stops the start too,
+
+    before any resource starts (PBI 957).
+
+    The console names each changed AppHost file and says to run <code>aspire run</code> again.
+
+    The checkout stays at the pulled commit,
+
+    so the next <code>aspire run</code> loads the pulled AppHost,
+
+    its pull finds nothing new,
+
+    and the resources start.
 
     On any other branch,
 

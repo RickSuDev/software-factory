@@ -2905,6 +2905,11 @@ stateDiagram-v2
 
       and the repo's <code>ci_pending_minutes</code> run from when the re-run was asked for.
 
+      A re-run check the repo host doesn't list yet counts as still running too, since its old run is gone and its new one isn't there (#1053).
+      CI then answers <code>none</code>, or a pass on the other checks, and neither is a pass of the re-run.
+      So the attempt's message says the re-run hadn't finished, never that it passed, and Green's gate doesn't run in the cell on that read.
+      A Green attempt that goes on from that wait runs no agent, so when it finds the re-run failed again, its message is the CI failure it's charged for.
+
       The stopped attempt's wait names the checks re-run, their old runs and what the factory said about the re-run,
 
       such as a check GitHub refused and why,

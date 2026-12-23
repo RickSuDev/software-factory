@@ -1989,7 +1989,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // counts as CI still running, so it ends the claim too, under the cap from `since`.
   // PBI 853: the cap is the repo's `ci_pending_minutes`. Once it has passed, CI is read once more, at once, before the
   // question is asked, so a run that finished just then goes on as after a pass, or back to Green on a failure.
-  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean> }): Promise<CheckAnswer> => {
+  // #1053: with `rerun`, `running` is asked whatever CI answered, not only on a failure: right after a re-run is asked
+  // for, the repo host may list no run of the re-run check at all, and CI then answers `none`, or success on the other
+  // checks, while the re-run hasn't finished.
+  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean>; rerun?: boolean }): Promise<CheckAnswer> => {
     const began = (first?.since ?? d.now()).getTime();
     let lastRead = false;
     for (;;) {
@@ -2012,7 +2015,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const now = await git.branchHead({ signal: fence.signal });
         if (now && now !== sha) throw new Superseded(sha, now);
       } else if (!running) {
-        running = s.status === "failure" && !!first?.running && await first.running();
+        running = (s.status === "failure" || !!first?.rerun) && !!first?.running && await first.running();
         if (!running && !(stale && await stale())) return s;
       }
       const waited = d.now().getTime() - began;
@@ -2070,7 +2073,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const running = asked && api.ciChecks ? async () => rerunRunning(sha, asked)
       : api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha) ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
     const endClaim = !d.holdClaimOnPendingCi;
-    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim, running });
+    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim, running, rerun: !!asked });
     if (asked) {
       rerunWaits.delete(sha);
       if (current && asked.notes?.length) current.notes = [...(current.notes ?? []), ...asked.notes];
@@ -2087,6 +2090,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const now = await orNull(api.ciChecks!(sha));
     if (!now) return false;
     if (now.some((c) => asked.checks.includes(c.name) && c.conclusion === "pending")) return true;
+    // #1053: a re-run check the repo host doesn't list yet hasn't finished: its old run is gone and the new one isn't there.
+    if (asked.checks.some((name) => !now.some((c) => c.name === name))) return true;
     return (asked.old ?? []).some((old) => !now.some((c) => c.name === old.name && rerunShown(old, c)));
   };
   const stillRunning = (checks: CiCheck[] | null) => !!checks && checks.some((c) => c.conclusion === "pending");
@@ -2156,7 +2161,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let again: CheckAnswer;
     if (endClaim) {
       rerunWaits.set(sha, asked);
-      again = await waitForChecks(sha, undefined, { since: d.now(), endClaim, running: stale }).catch((e: unknown) => {
+      again = await waitForChecks(sha, undefined, { since: d.now(), endClaim, running: stale, rerun: true }).catch((e: unknown) => {
         throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun) : e;
       });
       rerunWaits.delete(sha);
@@ -2376,7 +2381,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // The log's tail goes too only when CI named no failing scenario, so the brief names none that passed.
       const findings = ciFindings(f, "Green's commit");
       const logs = f.checks.some((c) => c.failingTests.length) ? null : ciLogs(`CI failed on ${sha}, Green's commit`, failedLogs.get(sha) ?? []);
-      return !logs ? findings : f.checks.length ? [...findings, logs] : [logs];
+      const out = !logs ? findings : f.checks.length ? [...findings, logs] : [logs];
+      // #1053: an attempt that goes on from a CI wait ran no agent, whose reply would be its message, so the failure it's
+      // charged for is its message, after what the factory said about re-running the checks.
+      if (waited && current && current.message === undefined) current.message = out.join("\n");
+      return out;
     }
     const inCell = (why: string) => {
       if (current) current.notes = [...(current.notes ?? []), `${why}, so Green's gate ran in the cell.`];

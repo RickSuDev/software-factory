@@ -715,8 +715,9 @@ A task that touches one of them follows this section and does not restate it.
    `backToGreen` adds the re-run sentences that name a failed check to Green's findings,
    and the pending-CI question adds every sentence the factory said about re-running the commit.
    With `holdClaimOnPendingCi` a re-run's CI is still waited on inside the claim.
+   A re-run check `/ci-checks` doesn't list yet counts as still running (#1053).
    A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
-   as #974's live evidence (PBI 960).
+   as #974's live evidence (PBI 960), and `CI_RERUN_UNLISTED_LINE` from the same file as #1053's.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -1380,6 +1381,15 @@ A task that touches one of them follows this section and does not restate it.
       A check with neither a URL nor a `completedAt`,
       or a `/ci-checks` that can't be read,
       is taken as it reads.
+      A re-run check `/ci-checks` doesn't list at all counts as still running too (#1053):
+      right after the ask, GitHub may list neither its old run nor its new one,
+      and `GET /checks` then answers `none`, or `success` on the other checks.
+      So the wait on a re-run asks whether it still runs whatever `/checks` answered, not only on `failure`,
+      the claim ends through `ci_pending`,
+      Green's gate doesn't run in the cell on that read,
+      and `rerunNotes` says such a check's re-run hadn't finished, never that it passed.
+      A Green attempt that goes on from that wait, runs no agent and finds the re-run failed again
+      takes the CI failure's findings as its message.
       A pass on the re-run counts as green,
       so the stage goes on as if CI had passed the first time.
       A re-run that fails again is charged as before,

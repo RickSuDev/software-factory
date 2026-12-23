@@ -55,6 +55,7 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
+import { pbi947 } from "./pbi-947.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -529,6 +530,8 @@ When("GitHub delivers that a check suite completed on {string}", long, async fun
 });
 
 Then("the factory re-ran no check on {string}", function (sha: string) {
+  // #947's cell scenarios name a labelled commit, re-run (or not) through PBI 233's cell API re-runs.
+  if (pbi947.active(this)) return pbi947.reranNone(this, sha);
   const c = pollCtx(this);
   polled(c);
   const reruns = c.host!.reruns.filter((r) => r.key.endsWith(`@${sha}`));

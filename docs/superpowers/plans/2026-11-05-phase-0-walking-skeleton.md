@@ -625,6 +625,20 @@ A task that touches one of them follows this section and does not restate it.
    so the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
    CI still running on the merged head ends this claim too,
    with `ciPending` naming that commit.
+   Since #947 the claim first reads the branch's head on origin with `ls-remote`.
+   When a person pushed there while the item waited,
+   so the head is no longer the waited commit,
+   the claim re-runs none of the waited commit's checks,
+   which would cancel CI on the person's commit.
+   It reads `/checks` on the waited commit once, only to find a run the push cancelled,
+   which ends the attempt through `ci_superseded` as before (#423).
+   A clone that predates the person's push, as when they push while setup runs,
+   ends the attempt the same way, charging no retry,
+   rather than pushing a head GitHub would reject.
+   It reads CI on the head instead, as on a commit it pushed:
+   CI still running ends the claim with `ciPending` naming the head and `since` now,
+   and a failure is re-run once there and charged on the head.
+   The attempt gets a note naming both commits.
    Since PBI 809 a claim at address,
    or a claim at any stage that resumes a `ciWait` on a PR,
    whether the wait is green's, open-pr's, pr-review's or address's,
@@ -2129,10 +2143,13 @@ Azure comes in Task 19.
     which runs `startAppHost` from `src/apphost/start.ts` first,
     so the checks finish before any resource starts.
     On `main` it runs `git pull --ff-only` in the repo root and stops on a failed pull with git's stderr.
-    The AppHost has built its resource graph before it pulls,
+    The AppHost has loaded `aspire-apphost/apphost.mts` and `src/apphost/` before it pulls,
     so it reads `git rev-parse HEAD` before the pull and,
     after one that succeeds,
-    warns asking for `aspire run` again when `git diff --name-only <before> HEAD -- aspire-apphost/` lists anything.
+    stops the start before any resource starts when `git diff --name-only <before> HEAD -- aspire-apphost/ src/apphost/` lists anything (PBI 957).
+    Its message names each listed file and says to run `aspire run` again.
+    The checkout stays at the pulled commit, so the next start's pull finds nothing new and the resources start.
+    When git can't run that diff, it warns and carries on.
     On any other branch,
     or none,
     it warns and pulls nothing.
@@ -2152,7 +2169,7 @@ Azure comes in Task 19.
     so `tsconfig.apphost.json`,
     rooted in `aspire-apphost/`,
     never compiles `src/`.
-    `src/apphost/start.test.ts` and `features/pbi-205-apphost-pull-and-docker.feature` cover the checks against fake git,
+    `src/apphost/start.test.ts`, `features/pbi-205-apphost-pull-and-docker.feature` and `features/pbi-957-apphost-change-pulled-stops-the-start.feature` cover the checks against fake git,
     Docker and clock,
     and `src/apphost/node-start.test.ts` covers the real deps.
     Cell image at start (PBI 206).

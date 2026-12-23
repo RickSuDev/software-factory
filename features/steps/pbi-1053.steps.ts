@@ -196,9 +196,10 @@ function installMine(world: object) {
     }) as unknown as CellCtx["checks"];
     const apiExtra: Record<string, unknown> = {
       ...extra,
-      async ciChecks(sha: string): Promise<CiCheck[]> {
+      async ciChecks(sha: string): Promise<CiCheck[] | null> {
         const list = listed(world, sha);
-        if (list) return list;
+        // The GitHub repo host answers null, not [], when the commit lists no check run.
+        if (list) return list.length ? list : null;
         return innerCi ? innerCi(sha) : [];
       },
       async pendingChecks(sha: string): Promise<string[]> {

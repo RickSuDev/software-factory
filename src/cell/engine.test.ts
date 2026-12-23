@@ -1604,7 +1604,8 @@ describe("runCell", () => {
       let rerun = false;
       const h = harness({});
       h.deps.api.checks = async () => (rerun ? { status: others.length ? "success" : "none", failedChecks: [] } : { status: "failure", failedChecks: [] });
-      h.deps.api.ciChecks = async () => rerun ? others : [...others, { name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+      // The GitHub repo host answers null, not [], when the commit lists no check run.
+      h.deps.api.ciChecks = async () => rerun ? (others.length ? others : null) : [...others, { name: "unit", conclusion: "failure", url: "https://ci/unit" }];
       h.deps.api.rerunFailedChecks = async () => { rerun = true; };
       assert.equal(await h.run(), "stopped");
       assert.ok(rerun);

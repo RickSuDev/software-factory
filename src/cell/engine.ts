@@ -2088,8 +2088,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // one this claim asks for, which its stopped report hands the next claim.
   const rerunWaits = new Map<string, CarriedRerun>();
   const rerunRunning = async (sha: string, asked: CarriedRerun) => {
-    const now = await orNull(api.ciChecks!(sha));
-    if (!now) return false;
+    // A `/ci-checks` that can't be read is taken as it reads, so it comes back undefined, apart from null.
+    const now = await api.ciChecks!(sha).catch((e: unknown) => {
+      if (e instanceof LeaseLost) throw e;
+      console.error("reading CI's checks failed, so the re-run is taken as CI reads:", e);
+      return undefined;
+    });
+    if (now === undefined) return false;
+    // #1053: `/ci-checks` answers null when the repo host lists no check run at all, so no re-run check is listed yet.
+    if (!now) return true;
     if (now.some((c) => asked.checks.includes(c.name) && c.conclusion === "pending")) return true;
     // #1053: a re-run check the repo host doesn't list yet hasn't finished: its old run is gone and the new one isn't there.
     if (asked.checks.some((name) => !now.some((c) => c.name === name))) return true;

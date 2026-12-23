@@ -1398,6 +1398,8 @@ A task that touches one of them follows this section and does not restate it.
       A re-run check `/ci-checks` doesn't list at all counts as still running too (#1053):
       right after the ask, GitHub may list neither its old run nor its new one,
       and `GET /checks` then answers `none`, or `success` on the other checks.
+      A `/ci-checks` that answers `null`, as the GitHub repo host does when the commit lists no check run,
+      lists no re-run check either, so it counts as still running, apart from one that can't be read.
       So the wait on a re-run asks whether it still runs whatever `/checks` answered, not only on `failure`,
       the claim ends through `ci_pending`,
       Green's gate doesn't run in the cell on that read,

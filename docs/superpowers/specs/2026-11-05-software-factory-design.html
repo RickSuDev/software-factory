@@ -9313,7 +9313,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     <code>aspire run</code> has loaded <code>aspire-apphost/apphost.mts</code> and the start code under <code>src/apphost/</code>,
 
-    so a pull that changes a file under either stops the start too,
+    so a pull that changes any file under <code>aspire-apphost/</code> or <code>src/apphost/</code> stops the start too,
 
     before any resource starts (PBI 957).
 

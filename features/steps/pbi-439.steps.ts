@@ -63,7 +63,7 @@ const CREDENTIAL_ASK = "It needs the payment provider's live API key.";
 const CREDENTIAL_FLAG = "asks for the payment provider's live API key";
 const named = (screen: string) => `Shoppers with a saved card pay on ${screen} without typing it again.`;
 /** What the coding model rewrites the body to when the scenario says nothing of it. */
-const REWRITE = named("the checkout page");
+export const REWRITE = named("the checkout page");
 const RULES_HEADING = "## Changes the factory's rules";
 /** Spec §6 on main, which a rewrite's rules section quotes as its Before. */
 const MAIN_6 = "A lease lasts ten minutes and the worker renews it every minute.";
@@ -222,13 +222,14 @@ async function proposal(world: object): Promise<ProposedRewrite> {
   return ps[0];
 }
 
-Before({ tags: "@pbi-439", ...long }, async function () {
+// PBI 880's feature runs on these steps too.
+Before({ tags: "@pbi-439 or @pbi-880", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-BeforeStep({ tags: "@pbi-439" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-439 or @pbi-880" }, function ({ pickleStep }) {
   ctx(this).stepType = pickleStep.type;
 });
 
@@ -790,7 +791,8 @@ Then("item {string}'s issue body reads {string}", long, async function (e: strin
   assert.equal(leadOf(await issueBody(this)), lead);
 });
 
-async function fresh(world: object): Promise<string[]> {
+/** The board item's comments since the last mark (PBI 880 reads them too). */
+export async function fresh(world: object): Promise<string[]> {
   const it = item(world);
   const all = await ctx395(world).fake!.comments(it.ext);
   return all.slice(commentCtx(world).commentsBefore.get(it.ext) ?? 0);
@@ -818,10 +820,18 @@ Then("item {string}'s issue has exactly one comment saying the factory applied a
   assert.equal(all.length, 1, `item ${e}'s issue has ${all.length} comments saying the factory applied an accepted rewrite:\n${all.join("\n---\n")}`);
 });
 
+/** True when comment `c` says a rewrite is proposed on the item's page for the owner to accept. */
+export const saysProposed = (c: string) => /rewrite/i.test(c) && /propos/i.test(c) && /item['’]?s page|item page/i.test(c) && /owner/i.test(c) && /accept/i.test(c);
+
+/** The coding model's rewrite of the item's body is `body` (PBI 880). */
+export function willRewrite(world: object, body: string): void {
+  ctx(world).reply = { body };
+}
+
 Then("the board item has a new readiness comment saying a rewrite is proposed on the item's page for the owner to accept", long, async function () {
   polled(pollCtx(this));
   const all = await fresh(this);
-  const ok = all.some((c) => /rewrite/i.test(c) && /propos/i.test(c) && /item['’]?s page|item page/i.test(c) && /owner/i.test(c) && /accept/i.test(c));
+  const ok = all.some(saysProposed);
   assert.ok(ok, `no new comment says a rewrite is proposed on the item's page for the owner to accept:\n${all.join("\n---\n") || "(no new comment)"}`);
 });
 

@@ -50,6 +50,7 @@ import { checksNow, install as install233 } from "./pbi-233.steps.ts";
 import { addRule, checksAt, ctx as ci292, install as install292, keyOf, settled, shaOf } from "./pbi-292.steps.ts";
 import { install as install423, nextClaim, pushWhileWaiting, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi550 } from "./pbi-550.steps.ts";
+import { pbi806 } from "./pbi-806.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
@@ -448,6 +449,8 @@ function assertEndedOnRunningCi(world: object, calls: Call[], claim: number, lab
 }
 
 Then("the cell ended its claim while CI on {string} was still running", function (label: string) {
+  // #806: the stopped report the cell API turned down is followed by the failed report and the block.
+  if (pbi806.active(this)) return pbi806.endedOnRunningCi(this, label);
   if (pbi807.active(this)) return pbi807.endedOnRunningCi(this, label);
   // PBI 550's Green ends its claim on running CI on a commit its own steps label.
   if (pbi550.active(this)) return pbi550.endedOnRunningCi(this, label);

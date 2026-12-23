@@ -158,7 +158,7 @@ BeforeStep({ tags: "@pbi-784 and not @db" }, function ({ pickleStep }) {
 // ---- the cell's claim against the real cell API ----
 
 /** The item the cell works on, InProgress at `stage` in this cell, and leased. */
-async function inCell(world: object, name: string, stage: string, until?: Date): Promise<string> {
+export async function inCell(world: object, name: string, stage: string, until?: Date): Promise<string> {
   if (!p89(world).origin) await startControlPlane(world);
   await repo(world);
   const id = p265(world).items.get(name)?.id ?? await newItem(world, name, "InProgress");

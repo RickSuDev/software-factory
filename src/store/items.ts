@@ -134,6 +134,9 @@ const LATEST_DECISION = `(select q.decision from question q where q.item_id = i.
            order by q.answered_at desc nulls last, q.asked_at desc limit 1)`;
 // The bug item of a break on main that still stands (PBI 255), ahead of everything else, Start now included.
 const MAIN_BREAK_BUG = `exists (select from main_break b where b.bug_item_id = i.id and b.cleared_at is null)`;
+// #1058: an item is a bug item when it carries the board's "bug" label (PBI 378) or is the bug item of a break on main,
+// standing or cleared. A break that cleared with no fix merged leaves its bug item queued, ordered as any bug item is.
+const BUG = `(i.bug_label or exists (select from main_break b where b.bug_item_id = i.id))`;
 // PBI 320: an item is final-stage on its own while its open run's PR is open and it's in the review loop: InReview,
 // or Queued or InProgress with next_stage at address. A passed address leaves next_stage there (stageAfter), so the
 // pr-review the same claim runs after it counts too. PBI 494: a CI failure on address's commit sends the run back to
@@ -165,12 +168,13 @@ const LENDS = `(${LIVE} or i.state = 'FeatureChangeRequest')`;
  * and those of the items in its group that depend on it: in the final-stage group the final-stage dependents, outside
  * it every dependent. `fs_from` names the dependent the group comes from, and `p_from` the one the priority comes from,
  * only when it's higher than the item's own; the higher priority wins, then the lower board rank, then the id.
- * `bug` is the item's own "bug" label (PBI 378), never one of the items it takes its group or priority from.
+ * `bug` is the item's own "bug" label (PBI 378), or its being the bug item of a break on main, standing or cleared
+ * (#1058), never one of the items it takes its group or priority from.
  */
 export const CLAIM_KEYS = `with recursive
   own as (
     select i.id, i.source_id, i.external_id, i.blocked_by, i.backlog_rank, ${LENDS} as live,
-      coalesce(i.board_priority, 3)::int as p, ${OWN_FINAL_STAGE} as fs, i.bug_label as bug
+      coalesce(i.board_priority, 3)::int as p, ${OWN_FINAL_STAGE} as fs, ${BUG} as bug
     from item i
   ),
   reach (root, id) as (
@@ -212,7 +216,7 @@ export type ClaimKey = {
   finalStage: boolean;
   /** The final-stage item that depends on it, when it's in the group only because of that item. */
   finalStageFrom: { id: string; externalId: string } | null;
-  /** PBI 378: whether the item itself carries the board's "bug" label. It never comes from another item. */
+  /** PBI 378: whether the item itself carries the board's "bug" label, or is a break's bug item (#1058). It never comes from another item. */
   bug: boolean;
 };
 

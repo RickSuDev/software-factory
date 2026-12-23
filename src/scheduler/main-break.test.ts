@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { bugItem, compareWithParent } from "./main-break.ts";
+import { bugItem, causeStandsComment, compareWithParent } from "./main-break.ts";
 
 describe("compareWithParent (PBI 255)", () => {
   const run = (name: string, status: "success" | "failure" | "pending" | "cancelled") => ({ name, status, url: `u/${name}` });
@@ -63,5 +63,45 @@ describe("bugItem (PBI 255)", () => {
     assert.equal(lines.length, 1);
     assert.match(lines[0], /^Implements: .*§10 .*Red main/);
     assert.equal((body.match(/§/g) ?? []).length, 1);
+  });
+  const criteria = (body: string) => {
+    const lines = body.split("\n");
+    const at = lines.indexOf("## Acceptance criteria");
+    const rest = lines.slice(at + 1);
+    const end = rest.findIndex((l) => l.startsWith("#"));
+    return (end < 0 ? rest : rest.slice(0, end)).filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+  };
+
+  test("#1058: asks for each failed check and each failing test to pass on every run, so the same cause can't break main again", () => {
+    const { body } = bugItem({ ...base, checks: [{ name: "test", url: "u1", tests: ["parses the config", "reads the board"] }, { name: "build", url: "u2", tests: [] }] });
+    const got = criteria(body);
+    for (const what of ["`test`", "`build`", '"parses the config"', '"reads the board"']) {
+      assert.ok(got.some((c) => c.includes(what) && /every run/.test(c)), `${what}: ${JSON.stringify(got)}`);
+    }
+    assert.ok(got.some((c) => /can't break `main` again/.test(c)), JSON.stringify(got));
+  });
+
+  test("#1058: says a CI run that passes on a re-run doesn't meet the criteria, and no criterion asks only for CI to pass on main", () => {
+    const got = criteria(bugItem({ ...base, checks: [{ name: "test", url: "u1", tests: ["parses the config"] }] }).body);
+    assert.ok(got.some((c) => /re-run/.test(c) && /doesn't meet/.test(c)), JSON.stringify(got));
+    assert.deepEqual(got.filter((c) => /pass/.test(c) && /\bmain\b/.test(c) && !/every run/.test(c)), []);
+  });
+
+  test("#1058: a check with more failing tests than are listed asks for the rest to pass on every run too", () => {
+    const tests = Array.from({ length: 23 }, (_, i) => `t${i}`);
+    const got = criteria(bugItem({ ...base, checks: [{ name: "test", url: "u1", tests }] }).body);
+    assert.ok(got.some((c) => c.includes('"t19"')));
+    assert.ok(!got.some((c) => c.includes('"t20"')));
+    assert.ok(got.some((c) => /other 3 failing tests/.test(c) && /every run/.test(c)), JSON.stringify(got));
+  });
+});
+
+describe("causeStandsComment (#1058)", () => {
+  test("names the commit main is green at, the merge that broke it, and says the cause still stands", () => {
+    const body = causeStandsComment({ branch: "main", greenSha: "l4ter01abc", mergeSha: "m3rg001def" });
+    assert.match(body, /green at commit `l4ter01abc`/);
+    assert.match(body, /m3rg001def/);
+    assert.match(body, /cause that broke `main` still stands/);
+    assert.equal(body.match(/green at/g)?.length, 1);
   });
 });

@@ -31,6 +31,7 @@ import { clearRestartOnStart } from "../store/overrides.ts";
 import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { CAUSE_STANDS_LINE } from "../scheduler/main-break.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
@@ -678,6 +679,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(RETRO_NOT_PLANNED_LINE);
   // #1012: how the live evidence check reads a PR body, which it does only when CI passes on main.
   console.log(LIVE_EVIDENCE_READING_LINE);
+  // #1058: a break on main that clears with no fix merged leaves its bug item queued and comments on it (CAUSE_STANDS_LINE).
+  console.log(CAUSE_STANDS_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

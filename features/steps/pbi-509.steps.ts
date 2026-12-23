@@ -66,11 +66,18 @@ function hookOf(a: any): ((input: unknown, cwd: string) => Promise<any>) | null 
     "t509", { signal: new AbortController().signal }) as Promise<any>;
 }
 
-// `sh` in place of bash and zsh, a login flag left out: `bash -lc "..."` runs as `sh -c "..."`.
+// `sh` in place of bash and zsh, a login flag left out: `bash -lc "..."` runs as `sh -c "..."`. The options before `-c`
+// are left out too, with the argument of each that takes one: the cell runs a nested `bash -c` as
+// `bash -o pipefail -c` (PBI 827), and `sh` (dash) stops on an option it lacks.
 const FAKE_SHELL = `#!/bin/sh
-case "$1" in
-  -*c) shift; exec /bin/sh -c "$@" ;;
-esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -*c) shift; exec /bin/sh -c "$@" ;;
+    -*[oO]|+*[oO]|--rcfile|--init-file) shift 2 ;;
+    -*|+*) shift ;;
+    *) break ;;
+  esac
+done
 exec /bin/sh "$@"
 `;
 

@@ -218,7 +218,7 @@ function client(b: Board) {
         const scripted = b.repoAnswers.get(repo);
         if (scripted !== undefined && scripted !== "repo") throw refusal(scripted, route, repo);
         if (scripted === undefined && !b.repos.has(repo)) throw refusal({ status: 404, message: "Not Found" }, route, repo);
-        return { data: { id: 1, name: params.repo, full_name: repo, private: true, owner: { login: params.owner } } };
+        return { data: { id: 1, name: params.repo, full_name: repo, private: true, has_issues: true, owner: { login: params.owner } } };
       }
       if (route === "PATCH /repos/{owner}/{repo}/issues/{issue_number}") {
         const { found, name } = known();

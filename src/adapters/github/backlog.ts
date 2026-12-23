@@ -355,16 +355,18 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       try {
         found = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner: o, repo: r, issue_number: Number(externalId) })).data as RestIssue;
       } catch (e) {
-        // A deleted issue counts as closed (PBI 579). GitHub answers 410 Gone for one, or sometimes 404. It also answers
-        // 404 for an issue in a repo the App can't see, so a 404 means deleted only when the repo itself reads.
+        // A deleted issue counts as closed (#579). GitHub answers 410 Gone for one, or sometimes 404. It also answers
+        // 404 for an issue in a repo the App can't see, and 410 for every issue in a repo with Issues turned off, so
+        // either means deleted only when the repo itself reads and has Issues turned on.
         const status = (e as { status?: number })?.status;
-        if (status === 410) return deleted();
-        if (status !== 404) throw e;
+        if (status !== 404 && status !== 410) throw e;
+        let hasIssues: unknown;
         try {
-          await gh.request("GET /repos/{owner}/{repo}", { owner: o, repo: r });
+          hasIssues = ((await gh.request("GET /repos/{owner}/{repo}", { owner: o, repo: r })).data as { has_issues?: boolean }).has_issues;
         } catch {
           throw e;
         }
+        if (hasIssues !== true) throw e;
         return deleted();
       }
       const closed = found.state !== "open";

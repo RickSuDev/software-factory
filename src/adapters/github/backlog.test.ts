@@ -376,8 +376,11 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
 describe("githubBacklog: a deleted issue counts as closed (PBI 579)", () => {
   /** Octokit's error for GitHub answering `status`. */
   const http = (status: number, message = "x") => Object.assign(new Error(message), { name: "HttpError", status });
-  /** An org board whose issue read throws `issue` and whose repo read throws `repo`, or answers the repo when it's unset. */
-  function refusing(issue: Error, repo?: Error) {
+  /**
+   * An org board whose issue read throws `issue` and whose repo read throws `repo`, or answers the repo when it's unset,
+   * with Issues turned on unless `hasIssues` says otherwise.
+   */
+  function refusing(issue: Error, repo?: Error, hasIssues = true) {
     const rest: string[] = [];
     const client = {
       async request(route: string, params: Record<string, any> = {}) {
@@ -385,7 +388,7 @@ describe("githubBacklog: a deleted issue counts as closed (PBI 579)", () => {
         if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") throw issue;
         if (route === "GET /repos/{owner}/{repo}") {
           if (repo) throw repo;
-          return { data: { full_name: `${params.owner}/${params.repo}` } };
+          return { data: { full_name: `${params.owner}/${params.repo}`, has_issues: hasIssues } };
         }
         return { data: {} };
       },
@@ -397,10 +400,29 @@ describe("githubBacklog: a deleted issue counts as closed (PBI 579)", () => {
     return { adapter, rest };
   }
 
-  test("an issue read that answers 410 Gone says the issue was deleted, closed, and reads no repo", async () => {
+  test("an issue read that answers 410 Gone in a repo with Issues turned on says the issue was deleted, closed", async () => {
     const { adapter, rest } = refusing(http(410, "This issue was deleted"));
     assert.deepEqual(await adapter.readIssue!("131", "acme/widgets"), { closed: true, labels: [], deleted: true });
-    assert.deepEqual(rest, ["GET /repos/{owner}/{repo}/issues/{issue_number} acme/widgets"]);
+    assert.deepEqual(rest, ["GET /repos/{owner}/{repo}/issues/{issue_number} acme/widgets", "GET /repos/{owner}/{repo} acme/widgets"]);
+  });
+
+  test("an issue read that answers 410 Gone in a repo with Issues turned off throws the issue read's error", async () => {
+    // GitHub answers 410 for every issue in a repo with Issues turned off, deleted or not.
+    const issue = http(410, "Issues are disabled for this repo");
+    const { adapter } = refusing(issue, undefined, false);
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+  });
+
+  test("an issue read that answers 404 in a repo with Issues turned off throws the issue read's error", async () => {
+    const issue = http(404, "Not Found");
+    const { adapter } = refusing(issue, undefined, false);
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+  });
+
+  test("an issue read that answers 410 Gone in a repo whose read fails throws the issue read's error", async () => {
+    const issue = http(410, "This issue was deleted");
+    const { adapter } = refusing(issue, http(404, "Not Found: the repo"));
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
   });
 
   test("an issue read that answers 404 in a repo that reads says the issue was deleted", async () => {

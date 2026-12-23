@@ -3183,10 +3183,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       A closed issue also says how it was closed, from its `state_reason`: completed, not planned or a duplicate (PBI 426).
       One closed before GitHub kept a reason says nothing.
       A deleted issue answers as closed, with no labels and `deleted: true` (PBI 579):
-      one GitHub answers 410 Gone for,
-      or 404 for while `GET /repos/{owner}/{repo}` reads.
-      Any other failed read throws, a 404 in a repo that answers 404 too,
-      since GitHub answers 404 for a repo the App can no longer see.
+      one GitHub answers 410 Gone or 404 for while `GET /repos/{owner}/{repo}` reads with `has_issues: true`.
+      Any other failed read throws: a 404 in a repo that answers 404 too,
+      since GitHub answers 404 for a repo the App can no longer see,
+      or a 410 or 404 in a repo with Issues turned off,
+      since GitHub answers 410 for every issue in such a repo.
       With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
       `comment`,

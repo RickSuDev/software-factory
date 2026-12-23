@@ -4,7 +4,7 @@ import { TimedOctokit } from "./timed.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent } from "../types.ts";
+import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 
 export type FieldMap = {
@@ -131,6 +131,9 @@ export function splitFiling(board: SplitBoard, fieldMap: FieldMap): FileSplitDep
 }
 
 const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "duplicate"];
+
+/** What readIssue answers for an issue that was deleted: closed, with no labels and no close reason (PBI 579). */
+const deleted = (): IssueStanding => ({ closed: true, labels: [], deleted: true });
 
 type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
   state?: string; state_reason?: string | null; labels?: (string | { name?: string })[] };
@@ -347,7 +350,25 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       const known = owner && name ? `${owner}/${name}` : repoOf.get(externalId);
       if (!known) throw new Error(`no repo known for issue ${externalId}`);
       const [o, r] = known.split("/");
-      const found = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner: o, repo: r, issue_number: Number(externalId) })).data as RestIssue;
+      const gh = await app();
+      let found: RestIssue;
+      try {
+        found = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner: o, repo: r, issue_number: Number(externalId) })).data as RestIssue;
+      } catch (e) {
+        // A deleted issue counts as closed (#579). GitHub answers 410 Gone for one, or sometimes 404. It also answers
+        // 404 for an issue in a repo the App can't see, and 410 for every issue in a repo with Issues turned off, so
+        // either means deleted only when the repo itself reads and has Issues turned on.
+        const status = (e as { status?: number })?.status;
+        if (status !== 404 && status !== 410) throw e;
+        let hasIssues: unknown;
+        try {
+          hasIssues = ((await gh.request("GET /repos/{owner}/{repo}", { owner: o, repo: r })).data as { has_issues?: boolean }).has_issues;
+        } catch {
+          throw e;
+        }
+        if (hasIssues !== true) throw e;
+        return deleted();
+      }
       const closed = found.state !== "open";
       const labels = (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? ""));
       // How a closed issue was closed (PBI 426). An issue closed before GitHub kept a reason has none, and says nothing.

@@ -25,9 +25,9 @@ export type CloseReason = "completed" | "not_planned" | "duplicate";
 
 /**
  * What an item's own issue says about its place in the backlog (PBI 520), and, once it's closed, how it was closed
- * where the backlog says (PBI 426).
+ * where the backlog says (PBI 426). A deleted issue counts as closed, with no labels, and says it was deleted (PBI 579).
  */
-export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason };
+export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason; deleted?: true };
 
 export type FactoryWebhookEvent =
   | { kind: "item_changed"; externalId: string }
@@ -49,7 +49,9 @@ export interface BacklogAdapter {
   /**
    * The item's own issue, read directly rather than found on the board: whether it's closed and the labels it carries
    * (PBI 520). The poll reads an item it holds that a board read left out, and withdraws it only on what this says.
-   * `repo` is the issue's repo where the factory knows it. A failed read throws, so the item stays put that poll.
+   * `repo` is the issue's repo where the factory knows it. A deleted issue answers as closed: one GitHub answers 410 Gone
+   * or 404 for while a read of its repo succeeds with Issues turned on (PBI 579). GitHub answers 410 for every issue in a
+   * repo with Issues off, so a 410 or 404 alone never counts as deleted. Any other failed read throws, so the item stays put.
    */
   readIssue?(externalId: string, repo: string | null): Promise<IssueStanding>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */

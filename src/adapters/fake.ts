@@ -47,9 +47,11 @@ export function fakeBacklog(): ContractTarget & {
     adapter: {
       capabilities: { webhooks: false },
       async listEligible(cursor) {
-        const since = Number(cursor ?? 0);
-        const changed = [...items.values()].filter((i) => i.seq > since && !i.closed && i.labels.includes(OPT_IN_LABEL));
-        return { items: changed.map(copy), cursor: String(seq) };
+        // A snapshot, so `since` lists from this read as the GitHub adapter's does.
+        const read = [...items.values()].map((i) => structuredClone(i));
+        const changed = (c: string | null) =>
+          read.filter((i) => i.seq > Number(c ?? 0) && !i.closed && i.labels.includes(OPT_IN_LABEL)).map(copy);
+        return { items: changed(cursor), cursor: String(seq), since: changed };
       },
       async getItem(id) {
         const item = items.get(id);

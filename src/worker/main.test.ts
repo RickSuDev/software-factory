@@ -15,6 +15,7 @@ import { CI_RERUN_LINE } from "../core/ci-wait.ts";
 import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
+import { LIVE_EVIDENCE_READING_LINE } from "../scheduler/live-evidence.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -848,10 +849,10 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
-  test("prints #985's merge-hold line, #974's CI re-run line, #827's test-run line and #1028's not-planned line as main() starts, before it reads its settings", async (t) => {
+  test("prints #985's merge-hold line, #974's CI re-run line, #827's test-run line, #1028's not-planned line and #1012's live evidence reading line as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
-    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE]);
+    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE]);
   });
 });

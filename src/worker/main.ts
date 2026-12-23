@@ -9,7 +9,7 @@
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
 // PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
 import "./process-output.ts";
-import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
+import { LIVE_EVIDENCE_READING_LINE, liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
 import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
@@ -676,6 +676,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(TEST_RUN_LINE);
   // #1028: the live evidence for a comment on a closed not-planned retro issue (RETRO_NOT_PLANNED_LINE).
   console.log(RETRO_NOT_PLANNED_LINE);
+  // #1012: how the live evidence check reads a PR body, which it does only when CI passes on main.
+  console.log(LIVE_EVIDENCE_READING_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

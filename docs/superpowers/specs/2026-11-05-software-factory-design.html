@@ -1904,6 +1904,18 @@ stateDiagram-v2
 
     and files nothing.
 
+    When no open issue covers the problem and the newest covering closed <code>retro</code> issue was closed as not planned,
+
+    the factory comments on that issue with the new occurrence and a link back to the PBI the Retro was on (PBI 1028).
+
+    It files nothing then, and that issue stays closed, since the owner already decided not to do that work.
+
+    Such a comment is rare, so the worker prints one line as it starts saying the filing comments on a closed not-planned issue this way, which is the change's live evidence.
+
+    When the newest covering closed <code>retro</code> issue was closed as completed, the factory files a new retro PBI that links each closed covering issue,
+
+    and it files one the same way when the newest has no recorded close reason.
+
     Otherwise it files one retro PBI,
 
     carrying the <code>retro</code> label and the opt-in label of the backlog board that maps the repo it is filed in,
@@ -4266,6 +4278,16 @@ Feature: Export invoices to CSV
 
     A BFF the run didn't start is never listed, so it's left running.
 
+    PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
+
+    and the failure names each one by its process id, its port and the scenario that started it.
+
+    They don't ask whether each port such a BFF listened on is free:
+
+    once a BFF has exited, its port is the machine's again,
+
+    and a server another scenario starts beside the run may take it (PBI 829).
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.
@@ -4333,6 +4355,8 @@ Feature: Export invoices to CSV
     The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
 
     since main holds the fix once it merges (#990).
+
+    Its checks ask that the branch holds the fix's merge, not main's newest commit, so a branch cut before main moved on passes them too (#997).
 
     <span class="tag call">My call</span></li>
 
@@ -8555,6 +8579,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
 
+    A backtick span on a line of its own is the log line, ahead of code the section's prose names, such as a function; otherwise the first backtick span is.
+
+    The trailer the factory adds after the cell's summary, a line <code>Refs #N</code> followed by "Reviewed against" the review policy, ends the section, so the policy file it names is never read as the log line.
+
     When CI passes on <code>main</code> for an item whose merged PR names such evidence, the item stays Accepted, and the run records the evidence.
 
     On each tick the factory then reads the commit it runs.
@@ -8875,17 +8903,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A cell that can't reach the cell API to report the failure,
     or that stops answering,
     still has its claim ended by the expiry sweep once its lease runs out.
-    When the cell API turns down an attempt's <code>started</code> stage report,
-    or the one that ends it,
-    with 400,
+    When the cell API turns down one of the cell's reports with a 4xx other than 409,
     the report changed nothing,
-    and sending it again would get the same answer (PBI 784).
-    The cell reports the attempt failed instead,
+    and sending it again would get the same answer (PBI 784, #806).
+    That covers an attempt's <code>started</code> stage report and the one that ends it,
+    the <code>ci_pending</code> report of an attempt that ends its claim on running CI,
+    Green's gate-run report,
+    the Definition of Done verdicts,
+    a transition,
+    the PR the cell opened,
+    the release of its claim,
+    the run's move to another SOP
+    and the upload of an attempt's transcript or scenario results.
+    The cell sends the report no second time.
+    It reports the attempt failed instead,
     without what was turned down,
-    and blocks the item with a question that quotes the cell API's reason.
+    and blocks the item with a question that names the report and the status and quotes the cell API's reason.
     The item leaves InProgress at once,
     so its WIP slot goes to the next item at the next tick rather than at lease expiry,
     and a person looks at the fault before a later claim sends the report again.
+    A 409 is still a lost lease:
+    the cell stops and asks nothing.
+    A 503 is still retried after 10, 20, 40 and 80 seconds.
+    The cell logs each refusal with its route,
+    the run's id,
+    the status and the reason.
+    When the block is turned down as well,
+    or the failed-attempt report that follows any report but a failed one,
+    the cell exits with a non-zero code and no stack trace,
+    and the expiry sweep ends the claim if the block didn't.
+    When the report turned down first was already the attempt's failed report,
+    the plain failed report after it is best effort,
+    so the cell ends <code>waiting</code> once the block goes through.
 
     When GitHub answers the cell API 5xx or can't be reached,
 

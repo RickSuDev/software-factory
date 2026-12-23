@@ -1,5 +1,5 @@
 // The cell's side of the cell API (plan Task 12), over HTTP with the run token. A 409 means the lease generation
-// moved on, so the cell must stop at once (Run contract 2).
+// moved on, so the cell must stop at once (Run contract 2). Any other 4xx means the call is wrong as sent (#806).
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
@@ -18,16 +18,30 @@ export class LeaseLost extends Error {
 }
 
 /**
- * The cell API turned a call down with 400 (PBI 784): the call is wrong as sent, so sending it again gets the same
- * answer. `why` is the cell API's reason, its `error`, or the answer's text when it names none.
+ * #806: a report the cell API turned down with a 4xx other than 409: the report is wrong as sent, so the cell sends it
+ * no second time. `route` is the call as `POST /stage`, `status` the cell API's answer, and `why` its reason, its
+ * `error`, or the answer's text when it names none.
  */
-export class Refused extends Error {
-  override name = "Refused";
+export class Rejected extends Error {
+  override name = "Rejected";
+  readonly route: string;
+  readonly status: number;
   readonly why: string;
-  constructor(message: string, why: string) {
-    super(message);
+  constructor(route: string, status: number, why: string) {
+    super(`${route}: ${status} "${why}"`);
+    this.route = route;
+    this.status = status;
     this.why = why;
   }
+}
+
+/**
+ * #806: the shared rejected-report handler. Every report method of the client hands a 4xx answer here: a 409 is a lost
+ * lease, and any other 4xx a Rejected naming the route, the status and the cell API's reason.
+ */
+export function rejectedReport(route: string, status: number, text: string): Error {
+  if (status === 409) return new LeaseLost(`${route}: the lease generation moved on`);
+  return new Rejected(route, status, reasonOf(text));
 }
 
 /** CI's verdict on a commit, as the cell API answers it. `cancelled` neither failed nor passed (PBI 423). */
@@ -173,6 +187,8 @@ export type HttpCellApi = CellApi & {
 export type HttpDeps = {
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** #806: where each refusal is logged, one line naming its route, the run's id, the status and the reason. */
+  log?: (line: string) => void;
 };
 
 /** The `error` a cell API answer names, or its text when it names none. */
@@ -189,8 +205,10 @@ function reasonOf(text: string): string {
 export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: string; generation: number }, deps: HttpDeps = {}): HttpCellApi {
   const fetch = deps.fetch ?? globalThis.fetch;
   const base = `${cfg.controlUrl.replace(/\/$/, "")}/internal/cells/${encodeURIComponent(cfg.runId)}`;
-  // One try: a 409 is LeaseLost, a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, and any other
-  // answer that isn't ok fails as it is. Each try sends the same request.
+  const log = deps.log ?? ((line: string) => console.error(line));
+  // One try: a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, and any 4xx goes to the shared
+  // rejected-report handler (#806), which makes a 409 LeaseLost and any other 4xx Rejected, logged once with the run's
+  // id. Any other answer that isn't ok fails as it is. Each try sends the same request.
   const once = async (method: "GET" | "POST", path: string, body?: unknown): Promise<any> => {
     let res: Response;
     try {
@@ -203,11 +221,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     } catch (e) {
       throw new Transient(`${method} ${path}: ${describe(e)}`, { cause: e });
     }
-    if (res.status === 409) throw new LeaseLost(`${method} ${path}: the lease generation moved on`);
     if (res.status >= 500) throw new Transient(`${method} ${path}: ${res.status} ${await res.text().catch(() => "")}`);
-    if (res.status === 400) {
-      const text = await res.text().catch(() => "");
-      throw new Refused(`${method} ${path}: 400 ${text}`, reasonOf(text));
+    if (res.status >= 400) {
+      const e = rejectedReport(`${method} ${path.split("?")[0]}`, res.status, await res.text().catch(() => ""));
+      if (e instanceof Rejected) log(`the cell API turned down ${e.route} for run ${cfg.runId} with ${e.status} "${e.why}"`);
+      throw e;
     }
     if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
     return res.json();

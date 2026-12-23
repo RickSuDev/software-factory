@@ -244,6 +244,17 @@ describe("pollOnce", dbTest, () => {
     assert.ok(logged.some((l) => l.includes(`reading issue ${item.ext} directly failed`)), JSON.stringify(logged));
   });
 
+  test("an item a board read leaves out whose issue was deleted is withdrawn as a closed one is, and its PR closes (PBI 579)", async () => {
+    const item = await held("InProgress", { pr: true });
+    const kept = await seed();
+    fake.adapter.readIssue = async () => ({ closed: true, labels: [], deleted: true });
+    await db.pool.query("update item set repo = $1", [REPO]);
+    boardReads(() => wholeBoard([kept]));
+    await poll();
+    assert.equal((await row(item.ext)).state, "Abandoned");
+    assert.equal(host.prs.find((p) => p.number === item.pr)!.open, false);
+  });
+
   test("a board read holding fewer than 90% of the last read's items fails the poll naming both counts, and moves nothing (PBI 520)", async () => {
     const item = await held("InProgress", { pr: true });
     await fake.adapter.close(item.ext);

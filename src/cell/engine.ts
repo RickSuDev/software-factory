@@ -2218,6 +2218,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [...findings, ...said];
   };
 
+  // #1005: fails the open attempt on the findings it hands its retry, which are its failure reason over its message,
+  // as attempts() makes them. A PR body or a reviewer's last message says nothing of why the attempt failed.
+  const failOn = async (findings: string[]): Promise<string[]> => {
+    if (current) current.failure = { findings, ...current.failure };
+    await end("failed");
+    return findings;
+  };
+
   // ---- the stages ----
 
   const understand = async () => {
@@ -2776,15 +2784,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const dod = dodFindings(await checkDod("open-pr", attempt));
         // The failed line goes first in the attempt's message, before the CI failure's findings.
         if (current) current.notes = [...(current.notes ?? []), ...dod];
-        const findings = [...dod, ...backToGreen(await ciFailed(pushed))];
-        await end("failed");
-        return findings;
+        return failOn([...dod, ...backToGreen(await ciFailed(pushed))]);
       }
     }
     // After the summary's commit, so the checklist always names the head the PR is opened at.
     const stale = await freshDod("open-pr", attempt);
     const moved = stale.length ? stale : await dodHeadHeld();
-    if (moved.length) { await end("failed"); return moved; }
+    if (moved.length) return failOn(moved);
     // A cell resumed after green has no green report of its own, so the table lists the names and points at the evidence.
     if (!greenResults.size) {
       const parse = await bdd("parse");
@@ -2803,9 +2809,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const afterOpenPrCi = async (head: string, ci: CheckAnswer): Promise<string[] | null> => {
     if (ci.status === "none") throw new Blocked("no CI ran on the PR");
     if (ci.status === "failure") {
-      const findings = backToGreen(await ciFailed(head));
-      await end("failed");
-      return findings;
+      return failOn(backToGreen(await ciFailed(head)));
     }
     if (!reviews) {
       await riskOf(opened!);
@@ -3063,13 +3067,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     what = "the PR addresser's fix for the PR review's findings"): Promise<string[] | null> => {
     if (ci.status === "none") throw new Blocked("no CI ran on the PR");
     if (ci.status === "failure") {
-      const findings = backToGreen(await ciFailed(fixed), what);
-      await end("failed");
-      return findings;
+      return failOn(backToGreen(await ciFailed(fixed), what));
     }
     const stale = await freshDod("pr-review", attempt);
     const moved = stale.length ? stale : await dodHeadHeld();
-    if (moved.length) { await end("failed"); return moved; }
+    if (moved.length) return failOn(moved);
     return null;
   };
 
@@ -3220,7 +3222,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (findings.length) throw new Blocked(`Address failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await answerThreads(replies, ciBack ? new Set() : fixed, fixedCounts);
     // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
-    if (ciBack) { await end("failed"); return ciBack; }
+    if (ciBack) return failOn(ciBack);
     await end("passed");
     // PBI 130: the factory's own PR review looks at what address pushed, once CI passed on it, before people do again.
     // The PR already holds its body and its reviewers, so a clean review only hands it back to them.

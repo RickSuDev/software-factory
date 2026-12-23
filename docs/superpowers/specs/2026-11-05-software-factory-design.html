@@ -576,7 +576,13 @@ flowchart LR
 
       and is withdrawn only if that issue is closed or has lost the opt-in label.
 
-      If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
+      An issue that was deleted counts as closed, so its item is withdrawn as a closed issue's is, its PR closed and its WIP slot freed (PBI 579).
+
+      An issue read that answers 410 Gone means the issue was deleted, when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 410 for every issue in a repo with Issues turned off.
+
+      An issue read that answers 404 means the issue was deleted only when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 404 for an issue in a repo the App can't see.
+
+      If the issue can't be read, its repo answering 404 too or the read failing any other way, the item stays put, the poll logs the failed read and the next poll looks again.
 
       A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
 
@@ -6497,6 +6503,16 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   what the attempt's gate found,
 
   or the agent's last reply.
+
+  An attempt that hands findings to its retry, at any stage, gives those findings as its reason (#1005).
+
+  So an open-pr attempt whose head fails CI, or fails a Definition of Done line, names the failed check and its URL, or the line,
+
+  and never the PR body its agent drafted.
+
+  The same holds for a PR review or an address attempt that sends a CI failure back to Green.
+
+  Such a failure is rare, so the worker prints one line naming this rule as it starts, as the change's live evidence.
 
   With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
 

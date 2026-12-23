@@ -32,6 +32,8 @@ import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "
 import { realClock, type Clock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
+import { commandTimeoutLine } from "../config/repo-config.ts";
+import { readFileSync } from "node:fs";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -666,6 +668,15 @@ function jobs(
   });
 }
 
+/** The factory's own .factory/config.yml in the checkout the worker runs from, or null when it has none. */
+function ownConfig(): string | null {
+  try {
+    return readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8");
+  } catch {
+    return null;
+  }
+}
+
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
 export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
   // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
@@ -675,6 +686,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(TEST_RUN_LINE);
   // #1012: how the live evidence check reads a PR body, which it does only when CI passes on main.
   console.log(LIVE_EVIDENCE_READING_LINE);
+  // #1031: the command limit the factory's own config gives its cells, which acts only when a command runs past it.
+  console.log(commandTimeoutLine(ownConfig()));
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

@@ -156,6 +156,21 @@ export function ciPendingCapMs(yamlText: string | null): number {
   return minutes * 60_000;
 }
 
+/**
+ * #1031: the line the worker prints as it starts, naming the minutes its own repo's config.yml gives each command a cell
+ * runs. The limit acts only when a command runs past it, so this line is the live evidence of the limit the factory
+ * runs with. A missing or wrong value names the default, as a cell would use.
+ */
+export function commandTimeoutLine(yamlText: string | null): string {
+  let minutes = DEFAULT_COMMAND_TIMEOUT_MINUTES;
+  try {
+    minutes = commandTimeout(parseYaml(yamlText));
+  } catch {
+    // an invalid config keeps the default limit
+  }
+  return `worker: the factory's own .factory/config.yml gives each command a cell runs ${minutes} minutes (#1031)`;
+}
+
 function parseYaml(yamlText: string | null): Record<string, unknown> {
   let doc: unknown = null;
   if (yamlText !== null) {

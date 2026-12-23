@@ -1061,7 +1061,7 @@ A task that touches one of them follows this section and does not restate it.
       as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, BDD_WORKERS, ...proxy }`,
       where `proxy` is the four proxy variables and `NO_PROXY` in both cases when the cell has them (Run contract 5),
       in a process group of its own,
-      stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399) and 90 in this repo's own config (PBI 1031),
+      stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399) and 90 in this repo's own config (PBI 1031), which the worker names as it starts in `worker: the factory's own .factory/config.yml gives each command a cell runs <n> minutes (#1031)`,
       and ended once its shell exits (PBI 503):
       `sh` reads its output for 500 ms more,
       then lets the output go,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { ciPendingCapMs, ConfigError, failedRecheckHours, liveEvidenceHours, parseRepoConfig } from "./repo-config.ts";
+import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, parseRepoConfig } from "./repo-config.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -116,4 +116,20 @@ describe("live_evidence_hours (PBI 960)", () => {
       assert.equal(liveEvidenceHours(`${valid}live_evidence_hours: ${bad}\n`), 24);
     });
   }
+});
+
+describe("commandTimeoutLine (#1031)", () => {
+  test("names the minutes the config gives each command a cell runs", () => {
+    assert.equal(commandTimeoutLine(`${valid}command_timeout_minutes: 90\n`),
+      "worker: the factory's own .factory/config.yml gives each command a cell runs 90 minutes (#1031)");
+  });
+
+  test("names the default 15 when the key is missing, wrong or there's no config", () => {
+    for (const text of [valid, `${valid}command_timeout_minutes: -3\n`, null]) assert.match(commandTimeoutLine(text), / 15 minutes /);
+  });
+
+  test("this repo's own config gives 90 minutes", () => {
+    const own = readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8");
+    assert.match(commandTimeoutLine(own), / 90 minutes /);
+  });
 });

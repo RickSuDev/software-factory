@@ -1,5 +1,6 @@
 // Step definitions for the cell scenarios of features/pbi-550-green-gate-on-ci.feature. The @db scenarios, the
-// scheduler's, are in pbi-550-db.steps.ts. PBI 784's scenarios run on this harness too (pbi-784.steps.ts).
+// scheduler's, are in pbi-550-db.steps.ts. PBI 784's and PBI 958's scenarios run on
+// this harness too (pbi-784.steps.ts, pbi-806.steps.ts, pbi-958.steps.ts).
 //
 // Every scenario runs the engine through PBI 18's harness from Red (its "a run for item 482 whose scenarios were signed
 // off", "the cell runs" and runTheCell), with PBI 128's fake repo host and PR reviewer, which "CI passes on every commit
@@ -55,7 +56,9 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { runTheCell } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
+import { pbi754 } from "./pbi-754.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi941 } from "./pbi-941.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -115,7 +118,7 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-Before({ tags: "@pbi-550 or @pbi-784" }, function () {
+Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958" }, function () {
   (this as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
@@ -263,7 +266,8 @@ function install(world: object) {
     },
   };
 
-  const prevChecks = c.checks!;
+  // A run no step put PBI 128's CI on, as #806's Red scenarios, has CI pass on every commit.
+  const prevChecks = c.checks ?? (async () => "success");
   c.checks = (async (sha: string) => {
     const ci = ciOn(world, sha);
     const read = (status: string) => m.reads.push({ claim: m.claim, sha, stage: c.stage, at: m.t, status, origin: originHead(c), index: c.calls.length - 1 });
@@ -323,7 +327,7 @@ export function prepare(world: object) {
   writeWhere(world, "");
 }
 
-BeforeStep({ tags: "(@pbi-550 or @pbi-784) and not @db" }, function ({ pickleStep }) {
+BeforeStep({ tags: "(@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958) and not @db" }, function ({ pickleStep }) {
   if (pickleStep.text === "the cell runs" && (this as { pbi18?: unknown }).pbi18) prepare(this);
 });
 
@@ -351,6 +355,7 @@ Given("Green pushed {string} and ended its claim while CI on it was still runnin
 });
 
 Given("CI has since reported the check {string} passed on {string} at {string}", function (check: string, label: string, url: string) {
+  if (pbi807.active(this)) return pbi807.ciReported(this, check, label, url, "passed");
   setCi(this, label, { check, status: "passed", url });
 });
 
@@ -411,6 +416,10 @@ Given("Green's second gate run passes", function () {
 // ---- When ----
 
 When("the next claim's cell runs from green", LONG, async function () {
+  // #941: an item answered on a question that blamed the base is PBI 754's claim, and one answered on the pending-CI
+  // question is #941's.
+  if (pbi754.active(this)) return pbi754.claimAgain(this, "green");
+  if (pbi941.active(this)) return pbi941.nextClaim(this, "green");
   const m = mine(this);
   const p = m389(this);
   install(this);

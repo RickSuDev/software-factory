@@ -20,18 +20,19 @@
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { freePort } from "../../src/bdd/ports.ts";
+import { runEndCheck } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { answers } from "./pbi-288.steps.ts";
 
 const repo = process.cwd();
-const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
+export const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
 const RUN_TIMEOUT_MS = 5 * 60_000;
 /** Room for the wait for a nested-run slot as well, behind other items' runs, which can hold one for minutes. */
 const innerRun = { timeout: RUN_TIMEOUT_MS + 30 * 60_000 };
@@ -51,7 +52,7 @@ type Kind =
 
 type Practice = { name: string; kind: Kind };
 
-type BffRecord = { event: "bff"; pid: number; port: number; mode: string; scenario: string | null; at: number };
+export type BffRecord = { event: "bff"; pid: number; port: number; mode: string; scenario: string | null; at: number };
 type Rec =
   | BffRecord
   | { event: "start"; scenario: string; at: number; pids: number[] }
@@ -59,7 +60,7 @@ type Rec =
   | { event: "processes"; scenario: string; at: number; pids: number[] }
   | { event: "answered"; scenario: string; port: number; answered: boolean };
 
-type Run = {
+export type Run = {
   status: number | null;
   signal: string | null;
   out: string;
@@ -84,7 +85,7 @@ type Ctx = {
   children: ChildProcess[];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi468?: Ctx };
   w.pbi468 ??= { practices: [], dirs: [], pids: [], children: [] };
   return w.pbi468;
@@ -115,7 +116,7 @@ After({ tags: "@pbi-468", timeout: 60_000 }, async function () {
 // ---- processes and ports ----
 
 /** Whether a process with `pid` is running: it exists and isn't a zombie waiting to be reaped. */
-function running(pid: number): boolean {
+export function running(pid: number): boolean {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
@@ -140,6 +141,86 @@ function listenable(port: number, host?: string): Promise<boolean> {
 }
 
 const free = async (port: number) => (await listenable(port, "127.0.0.1")) && (await listenable(port));
+
+/** The inodes of the sockets listening on `port`, from /proc/net/tcp and tcp6. */
+function listeningInodes(port: number): Set<string> {
+  const inodes = new Set<string>();
+  const hex = port.toString(16).toUpperCase().padStart(4, "0");
+  for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    let text: string;
+    try {
+      text = readFileSync(f, "utf8");
+    } catch {
+      continue;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const cols = line.trim().split(/\s+/);
+      // local_address is "ADDR:PORT", st 0A is LISTEN, inode is the tenth column.
+      if (cols.length > 9 && cols[1].endsWith(`:${hex}`) && cols[3] === "0A") inodes.add(cols[9]);
+    }
+  }
+  return inodes;
+}
+
+/** The process ids holding a socket that listens on `port`, as far as /proc lets the test see. */
+function holders(port: number): number[] {
+  const inodes = listeningInodes(port);
+  if (inodes.size === 0) return [];
+  const out: number[] = [];
+  for (const e of readdirSync("/proc")) {
+    if (!/^\d+$/.test(e)) continue;
+    let fds: string[];
+    try {
+      fds = readdirSync(`/proc/${e}/fd`);
+    } catch {
+      continue;
+    }
+    for (const fd of fds) {
+      try {
+        const m = /^socket:\[(\d+)\]$/.exec(readlinkSync(`/proc/${e}/fd/${fd}`));
+        if (m && inodes.has(m[1])) {
+          out.push(Number(e));
+          break;
+        }
+      } catch {
+        // gone
+      }
+    }
+  }
+  return out;
+}
+
+/** Whether `pid` was started by this run: its environment names the run's records file, as the BFF's and anything
+ * the BFF started do. Another worker's server, which may take the port once the BFF frees it, names none or another. */
+function ofRun(pid: number, records: string): boolean {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`PBI468_RECORDS=${records}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the BFF let go of `port`: a server of the test's own can open on it, or whoever listens on it now is a
+ * process this run never started. Scenarios run in parallel workers and freePort picks among ports nothing listens on
+ * now, so another worker's server can take the port in the moment after the BFF frees it. That server holding it
+ * says the BFF let go, not that it kept it. Returns why not, or undefined when it did.
+ */
+async function released(port: number, bffPid: number, records: string | undefined): Promise<string | undefined> {
+  for (let i = 0; i < 3; i++) {
+    if (await free(port)) return undefined;
+    const held = holders(port);
+    if (held.length === 0) {
+      // The holder closed between the two checks, or /proc doesn't show it: look again.
+      await sleep(200);
+      continue;
+    }
+    const ours = held.filter((pid) => pid === bffPid || (records !== undefined && ofRun(pid, records)));
+    if (ours.length > 0) return `process ${ours.join(", ")}, which the BFF's run started, still listens on it`;
+    return undefined;
+  }
+  return "something the test can't see listens on it";
+}
 
 /** The process ids of `pid`'s children. */
 function childrenOf(pid: number): number[] {
@@ -304,7 +385,7 @@ function scratch(c: Ctx): { dir: string; records: string; feature: string } {
 
 const recordsFile = (c: Ctx) => (c.live ? join(c.live.dir, "records.ndjson") : undefined);
 
-function readRecords(file: string | undefined): Rec[] {
+export function readRecords(file: string | undefined): Rec[] {
   if (!file || !existsSync(file)) return [];
   return readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => {
     try {
@@ -315,7 +396,7 @@ function readRecords(file: string | undefined): Rec[] {
   });
 }
 
-function recordsIn(c: Ctx): Rec[] {
+export function recordsIn(c: Ctx): Rec[] {
   return c.dirs.flatMap((d) => readRecords(join(d, "records.ndjson")));
 }
 
@@ -516,7 +597,8 @@ Then("no process with the BFF's recorded process id is running", function () {
 
 Then("the test can open a server of its own on the BFF's recorded port", async function () {
   const b = theBff(this);
-  assert.ok(await free(b.port), `the test can't open a server on port ${b.port}, the BFF's`);
+  const why = await released(b.port, b.pid, recordsFile(ctx(this)));
+  assert.ok(why === undefined, `the test can't open a server on port ${b.port}, the BFF's: ${why}`);
 });
 
 // ---- @ac-2: a whole BDD run ----
@@ -638,9 +720,8 @@ Then("no BFF process the run started is still running", function () {
 });
 
 Then("every port a BFF in the run listened on is free", async function () {
-  const taken: number[] = [];
-  for (const b of runBffs(this)) if (!(await free(b.port))) taken.push(b.port);
-  assert.deepEqual(taken, [], `ports ${taken.join(", ")}, which the run's BFFs listened on, are taken`);
+  const failure = await portCheck(this);
+  assert.equal(failure, undefined, failure ?? "");
 });
 
 Given("a BFF the test started itself, outside any BDD run, answering on its port", { timeout: 60_000 }, async function () {
@@ -663,3 +744,13 @@ Then("the BFF the test started itself is still running and answering on its port
   assert.ok(running(o.pid), `the test's own BFF ${o.pid} isn't running`);
   assert.ok(await answers(o.port), `the test's own BFF doesn't answer on port ${o.port}`);
 });
+
+/**
+ * The check "every port a BFF in the run listened on is free", which PBI 829's steps make too: undefined when it
+ * passes, and otherwise the message it fails with. A port is the run's to free, not to keep free: once a BFF of the
+ * run has exited, another scenario beside the run may open a server on its port. So the check fails only for a BFF of
+ * the run still running, which would still hold its port, and names it (src/bdd/run-end-check.ts).
+ */
+export async function portCheck(world: object): Promise<string | undefined> {
+  return runEndCheck(runBffs(world), running);
+}

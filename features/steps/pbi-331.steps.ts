@@ -33,6 +33,7 @@ import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { pbi727 } from "./pbi-727.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
 import { pbi809 } from "./pbi-809.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -225,6 +226,8 @@ Given("nothing lands on {string} while the merge agent works", function (base: s
 });
 
 Given("the merge agent resolves the conflict in {string} and commits the merge", function (path: string) {
+  // PBI 928's claim at open-pr runs on PBI 807's harness, with a merge agent of its own.
+  if (pbi928.active(this)) return pbi928.agent(this, "resolves", path);
   // PBI 727's claim at pr-review has a merge agent of its own.
   if (pbi727.active(this)) return pbi727.resolves(this, path);
   // So has PBI 809's, on its own run.
@@ -236,6 +239,7 @@ Given("the merge agent resolves the conflict in {string} and commits the merge",
 });
 
 Given("the merge agent leaves conflict markers in {string}", function (path: string) {
+  if (pbi928.active(this)) return pbi928.agent(this, "markers", path);
   if (pbi754.active(this)) return pbi754.leavesMarkers(this, path);
   assert.equal(path, "src/app.ts");
   ctx(this).agent = "markers";
@@ -271,6 +275,7 @@ Then("the item is not blocked", function () {
 });
 
 Then("the {string} attempt ends as passed", function (stage: string) {
+  if (pbi928.active(this)) return pbi928.attemptPassed(this, stage);
   if (pbi754.active(this)) return pbi754.attemptPassed(this, stage);
   const c = ctx(this).cell;
   settled(c);

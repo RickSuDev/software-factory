@@ -257,6 +257,18 @@ describe("workOutbox", dbTest, () => {
     assert.deepEqual(q, { answer: "/approve Looks good", answered_at: new Date("2026-12-12T10:00:00.000Z") });
   });
 
+  test("PBI 525: the dashboard's Approve starts one scheduling pass too, from its decision announcement", async () => {
+    const id = await item("1", "SignOff");
+    await board.seed({ externalId: "1", title: "item 1", repo: "acme/app" });
+    const user = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true) returning id`)).rows[0].id;
+    await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'sign-off', 'abc')", [id]);
+    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [id]);
+    assert.equal(await withTx(db.pool, (c) => decide(c, { itemId: id, userId: user, kind: "approve", text: "", via: "dashboard" })), "applied");
+    let passes = 0;
+    await workOutbox({ ...deps(), schedulePass: async () => { passes++; } });
+    assert.equal(passes, 1);
+  });
+
   test("PBI 525: a /changes, or an /approve that isn't applied, starts no scheduling pass", async () => {
     await signOffComment("/changes Cover refunds");
     let passes = 0;

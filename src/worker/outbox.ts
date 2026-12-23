@@ -7,7 +7,7 @@ import type pg from "pg";
 import type { FactoryWebhookEvent } from "../adapters/types.ts";
 import { mirror, type BoardDeps } from "../control/board.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
-import { announcement, applyComment, parseCommand, type DecisionKind } from "../control/decisions.ts";
+import { announcement, applyComment, type DecisionKind } from "../control/decisions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { commentIntakeOpen, CONSUMER, type Consumer } from "../store/outbox.ts";
 import { acceptedComment } from "../store/rewrites.ts";
@@ -45,7 +45,7 @@ export const MAX_ATTEMPTS = 10;
  * effects in `outbox_effect` from another connection doesn't wait on the lock. A row whose seq isn't in
  * `outbox_worker_row` came from a pre-219 process that already acted on it, and is deleted unhandled. A comment command
  * row also waits, until a later pass, while a delivery for its item is still open, since that delivery's row may be
- * ahead of it (PBI 353). When a comment's /approve applied, it then runs `deps.schedulePass` once, after every row is
+ * ahead of it (PBI 353). When an /approve applied, from a comment or the dashboard, it then runs `deps.schedulePass` once, after every row is
  * done and committed, and logs a pass that fails, which the periodic pass makes up for (PBI 525).
  */
 export async function workOutbox(deps: OutboxDeps): Promise<void> {
@@ -58,7 +58,7 @@ export async function workOutbox(deps: OutboxDeps): Promise<void> {
   }
 }
 
-/** Handles every due row, as workOutbox describes, and answers whether a comment's /approve applied in one. */
+/** Handles every due row, as workOutbox describes, and answers whether an applied /approve was announced in one. */
 async function workRows(deps: OutboxDeps): Promise<boolean> {
   let approved = false;
   // A row a pre-219 process wrote, as one still running while old and new revisions overlap in a swap (§07), was
@@ -136,8 +136,8 @@ type Event = { kind: string; payload: Record<string, unknown>; at: Date };
  * Runs every effect of one row, without removing it. Running a row's effects again, as after a crash before its
  * removal, repeats no effect that already took place: every idempotency key comes from the event id, every text from
  * the event's payload, and a board mirror row's board calls are each recorded against the row once they succeed and
- * skipped after (PBI 220). It throws when any effect failed. It answers "approved" when the row was a comment whose
- * /approve applied, so the item may be claimed at once (PBI 525).
+ * skipped after (PBI 220). It throws when any effect failed. It answers "approved" when the row announced an applied
+ * approval, from a comment's /approve or the dashboard's Approve, so the item may be claimed at once (PBI 525).
  */
 export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"approved" | undefined> {
   if (!row.itemId) return;
@@ -155,6 +155,9 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
   } else if (row.consumer === CONSUMER.decisionAnnouncement) {
     const body = announcement(p.kind as DecisionKind, typeof p.text === "string" ? p.text : "", typeof p.about === "string" ? p.about : undefined);
     await deps.backlogFor(item.source_id).comment(item.external_id, body, `decision:${row.eventId}`);
+    // Both a comment's /approve and the dashboard's Approve write this row from decide, so either starts a pass. A
+    // comment's row is written while its command runs, so the same workRows call picks it up (PBI 525).
+    if (p.kind === "approve") return "approved";
   } else if (row.consumer === CONSUMER.rewriteAccepted) {
     // PBI 439: the comment for the owner's accepted rewrite, keyed by the proposal, so it's posted once however often
     // the row is tried.
@@ -165,8 +168,7 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
     if (e?.kind !== "comment") return;
     // Run for the row's own item alone: another board's item with the same number has a row of its own. The event's
     // time bounds which question it answers, so a retried row never answers one asked after the comment was posted.
-    const outcome = await applyComment({ pool: deps.pool, adapter: deps.backlogFor(item.source_id), sourceId: item.source_id, repoHost: deps.repoHost }, { ...e, externalId: item.external_id }, event.at);
-    if (outcome === "applied" && parseCommand(e.body)?.kind === "approve") return "approved";
+    await applyComment({ pool: deps.pool, adapter: deps.backlogFor(item.source_id), sourceId: item.source_id, repoHost: deps.repoHost }, { ...e, externalId: item.external_id }, event.at);
   } else {
     throw new Error(`no handler for the outbox consumer ${String(row.consumer)}`);
   }

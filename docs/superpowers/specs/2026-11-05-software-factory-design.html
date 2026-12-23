@@ -1068,7 +1068,7 @@ stateDiagram-v2
 
     and the question stays open.
 
-    An <code>/approve</code> starts a scheduling pass of its own,
+    An <code>/approve</code>, or the dashboard's Approve, starts a scheduling pass of its own,
 
     so a free cell claims the item for Red within seconds instead of waiting for the next periodic pass.
 
@@ -2203,6 +2203,10 @@ stateDiagram-v2
       <td>Product Owner</td>
 
       <td>Approves the scenarios on the PBI or in the dashboard.
+
+      The factory records the reply exactly as written, such as <code>/approve</code> or <code>/changes &lt;note&gt;</code>, with the time it was answered.
+
+      An answer with empty text isn't recorded as the answer. The factory logs an error, and the question stays open.
 
       The factory then locks the feature files at that commit.
 

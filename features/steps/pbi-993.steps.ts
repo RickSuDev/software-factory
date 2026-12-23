@@ -73,16 +73,24 @@ When("the liveness check waits for that process to be gone", WAIT, async functio
 
 const elapsed = (c: Ctx) => c.settled! - c.started!;
 
-Then("the check passes", function () {
-  const c = ctx(this);
-  assert.ok(c.passed, `the check failed: ${String(c.failure)}`);
-});
+// "The check passes" and "the check fails" are #829's step texts too, and cucumber allows one definition per text, so
+// features/steps/pbi-829.steps.ts defines both and hands a scenario of this file's to these two.
 
-Then("the check fails", function () {
-  const c = ctx(this);
+/** Whether `world` is a scenario of this file's: one that has made the liveness check. */
+export function madeLivenessCheck(world: object): boolean {
+  return (world as { pbi993?: Ctx }).pbi993?.started !== undefined;
+}
+
+export function livenessCheckPassed(world: object): void {
+  const c = ctx(world);
+  assert.ok(c.passed, `the check failed: ${String(c.failure)}`);
+}
+
+export function livenessCheckFailed(world: object): void {
+  const c = ctx(world);
   assert.ok(!c.passed, "the check passed");
   assert.ok(c.failure instanceof AssertionError, `the check didn't fail with its own verdict, but with: ${String(c.failure)}`);
-});
+}
 
 Then("the check passed within {int} second(s) of starting", function (s: number) {
   const c = ctx(this);

@@ -5335,6 +5335,8 @@ Feature: Export invoices to CSV
 
     Its commits stay in the checkout unpushed, so the next attempt carries on from them.
 
+    They count as the addresser's fix: whether the addresser changed what CI runs on is judged against the tip address last pushed, not the attempt's start, so CI failing on commits an unfinished attempt left is retried in address, not sent back to Green.
+
     Every address attempt's report says whether the addresser finished and lists each tool call it was denied, from the result message's <code>permission_denials</code>.
 
     A background test run the cell took over for the agent isn't one of them, so an agent that reads its test run's output, printed, in a result file or in a log file in the work tree, or handed back by the cell, has none listed.

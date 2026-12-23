@@ -50,7 +50,8 @@ export interface BacklogAdapter {
    * The item's own issue, read directly rather than found on the board: whether it's closed and the labels it carries
    * (PBI 520). The poll reads an item it holds that a board read left out, and withdraws it only on what this says.
    * `repo` is the issue's repo where the factory knows it. A deleted issue answers as closed: one GitHub answers 410 Gone
-   * for, or 404 for while a read of its repo succeeds (PBI 579). Any other failed read throws, so the item stays put.
+   * or 404 for while a read of its repo succeeds with Issues turned on (PBI 579). GitHub answers 410 for every issue in a
+   * repo with Issues off, so a 410 or 404 alone never counts as deleted. Any other failed read throws, so the item stays put.
    */
   readIssue?(externalId: string, repo: string | null): Promise<IssueStanding>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */

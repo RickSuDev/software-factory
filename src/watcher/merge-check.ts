@@ -9,6 +9,8 @@
 // so GitHub merges the pair again for a new run. The poller deletes the temporary branch once the check failed for good,
 // or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll. And a PR whose head came to hold the base's
 // tip by another path, such as a claim that merged the base, has a branch an earlier check left deleted before it merges.
+// A PR a person merges or closes, or the factory closes, has its branch deleted where the poller, the webhook or the
+// close sees it, so a check that was running then leaves nothing behind.
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
 import type { ChangeCause, RepoHost } from "../adapters/types.ts";
@@ -22,6 +24,19 @@ export const MERGE_CHECK_LINE = "poller: checks the merged result on merge-check
 
 /** The temporary branch the merge of PR `prNumber`'s head into its base's tip is checked on. */
 export const mergeCheckBranch = (prNumber: number) => `merge-check/pr-${prNumber}`;
+
+/**
+ * Deletes PR `prNumber`'s merge check branch, for a PR that merged or closed by any path, so a branch a running check
+ * left doesn't stay on GitHub for good. A branch that doesn't exist is no error, and a failed delete is only logged.
+ */
+export async function dropMergeCheckBranch(host: RepoHost | undefined, repo: string, prNumber: number, why: string): Promise<void> {
+  const branch = mergeCheckBranch(prNumber);
+  try {
+    await host?.deleteBranch?.(repo, branch);
+  } catch (e) {
+    console.error(`deleting ${branch} in ${repo} after PR #${prNumber} ${why} failed:`, e);
+  }
+}
 
 /** The host calls a merge check needs. A host without them merges a PR behind its base as before. */
 type Calls = Required<Pick<RepoHost, "holdsCommit" | "mergeIntoBranch" | "branchMerge" | "deleteBranch">>;

@@ -1904,6 +1904,21 @@ describe("pollOnce", dbTest, () => {
       }
       const report = (sha: string, conclusion: "success" | "failure") => host.ciChecks.set(`${REPO}@${sha}`, [{ name: "mc", conclusion, url: "u" }]);
 
+      for (const how of ["merges", "closes"] as const) {
+        test(`a person ${how} the PR while its merge check runs, and the poller deletes the merge check branch`, async () => {
+          await allow("octo");
+          withMergeCheck(false);
+          const { ext, pr, p } = await ready();
+          await poll();
+          assert.ok(host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+          p.open = false;
+          if (how === "merges") { p.merged = true; p.mergeSha = "m9"; }
+          await poll();
+          assert.equal((await row(ext)).state, how === "merges" ? "Accepted" : "Abandoned");
+          assert.equal(host.branches.has(`${REPO}@merge-check/pr-${pr}`), false);
+        });
+      }
+
       test("a ready PR behind main isn't merged: GitHub merges its head into main's tip on its merge check branch", async () => {
         await allow("octo");
         withMergeCheck(false);

@@ -20,7 +20,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
-import { MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
+import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
@@ -212,6 +212,7 @@ async function closeOpenPr(host: RepoHost, repo: string | null, row: Row, why: s
   if (!repo || !row.pr_number) return;
   if (!(await host.prState(repo, row.pr_number, [])).open) return;
   await host.closePr(repo, row.pr_number, `${why} The factory closed this PR and keeps the branch \`${row.branch}\`.`);
+  await dropMergeCheckBranch(host, repo, row.pr_number, "closed");
 }
 
 /** Reads every readiness input for one repo at its default branch head, once per poll. */
@@ -460,8 +461,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
         await c.query("update run set merge_sha = $2 where id = $1", [row.run_id, pr.mergeSha]);
         await logAttemptedMerge(c, row.id, row.pr_number!, pr.mergeSha, system);
       });
+      await dropMergeCheckBranch(repoHost, repo, row.pr_number, "merged");
     } else if (!pr.open) {
       await move(pool, row.id, "withdrawn");
+      await dropMergeCheckBranch(repoHost, repo, row.pr_number, "closed");
     } else if (row.state === "NeedsInput" && !row.held && ((await requeueForAddress(pool, row, pr)) || (await requeueForGreen(pool, row)))) {
       // The factory answered the item's "no trusted review text to address" question, and the scheduler claims it
       // again at address (PBI 305). Or it answered an older "Address failed" question naming only CI failures, and the

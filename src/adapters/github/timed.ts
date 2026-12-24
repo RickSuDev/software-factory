@@ -6,6 +6,7 @@
 // answering "" as if GitHub had sent nothing, so a body that stalled or was cut off read as an empty answer. timedFetch
 // reads the whole body itself, under the same limit, so a body that doesn't finish fails the fetch, as a hung GitHub does.
 import { Octokit } from "@octokit/core";
+import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
 
 /** How long one request to GitHub may take before it's dropped as GitHub failing; well under the cell's 90 seconds. */
 export const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
@@ -33,3 +34,12 @@ export function timedFetch(ms: number, base: typeof fetch = fetch): typeof fetch
 
 /** Octokit whose every request, and every installation client an App builds from it, has the time limit. */
 export const TimedOctokit = Octokit.defaults({ request: { fetch: timedFetch(GITHUB_REQUEST_TIMEOUT_MS) } });
+
+/**
+ * #1106: Octokit with the time limit whose plain reads ask again with the ETag of the answer `cache` remembers for the
+ * same token and URL. `baseUrl` points it at a GitHub other than api.github.com, as the BDD stand-in is.
+ */
+export function githubOctokit(opts: { baseUrl?: string; cache?: EtagCache } = {}) {
+  const fetch = etagFetch(opts.cache ?? etagCache(), timedFetch(GITHUB_REQUEST_TIMEOUT_MS));
+  return Octokit.defaults({ ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}), request: { fetch } });
+}

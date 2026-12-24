@@ -4048,6 +4048,32 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>A coverage baseline for the suite.</b>
+
+    <code>npm run coverage</code> runs the scenarios as <code>npm run bdd</code> runs them, arguments after <code>--</code> included,
+
+    and writes <code>reports/coverage-summary.json</code>: each file under <code>src/</code> with its line coverage and its branch coverage, and the totals (#726).
+
+    Code counts as covered whether a step ran it in the suite's own processes or a child process ran it, such as a BFF a scenario starts, calls and stops, or a child of that child.
+
+    A file no scenario loads is listed with nothing covered, unit tests are left out, and code outside <code>src/</code> isn't counted.
+
+    The run exits with the suite's exit code, so a run whose scenarios fail exits non-zero.
+
+    <code>npm run coverage:compare -- &lt;baseline&gt; &lt;new&gt;</code> holds a change to the suite to a baseline.
+
+    It exits 0 when no file's line or branch coverage dropped.
+
+    When one did, it exits non-zero and names each such file, with its figure in the baseline and its figure now.
+
+    A summary it can't read fails it, naming the path.
+
+    Node's own coverage, which every process under the run writes when it exits, does the measuring, so the run needs no coverage library.
+
+    A process killed outright writes none, so a scenario stops what it started with SIGTERM first, as the BFF scenarios do.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Moving time on instead of waiting it out.</b>
 
     The worker sets every timer it uses,

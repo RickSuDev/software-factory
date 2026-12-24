@@ -1875,6 +1875,15 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Some of those change `process.env` while they run,
   as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
   So every script started ahead takes the environment as it was when the first of them started.
+  #726 adds `npm run coverage` (`scripts/coverage.ts`, with its logic in `src/coverage/run.ts`).
+  It runs `scripts/bdd.ts` with any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
+  Once the suite ends it reads the coverage each process wrote of the files under `src/`, and writes `reports/coverage-summary.json` in istanbul's json-summary shape: an entry per source file under `src/`, keyed `src/a.ts`, unit tests left out, and the totals as `total`.
+  `src/coverage/summarize.ts` turns V8's block ranges into figures with no coverage library.
+  A line is covered when some process ran the innermost range around its first character, and a blank line, a comment, a line of types or closing punctuation alone isn't counted.
+  Each function's range and each block range inside one is a branch, but the module's top-level range, so a function that took one side of its one if is at 50%.
+  A file no process loaded has its lines uncovered and one branch, uncovered.
+  `npm run coverage:compare -- <baseline> <new>` (`src/coverage/compare.ts`) exits 1 naming each file whose line or branch percentage fell, with both figures, and 2 when a summary can't be read, naming its path.
+  It compares only files both summaries list, and not the totals, since a new file with little coverage lowers those though no file dropped.
 
 - [ ] **Step 1:
   Write `package.json`** with `"type": "module"`,

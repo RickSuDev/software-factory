@@ -704,11 +704,12 @@ const routes: Record<string, Route> = {
       "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
       [run.run_id],
     )).rows.map((r) => r.gate_run);
-    // #1075: the PR body's findings Open PR's last attempt held when it went back to Green on a line about the branch.
-    // Open PR's next brief holds them, even when a new claim starts between that pass back to Green and Open PR. An
-    // Open PR attempt that ended since, failed or passed, has had them in its brief.
+    // #1075: the PR body's findings Open PR's or PR review's last attempt held, when it went back to Green on a line about
+    // the branch or PR review went back to Open PR on lines about the body. Open PR's next brief holds them, even when a
+    // new claim starts before Open PR runs again. An Open PR attempt that ended since, failed or passed, stored the ones
+    // its brief held, or the ones its check found.
     const heldBodyFindings = (await c.query<{ body_findings: string[] | null }>(
-      `select body_findings from stage_run where run_id = $1 and stage_id = 'open-pr' and status in ('failed', 'passed')
+      `select body_findings from stage_run where run_id = $1 and stage_id in ('open-pr', 'pr-review') and status in ('failed', 'passed')
        order by started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.body_findings ?? [];
@@ -962,8 +963,8 @@ const routes: Record<string, Route> = {
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
-    // #1075: a failed Open PR attempt's PR body findings, held for Open PR's next brief while the item goes back to Green.
-    const bodyFindings = body.bodyFindings === undefined || status !== "failed" || stageId !== "open-pr" ? null
+    // #1075: a failed Open PR or PR review attempt's PR body findings, held for Open PR's next brief.
+    const bodyFindings = body.bodyFindings === undefined || status !== "failed" || (stageId !== "open-pr" && stageId !== "pr-review") ? null
       : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
         ? JSON.stringify(body.bodyFindings)
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();

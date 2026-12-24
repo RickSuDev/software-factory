@@ -1933,6 +1933,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Green on a failed line about the branch. They're stored on the failed Open PR attempt too, so a claim that starts
   // between that pass back to Green and Open PR reads them back from its context.
   let heldBodyFindings: string[] = ctx.heldBodyFindings ?? [];
+  // #1075: PR review's Definition of Done check failed only lines about the PR body, as when the addresser's fix renamed
+  // the log line the body's "Live evidence" section names. Green can't fix a PR body, so the run goes back to Open PR,
+  // whose agent writes the body again on its own retry, and Green and Self-review don't run.
+  let bodyBack = false;
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
@@ -2825,9 +2829,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let ci: CheckAnswer | null = null;
     // The head at which every line about the branch passed, so a rewritten body is checked against the body lines alone.
     let branchHeld: string | null = null;
-    const held = heldBodyFindings;
+    // The body's findings the next brief holds. Each attempt stores them as it begins, and the check that judges its body
+    // replaces them, so an attempt that ends before its body is judged, on a usage limit, a failed push or a block, still
+    // hands them to the next claim, which reads them back from the newest failed or passed Open PR attempt.
+    let bodyNow = heldBodyFindings;
     heldBodyFindings = [];
-    for (let tried = from.spent + 1, last: string[] = [...from.findings, ...held]; ; tried++) {
+    const holdBody = (body: string[]) => {
+      bodyNow = body;
+      if (current) current.bodyFindings = body.length ? body : undefined;
+    };
+    for (let tried = from.spent + 1, last: string[] = [...new Set([...from.findings, ...bodyNow])]; ; tried++) {
+      holdBody(bodyNow);
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       const clean = summaryOf(reply);
@@ -2856,7 +2868,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
               await checkDod("open-pr", attempt);
               const { branch, body } = splitFindings();
               heldBodyFindings = body;
-              if (current && body.length) current.bodyFindings = body;
+              holdBody(body);
               // The failed line goes first in the attempt's message, before the CI failure's findings.
               if (current) current.notes = [...(current.notes ?? []), ...branch];
               return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
@@ -2866,9 +2878,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           await freshDod("open-pr", attempt);
         }
         const { branch, body } = splitFindings();
+        holdBody(body);
         if (branch.length) {
           heldBodyFindings = body;
-          if (current && body.length) current.bodyFindings = body;
           return failOn(branch);
         }
         const moved = await dodHeadHeld();
@@ -2881,8 +2893,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         failed = [clean.finding];
       }
       if (current) current.message = failed.join("\n");
-      if (tried >= tries) throw new Blocked(`Open-pr failed after ${tries} attempt${tries === 1 ? "" : "s"}:\n${failed.map((f) => `- ${f}`).join("\n")}`);
-      last = failed;
+      // The question shows the body that failed, since no PR may be open yet for the person to read it on.
+      if (tried >= tries) throw new Blocked(brief(`Open-pr failed after ${tries} attempt${tries === 1 ? "" : "s"}:\n${failed.map((f) => `- ${f}`).join("\n")}`,
+        "body" in clean ? `The PR body it wrote last:\n\n${fenced(clean.body, "markdown")}` : ""));
+      // A reply with no body to judge leaves the body's findings standing, so the next try still has them.
+      last = "body" in clean ? failed : [...new Set([...failed, ...bodyNow])];
       // PBI 393: under a drain or a restart being prepared, open-pr's next try waits for the next claim too.
       if (await endsAtAttempt()) {
         if (current) current.retryCarry = { tried, findings: last };
@@ -3170,9 +3185,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (ci.status === "failure") {
       return failOn(backToGreen(await ciFailed(fixed), what));
     }
+    // #1075: a failed line about the branch goes back to Green with the branch's findings alone, and the body's wait for
+    // Open PR's next brief. Failed lines about the PR body alone go back to Open PR. The attempt stores them either way,
+    // so a claim that ends before Open PR runs again hands them on.
     const stale = await freshDod("pr-review", attempt);
-    const moved = stale.length ? stale : await dodHeadHeld();
+    const { branch, body } = stale.length ? splitFindings() : { branch: [], body: [] };
+    heldBodyFindings = body;
+    if (current && body.length) current.bodyFindings = body;
+    if (branch.length) return failOn(branch);
+    const moved = await dodHeadHeld();
     if (moved.length) return failOn(moved);
+    if (body.length) { bodyBack = true; return failOn(body); }
     return null;
   };
 
@@ -3560,7 +3583,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const resumed = start === "address" || start === "pr-review";
     if (!resumed && !order.includes(start)) throw new Blocked(`a cell can't resume at ${start}`);
     if (start === "red") { await red(); await atBoundary(); }
-    let from = resumed ? 1 : Math.max(order.indexOf(start), 1);
+    // #1075: a PR review that failed only lines about the PR body goes back to Open PR, not to Green.
+    const backTo = () => { const at = bodyBack ? 3 : 1; bodyBack = false; return at; };
+    let from = resumed ? backTo() : Math.max(order.indexOf(start), 1);
     for (;;) {
       if (from <= 1) { await green(carried); await atBoundary(); }
       if (from <= 2) { await selfReview(); await atBoundary(); }
@@ -3569,7 +3594,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (!back && reviews) { await atBoundary(); back = await prReview(opened!, handOverOpened); }
       if (!back) return "done";
       carried = back;
-      from = 1;
+      from = backTo();
       // Back to green, from open-pr's or pr-review's findings: green is a further stage.
       await atBoundary();
     }

@@ -1305,6 +1305,18 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, undefined);
   });
 
+  test("context hands a claim the PR body's findings PR review held when it went back to Open PR (#1075)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["Definition of Done line 2 failed: the named log line is no longer printed"];
+    await report("open-pr", 1, "started");
+    await report("open-pr", 1, "passed");
+    await report("pr-review", 1, "started");
+    assert.equal((await report("pr-review", 1, "failed", { bodyFindings: held })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
+  });
+
   test("context hands a claim at open-pr green's carry when a pass back to green ended its claim at a failed attempt (PBI 393)", async () => {
     const cell = await claimed("open-pr");
     const carry = { tried: 2, findings: ["totals include VAT fails"] };

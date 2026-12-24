@@ -6978,7 +6978,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     At Open PR, `splitFindings` splits the failed lines into those about the branch and those about the PR body.
     A failed line about the branch goes back to Green with the branch's findings alone, and `heldBodyFindings` keeps the body's for Open PR's next brief.
     With only lines about the PR body failing, the attempt fails like a summary `summaryOf` turns down: the next attempt's brief names the finding, and its body is checked by `checkDod(stageId, attempt, aboutBody)` alone, at the same head, keeping the other lines' verdicts, with no push of a new commit and no new CI read.
-    Once Open PR's retries are spent, the attempt ends `blocked`, so the item goes to Needs input with the finding.
+    Once Open PR's retries are spent, the attempt ends `blocked`, so the item goes to Needs input with the finding and the body it wrote last.
+    Each Open PR attempt sets `bodyFindings` on its `/stage` report to the body's findings its brief holds as it begins, and the check that judges its body replaces them, so a usage limit or a block keeps them for the next claim.
+    PR review's `afterFixCi` splits its findings the same way: a failed line about the branch goes back to Green, and lines about the PR body alone set `bodyBack`, store `bodyFindings` on the failed `pr-review` attempt, and send the run back to Open PR without Green or Self-review.
+    `/context` reads `heldBodyFindings` from the newest failed or passed `open-pr` or `pr-review` attempt.
     Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
   - **A red main (PBI 255).**
     On `failure`,

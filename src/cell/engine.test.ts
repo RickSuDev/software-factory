@@ -916,6 +916,71 @@ describe("runCell", () => {
     assert.ok(!failed.bodyFindings.some((f: string) => f.includes("Spec is current")), "the branch's finding goes to Green, not into the held findings");
   });
 
+  test("a PR review whose fix leaves the PR body stale goes back to Open PR, not Green, and never fails the item (#1075)", async () => {
+    const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    let fixed = false, greens = 0;
+    const writes: string[] = [];
+    const h = harness({ nextStage: "green", script: (a, s) => {
+      const judge = a.prompt.startsWith("# Definition of Done");
+      if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "prints new line\n"); fixed = true; return; }
+      if (a.agent === "factory-pr-reviewer") return { text: fixed ? "APPROVED" : '{"finding":"Rename the log line.","path":"app.txt","line":1}\nOPEN: 1' };
+      if (s === "green" && a.mode === "cell" && !a.agent && !judge && ++greens === 4) commitWork(a.cwd, "ok.txt", "ok\n");
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) {
+        writes.push(a.prompt);
+        return { text: `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${fixed ? "new line" : "old line"}\`.` };
+      }
+      if (judge && a.prompt.includes("old line") && fixed) return { text: JSON.stringify({ index: 2, status: "failed", reason: "The named line is no longer printed." }) };
+    } });
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+    h.deps.config.commands.test = "test -f ok.txt";
+    // The fake host keeps round 1's thread open, so the second review hands the item to a person; it is never Failed.
+    assert.notEqual(await h.run(), "failed");
+    assert.equal(greens, 4, "Green doesn't run again on the body's finding");
+    assert.equal(writes.length, 2, "Open PR's agent writes the body again");
+    assert.ok(writes[1]!.includes("The named line is no longer printed."), "the rewrite's brief holds the body's finding");
+    const review = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed")!.body;
+    assert.ok(review.bodyFindings?.some((f: string) => f.includes("Live evidence")), "PR review stores the body's finding for a later claim");
+  });
+
+  test("an Open PR body that still fails once its retry is spent asks the person with the body it wrote last (#1075)", async () => {
+    const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    const h = harness({ nextStage: "open-pr", script: (a, s) => {
+      const judge = a.prompt.startsWith("# Definition of Done");
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) return { text: "## Problem\n\nUNIQUE-BODY-MARKER\n\n## Live evidence\n\nThe worker prints `old line`." };
+      if (judge && a.prompt.includes("old line")) return { text: JSON.stringify({ index: 2, status: "failed", reason: "The named line is never printed." }) };
+    } });
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    assert.match(t.question.body, /UNIQUE-BODY-MARKER/);
+  });
+
+  test("an Open PR attempt that ends before its body is judged still stores the body's findings (#1075)", async () => {
+    const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    let writes = 0;
+    const h = harness({ nextStage: "open-pr", script: (a, s) => {
+      const judge = a.prompt.startsWith("# Definition of Done");
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) {
+        if (++writes === 2) return { ok: false, text: "", limit: { resetsAt: 1800000000 } };
+        return { text: "## Problem\n\nx\n\n## Live evidence\n\nThe worker prints `old line`." };
+      }
+      if (judge && a.prompt.includes("old line")) return { text: JSON.stringify({ index: 2, status: "failed", reason: "The named line is never printed." }) };
+    } });
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+    await h.run();
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").map((c) => c.body);
+    assert.ok(ends.length >= 2, JSON.stringify(ends));
+    for (const e of ends) assert.ok(e.bodyFindings?.some((f: string) => f.includes("Live evidence")), JSON.stringify(e));
+
+    const held = harness({ nextStage: "open-pr", ctx: { heldBodyFindings: ["HELD body finding"] },
+      script: (a, s) => s === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")
+        ? { ok: false, text: "", limit: { resetsAt: 1800000000 } } : undefined });
+    await held.run();
+    const first = held.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started")!.body;
+    assert.deepEqual(first.bodyFindings, ["HELD body finding"]);
+  });
+
   // PBI 212: a person merges or closes the PR while open-pr waits for CI, and GET checks refuses the commit.
   const refusedCi = (h: ReturnType<typeof harness>, state: { merged: boolean; open: boolean }) => {
     h.deps.api.checks = async (sha) => { throw new Error(`GET /checks?sha=${sha}: 400 {"error":"${sha} isn't on ${BRANCH}"}`); };

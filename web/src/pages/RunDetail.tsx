@@ -77,7 +77,6 @@ function Verdict({ c }: { c: ReadinessCheck }) {
   );
 }
 
-/** A dl's term and its value. */
 /** PBI 1080: an item marked Start now names each open dependency, down the chain, with whether it starts now or what it waits for. */
 function OpenDependencies({ deps, repo }: { deps: OpenDependency[]; repo: string | null }) {
   return (
@@ -90,6 +89,7 @@ function OpenDependencies({ deps, repo }: { deps: OpenDependency[]; repo: string
   );
 }
 
+/** A dl's term and its value. */
 function Term({ name, children }: { name: string; children: ReactNode }) {
   return (
     <>

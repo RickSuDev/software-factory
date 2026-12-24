@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { startProvider, type Provider } from "../../features/fixtures/pbi-288-provider.ts";
 import { startApi, type StandInApi } from "../../features/fixtures/pbi-289-api.ts";
+import { streamTestSettings, writeStreamRecord } from "../../features/fixtures/pbi-819-stream-test.ts";
 import { createBff, MAX_WEBHOOK, SIGNIN_COOKIE } from "./app.ts";
 import { hashSessionId, openRefreshToken, SESSION_COOKIE, type NewSession, type Session, type SessionStore } from "./session.ts";
 
@@ -492,19 +493,64 @@ test("an event stream outlasts the time an ordinary call gets, and ends when the
   assert.equal(api.streams[0].closedBy, "api");
 });
 
+/** #819's settings for the next test, from its environment. With none set it runs as it always has. */
+const leaving = streamTestSettings();
+
+/**
+ * A BFF whose limit for an ordinary call ends only when the test calls `expire`, so a stand-in API slow to start its
+ * answer on a busy runner doesn't run into it. With `closeAfterMs` (#819's scenarios) it closes its call to the API
+ * that long after the API's answer starts, standing in for a BFF that gives up on a stream before the browser leaves.
+ */
+function withLimit(closeAfterMs?: number) {
+  const limits: AbortController[] = [];
+  const closing: typeof fetch = async (input, init) => {
+    const mine = new AbortController();
+    const r = await fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, mine.signal]) : mine.signal });
+    setTimeout(() => mine.abort(), closeAfterMs).unref();
+    return r;
+  };
+  const bff = createBff({
+    issuer: provider.issuer, clientId: "dashboard", clientSecret: "s", scopes: "openid", origin: ORIGIN, key: Buffer.from(KEY, "base64"),
+    sessions: store, apiUrl: api.url, ...(closeAfterMs === undefined ? {} : { fetch: closing }),
+    timeout: () => {
+      const a = new AbortController();
+      limits.push(a);
+      return a.signal;
+    },
+  });
+  return { bff, expire: () => limits.forEach((a) => a.abort(new DOMException("timed out", "TimeoutError"))) };
+}
+
+/** Who closed a stream, as a failure message says it. */
+const closer = (by: "api" | "caller" | undefined) => (by === "caller" ? "its caller, the BFF" : by === "api" ? "the API" : "no one recorded");
+
 test("an event stream to the API closes when the browser leaves", async () => {
   const { jar } = await signedIn();
   api.streams.length = 0;
-  api.stream("/v1/events", { events: [] });
-  const leave = new AbortController();
-  const r = await withTimeout(150).request(new URL("/bff/v1/events", ORIGIN).href, { headers: { cookie: cookieHeader(jar) }, signal: leave.signal });
-  assert.equal(r.status, 200);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(api.streams[0].closedAt, undefined);
-  leave.abort();
-  await r.body?.cancel().catch(() => {});
-  for (let i = 0; i < 40 && api.streams[0].closedAt === undefined; i++) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(api.streams[0].closedBy, "caller");
+  const start = leaving.apiStartAfterMs ?? 0;
+  api.stream("/v1/events", {
+    events: [], startAfterMs: start, ...(leaving.apiEndAfterMs === undefined ? {} : { endAfterMs: start + leaving.apiEndAfterMs }),
+  });
+  let leftAt: number | undefined;
+  try {
+    const { bff, expire } = withLimit(leaving.bffCloseAfterMs);
+    const leave = new AbortController();
+    const r = await bff.request(new URL("/bff/v1/events", ORIGIN).href, { headers: { cookie: cookieHeader(jar) }, signal: leave.signal });
+    assert.equal(r.status, 200);
+    expire();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const s = api.streams[0];
+    assert.ok(s, "the stand-in API held no stream for the test");
+    assert.equal(s.closedAt, undefined,
+      `the stream closed before the browser left: it was closed by ${closer(s.closedBy)}, ${s.closedAt! - s.openedAt} ms after the call came`);
+    leftAt = Date.now();
+    leave.abort();
+    await r.body?.cancel().catch(() => {});
+    for (let i = 0; i < 40 && s.closedAt === undefined; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(s.closedBy, "caller", `once the browser left, the stream was closed by ${closer(s.closedBy)}`);
+  } finally {
+    writeStreamRecord(leaving, { streams: api.streams, leftAt });
+  }
 });
 
 /** A BFF whose API is `apiFetch`, and whose 30 seconds for a call end when the test calls `expire`. */

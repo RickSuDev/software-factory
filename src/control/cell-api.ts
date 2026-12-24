@@ -689,6 +689,14 @@ const routes: Record<string, Route> = {
       "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
       [run.run_id],
     )).rows.map((r) => r.gate_run);
+    // #1075: the PR body's findings Open PR's last attempt held when it went back to Green on a line about the branch.
+    // Open PR's next brief holds them, even when a new claim starts between that pass back to Green and Open PR. An
+    // Open PR attempt that ended since, failed or passed, has had them in its brief.
+    const heldBodyFindings = (await c.query<{ body_findings: string[] | null }>(
+      `select body_findings from stage_run where run_id = $1 and stage_id = 'open-pr' and status in ('failed', 'passed')
+       order by started_at desc, attempt desc limit 1`,
+      [run.run_id],
+    )).rows[0]?.body_findings ?? [];
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
@@ -797,6 +805,7 @@ const routes: Record<string, Route> = {
       stageAttempts: Object.fromEntries(attempts.rows.map((r) => [r.stage_id, r.attempt])),
       failedCiHeads,
       gateRuns,
+      ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
@@ -938,6 +947,11 @@ const routes: Record<string, Route> = {
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
+    // #1075: a failed Open PR attempt's PR body findings, held for Open PR's next brief while the item goes back to Green.
+    const bodyFindings = body.bodyFindings === undefined || status !== "failed" || stageId !== "open-pr" ? null
+      : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
+        ? JSON.stringify(body.bodyFindings)
+        : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
@@ -948,19 +962,20 @@ const routes: Record<string, Route> = {
       // #756: a failed attempt is never stored without a reason. A failed report that gives none gets the fallback.
       storedFailureReason(status, body.failureReason),
       // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
-      status === "started" ? now : null];
+      status === "started" ? now : null, bodyFindings];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
-         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18
+         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
+         body_findings = coalesce($20::jsonb, body_findings)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, body_findings)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20::jsonb)`,
         values,
       );
     }

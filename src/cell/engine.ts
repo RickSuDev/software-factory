@@ -102,6 +102,11 @@ export type CellContext = {
    */
   retry?: RetryCarry | null;
   /**
+   * #1075: the PR body's findings Open PR's last attempt held when it went back to Green on a failed line about the
+   * branch, for Open PR's next brief. Absent or empty when none wait.
+   */
+  heldBodyFindings?: string[];
+  /**
    * PBI 564: a break stands on the run's base, and this run's item is that break's bug item (PBI 255, PBI 562). The
    * base fails the tests because main is red, and making them pass is the item's job, so the base check is skipped: a
    * failure the base shares is charged to the item and its stage retries. Absent or false for any other run.
@@ -1451,6 +1456,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. PBI 550: a
      *  green attempt stopped on running CI hands them on too, so Green's budget holds across its claims. */
     retryCarry?: { tried: number; findings: string[] };
+    /** #1075: the PR body's findings this failed Open PR attempt holds for Open PR's next brief, past this claim. */
+    bodyFindings?: string[];
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
@@ -1587,6 +1594,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
       ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
+      ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
@@ -1900,8 +1908,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 960: the summary Open PR's agent wrote, which the Definition of Done's PR body lines are checked against.
   let prSummary: string | undefined;
   // #1075: the findings of failed lines about the PR body, held for Open PR's next brief while the item goes back to
-  // Green on a failed line about the branch.
-  let heldBodyFindings: string[] = [];
+  // Green on a failed line about the branch. They're stored on the failed Open PR attempt too, so a claim that starts
+  // between that pass back to Green and Open PR reads them back from its context.
+  let heldBodyFindings: string[] = ctx.heldBodyFindings ?? [];
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
@@ -2825,6 +2834,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
               await checkDod("open-pr", attempt);
               const { branch, body } = splitFindings();
               heldBodyFindings = body;
+              if (current && body.length) current.bodyFindings = body;
               // The failed line goes first in the attempt's message, before the CI failure's findings.
               if (current) current.notes = [...(current.notes ?? []), ...branch];
               return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
@@ -2836,6 +2846,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const { branch, body } = splitFindings();
         if (branch.length) {
           heldBodyFindings = body;
+          if (current && body.length) current.bodyFindings = body;
           return failOn(branch);
         }
         const moved = await dodHeadHeld();

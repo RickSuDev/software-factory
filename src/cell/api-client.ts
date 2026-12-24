@@ -80,6 +80,12 @@ export type StageReport = {
    */
   retryCarry?: { tried: number; findings: string[] };
   /**
+   * #1075: set on a failed Open PR attempt that goes back to Green on a failed Definition of Done line about the branch
+   * while lines about the PR body failed too: those lines' findings, which the next claim's context hands back as
+   * `heldBodyFindings` for Open PR's next brief.
+   */
+  bodyFindings?: string[];
+  /**
    * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
    * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.
    */

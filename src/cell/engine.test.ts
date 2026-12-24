@@ -894,6 +894,25 @@ describe("runCell", () => {
     assert.equal(h.prs.length, 2);
   });
 
+  test("open-pr briefs its agent with the PR body's findings an earlier claim's Open PR held while it went back to Green (#1075)", async () => {
+    const held = "The PR body's \"Live evidence\" section names no log line.";
+    const h = harness({ nextStage: "open-pr", ctx: { heldBodyFindings: [held] } });
+    assert.equal(await h.run(), "done");
+    const writer = h.agentCalls.find((a) => a.stage === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    assert.ok(writer?.prompt.includes(held), "Open PR's first brief holds the body's finding from the earlier claim");
+  });
+
+  test("a failed Open PR attempt that goes back to Green on a line about the branch reports the PR body's findings, so a later claim keeps them (#1075)", async () => {
+    const body = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    // The summary has no "Live evidence" section, so the line about the PR body fails beside the branch's line.
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: test -f fixed.txt\`\n- [ ] ${body}\n`);
+    await h.run();
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed")!.body;
+    assert.ok(failed.bodyFindings?.some((f: string) => f.includes("Live evidence")), JSON.stringify(failed));
+    assert.ok(!failed.bodyFindings.some((f: string) => f.includes("Spec is current")), "the branch's finding goes to Green, not into the held findings");
+  });
+
   // PBI 212: a person merges or closes the PR while open-pr waits for CI, and GET checks refuses the commit.
   const refusedCi = (h: ReturnType<typeof harness>, state: { merged: boolean; open: boolean }) => {
     h.deps.api.checks = async (sha) => { throw new Error(`GET /checks?sha=${sha}: 400 {"error":"${sha} isn't on ${BRANCH}"}`); };

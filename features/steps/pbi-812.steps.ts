@@ -292,8 +292,8 @@ function failed(world: object): Error {
 }
 
 const message = (world: object) => failed(world).message;
-const lines = (world: object) => message(world).split("\n");
-const says = (world: object, re: RegExp) => lines(world).some((l) => re.test(l));
+const messageLines = (world: object) => message(world).split("\n");
+const says = (world: object, re: RegExp) => messageLines(world).some((l) => re.test(l));
 
 /** The worker whose session holds the worker lock in Postgres now. */
 async function holder(world: object): Promise<Worker> {

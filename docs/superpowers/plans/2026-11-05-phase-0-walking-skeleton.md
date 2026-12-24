@@ -9106,8 +9106,9 @@ from spec §6 rows 1 to 7:
     and a held item or active override shows a badge.
     The last agent message is the newest non-empty `stage_run.message` on the item's open run that an agent sent.
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
-    so Floor skips it,
-    and Run detail still shows it on that attempt (PBI 239).
+    nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
+    so Floor skips them,
+    and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,
     to the cent,
     with `<$0.01` for a cost above zero that rounds to nothing and `$0.00` for no cost.

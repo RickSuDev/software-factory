@@ -891,19 +891,11 @@ stateDiagram-v2
 
     PBI 379).
 
+    So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
-
-    Withdrawing an InProgress item to Abandoned,
-
-    when a person closes its issue,
-
-    closes its run's started attempts the same way,
-
-    each with a message saying the item was withdrawn while the attempt ran,
-
-    so a later claim never finds one still started beside its own (PBI 574).
 
     So a cell that keeps running out of memory at one stage can't send its item round for ever.
 
@@ -6861,7 +6853,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The factory's own note on an attempt whose cell's lease ran out isn't an agent message,
 
-      so Floor skips it and Run detail shows it.
+      nor is its note on an attempt a withdrawal stopped (PBI 574),
+
+      so Floor skips them and Run detail shows them.
 
       An item In progress whose newest attempt is a Green attempt fixing a CI failure shows as fixing CI in place of its stage,
 

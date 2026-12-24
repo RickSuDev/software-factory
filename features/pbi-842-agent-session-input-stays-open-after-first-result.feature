@@ -11,8 +11,10 @@ Feature: A cell's agent session keeps its input open after its first result, so 
   the agent has finished.
   "The cell's own code declined it" means the cell's PreToolUse hook denied the call, or the cell interrupted
   the call, as it does to hand over a background run that ended. The scenarios drive the cell's agent call with a
-  fake agent session that plays out the turns each scenario names, and read what the cell's hook saw and what
-  each tool call's result told the agent.
+  fake agent session that plays out the turns each scenario names, on no real clock, and read what the cell's
+  hook saw, what each tool call's result told the agent, and when the session's input closed.
+  The proof that the new unit test fails on main at e7a2dc7 is a one-off run against that commit's
+  src/agent/run.ts, whose output goes in the PR body rather than in a scenario.
 
   Background:
     Given a cell's agent call for a stage of item 482
@@ -59,6 +61,25 @@ Feature: A cell's agent session keeps its input open after its first result, so 
       And the agent is told the cell's reason for refusing "npm test &"
       And the agent isn't told "The user doesn't want to take this action right now"
 
+  Rule: The session still ends once the agent has finished, and its input closes only after the last turn's result
+
+    @ac-1 @regression
+    Scenario: A session whose only turn starts no background task ends with that turn's result
+      Given the agent's only turn starts no background task and ends with a result
+      When the cell's agent call runs
+      Then the agent call ends with that result
+      And the session's input is closed
+
+    @ac-1
+    Scenario: A session ends after the second turn's result once no background task is left
+      Given the agent's first turn starts a background task and ends with a result
+      And the background task's notification starts a second turn that makes the Bash call "npm test" and ends with a result
+      And no background task is left
+      When the cell's agent call runs
+      Then the Bash call "npm test" runs
+      And the agent call ends with the second turn's result
+      And the session's input is closed only after that result
+
   Rule: No tool call in a cell's session is cancelled as declined by the user unless the cell's own code declined it
 
     @ac-2
@@ -88,16 +109,10 @@ Feature: A cell's agent session keeps its input open after its first result, so 
       Then the Bash call "npm test" runs
       And the only tool result that says "The user doesn't want to take this action right now" is the one for "sleep 600"
 
-  Rule: A unit test proves a second turn's Bash call runs after the first result, and fails on main at e7a2dc7
+  Rule: A unit test proves a second turn's Bash call runs after the first result
 
     @ac-3
     Scenario: The repo's unit tests include one that drives a second turn's Bash call after the first result
       When the repo's unit tests are listed
       Then one unit test drives an agent session whose second turn makes a Bash call after the first result
       And that test asserts the Bash call runs and the cell's PreToolUse hook sees it
-
-    @ac-3
-    Scenario: That unit test fails on main at e7a2dc7
-      Given the unit test that drives a second turn's Bash call after the first result
-      When that test runs against the code of main at commit "e7a2dc7"
-      Then the test fails

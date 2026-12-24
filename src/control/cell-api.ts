@@ -125,9 +125,11 @@ export function gateRunOf(v: unknown): GateRun {
  * run's pinned config itself (pinnedCiCapMinutes).
  * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, which the next claim
  * waits on without asking again (carriedRerunOf).
+ * #701: `sessionAgain`, true when given, marks open-pr's stop before its summary was done, so the next claim runs
+ * open-pr's session again rather than going on from the CI read alone.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun } {
-  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true } {
+  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown; sessionAgain?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -138,7 +140,9 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
   }
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const rerun = r.rerun === undefined ? {} : { rerun: carriedRerunOf(r.rerun) };
-  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun };
+  if (!(r.sessionAgain === undefined || r.sessionAgain === true)) throw new BadRequest("ciPending.sessionAgain must be true when given");
+  const again = r.sessionAgain === true ? { sessionAgain: true as const } : {};
+  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun, ...again };
 }
 
 /** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
@@ -708,9 +712,9 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the pending-CI cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null } | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -732,7 +736,8 @@ const routes: Record<string, Route> = {
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
-        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}),
+        ...(l.ci_wait.sessionAgain === true ? { sessionAgain: true as const } : {}) } : await answeredWait(c, run);
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.

@@ -89,7 +89,7 @@ const gitHead = (cwd: string) => () => new Promise<string>((ok, fail) =>
 
 function ciStatusServer(ciStatus: (sha: string) => Promise<CiStatusAnswer>, cwd: string): McpSdkServerConfigWithInstance {
   return createSdkMcpServer({ name: CI_STATUS_SERVER, tools: [tool("ci_status",
-    "Reads CI on the commit the branch is at, once, and answers at once with pending, success, failure, cancelled or none. It never waits for CI.",
+    "Reads CI on the commit your checkout is at (HEAD), once, and answers at once with pending, success, failure, cancelled or none. A local commit not pushed yet has no CI, so it answers none. It never waits for CI.",
     {}, ciStatusHandler(ciStatus, gitHead(cwd)))] });
 }
 

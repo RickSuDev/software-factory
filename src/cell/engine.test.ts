@@ -994,7 +994,8 @@ describe("runCell", () => {
     assert.equal(await h.run(), "stopped");
     const last = stopReport(h, "open-pr");
     assert.equal(last.status, "stopped");
-    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z", capMinutes: 60, pr: undefined });
+    // #701's check before the session is what finds CI running here, so the wait marks that the session runs again.
+    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: git(h.origin, "rev-parse", BRANCH), since: "2026-12-06T09:00:00.000Z", capMinutes: 60, sessionAgain: true, pr: undefined });
     assert.match(last.message, /is still running, so the cell ended its claim/);
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "CI is read once, not waited on");
     assert.deepEqual(h.transitions(), []);
@@ -5351,5 +5352,30 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     assert.equal(await h.run(), "done");
     assert.equal(sessions(h).length, 1);
     assert.ok(sessions(h)[0]!.ciStatus, "the open-pr session got no CI status tool");
+  });
+  // With the PR open and no `ci:` line, a wait open-pr ended on after its session (PBI 515) goes on from the CI read
+  // alone. A #701 stop before the session marks its wait, so the next claim runs the session, the Definition of Done
+  // check and the PR body update on the head instead.
+  test("with the PR open and no ci: line, a stop before the session marks its wait, and the next claim runs the session and updates the PR body", async () => {
+    const first = atOpenPr({ prNumber: 7 }, () => "pending");
+    assert.equal(await first.run(), "stopped");
+    assert.deepEqual(sessions(first), []);
+    const wait = lastOpenPr(first).ciPending;
+    assert.equal(wait.sessionAgain, true);
+
+    const h = atOpenPr({ prNumber: 7 }, () => "success");
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString(), sessionAgain: true };
+    assert.equal(await h.run(), "done");
+    assert.equal(sessions(h).length, 1, "the next claim ran no open-pr session");
+    assert.ok(h.calls.some((c) => c.route === "/policy-results" && c.body.stageId === "open-pr"), "open-pr checked no Definition of Done");
+    assert.ok(h.routes().includes("/repo/openOrUpdatePr"), "the PR body wasn't updated");
+  });
+
+  test("with the PR open and no ci: line, a wait not marked so still goes on from the CI read alone (PBI 515)", async () => {
+    const h = atOpenPr({ prNumber: 7 }, () => "success");
+    h.deps.ctx.ciWait = { stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since: new Date().toISOString() };
+    await h.run();
+    assert.deepEqual(sessions(h), []);
   });
 });

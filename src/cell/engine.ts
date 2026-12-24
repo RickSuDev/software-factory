@@ -87,7 +87,7 @@ export type CellContext = {
    * the tier the body shows, without classifying. `rerun` is the re-run of failed checks the stage asked for just
    * before it ended its claim (#974), which this claim waits on and asks for again nowhere.
    */
-  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -157,7 +157,7 @@ const CHECKS_POLL_MS = 60_000;
 /** #701: the reason a stopped report gives when it ends the claim on CI still queued or in progress. */
 export const CI_PENDING_REASON = "CI pending";
 /** #701: what open-pr's brief says about the CI status tool, so the session never waits on CI itself. */
-export const CI_STATUS_NOTE = "## CI\n\nDon't wait on CI, poll it or sleep for it. The `ci_status` tool, when you have it, reads CI on the branch's commit once and answers at once. When it answers `pending`, don't ask again: finish your reply, and the factory ends this claim and comes back once CI has finished.";
+export const CI_STATUS_NOTE = "## CI\n\nDon't wait on CI, poll it or sleep for it. The `ci_status` tool, when you have it, reads CI once on the commit your checkout is at and answers at once. A local commit you haven't pushed has no CI, so it answers `none`. When it answers `pending`, don't ask again: finish your reply, and the factory ends this claim and comes back once CI has finished.";
 /** The limit `sh` gives a command when its caller names none: the default `command_timeout_minutes` (PBI 399). */
 const COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MINUTES * 60_000;
 /** The longest delay a Node timer holds. A longer one fires at once, so a limit is capped here, about 24 days. */
@@ -296,6 +296,12 @@ class CiRunning extends Error {
   readonly since: Date;
   /** PBI 853: the repo's `ci_pending_minutes` this cell waits under, recorded on the ci_pending transition so the scheduler holds the item by the same cap. */
   readonly capMinutes: number;
+  /**
+   * #701: set when open-pr ended its claim before its summary was done: its check before the session found CI pending,
+   * or its session's CI status tool answered pending. The wait carries it, so the next claim runs open-pr's session,
+   * its Definition of Done check and the PR body update again, instead of going on from the CI read alone.
+   */
+  sessionAgain = false;
   /** #974: the checks the stage just asked the repo host to re-run on `sha`, when that re-run is what still runs. */
   constructor(sha: string, since: Date, capMinutes: number, rerun?: string[]) {
     super(rerun?.length
@@ -1448,7 +1454,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true };
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
@@ -2734,7 +2740,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // before, and the CI read after it waits or asks as it did (#853).
   const pendingStop = (sha: string, since: Date, spent: number, findings: string[]) => {
     if (current && spent > 0) current.retryCarry = { tried: spent, findings };
-    return new CiRunning(sha, since, ciCapMinutes);
+    const e = new CiRunning(sha, since, ciCapMinutes);
+    e.sessionAgain = true;
+    return e;
   };
   const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]) => {
     if (d.holdClaimOnPendingCi) return;
@@ -2777,8 +2785,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 515: open-pr pushed and opened the PR in an earlier claim, which ended while CI on its head still ran.
     // PBI 807: with a `ci:` line in the Definition of Done, open-pr reads CI before its Definition of Done check, so a
     // claim that ended on that CI checked nothing and opened no PR. Its next claim runs open-pr again, from that CI read.
+    // #701: a wait open-pr ended on before its summary was done (`sessionAgain`) never takes this shortcut, even with
+    // the PR open: the session, the Definition of Done check and the PR body update haven't run on the head yet.
     const waited = takeWait("open-pr");
-    if (waited && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
+    if (waited && !waited.sessionAgain && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
     const known = failedHeads.get(await git.head());
@@ -3661,7 +3671,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const rerun = rerunWaits.get(e.sha);
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
-        ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}) };
+        ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}), ...(e.sessionAgain ? { sessionAgain: true as const } : {}) };
       await end("stopped");
       return "stopped";
     }

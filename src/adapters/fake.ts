@@ -160,9 +160,21 @@ type FakePr = {
   mergeAs?: string;
   /** PBI 181: GitHub's messages for the next merges it refuses, the first one first. */
   refusals?: string[];
+  /** #1132: each of the PR's commits' messages, oldest first. */
+  commits?: string[];
+  /**
+   * #1132: the squash commit's whole message once merged: the commit title the merge sent, or GitHub's own, the PR's
+   * title and number, then a blank line and the commit message the merge sent, or GitHub's own, each commit's message
+   * as a `* ` item.
+   */
+  mergeMessage?: string;
 };
 /** A merge mergePr was asked for, and what it answered. */
-type MergeCall = { repo: string; prNumber: number; method: string; headSha: string | null; merged: boolean };
+type MergeCall = {
+  repo: string; prNumber: number; method: string; headSha: string | null; merged: boolean;
+  /** #1132: the squash commit's subject and body the merge sent, when it sent them. */
+  commitTitle?: string; commitMessage?: string;
+};
 /** CI's verdict on a commit, as checksOnSha answers it; a commit with no entry answers `none`. */
 type Status = Exclude<CiStatus, "none">;
 /** A review postReview recorded. Its event is always COMMENT, as on GitHub. */
@@ -416,13 +428,16 @@ export function fakeRepoHost(): RepoHost & {
       return { mergeState: p.mergeState ?? "unknown", headSha: p.headSha, body: p.body, approvedBy };
     },
     // Merges any open PR it isn't told to refuse, as an admin's token could, so only the factory's own checks hold one.
-    async mergePr(repo, n, { method, headSha }) {
+    async mergePr(repo, n, { method, headSha, commitTitle, commitMessage }) {
       const p = pr(repo, n);
       const refusal = p.refusals?.shift()
         ?? (!p.open ? "Pull Request is not mergeable" : headSha !== null && headSha !== p.headSha ? "Head branch was modified. Review and try the merge again." : null);
-      mergeCalls.push({ repo, prNumber: n, method, headSha, merged: refusal === null });
+      const sent = { ...(commitTitle !== undefined ? { commitTitle } : {}), ...(commitMessage !== undefined ? { commitMessage } : {}) };
+      mergeCalls.push({ repo, prNumber: n, method, headSha, merged: refusal === null, ...sent });
       if (refusal !== null) return { merged: false, reason: refusal };
-      Object.assign(p, { open: false, merged: true, mergeSha: p.mergeAs ?? `merge-${n}` });
+      const subject = commitTitle ?? `${p.title} (#${n})`;
+      const body = commitMessage ?? (p.commits ?? []).map((m) => `* ${m}`).join("\n\n");
+      Object.assign(p, { open: false, merged: true, mergeSha: p.mergeAs ?? `merge-${n}`, mergeMessage: body ? `${subject}\n\n${body}` : subject });
       return { merged: true, sha: p.mergeSha! };
     },
     async checkRuns(repo, sha) {

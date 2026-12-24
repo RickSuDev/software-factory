@@ -82,6 +82,11 @@ export type StageReport = {
    */
   supersededBy?: string;
   /**
+   * #701: why a stopped attempt ended its claim, "CI pending" on one with `ciPending`: open-pr's check before its
+   * session found CI queued or in progress, its session's CI status tool answered pending, or a stage's CI read did.
+   */
+  reason?: string;
+  /**
    * PBI 515: set on a stopped attempt that ends its claim because CI on the commit it pushed is still running: that
    * commit, and when the stage began waiting on it. The report ends the claim without charging the attempt, and the
    * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,

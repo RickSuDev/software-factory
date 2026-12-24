@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
-import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import type { AgentArgs, AgentResult, CiStatusAnswer } from "../agent/run.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
@@ -154,6 +154,10 @@ export type Shell = (command: string, cwd: string, limitMs: number, signal?: Abo
 const RENEW_MS = 60_000;
 const RENEW_GIVE_UP = 3; // a cell stops itself after 3 minutes of failed renewals
 const CHECKS_POLL_MS = 60_000;
+/** #701: the reason a stopped report gives when it ends the claim on CI still queued or in progress. */
+export const CI_PENDING_REASON = "CI pending";
+/** #701: what open-pr's brief says about the CI status tool, so the session never waits on CI itself. */
+export const CI_STATUS_NOTE = "## CI\n\nDon't wait on CI, poll it or sleep for it. The `ci_status` tool, when you have it, reads CI on the branch's commit once and answers at once. When it answers `pending`, don't ask again: finish your reply, and the factory ends this claim and comes back once CI has finished.";
 /** The limit `sh` gives a command when its caller names none: the default `command_timeout_minutes` (PBI 399). */
 const COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MINUTES * 60_000;
 /** The longest delay a Node timer holds. A longer one fires at once, so a limit is capped here, about 24 days. */
@@ -1545,7 +1549,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
       ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
-      ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
+      ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending, reason: CI_PENDING_REASON } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured".
       ...(status === "failed" ? { failureReason: failureReason({ message: c.message, ...c.failure }) } : {}),
@@ -1601,7 +1605,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       let r: AgentResult;
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
-          signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; clearInterval(watch); }));
+          signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, ...(session ? { resume: session } : {}),
+          ...(stageId === "open-pr" ? { ciStatus } : {}) }).finally(() => { over = true; clearInterval(watch); }));
         if (timedOut) throw new TimedOut(stageId, limit!.minutes);
       } catch (e) {
         // A stop, a usage limit, a lost lease, a failed call or a time limit: the call's runs are stopped and over before the cell goes on.
@@ -1963,7 +1968,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const began = (first?.since ?? d.now()).getTime();
     let lastRead = false;
     for (;;) {
-      const s = await api.checks(sha).catch(async (e: unknown) => {
+      // #701: open-pr's read before its session answers the first read of the same commit, so CI isn't read on it twice.
+      const pre = takePreRead(sha);
+      const s = pre ?? await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
         if (e instanceof LeaseLost) throw e;
         const n = opened?.number ?? ctx.prNumber;
@@ -2639,6 +2646,53 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return { sha: head, ci: await readCi(head) };
   };
 
+  // #701: CI on the commit open-pr's attempt works on is read once before its agent session starts. While a check there
+  // is queued or in progress, no session starts: the claim ends through CI pending (CiRunning), the attempt charges
+  // nothing, and the item goes back to Queued at open-pr. A retry's tries already spent are handed on, as a stop's are.
+  // The commit is the branch head on GitHub: a head this claim hasn't pushed has no CI to read. With
+  // `holdClaimOnPendingCi`, or once the repo's `ci_pending_minutes` cap has passed on a wait, the session starts as
+  // before, and the CI read after it waits or asks as it did (#853).
+  const pendingStop = (sha: string, since: Date, spent: number, findings: string[]) => {
+    if (current && spent > 0) current.retryCarry = { tried: spent, findings };
+    return new CiRunning(sha, since, ciCapMinutes);
+  };
+  let preRead: { sha: string; answer: CheckAnswer } | null = null;
+  const takePreRead = (sha: string) => {
+    const r = preRead?.sha === sha ? preRead.answer : null;
+    preRead = null;
+    return r;
+  };
+  const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]) => {
+    if (d.holdClaimOnPendingCi) return;
+    const head = await git.head();
+    if (!pushedTip || head !== pushedTip || failedHeads.has(head)) return;
+    const since = waited?.sha === head ? new Date(waited.since) : d.now();
+    if (d.now().getTime() - since.getTime() >= ciCapMs) return;
+    const s = await api.checks(head).catch((e: unknown) => {
+      if (e instanceof LeaseLost) throw e;
+      console.error(`reading CI on ${head} before open-pr's session failed, so the session starts:`, e);
+      return null;
+    });
+    if (!s) return;
+    if (s.status === "pending") throw pendingStop(head, since, spent, findings);
+    // A run cancelled by a later push to the branch: the attempt stops for the commit that superseded it (PBI 423).
+    if (s.status === "cancelled") {
+      const now = await git.branchHead({ signal: fence.signal });
+      if (now && now !== head) throw new Superseded(head, now);
+    }
+    preRead = { sha: head, answer: s };
+  };
+  // #701: the CI status tool an open-pr session gets. It reads CI on the commit once and answers at once: it never
+  // waits, sleeps or polls. A pending answer is kept, so the session's end releases the claim through CI pending.
+  let toldPending: { sha: string; since: Date } | null = null;
+  // Read through a call, since the tool sets it during the session, where narrowing can't see it.
+  const toldOf = () => toldPending;
+  const ciStatus = async (sha: string): Promise<CiStatusAnswer> => {
+    const s = await api.checks(sha);
+    if (s.status === "pending") toldPending ??= { sha, since: d.now() };
+    return { sha, status: s.status };
+  };
+
   // Returns findings that send the item back to green, or null once the PR is open and CI passed. The item stays
   // InProgress: the PR review moves it to InReview once it passes (PBI 128), or open-pr does when there's no review.
   const openPr = async (): Promise<string[] | null> => {
@@ -2678,8 +2732,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const tries = retriesOf("open-pr") + 1;
     let text = "";
     for (let tried = from.spent + 1, last: string[] = from.findings; ; tried++) {
-      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
+      // #701: every attempt, a first one, a retry in this claim or one carried from an earlier claim, and one that takes
+      // the item back after a lease expired, reads CI before its session. CI still pending ends the claim with no session.
+      await holdIfCiPending(waited, tried - 1, last);
+      toldPending = null;
+      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), CI_STATUS_NOTE));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
+      // #701: a session the CI status tool told CI is pending ends the claim through CI pending, whatever it replied,
+      // so the attempt isn't failed and charges nothing.
+      const told = toldOf();
+      if (told) throw pendingStop(told.sha, told.since, tried - 1, last);
       const clean = summaryOf(reply);
       if ("body" in clean) { text = clean.body; prSummary = text; break; }
       if (current) current.message = clean.finding;

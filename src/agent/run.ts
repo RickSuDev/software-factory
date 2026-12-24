@@ -1,5 +1,6 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
-import { query, type AgentDefinition, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, query, tool, type AgentDefinition, type McpSdkServerConfigWithInstance, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
@@ -61,6 +62,36 @@ export type AgentArgs = {
 export type CiStatusAnswer = { sha: string; status: "pending" | "success" | "failure" | "cancelled" | "none" };
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
+
+/** #701: the in-process MCP server that holds the CI status tool, and the tool's name as the session sees it. */
+export const CI_STATUS_SERVER = "factory";
+export const CI_STATUS_TOOL = `mcp__${CI_STATUS_SERVER}__ci_status`;
+
+/** #701: what the CI status tool tells the session. A pending answer says not to wait or ask again. */
+export function ciStatusText(a: CiStatusAnswer): string {
+  if (a.status === "pending") {
+    return `CI on ${a.sha} is pending: a check there is queued or in progress. Don't wait for it, poll it, sleep or ask again. Finish your reply now: the factory ends this claim without failing it and comes back once CI has finished.`;
+  }
+  if (a.status === "none") return `No CI has reported on ${a.sha}.`;
+  return `CI on ${a.sha} has finished: ${a.status}.`;
+}
+
+/**
+ * #701: the CI status tool's handler. It reads the commit the session's checkout is at, asks the cell once, and
+ * answers at once: no wait, sleep or poll.
+ */
+export function ciStatusHandler(ciStatus: (sha: string) => Promise<CiStatusAnswer>, head: () => Promise<string>) {
+  return async () => ({ content: [{ type: "text" as const, text: ciStatusText(await ciStatus(await head())) }] });
+}
+
+const gitHead = (cwd: string) => () => new Promise<string>((ok, fail) =>
+  execFile("git", ["rev-parse", "HEAD"], { cwd }, (e, out) => (e ? fail(e) : ok(out.trim()))));
+
+function ciStatusServer(ciStatus: (sha: string) => Promise<CiStatusAnswer>, cwd: string): McpSdkServerConfigWithInstance {
+  return createSdkMcpServer({ name: CI_STATUS_SERVER, tools: [tool("ci_status",
+    "Reads CI on the commit the branch is at, once, and answers at once with pending, success, failure, cancelled or none. It never waits for CI.",
+    {}, ciStatusHandler(ciStatus, gitHead(cwd)))] });
+}
 
 /** A script, make target or tool subcommand named for a test suite (PBI 437). */
 const TEST_NAME = /(^|[^a-z0-9])(test|tests|bdd|spec|specs|e2e|cucumber)([^a-z0-9]|$)/i;
@@ -280,7 +311,8 @@ export function agentOptions(a: AgentArgs): Options {
   const agents = factoryAgent(a.agent);
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
     disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}),
-    ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}) };
+    ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}),
+    ...(a.ciStatus ? { mcpServers: { [CI_STATUS_SERVER]: ciStatusServer(a.ciStatus, a.cwd) } } : {}) };
 }
 
 /** Folds a call's messages into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */

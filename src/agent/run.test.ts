@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, CI_STATUS_SERVER, ciStatusHandler, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 import { pipefailed } from "../core/pipefail.ts";
@@ -490,5 +490,31 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   test("a call given no hand, and a judge, get no hook", () => {
     assert.equal(agentOptions({ ...base, mode: "cell" }).hooks, undefined);
     assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);
+  });
+});
+
+// #701: the CI status tool reads CI once and answers at once, and a pending answer tells the session not to wait.
+describe("the CI status tool (#701)", () => {
+  const base: AgentArgs = { prompt: "p", model: "m", effort: "medium", cwd: ".", mode: "cell", signal: new AbortController().signal };
+
+  test("a pending answer comes from one read and says not to wait or ask again", async () => {
+    const asked: string[] = [];
+    const handler = ciStatusHandler(async (sha) => (asked.push(sha), { sha, status: "pending" }), async () => "c0ffee1");
+    const r = await handler();
+    assert.deepEqual(asked, ["c0ffee1"]);
+    assert.match(r.content[0]!.text, /^CI on c0ffee1 is pending/);
+    assert.match(r.content[0]!.text, /Don't wait for it, poll it, sleep or ask again/);
+  });
+
+  test("a finished CI is named as it ended", async () => {
+    const r = await ciStatusHandler(async (sha) => ({ sha, status: "failure" }), async () => "c0ffee1")();
+    assert.equal(r.content[0]!.text, "CI on c0ffee1 has finished: failure.");
+  });
+
+  test("a cell call given the tool gets its MCP server, and one without it or a judge gets none", () => {
+    const ciStatus = async (sha: string) => ({ sha, status: "none" as const });
+    assert.ok(agentOptions({ ...base, ciStatus }).mcpServers?.[CI_STATUS_SERVER]);
+    assert.equal(agentOptions(base).mcpServers, undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", ciStatus }).mcpServers, undefined);
   });
 });

@@ -50,6 +50,8 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "rules_edited", "Eligible"], ["FeatureChangeRequest", "merged", "Accepted"],
   // PBI 365: the Product Owner's decision on the request queues the item to resume at the stage that asked.
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
+  // #596: a person may merge the PR while the item waits Queued at address or pr-review.
+  ["Queued", "merged_while_queued", "Accepted"],
 ];
 
 for (const [from, ev, to] of edges) test(`${from} --${ev}--> ${to}`, () => assert.equal(next(from, ev), to));
@@ -84,4 +86,8 @@ test("feature_change_requested moves only an InProgress item", () => {
 });
 test("feature_change_decided moves only a FeatureChangeRequest item", () => {
   for (const s of ["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "Abandoned"] as ItemState[]) assert.equal(next(s, "feature_change_decided"), null);
+});
+test("merged_while_queued moves only a Queued item, and merged moves no Queued item (#596)", () => {
+  for (const s of ["InReview", "InProgress", "NeedsInput", "Accepted", "Failed"] as ItemState[]) assert.equal(next(s, "merged_while_queued"), null);
+  assert.equal(next("Queued", "merged"), null);
 });

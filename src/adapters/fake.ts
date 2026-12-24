@@ -337,7 +337,7 @@ export function fakeRepoHost(): RepoHost & {
       // A comment belongs to the review its author submitted at its submittedAt. Only one in a thread still unresolved
       // gives the review text (PBI 258).
       const withText = (r: FakePr["reviews"][number]) => (r.body ?? "").trim() !== "" || own.some((c) => !c.resolved && c.submittedAt === r.submittedAt && loginKey(c.author) === loginKey(r.author));
-      const cause = newestCause<Exclude<ChangeCause, { kind: "not_mergeable" | "ci_failed" }>>([
+      const cause = newestCause<Exclude<ChangeCause, { kind: "not_mergeable" | "ci_failed" | "merge_check_failed" }>>([
         // A change request its reviewer approved over asks for nothing (PBI 490).
         ...notApprovedOver(p.reviews.filter((r) => r.state === "changes_requested" && trusted.has(loginKey(r.author)) && withText(r)),
           p.reviews.filter((r) => r.state === "approved"))
@@ -448,6 +448,12 @@ export function fakeRepoHost(): RepoHost & {
     },
     async firstParent(repo, sha) {
       return parents.get(`${repo}@${sha}`) ?? null;
+    },
+    // #1073: the first run, once the check reported, and one more for each re-run of it `reruns` records.
+    async checkAttempts(repo, sha, check) {
+      const key = `${repo}@${sha}`;
+      const reported = (ciChecks.get(key) ?? []).some((c) => c.name === check) || (runs.get(key) ?? []).some((r) => r.name === check);
+      return reported ? 1 + reruns.filter((r) => r.key === key && r.checks.includes(check)).length : 0;
     },
   };
 }

@@ -56,6 +56,7 @@ import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
 import { pbi947 } from "./pbi-947.steps.ts";
 import { pbi974 } from "./pbi-974.steps.ts";
+import { pbi1074 } from "./pbi-1074.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -230,8 +231,8 @@ export function prepare(world: object) {
   Object.assign(run, mine(world).saved);
 }
 
-// PBI 809's, #808's and #947's next claims are this file's, so it prepares them too.
-BeforeStep({ tags: "@pbi-515 or @pbi-808 or @pbi-809 or @pbi-947" }, function ({ pickleStep }) {
+// PBI 809's, #808's, #947's and #1074's next claims are this file's, so it prepares them too.
+BeforeStep({ tags: "@pbi-515 or @pbi-808 or @pbi-809 or @pbi-947 or @pbi-1074" }, function ({ pickleStep }) {
   const w = this as { pbi18?: CellCtx; pbi128?: ReviewCtx };
   if (!w.pbi18) return;
   if (pickleStep.text === "the cell runs") return prepare(this);
@@ -395,7 +396,8 @@ Given("the PR reviewer found {string} on its first review", function (body: stri
 Given("the PR reviewer finds nothing on its next review", function () {
   const c = pr128(this);
   // #974 says it before any claim ran, after a step scripted the first review: the next review is the one after those.
-  const n = pbi974.active(this) ? Math.max(c.reviewerCalls.length, ...c.reviews.keys()) + 1 : c.reviewerCalls.length + 1;
+  // #1074 says it after a step scripted the first review too.
+  const n = pbi974.active(this) || pbi1074.active(this) ? Math.max(c.reviewerCalls.length, ...c.reviews.keys()) + 1 : c.reviewerCalls.length + 1;
   review(c, n).clean = true;
 });
 
@@ -428,6 +430,8 @@ function personPush(world: object, label: string) {
 When("the next claim's cell runs from pr-review", LONG, async function () {
   // #941's next claim comes after a person answered the pending-CI question.
   if (pbi941.active(this)) return pbi941.nextClaim(this, "pr-review");
+  // #1074's claim runs alone when no earlier claim ran in the scenario.
+  if (pbi1074.alone(this)) return pbi1074.run(this, "pr-review");
   await runNextClaim(this, "pr-review");
 });
 

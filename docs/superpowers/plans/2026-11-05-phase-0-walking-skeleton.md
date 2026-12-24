@@ -1331,9 +1331,9 @@ A task that touches one of them follows this section and does not restate it.
       `foldMessages` reads `permission_denials` into `deniedTools` and the last assistant text into `lastMessage`,
       and `ask` gathers the denials of each call it makes, leaving out the background test runs the cell took.
       The attempt's report carries `finished`, `deniedTools` and, when it failed, `failureReason`.
-      Address takes its head when it starts and keeps it as `pushedTip`, the tip it last pushed.
-      Whether the addresser changed what CI ran on is judged against `pushedTip`, not against the attempt's own start,
-      and each push moves `pushedTip` to the head it pushed.
+      Address takes its head when it starts and keeps it as `judgedFrom`, the tip it last pushed (not the engine-wide `pushedTip`).
+      Whether the addresser changed what CI ran on is judged against `judgedFrom`, not against the attempt's own start,
+      and each push moves `judgedFrom` to the head it pushed.
       An unfinished attempt's commits aren't pushed,
       so a later attempt that adds nothing still pushes them,
       and they count as the addresser's fix (#545).

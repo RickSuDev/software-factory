@@ -132,18 +132,32 @@ function featureOf(item: number): { file: string; program: string } {
   return f;
 }
 
-/** The scenarios of `file` in which another program takes a port. */
-function takenPortScenarios(file: string): string[] {
-  const names: string[] = [];
+/** The scenarios of `file` in which another program takes a port, each with its "another program will take" steps. */
+function takenPortSteps(file: string): Map<string, string[]> {
+  const by = new Map<string, string[]>();
   let current: string | null = null;
   for (const raw of readFileSync(join(repo, file), "utf8").split("\n")) {
     const line = raw.trim();
     const m = /^(Scenario|Example):\s*(.*)$/.exec(line);
     if (m) current = m[2]!.trim();
     else if (/^(Rule|Background|Feature|Scenario Outline):/.test(line)) current = null;
-    else if (current && /\banother program will take\b/.test(line) && !names.includes(current)) names.push(current);
+    else if (current && /\banother program will take\b/.test(line)) by.set(current, [...(by.get(current) ?? []), line]);
   }
-  return names;
+  return by;
+}
+
+/** The scenarios of `file` in which another program takes a port. */
+function takenPortScenarios(file: string): string[] {
+  return [...takenPortSteps(file).keys()];
+}
+
+/** The "another program will take" steps of the taken-port scenario `name` in #466's, #418's or #876's feature file. */
+function takenPortStepsOf(name: string): string[] {
+  for (const { file } of Object.values(FEATURES)) {
+    const steps = takenPortSteps(file).get(name);
+    if (steps) return steps;
+  }
+  assert.fail(`"${name}" isn't a taken-port scenario of #${Object.keys(FEATURES).join(", #")}`);
 }
 
 async function runNested(world: object, item: number, names: string[]): Promise<void> {
@@ -246,11 +260,15 @@ function programIs(c: Ctx, program: string): void {
 
 // ---- Givens ----
 
-Given("another process will take the port the stand-in of {string} picks, after the pick and before the stand-in takes it", function (_name: string) {
+Given("another process will take the port the stand-in of {string} picks, after the pick and before the stand-in takes it", function (name: string) {
+  const steps = takenPortStepsOf(name);
+  assert.ok(steps.some((s) => /\bwill take the (host )?port\b/.test(s)), `"${name}" has no stand-in that takes one port: ${steps.join(" / ")}`);
   ctx(this).mode = "first";
 });
 
-Given("another process will take each port the stand-ins of {string} pick, after each pick and before the stand-in takes it", function (_name: string) {
+Given("another process will take each port the stand-ins of {string} pick, after each pick and before the stand-in takes it", function (name: string) {
+  const steps = takenPortStepsOf(name);
+  assert.ok(steps.some((s) => /\beach of the first 2 (host )?ports\b/.test(s)), `"${name}" isn't a scenario where two ports are taken: ${steps.join(" / ")}`);
   ctx(this).mode = "first";
 });
 
@@ -262,7 +280,8 @@ Given(
   },
 );
 
-Given("every port the stand-in of {string} tries to take is held by another process", function (_name: string) {
+Given("every port the stand-in of {string} tries to take is held by another process", function (name: string) {
+  assert.ok(takenPortStepsOf(name).length > 0, `"${name}" has no stand-in`);
   ctx(this).mode = "all";
 });
 

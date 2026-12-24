@@ -3111,6 +3111,30 @@ stateDiagram-v2
 
       A re-run that passed goes on as after a pass.
 
+      A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
+
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+
+      The factory creates the label just before its first filing in a repo that lacks it.
+
+      A test that failed several checks on one commit is one occurrence, so it gets one issue or one comment listing each of those checks.
+
+      At most 20 tests of one check run are filed, and the message says so of each test past them.
+
+      When an open issue labelled <code>flaky</code> already names the test, the factory comments there with the new occurrence instead, and files nothing.
+
+      A closed issue, or an open one without the label, doesn't count.
+
+      Each check run is filed or commented on once at most, however often the same re-run result is read, even after the issue it filed was closed.
+
+      A re-run that fails again is a real failure, so nothing is filed for it.
+
+      The control plane files only for a check it re-ran itself on one of the run's own commits, and only once that check reads as passed there, so a cell can't file a flaky issue for any other check.
+
+      Filing that fails is said in the stage's message, and the stage goes on as after a pass.
+
+      The worker prints a line as it starts saying it files flaky-test issues for CI re-runs that pass, as #1065's live evidence.
+
       One that failed again is charged as before,
 
       and the failure's message, Green's brief and any question asked about it say the check was re-run and failed again.
@@ -9399,6 +9423,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so one whose headers arrive but whose body stalls or is cut off counts as GitHub failing too,
     and never reads as an empty answer or a diff with no lines.
     Either way a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
+
+    A plain read of GitHub asks again with the ETag of the last answer to the same URL and <code>Accept</code> header on the same installation or token, in <code>If-None-Match</code> (#1106).
+    GitHub answers 304 when nothing changed, which doesn't count against the hourly API limit, and the factory uses the answer it remembered.
+    So items waiting on CI that doesn't change cost one full answer per URL, however many ticks pass.
+    The factory remembers at most 500 answers, and reading a new URL past that drops the one used longest ago.
+    It never remembers an answer over 256 KiB, such as a job log, a compare diff or a file's contents, nor one that came through a redirect, and passes either on as it came.
+    The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
+    An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
 
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 

@@ -735,6 +735,27 @@ A task that touches one of them follows this section and does not restate it.
    A re-run check `/ci-checks` doesn't list yet counts as still running (#1053).
    A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
    as #974's live evidence (PBI 960), and `CI_RERUN_UNLISTED_LINE` from the same file as #1053's.
+   Since #1065 a re-run check that passed names its first run's failing tests and files them as flaky.
+   `rerunOnce` takes each re-run check's first run from `ciChecks` before the re-run with `firstRuns`,
+   and `ciPending.rerun` carries to the next claim the tests of each check whose log named any, in `failingTests`,
+   and the checks whose first run's log couldn't be read, in `logUnread`.
+   Once the re-run has finished, `passedReruns` picks the checks that passed, each with its first run's URL and its re-run's,
+   and `firstRunNotes` adds a sentence per check naming the tests its first run failed, or saying its log named none or couldn't be read.
+   The cell sends the checks that named tests in one `fileFlaky` call to the cell API, `POST /flaky`,
+   so a test several checks on one commit name is one occurrence, with one issue or one comment listing each check.
+   `flakyNotes` adds a sentence per test saying which issue was filed or commented on, or why filing failed.
+   A failed call is a note too, and the stage goes on as after a pass.
+   The route refuses a commit that isn't the run's own, a check the `ci_rerun` row for the run and sha doesn't list as re-run,
+   or a check `ciChecksOnSha` doesn't read as passed, each with a 400, and takes the re-run's URL from the repo host, not the cell.
+   It files at most `MAX_FLAKY_TESTS` tests of each check run, and each test past them answers an error saying so.
+   It runs `fileFlaky` from `src/control/flaky-filing.ts` over `githubFlakyTracker`, in the run's repo, naming the item as `#<external_id>`,
+   under an advisory lock per repo, so two runs that hit one flake at once file one issue.
+   That reads every issue labelled `flaky`, and for each test comments on the oldest open one naming it, or files a new one labelled `flaky`,
+   creating the label first in a repo that lacks it.
+   GitHub failing throws, so the route answers 503 and the cell tries again.
+   Each issue and comment carries a hidden `flakyMarker` for each check run and test, by the first run's URL or else the check on the commit,
+   so a check run found in any flaky issue naming the test, open or closed, or in one of its comments, files nothing again.
+   The worker prints `FLAKY_RERUN_LINE` as it starts, from `src/worker/start-lines/1065.ts`, as #1065's live evidence.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -1686,6 +1707,33 @@ A task that touches one of them follows this section and does not restate it.
       and the cell retries.
       Without the limit a hung GitHub fails only after undici's 300 seconds,
       so the cell gives up on the call first and the hung handler holds the run's row lock.
+    - **Asking again with the ETag (#1106).**
+      `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
+      over one `GITHUB_ETAG_CACHE` per process.
+      A GET sends `If-None-Match` with the ETag of the 200 answer remembered for the same Authorization header, URL and `Accept` header,
+      and a 304 to it is answered from that remembered answer as a 200,
+      so a read of unchanged CI doesn't count against the API limit.
+      A 200 with an ETag replaces the remembered answer.
+      The cache keys on a hash of the Authorization header,
+      so no token is held and no answer crosses tokens;
+      a 304 to a read that sent no remembered ETag passes through as GitHub sent it.
+      It holds `ETAG_ANSWERS`,
+      500,
+      answers and drops the one used longest ago past that.
+      It never remembers an answer over `ETAG_ANSWER_BYTES`,
+      256 KiB,
+      by its `Content-Length` or its body,
+      nor one that came through a redirect, such as a job log on blob storage:
+      either passes through as it came.
+      The remembered bodies together hold at most `ETAG_TOTAL_BYTES`,
+      32 MiB,
+      and past that the cache drops the answer used longest ago too.
+      Any other method,
+      GraphQL's POST included,
+      and a GET that already carries `If-None-Match`,
+      go out unchanged.
+      The worker's `main` prints `ETAG_LINE` as it starts (`src/worker/start-lines/1106.ts`).
+      `githubOctokit` builds the same client pointed at another `baseUrl` with its own cache, for the BDD stand-in.
 
 ---
 

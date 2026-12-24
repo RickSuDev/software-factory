@@ -12,16 +12,23 @@ export type FailedCheck = { name: string; url: string; tests: string[] };
  * still running on the first parent. `cancelled`: no check run failed and at least one was cancelled, as when a later
  * push to the branch cancelled it, so nothing failed to charge. `no checks`: no check run failed or was cancelled, so
  * there is nothing to compare, as with a CI that reports only commit statuses. A check cancelled on the first parent
- * counts as one that never ran there.
+ * counts as one that never ran there. The jobs of one matrix, such as `tests (1)` and `tests (2)`, count as one check,
+ * which failed when any of them did: a test can move from one to another between commits.
  */
 export type Comparison = { verdict: "broke" | "already red" | "undecided" | "cancelled" | "no checks"; failed: CheckRun[] };
+
+/** A check's name without the matrix values GitHub puts after it. */
+const checkOf = (name: string) => name.replace(/ \([^()]*\)$/, "");
 
 export function compareWithParent(merge: CheckRun[], parent: CheckRun[]): Comparison {
   const failed = merge.filter((r) => r.status === "failure");
   if (failed.length === 0) return { verdict: merge.some((r) => r.status === "cancelled") ? "cancelled" : "no checks", failed };
-  const onParent = new Map(parent.filter((r) => r.status !== "cancelled").map((r) => [r.name, r.status]));
-  if (failed.some((r) => (onParent.get(r.name) ?? "success") === "success")) return { verdict: "broke", failed };
-  if (failed.some((r) => onParent.get(r.name) === "pending")) return { verdict: "undecided", failed };
+  const onParent = (name: string) => {
+    const runs = parent.filter((r) => checkOf(r.name) === checkOf(name)).map((r) => r.status);
+    return runs.includes("failure") ? "failure" : runs.includes("pending") ? "pending" : "success";
+  };
+  if (failed.some((r) => onParent(r.name) === "success")) return { verdict: "broke", failed };
+  if (failed.some((r) => onParent(r.name) === "pending")) return { verdict: "undecided", failed };
   return { verdict: "already red", failed };
 }
 

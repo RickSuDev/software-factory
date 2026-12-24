@@ -196,9 +196,9 @@ export function carriedRerunOf(v: unknown, field = "ciPending.rerun"): CarriedRe
   const old = (r.old as { name: string; url?: string; completedAt?: string }[] | undefined)?.slice(0, 50)
     .map((o) => ({ name: cut(o.name)!, ...(o.url !== undefined ? { url: Array.from(o.url).slice(0, 2000).join("") } : {}), ...(o.completedAt !== undefined ? { completedAt: cut(o.completedAt)! } : {}) }));
   const notes = (r.notes as string[] | undefined)?.slice(0, 50).map((n) => cut(n)!);
-  const failingTests = (r.failingTests as { name: string; tests: string[] }[] | undefined)?.slice(0, 50)
+  const firstTests = (r.failingTests as { name: string; tests: string[] }[] | undefined)?.slice(0, 50)
     .map((f) => ({ name: cut(f.name)!, tests: f.tests.slice(0, 20).map((t) => cut(t)!) }));
-  return { checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}), ...(failingTests ? { failingTests } : {}) };
+  return { checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}), ...(firstTests ? { failingTests: firstTests } : {}) };
 }
 
 /**

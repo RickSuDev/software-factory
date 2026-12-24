@@ -2185,8 +2185,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const said = rerunSaid.get(sha) ?? [];
     // #1065: each re-run check's first run, whose failing tests are filed as flaky if the re-run passes.
     const first = firstRuns(rerun, before);
-    const failingTests = first.filter((f) => f.tests.length).map((f) => ({ name: f.name, tests: f.tests }));
-    const asked: CarriedRerun = { checks: rerun, ...(old.length ? { old } : {}), ...(said.length ? { notes: [...said] } : {}), ...(failingTests.length ? { failingTests } : {}) };
+    const firstTests = first.filter((f) => f.tests.length).map((f) => ({ name: f.name, tests: f.tests }));
+    const asked: CarriedRerun = { checks: rerun, ...(old.length ? { old } : {}), ...(said.length ? { notes: [...said] } : {}), ...(firstTests.length ? { failingTests: firstTests } : {}) };
     // CI that can't be read by name can't show the old runs, so it reads as it stands, as before the re-run.
     // `/checks` answers failure as soon as one check fails again, so CI is also waited on while any re-run check is
     // still pending: a check whose re-run hasn't finished must not read as passed, nor go missing from Green's logs.

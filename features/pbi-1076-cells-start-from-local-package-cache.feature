@@ -8,8 +8,10 @@ Feature: Cells start from a local copy of the repo's package cache
   package files from the copy rather than the registry.
   Nothing in a cell can change the shared cache: the volume is read-only, and the cell works on its own copy.
   When the cache is empty or the copy fails, the cell says so in its log and runs `commands.setup` as it does
-  today. When a lockfile changes on `main`, the worker refills the cache from `main` at its next poll, without
-  holding any cell. A repo that doesn't set `commands.setup_cache` gets no cache mount and starts as today.
+  today. When the cache is empty, or a lockfile changes on `main`, the worker fills the cache from `main` at its
+  next poll, without holding any cell. It runs `commands.setup` for a fill in a container of its own, limited
+  like a cell, and that container is the only one that can write to the cache. A refill that fails leaves the
+  old cache whole, is logged with its reason, and is tried again at the next poll. A repo that doesn't set `commands.setup_cache` gets no cache mount and starts as today.
 
   Rule: A cell of a repo that sets commands.setup_cache starts with the cache in place before setup runs
 
@@ -140,6 +142,46 @@ Feature: Cells start from a local copy of the repo's package cache
       And "main" stays at commit "aaa111"
       When the worker next polls
       Then the worker doesn't refill that repo's cache
+
+  Rule: The worker fills an empty cache from the newest commit on main, and no cell waits for it
+
+    @ac-5
+    Scenario: The first fill of an empty cache happens at the next poll without holding a cell
+      Given a repo whose config sets "commands.setup_cache" to the folder ".npm-cache"
+      And the worker's cache for that repo is empty
+      And the newest commit on "main" is "ccc333"
+      And no lockfile has changed on "main" since the worker last polled
+      When the worker next polls
+      And a cell for that repo starts while that fill hasn't finished
+      Then the worker fills that repo's cache from "main" at commit "ccc333"
+      And the filled cache holds the package files "package-lock.json" names at commit "ccc333"
+      And the cell runs "commands.setup" before the fill finishes
+
+  Rule: The worker fills the cache only in a container of its own, limited like a cell
+
+    @ac-5
+    Scenario: A fill runs setup in its own container with a cell's limits, and only that container can write to the cache
+      Given a repo whose config sets "commands.setup_cache", with a cache filled from "main" at commit "aaa111"
+      And a cell for that repo is running
+      And "main" moves to commit "bbb222", which changes "package-lock.json"
+      When the worker next polls and refills the cache
+      Then "commands.setup" for the refill runs in a container of its own, not as a process on the worker's host
+      And that container has the same CPU, memory and network limits as a cell
+      And that container is the only one that mounts the cache volume for writing
+      And the running cell mounts the cache volume read-only
+
+  Rule: A refill that fails leaves the old cache whole, is logged with its reason, and is tried again
+
+    @ac-5
+    Scenario: A refill that can't reach the registry keeps the old cache and tries again at the next poll
+      Given a repo whose config sets "commands.setup_cache", with a cache filled from "main" at commit "aaa111"
+      And "main" moves to commit "bbb222", which changes "package-lock.json"
+      And the registry can't be reached
+      When the worker next polls and the refill fails
+      Then the cache still holds exactly the package files it was filled with at commit "aaa111"
+      And a cell for that repo that starts next copies that cache into its cache folder before "commands.setup" runs
+      And the worker's log says the refill failed and gives the reason that the registry couldn't be reached
+      And at the poll after that, the worker tries the refill from "main" at commit "bbb222" again
 
   Rule: A repo with no commands.setup_cache starts as today
 

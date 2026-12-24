@@ -3,6 +3,7 @@
 // PBI 2's probes. Today's control plane, src/main.ts, no longer serves the cell routes or the gateway. A cell reaches
 // this service through the egress proxy, and nothing else of the factory's (step 4b). The worker mirrors the
 // transitions its routes commit from their outbox rows (PBI 219).
+import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { App } from "@octokit/app";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
@@ -34,6 +35,8 @@ export type CellApiDeps = {
   uploadUrl: (path: string) => Promise<string>;
   /** On the local platform, the cell API serves PBI 2's probes as well (redesign step 4b). Off by default. */
   local?: boolean;
+  /** #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. */
+  rateLimits?: RateLimitScope;
 };
 
 /** The cell routes and the model gateway as one handler. Anything else falls through, so the server answers 404. */

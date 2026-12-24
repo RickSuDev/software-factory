@@ -1,6 +1,7 @@
 // The cell API (plan Task 12). A cell reaches the control plane only here, with a run token tied to its lease
 // generation. Each call checks the token under the item's row lock, in the same transaction as its writes, so a
 // re-claim or the cell's own transition can't slip in between the check and the write (Review Focus 2).
+import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
@@ -55,6 +56,11 @@ export type CellApiDeps = {
   sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
+  /**
+   * #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. Once GitHub has said the
+   * installation's limit is reached, the cell API sends nothing until the reset and answers 503 naming it.
+   */
+  rateLimits?: RateLimitScope;
 };
 
 // The only events a cell may send. Everything else is the control plane's, such as merged, which a steered cell

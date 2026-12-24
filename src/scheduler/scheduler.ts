@@ -2,6 +2,7 @@
 // and reminds questions nobody answered, polls CI on merged items, re-checks items that failed on main (PBI 369), and
 // starts a cell for each free slot under the WIP limit. Everything it decides comes from the database, so a restarted
 // process picks up where the old one stopped and never starts a second cell for an item with a live lease (Review Focus 5).
+import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import type pg from "pg";
 import type { BacklogAdapter, CheckRun, RepoHost } from "../adapters/types.ts";
 import { DEFAULT_FAILED_RECHECK_HOURS, failedRecheckHours } from "../config/repo-config.ts";
@@ -65,6 +66,11 @@ export type TickDeps = {
   claimTx?: <T>(fn: (c: pg.PoolClient) => Promise<T>) => Promise<T>;
   /** PBI 960: the factory as it runs now, which the live evidence check reads. Absent, no item's live evidence is checked. */
   factory?: RunningFactory;
+  /**
+   * #826: the rate-limit tracker and the installation the tick's GitHub calls go to. While the tracker holds the
+   * installation's background reads back, the tick reads no CI and passes over the items waiting on it. Unset, nothing holds it.
+   */
+  rateLimits?: RateLimitScope;
 };
 export type TickResult = { started: string[]; stopped: string[]; expired: string[] };
 

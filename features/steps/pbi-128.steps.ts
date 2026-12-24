@@ -26,6 +26,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeRepoHost } from "../../src/adapters/fake.ts";
+import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import type { LineComment } from "../../src/adapters/types.ts";
 import { commitWork, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 
@@ -332,7 +333,8 @@ function addresser(c: Ctx, rec: AgentRecord, cwd: string): string {
     git(cwd, "commit", "-q", "-m", `address the PR review, pass ${k + 1}`);
     c.addresserShas.push(git(cwd, "rev-parse", "HEAD"));
   }
-  return fixed.length ? `Fixed: ${fixed.join("; ")}` : "Replied on each thread.";
+  // It ends with the address stage's completion result, as a finished addresser does (PBI 545).
+  return `${fixed.length ? `Fixed: ${fixed.join("; ")}` : "Replied on each thread."}\n${ADDRESS_DONE}`;
 }
 
 // ---- Givens: CI ----

@@ -729,8 +729,9 @@ A task that touches one of them follows this section and does not restate it.
    `backToGreen` adds the re-run sentences that name a failed check to Green's findings,
    and the pending-CI question adds every sentence the factory said about re-running the commit.
    With `holdClaimOnPendingCi` a re-run's CI is still waited on inside the claim.
+   A re-run check `/ci-checks` doesn't list yet counts as still running (#1053).
    A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
-   as #974's live evidence (PBI 960).
+   as #974's live evidence (PBI 960), and `CI_RERUN_UNLISTED_LINE` from the same file as #1053's.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -1394,6 +1395,17 @@ A task that touches one of them follows this section and does not restate it.
       A check with neither a URL nor a `completedAt`,
       or a `/ci-checks` that can't be read,
       is taken as it reads.
+      A re-run check `/ci-checks` doesn't list at all counts as still running too (#1053):
+      right after the ask, GitHub may list neither its old run nor its new one,
+      and `GET /checks` then answers `none`, or `success` on the other checks.
+      A `/ci-checks` that answers `null`, as the GitHub repo host does when the commit lists no check run,
+      lists no re-run check either, so it counts as still running, apart from one that can't be read.
+      So the wait on a re-run asks whether it still runs whatever `/checks` answered, not only on `failure`,
+      the claim ends through `ci_pending`,
+      Green's gate doesn't run in the cell on that read,
+      and `rerunNotes` says such a check's re-run hadn't finished, never that it passed.
+      A Green attempt that goes on from that wait, runs no agent and finds the re-run failed again
+      takes the CI failure's findings as its message.
       A pass on the re-run counts as green,
       so the stage goes on as if CI had passed the first time.
       A re-run that fails again is charged as before,
@@ -6901,7 +6913,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
     Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
     The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
-    For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
+    For each Accepted item whose run has `live_evidence`, the check first reads the run's merged PR body (`mergeView` on `pr_number`) with the current `parseLiveEvidence` (#1034).
+    A reading that differs replaces `run.live_evidence` and is what the check looks for; one that names no evidence moves the item to Done through `dod_verified`.
+    A matching reading, a run without a PR, or a body that can't be read leaves the kept evidence as it is.
+    The memo's `reread` keeps the runs this worker has read, so each body is read once per worker, and a parser fix reaches waiting items when the worker that has it starts.
+    The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
+    Then nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
@@ -8990,6 +9007,32 @@ from spec §6 rows 1 to 7:
       as when a retried row runs after the item was asked again,
       the command is ignored,
       since its author never saw that question (PBI 219).
+    - **As built in PBI 525.**
+      `decide` takes an optional `answer`,
+      which `question.answer` records in place of `d.text`,
+      and an optional `answeredAt`,
+      which `question.answered_at` records in place of the time it's applied.
+      For `/approve` and `/changes`, `applyComment` passes the comment's whole body as `answer`,
+      word for word,
+      and its `postedAt`,
+      which the GitHub adapter reads from the comment's `created_at`,
+      as `answeredAt`.
+      An `/answer` still records its text alone.
+      The decision event and its announcement keep the note alone,
+      and `decisionOf` strips the command from a sign-off answer,
+      so `/context` hands the cell the note as before.
+      A comment whose body is empty or only whitespace,
+      on an item with an open question,
+      is `ignored` and logged through `console.error`,
+      naming the item by id and issue number and the question,
+      and the question stays open.
+      `workOutbox` takes an optional `schedulePass`.
+      When a comment's `/approve` applied in its rows,
+      it runs that pass once,
+      after every row is done and committed,
+      and logs a pass that fails.
+      The worker hands it a scheduler tick that runs one at a time with the periodic tick,
+      so a free cell claims the item for Red at once.
     - While the item waits in FeatureChangeRequest,
       `/approve` and `/changes` go through `decideFeatureChange(deps, d)` instead of `decide` (PBI 365).
       Only a product owner's applies,

@@ -1076,6 +1076,26 @@ stateDiagram-v2
 
     or <code>/changes</code> followed by a note.
 
+    The sign-off question records the owner's whole reply word for word,
+
+    the command included,
+
+    with the time the comment was posted as when it was answered.
+
+    A reply with empty text isn't taken as the answer:
+
+    the factory logs an error,
+
+    and the question stays open.
+
+    An <code>/approve</code>, or the dashboard's Approve, starts a scheduling pass of its own,
+
+    so a free cell claims the item for Red within seconds instead of waiting for the next periodic pass.
+
+    With no cell free the item waits in SignOff,
+
+    and the first pass after a cell frees up claims it.
+
     The sign-off view lists each acceptance criterion beside the scenarios tagged with it and flags any criterion with none.
 
     Above the buttons it also shows a Scope section with the issue's body as written on GitHub,
@@ -2204,6 +2224,12 @@ stateDiagram-v2
 
       <td>Approves the scenarios on the PBI or in the dashboard.
 
+      For a reply on the item's issue, the factory records the reply exactly as written, such as <code>/approve</code> or <code>/changes &lt;note&gt;</code>, with the time it was answered.
+
+      A reply on the item's issue with empty text isn't recorded as the answer.
+
+      The factory logs an error, and the question stays open.
+
       The factory then locks the feature files at that commit.
 
       <span class="tag yours">Yours</span></td>
@@ -2952,6 +2978,11 @@ stateDiagram-v2
       charging nothing,
 
       and the repo's <code>ci_pending_minutes</code> run from when the re-run was asked for.
+
+      A re-run check the repo host doesn't list yet counts as still running too, since its old run is gone and its new one isn't there (#1053).
+      CI then answers <code>none</code>, or a pass on the other checks, and neither is a pass of the re-run.
+      So the attempt's message says the re-run hadn't finished, never that it passed, and Green's gate doesn't run in the cell on that read.
+      A Green attempt that goes on from that wait runs no agent, so when it finds the re-run failed again, its message is the CI failure it's charged for.
 
       The stopped attempt's wait names the checks re-run, their old runs and what the factory said about the re-run,
 
@@ -8644,6 +8675,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The trailer the factory adds after the cell's summary, a line <code>Refs #N</code> followed by "Reviewed against" the review policy, ends the section, so the policy file it names is never read as the log line.
 
     When CI passes on <code>main</code> for an item whose merged PR names such evidence, the item stays Accepted, and the run records the evidence.
+
+    Each worker reads a waiting item's merged PR body again with its own parser the first time it checks the item, so a parser fix reaches items already waiting (#1034).
+
+    When that reading differs from what the run recorded, the run records the new reading and the factory looks for it; when it names no evidence, the item is Done, as CI passed on <code>main</code>.
+
+    When it matches, or the body can't be read, the check is as before.
 
     On each tick the factory then reads the commit it runs.
 

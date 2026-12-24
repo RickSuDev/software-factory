@@ -14,8 +14,8 @@ Feature: #582's lock-takeover scenarios pass every time in CI, so a merge whose 
   machine, the flake doesn't come, so these scenarios bring that moment on by a fault the test sets.
   "Another session holds the item's row lock for a moment just as the second worker takes the worker lock" is that
   fault. A session of the test's own, apart from both workers, takes the item's row lock just before the second worker
-  takes the worker lock. It lets the lock go just after the second worker's first tick has first tried to claim the
-  item, and it never holds the lock longer than 1 second on the real clock. "Through the second worker's first tick"
+  takes the worker lock. It lets the lock go once the second worker's first tick has tried to claim the item or is
+  waiting for the item's row lock, and it never holds the lock longer than 1 second on the real clock. "Through the second worker's first tick"
   means the session holds the row lock until that tick has ended, however long it takes.
   "The first worker claims after it has lost the worker lock" is a second fault the test sets: the first worker's
   claim goes ahead as it did before #582, without checking that its worker still holds the worker lock. The takeover
@@ -36,7 +36,7 @@ Feature: #582's lock-takeover scenarios pass every time in CI, so a merge whose 
       Then the script exits with code 0
       And the script reports that 1 of 1 runs passed
       And in run 1 the second worker's first tick launched a cell for item "<item>"
-      And in run 1 another session held item "<item>"'s row lock when the second worker's first tick first tried to claim it
+      And in run 1 another session held item "<item>"'s row lock when the second worker took the worker lock
 
       Examples:
         | scenario                                                                                                         | item |

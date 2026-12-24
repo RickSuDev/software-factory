@@ -492,3 +492,41 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);
   });
 });
+
+// PBI 545: the call's denied tool calls and its last message, which the address stage records.
+test("a result's permission denials come back as the call's denied tool calls", async () => {
+  const r = await fold(result("success", false, {}, { permission_denials: [
+    { tool_name: "Read", tool_use_id: "t1", tool_input: { file_path: "/tmp/x" } },
+    { tool_name: "Bash", tool_use_id: "t2", tool_input: { command: "curl https://example.com" } },
+  ] }));
+  assert.deepEqual(r.deniedTools, [{ tool: "Read", input: { file_path: "/tmp/x" } }, { tool: "Bash", input: { command: "curl https://example.com" } }]);
+});
+
+test("a call stopped before its result lists the denials it streamed, each with its call's input (#545)", async () => {
+  const use = { type: "assistant", parent_tool_use_id: null, ...ids,
+    message: { id: "m1", type: "message", role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/tmp/x" } }], usage: { input_tokens: 0, output_tokens: 0 } } };
+  const denial = { type: "system", subtype: "permission_denied", tool_name: "Read", tool_use_id: "t1", message: "denied", ...ids };
+  const r = await fold(use, denial);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.deniedTools, [{ tool: "Read", input: { file_path: "/tmp/x" } }]);
+});
+
+test("a call with no denials has an empty list of denied tool calls", async () => {
+  const r = await fold(result("success", false, {}));
+  assert.deepEqual(r.deniedTools, []);
+});
+
+const said = (text: string, id = "m1") => ({ type: "assistant", parent_tool_use_id: null, ...ids,
+  message: { id, type: "message", role: "assistant", content: [{ type: "text", text }], usage: { input_tokens: 0, output_tokens: 0 } } });
+
+test("the call's last message is its last assistant text, even when it ran out of turns", async () => {
+  const r = await fold(said("Reading the tax table.", "m1"), said("Now updating the tax table lookup.", "m2"),
+    result("error_max_turns", true, {}, { errors: ["Reached maximum number of turns (40)"] }));
+  assert.equal(r.ok, false);
+  assert.equal(r.lastMessage, "Now updating the tax table lookup.");
+});
+
+test("a call that said nothing has no last message", async () => {
+  const r = await fold(result("success", false, {}));
+  assert.equal(r.lastMessage, undefined);
+});

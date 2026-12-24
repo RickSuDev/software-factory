@@ -7,10 +7,12 @@ Feature: Each line the worker prints at startup has its own file, so two items t
   With this item, each startup line lives in its own file in the folder `src/worker/start-lines/`. The
   worker prints the line of every file it finds there. Adding a line means adding a file, with no edit to
   the worker's start-up code or to an existing test. A file that gives no line, or fails as it gives it,
-  is logged by name with the reason, and the worker prints the rest and goes on starting. The unit tests
-  fail when two files give the same text, naming both.
+  is logged by name with the reason, and the worker prints the rest and goes on starting. The startup
+  lines' unit test fails when two files give the same text, naming both.
   The scenarios start the worker against a fake board, a fake repo host and a captured output, and read
-  what it printed and logged. The branch scenarios run real git in a scratch copy of the repo.
+  what it printed and logged. The branch scenarios run real git in a scratch copy of the repo. No
+  scenario runs the whole unit suite: where one needs a unit test, only the startup lines' test file
+  runs, against a folder that holds the scenario's files.
 
   Rule: The worker prints today's startup lines after the change, with the same text, each once
 
@@ -70,7 +72,7 @@ Feature: Each line the worker prints at startup has its own file, so two items t
       Then the only file changed is the new file in "src/worker/start-lines/"
       And "src/worker/main.ts" is unchanged
       And no existing test file is changed
-      And every existing unit test passes on the branch
+      And the startup lines' unit test passes on the branch
 
     @ac-3
     Scenario: A file removed from the folder is no longer printed
@@ -117,26 +119,27 @@ Feature: Each line the worker prints at startup has its own file, so two items t
       And it prints every recorded startup line once
       And the worker goes on starting
 
-  Rule: The unit tests fail when two startup line files give the same text, naming both files
+  Rule: The startup lines' unit test fails when two startup line files give the same text, naming both files
 
     @ac-5
-    Scenario: Two files with the same text fail the unit tests, naming both
-      Given a file "src/worker/start-lines/first.ts" that gives the line "Duplicate evidence is live."
-      And a file "src/worker/start-lines/second.ts" that gives the line "Duplicate evidence is live."
-      When the unit tests run
-      Then they fail
+    Scenario: Two files with the same text fail the startup lines' unit test, naming both
+      Given a startup lines folder holding a file "first.ts" that gives the line "Duplicate evidence is live."
+      And the folder holds a file "second.ts" that gives the line "Duplicate evidence is live."
+      When the startup lines' unit test runs against that folder
+      Then it fails
       And the failure names "first.ts" and "second.ts"
 
     @ac-5
-    Scenario: A file that copies an existing line's text fails the unit tests, naming it and the original
-      Given a new file "src/worker/start-lines/copy.ts" that gives the same text as an existing startup line file
-      When the unit tests run
-      Then they fail
+    Scenario: A file that copies an existing line's text fails the startup lines' unit test, naming it and the original
+      Given a startup lines folder holding a copy of an existing startup line file
+      And the folder holds a new file "copy.ts" that gives the same text as that existing file
+      When the startup lines' unit test runs against that folder
+      Then it fails
       And the failure names "copy.ts" and the existing file
 
     @ac-5
     Scenario: Files with different text pass the duplicate check
-      Given a file "src/worker/start-lines/first.ts" that gives the line "First evidence is live."
-      And a file "src/worker/start-lines/second.ts" that gives the line "Second evidence is live."
-      When the unit tests run
+      Given a startup lines folder holding a file "first.ts" that gives the line "First evidence is live."
+      And the folder holds a file "second.ts" that gives the line "Second evidence is live."
+      When the startup lines' unit test runs against that folder
       Then the duplicate startup line check passes

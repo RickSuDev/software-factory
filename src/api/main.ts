@@ -244,7 +244,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const id = c.req.param("id");
     const detail = UUID.test(id) ? await itemDetail(d.pool, id, requireRole(c.get("user"), "operator"), now(), d.readBlob, {
       owner: requireRole(c.get("user"), "owner"), productOwner: c.get("user").product_owner, acceptsRewrites: !!d.rewrites,
-    }) : null;
+    }, d.repoHost) : null;
     if (!detail) throw new Refused(404, "no such item");
     return c.json(detail);
   });

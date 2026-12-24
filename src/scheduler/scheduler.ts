@@ -900,16 +900,20 @@ async function claimFree(
   }
   const work = free > 0 ? await lendingWork(d.pool, skip) : [];
   const share = shareSlots(free, work, policy.review_capacity);
-  // PBI 1080: an item that counts as Start now, one an item marked Start now depends on included, takes a free slot
-  // ahead of the slots kept for PR work and the rest, as it comes first in the claim order: first a slot the rest would
-  // take, then the last kept one. A slot lent while its PR item waits is never one (PBI 735). One that finds no free
-  // slot is claimed over the limit below.
+  // PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead
+  // of the slots kept for PR work and the rest, as it comes first in the claim order. One that keeps a slot itself takes
+  // its own; any other takes first a slot the rest would take, then the last kept one. A slot lent while its PR item
+  // waits is never one (PBI 735). An item with only its own Start now takes none of them: as under PBI 712 it's claimed
+  // over the limit below, so a PR item still takes its kept slot. One that finds no free slot is claimed there too.
   if (counts.start_now && !counts.broken) {
     while (share.others + share.kept.length > 0) {
-      const outcome = await startOne(d, { startNowOnly: true, skip: tried }, result);
+      const claimed: { id?: string } = {};
+      const outcome = await startOne(d, { startNowOnly: true, startNowFromOnly: true, skip: tried }, result, claimed);
       if (outcome === "halt") return;
       if (outcome === "none") break;
-      if (share.others > 0) share.others--;
+      const own = claimed.id === undefined ? -1 : share.kept.indexOf(claimed.id);
+      if (own >= 0) share.kept.splice(own, 1);
+      else if (share.others > 0) share.others--;
       else share.kept.pop();
     }
   }
@@ -996,16 +1000,17 @@ async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefin
 /** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
  * the one PR item a kept slot may take (PBI 711), Start now claims over the limit (PBI 712), and a claim into a lent
  * slot (PBI 735). */
-type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
  * more should start this tick.
  */
-async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<"started" | "none" | "halt"> {
+/** Claims and starts one item. `claimed.id` gets the item claimed, started or not. */
+async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
   let started: string | null | false;
   try {
-    started = await claimAndStart(d, opts);
+    started = await claimAndStart(d, opts, claimed);
   } catch (e) {
     if (!(e instanceof PinError)) throw e;
     // The claim rolled back. Held, the item can't come first in line again, so it never blocks the items behind it.
@@ -1040,10 +1045,11 @@ class PinError extends Error {
  * fails moves the item out of InProgress, which raises the generation past anything the launcher might have begun.
  * Null when nothing is claimable, and false when the start failed.
  */
-async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | null | false> {
+async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } = {}): Promise<string | null | false> {
   const claimed = await claimAndPin(d, opts);
   if (!claimed) return null;
   const { claim, env } = claimed;
+  out.id = claim.itemId;
   let name: string;
   try {
     name = await d.launcher.start(env);

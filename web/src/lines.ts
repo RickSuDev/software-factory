@@ -60,18 +60,22 @@ export function standing(k: ClaimKey): string {
 
 /**
  * PBI 1080: what happens next to an open dependency of an item marked Start now: it starts now, it's running now, or it
- * waits, for its hold, the readiness gate, a person, its question, or the items it depends on itself.
+ * waits, for its hold, the readiness gate, a person, its question, CI on its PR, or the items it depends on itself.
+ * A running item is running whatever its hold, and a Failed one starts only on a re-queue, which clears the hold too.
+ * One the factory holds no item for (a null state) waits for its issue to close.
  */
-export function dependencyNext(d: { state: string; held: boolean; answered: boolean; waitsOn: string[] }): string {
+export function dependencyNext(d: { state: string | null; held: boolean; answered: boolean; waitsOn: string[]; waitingOnCi?: boolean }): string {
+  if (d.state === null) return "waits for its issue to close, the factory doesn't hold it";
+  if (d.state === "InProgress") return "is running now";
+  if (d.state === "Failed") return "waits for a person to re-queue it";
   if (d.held) return "waits for its hold to be released";
   if (d.state === "Eligible" || d.state === "NotReady") return "waits for the readiness gate";
-  if (d.state === "Failed") return "waits for a person to re-queue it";
-  if (d.state === "InProgress") return "is running now";
   if (d.state === "InReview") return "is in review";
   if (d.state === "FeatureChangeRequest") return "waits for the Product Owner to decide its feature change";
   if ((d.state === "SignOff" || d.state === "NeedsInput") && !d.answered) return "waits for its question to be answered";
   if (d.state !== "Queued" && d.state !== "SignOff" && d.state !== "NeedsInput") return `is ${d.state}`;
-  return d.waitsOn.length ? `waits for ${refs(d.waitsOn)}` : "starts now";
+  if (d.waitsOn.length) return `waits for ${refs(d.waitsOn)}`;
+  return d.waitingOnCi ? "waits for CI on its PR" : "starts now";
 }
 
 /**

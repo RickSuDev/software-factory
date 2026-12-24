@@ -5,6 +5,9 @@ import { withTx } from "./db.ts";
 import { claimKeys, claimNext, keepMovesInPlace, moveInQueue, nextUp, openDependencies } from "./items.ts";
 import { setOverride, type OverrideKind } from "./overrides.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
+import { fakeRepoHost } from "../adapters/fake.ts";
+import { itemStanding } from "../api/reads.ts";
+import { dependencyNext } from "../../web/src/lines.ts";
 
 describe("queue order", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
@@ -112,7 +115,7 @@ describe("queue order", dbTest, () => {
     assert.deepEqual((await claimKeys(db.pool, [b])).get(b)?.startNowFrom, [{ id: a1, externalId: "A1" }, { id: a2, externalId: "A2" }]);
   });
 
-  test("PBI 1080: an item's open dependencies follow the chain, leave out Done ones, and end at a cycle", async () => {
+  test("PBI 1080: an item's open dependencies follow the chain, leave out Done ones, end at a cycle, and end with blockers the factory holds no item for", async () => {
     const a = await item("A", "Queued", 1, "blocked_by = '{B,E,D,Z}'");
     await item("B", "Queued", 2, "blocked_by = '{C}'");
     await item("C", "NeedsInput", 3, "blocked_by = '{A}'");
@@ -123,6 +126,63 @@ describe("queue order", dbTest, () => {
       ["B", "Queued", false, false, ["C"]],
       ["E", "Queued", true, false, []],
       ["C", "NeedsInput", false, false, ["A"]],
+      ["Z", null, false, false, []],
+    ]);
+  });
+
+  test("PBI 1080: a blocker the factory holds no item for is named by its issue number", async () => {
+    const a = await item("10", "Queued", 1, "blocked_by = '{12,99}'");
+    await item("12", "Queued", 2);
+    await press(a, "start_now");
+    assert.deepEqual((await openDependencies(db.pool, a)).map((d) => [d.id === null, d.external_id, d.state]), [
+      [false, "12", "Queued"],
+      [true, "99", null],
+    ]);
+  });
+
+  test("PBI 1080: Start now and the open dependencies pass through a Failed dependency", async () => {
+    const a = await item("10", "Queued", 1, "blocked_by = '{12}'");
+    await item("12", "Failed", 2, "blocked_by = '{13}'");
+    const c = await item("13", "Queued", 3);
+    await item("14", "Queued", 1, "board_priority = 1");
+    assert.deepEqual(await order(), ["14", "13"]);
+    await press(a, "start_now");
+    assert.deepEqual((await openDependencies(db.pool, a)).map((d) => d.external_id), ["12", "13"]);
+    const key = (await claimKeys(db.pool, [c])).get(c);
+    assert.deepEqual(key?.startNowFrom, [{ id: a, externalId: "10" }]);
+    assert.equal(key?.priority, 3, "priority still stops at a Failed item");
+    assert.deepEqual(await order(), ["13", "14"]);
+  });
+
+  test("PBI 1080: a bug item's place passes through a Failed dependency", async () => {
+    await item("10", "Queued", 1, "blocked_by = '{12}', bug_label = true");
+    await item("12", "Failed", 2, "blocked_by = '{13}'");
+    await item("13", "Queued", 3);
+    await item("14", "Queued", 1, "board_priority = 1");
+    assert.deepEqual(await order(), ["13", "14"]);
+  });
+
+  test("PBI 1080: Run detail links each dependency to its own repo and says when one waits on CI", async () => {
+    await db.pool.query("truncate repo cascade");
+    const repo = (await db.pool.query<{ id: string }>(
+      "insert into repo (host_adapter, url) values ('github', 'https://github.com/acme/api') returning id")).rows[0].id;
+    const a = await item("10", "Queued", 1, "blocked_by = '{12,99}', repo = 'acme/web'");
+    const b = await item("12", "Queued", 2, "repo = 'acme/api'");
+    await press(a, "start_now");
+    const standing = async (host?: ReturnType<typeof fakeRepoHost>) =>
+      (await itemStanding(db.pool, a, "Queued", false, new Date(), host)).openDependencies;
+    assert.deepEqual((await standing()).map((d) => [d.external_id, d.repo, dependencyNext(d)]), [
+      ["12", "acme/api", "starts now"],
+      ["99", null, "waits for its issue to close, the factory doesn't hold it"],
+    ]);
+    await db.pool.query("insert into run (item_id, next_stage, pr_number, repo_id, config_sha) values ($1, 'pr-review', 7, $2, 'x')", [b, repo]);
+    const since = new Date(Date.now() - 60_000);
+    await db.pool.query("insert into event (actor, actor_id, item_id, kind, at, payload) values ('agent', 'r', $1, 'transition', $2, $3)", [b, since,
+      { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "pr-review", attempt: 1, sha: "c0ffee1", since: since.toISOString() }]);
+    const host = fakeRepoHost();
+    host.checks.set("acme/api@c0ffee1", "pending");
+    assert.deepEqual((await standing(host)).map((d) => dependencyNext(d)), [
+      "waits for CI on its PR", "waits for its issue to close, the factory doesn't hold it",
     ]);
   });
 

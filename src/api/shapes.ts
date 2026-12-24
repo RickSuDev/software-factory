@@ -77,7 +77,10 @@ export type RunDetail = {
   /** The item's active Start now override (PBI 265), with its reason and who set it, or null when it has none. */
   startNow?: { reason: string; by: string | null } | null;
   /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain, and what it needs to start. */
-  openDependencies?: { id: string; external_id: string; title: string; state: string; held: boolean; answered: boolean; waitsOn: string[] }[];
+  openDependencies?: {
+    id: string | null; external_id: string; title: string | null; state: string | null; held: boolean; answered: boolean; waitsOn: string[];
+    repo: string | null; waitingOnCi?: boolean;
+  }[];
   /** PBI 358: the item's active Unlock scenarios override, with its reason, who set it and when, or null. */
   unlocked?: { reason: string; by: string | null; at: Date } | null;
   /** PBI 311: the item's latest Move up or Move down, when a change to the board's order ended it, or null. */

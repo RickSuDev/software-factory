@@ -50,6 +50,10 @@ test("PBI 1080: an open dependency says whether it starts now or what it waits f
   assert.equal(dependencyNext({ ...d, waitsOn: ["14"] }), "waits for #14");
   assert.equal(dependencyNext({ ...d, waitsOn: ["14", "15"] }), "waits for #14 and #15");
   assert.equal(dependencyNext({ ...d, state: "InReview" }), "is in review");
+  assert.equal(dependencyNext({ ...d, state: "Failed", held: true }), "waits for a person to re-queue it");
+  assert.equal(dependencyNext({ ...d, state: "InProgress", held: true }), "is running now");
+  assert.equal(dependencyNext({ ...d, waitingOnCi: true }), "waits for CI on its PR");
+  assert.equal(dependencyNext({ ...d, state: null }), "waits for its issue to close, the factory doesn't hold it");
 });
 
 test("claim lines never say final-stage or bug label for an item that is neither", () => {

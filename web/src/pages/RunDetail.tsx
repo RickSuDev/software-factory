@@ -78,12 +78,16 @@ function Verdict({ c }: { c: ReadinessCheck }) {
 }
 
 /** PBI 1080: an item marked Start now names each open dependency, down the chain, with whether it starts now or what it waits for. */
-function OpenDependencies({ deps, repo }: { deps: OpenDependency[]; repo: string | null }) {
+function OpenDependencies({ deps }: { deps: OpenDependency[] }) {
   return (
     <>
       <H2>Open dependencies</H2>
       <ul className="ml-6 list-disc">
-        {deps.map((d) => <li key={d.id}><ItemName r={{ ...d, repo }} /> {dependencyNext(d)}</li>)}
+        {deps.map((d) => (
+          <li key={d.id ?? `#${d.external_id}`}>
+            {d.id !== null && d.title !== null ? <ItemName r={{ ...d, id: d.id, title: d.title }} /> : <IssueRef external_id={d.external_id} repo={d.repo} />} {dependencyNext(d)}
+          </li>
+        ))}
       </ul>
     </>
   );
@@ -344,7 +348,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
       {d.claim && <p>{claimLines(d.claim)}</p>}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
-      {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} repo={d.item.repo} /> : null}
+      {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} /> : null}
       {/* PBI 358: an active unlock, badged as Floor badges an item with an active override. */}
       {d.unlocked && (
         <p>

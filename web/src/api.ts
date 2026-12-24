@@ -38,8 +38,15 @@ export type ClaimKey = {
   startNowFrom?: { id: string; externalId: string }[];
 };
 
-/** PBI 1080: an open dependency of an item marked Start now, down the chain, with what it needs to start. */
-export type OpenDependency = { id: string; external_id: string; title: string; state: string; held: boolean; answered: boolean; waitsOn: string[] };
+/**
+ * PBI 1080: an open dependency of an item marked Start now, down the chain, with what it needs to start, in its own
+ * repo. One the factory holds no item for has a null id, title and state. `waitingOnCi` marks one the scheduler passes
+ * over while CI on its commit runs.
+ */
+export type OpenDependency = {
+  id: string | null; external_id: string; title: string | null; state: string | null; held: boolean; answered: boolean; waitsOn: string[];
+  repo: string | null; waitingOnCi?: boolean;
+};
 
 /** A CI failure Green is fixing (PBI 292). */
 export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[] };

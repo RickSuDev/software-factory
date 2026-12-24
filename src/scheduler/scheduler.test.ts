@@ -1229,6 +1229,39 @@ describe("scheduler", dbTest, () => {
     assert.equal(started.length, 1, "claimed once");
   });
 
+  const inProgress = async () =>
+    (await db.pool.query("select external_id from item where state = 'InProgress' order by external_id")).rows.map((r) => r.external_id);
+
+  test("an item with its own Start now leaves a PR item its kept slot and goes over the limit (PBI 712, PBI 1080)", async () => {
+    const p = await item("7", "Queued");
+    await openRun(p, `next_stage = 'address', pr_number = 7, repo_id = '${repoId}', config_sha = 'x'`);
+    const s = await item("2", "Queued");
+    await override("start_now", s);
+    await run();
+    assert.deepEqual(await inProgress(), ["2", "7"]);
+  });
+
+  test("two PR items, one with its own Start now, both start in one tick (PBI 711, PBI 712, PBI 1080)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 2");
+    const p = await item("7", "Queued");
+    const q = await item("8", "Queued");
+    for (const [id, n] of [[p, 7], [q, 8]] as const) await openRun(id, `next_stage = 'address', pr_number = ${n}, repo_id = '${repoId}', config_sha = 'x'`);
+    await override("start_now", p);
+    await run();
+    assert.deepEqual(await inProgress(), ["7", "8"]);
+  });
+
+  test("a PR item a Start now item depends on takes its own kept slot, and another PR item keeps its own (PBI 1080)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 2, review_capacity = 2");
+    const p = await item("7", "Queued");
+    const q = await item("8", "Queued");
+    for (const [id, n] of [[p, 7], [q, 8]] as const) await openRun(id, `next_stage = 'address', pr_number = ${n}, repo_id = '${repoId}', config_sha = 'x'`);
+    const a = await item("1", "Queued", "blocked_by = '{8}'");
+    await override("start_now", a);
+    await run();
+    assert.deepEqual(await inProgress(), ["7", "8"]);
+  });
+
   test("every claimable Start now item gets a cell over the limit in one tick (PBI 712)", async () => {
     await item("0", "InProgress", live());
     const a = await item("1", "Queued", "backlog_rank = 1");

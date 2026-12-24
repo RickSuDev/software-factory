@@ -18,6 +18,11 @@ export type Git = {
    * that conflicts takes the branch's side, as when the branch already holds an agent's resolution (PBI 614).
    */
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;
+  /**
+   * PBI 928: whether merging `commit` into HEAD would leave no conflict, asked without touching the checkout or the
+   * index, through `git merge-tree --write-tree`. A commit already merged merges cleanly.
+   */
+  mergesCleanly(commit: string): Promise<boolean>;
   /** Commits every change, deletions included. Returns HEAD, unchanged when there's nothing to commit. */
   commitAll(msg: string): Promise<string>;
   /**
@@ -53,6 +58,12 @@ export type Git = {
    * "rewrites" when a pushed commit was reworded, squashed or dropped.
    */
   historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites">;
+  /**
+   * PBI 535: every path the working tree or the index holds that HEAD doesn't: a modified, deleted, staged or renamed
+   * tracked file, both of a rename's paths, and each untracked file git doesn't ignore, inside new folders too. Empty
+   * when the tree is clean. It only reads: nothing is staged, committed or stashed.
+   */
+  uncommitted(): Promise<string[]>;
 };
 
 /** Runs one git command in `cwd`. It rejects as execFile does, with the exit code, signal and stderr on the error. */
@@ -119,6 +130,16 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
         throw e;
       }
     },
+    async mergesCleanly(commit) {
+      try {
+        await git("merge-tree", "--write-tree", "--no-messages", "HEAD", commit);
+        return true;
+      } catch (e) {
+        // Exit code 1 is a conflict. Anything else, such as an unknown commit, is a failure of its own.
+        if ((e as { code?: unknown }).code === 1) return false;
+        throw e;
+      }
+    },
     async commitAll(msg) {
       await git("add", "-A");
       try {
@@ -149,6 +170,20 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       // loses its other parent here, and the next claim's merge of the base records it again.
       await git("reset", "-q", "--soft", tip);
       return lost;
+    },
+    async uncommitted() {
+      // NUL-separated, so a path is never quoted, and not trimmed, since an entry's status may start with a space. A
+      // rename or copy entry is followed by its source path as an entry of its own.
+      const out = (await exec(["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: dir })).stdout;
+      const fields = out.split("\0").filter(Boolean);
+      const paths: string[] = [];
+      for (let i = 0; i < fields.length; i++) {
+        const f = fields[i]!;
+        paths.push(f.slice(3));
+        // Either column can hold the rename: the worktree column does when the new path is intent-to-add (git add -N).
+        if ("RC".includes(f[0]!) || "RC".includes(f[1]!)) paths.push(fields[++i]!);
+      }
+      return [...new Set(paths)];
     },
     async historyFrom(tip) {
       if (await git("merge-base", "--is-ancestor", tip, "HEAD").then(() => true, () => false)) return "adds";

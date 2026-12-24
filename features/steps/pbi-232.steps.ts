@@ -31,7 +31,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type pg from "pg";
 import { load, long, testDb } from "./pbi-8.steps.ts";
-import { setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { commitWork, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as reviewCtx } from "./pbi-128.steps.ts";
 
 const SECRET = "cell-secret";
@@ -314,6 +314,7 @@ function recordBriefs(world: object, r: RunCtx, ownCommits: boolean) {
       if (ownCommits && run.stage === "green" && !String(a.prompt).startsWith("# Definition of Done")) {
         const n = run.calls.filter((x) => x.route === "/stage" && x.body.stageId === "green" && x.body.status === "started").length;
         writeFileSync(join(a.cwd, "green.txt"), `attempt ${n}\n`);
+        commitWork(a.cwd, `green: attempt ${n}`);
       }
       return out;
     };

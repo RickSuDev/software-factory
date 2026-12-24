@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { shareSlots } from "./slots.ts";
+import { lendsSlot, shareSlots } from "./slots.ts";
 
 // PBI 711: each item with an open factory PR keeps one slot until its PR closes, in claim order, and the open factory
 // PRs at review_capacity leave no slot for any other item.
@@ -106,5 +106,39 @@ describe("shareSlots ranks a PR item waiting on CI at address or green with thos
     assert.deepEqual(shareSlots(1, [onCi("L"), held("W")], 4), { kept: [], others: 0, lent: ["L"] });
     assert.deepEqual(shareSlots(1, [held("W"), onCi("L")], 4), { kept: ["W"], others: 0, lent: [] });
     assert.deepEqual(shareSlots(1, [pr("P", true, false), held("W")], 4), { kept: ["W"], others: 0, lent: [] });
+  });
+});
+
+// #921: a PR item that can't be claimed while it waits on CI at pr-review, address or green, or on a person, lends its slot.
+describe("lendsSlot", () => {
+  const at = (state: string, nextStage: string | null, ciRunning = false, answered = false) => lendsSlot({ state, nextStage, ciRunning, answered });
+
+  test("a PR item Queued while CI on its commit runs lends its slot at pr-review, address and green", () => {
+    for (const stage of ["pr-review", "address", "green"]) assert.equal(at("Queued", stage, true), true, stage);
+  });
+
+  test("once CI on its commit finishes, a Queued PR item keeps its slot", () => {
+    for (const stage of ["pr-review", "address", "green"]) assert.equal(at("Queued", stage, false), false, stage);
+  });
+
+  test("a PR item waiting on CI at another stage keeps its slot", () => {
+    assert.equal(at("Queued", "self-review", true), false);
+  });
+
+  test("a PR item InReview lends its slot", () => {
+    assert.equal(at("InReview", "address"), true);
+  });
+
+  test("a PR item in NeedsInput lends its slot until its question is answered", () => {
+    assert.equal(at("NeedsInput", "address", false, false), true);
+    assert.equal(at("NeedsInput", "address", false, true), false);
+  });
+
+  test("a PR item in FeatureChangeRequest lends its slot", () => {
+    assert.equal(at("FeatureChangeRequest", "address"), true);
+  });
+
+  test("a PR item in SignOff keeps its slot", () => {
+    assert.equal(at("SignOff", "address"), false);
   });
 });

@@ -1,8 +1,8 @@
 // Step definitions for the @db scenarios of features/pbi-515-claim-after-ci-finishes.feature. The rest of the feature
 // runs the cell engine, in pbi-515.steps.ts.
 //
-// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, and PBI 784's, run on these hooks and
-// helpers too.
+// PBI 550's @db scenarios, of an item waiting on CI at Green with no PR open, PBI 784's and PBI 853's, run on these
+// hooks and helpers too. So does PBI 853's @ac-2 cell scenario, whose Rule's Background starts the control plane.
 //
 // The scheduler scenarios run PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host,
 // as PBI 265's and PBI 320's do, and reuse their items, priorities, board order and final-stage items, PBI 89's "the
@@ -45,6 +45,7 @@ import { lease, openPr, run, setPriority, stages } from "./pbi-320.steps.ts";
 import { rowFor } from "./pbi-430.steps.ts";
 import { CELL_SECRET, ctx as p89 } from "./pbi-89.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { pbi947 } from "./pbi-947.steps.ts";
 
 const REPO = "octo/repo";
 const MIN = 60_000;
@@ -56,6 +57,7 @@ const WAITING_ON_CI = /waiting on CI/i;
 
 /** The stages each stage's run has passed before it, as the run reaches it. */
 export const BEFORE: Record<string, string[]> = {
+  red: ["understand", "specify", "sign-off"],
   green: ["understand", "specify", "sign-off", "red"],
   "open-pr": ["understand", "specify", "sign-off", "red", "green", "self-review"],
   "pr-review": ["understand", "specify", "sign-off", "red", "green", "self-review", "open-pr"],
@@ -79,7 +81,7 @@ export function ctx(world: object): Ctx {
 
 const floor = (world: object) => ((world as { pbi515floor?: boolean }).pbi515floor === true);
 
-Before({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function ({ pickle }) {
+Before({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853) and @db) or (@pbi-853 and @ac-2)", ...long }, async function ({ pickle }) {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -98,7 +100,7 @@ Before({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async fu
   p17(this).ticked = true;
 });
 
-After({ tags: "(@pbi-515 or @pbi-550 or @pbi-784) and @db", ...long }, async function () {
+After({ tags: "((@pbi-515 or @pbi-550 or @pbi-784 or @pbi-806 or @pbi-853) and @db) or (@pbi-853 and @ac-2)", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -317,6 +319,8 @@ Given(re(`the factory has (\\d+) WIP slots?`), long, async function (n: string) 
 // ---- CI and the clock ----
 
 Given(re(`the check "([^"]+)" is still running on "([^"]+)"`), function (check: string, sha: string) {
+  // #947's cell scenarios label a person's commit, whose checks run on PBI 515's cell CI, not this fake repo host.
+  if (pbi947.active(this)) return pbi947.running(this, check, sha);
   ciRunning(this, sha, check);
 });
 

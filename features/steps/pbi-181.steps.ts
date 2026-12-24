@@ -57,9 +57,12 @@ export function editBody(world: object, n: number, change: (b: PrBody) => void):
 
 const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 
-/** An item in `state` on the board and in the factory, whose open run has PR `n` in REPO, approved by `approvers`. */
-export async function holdItem(world: object, c: PollCtx, state: string, n: number, approvers: string[]): Promise<string> {
-  const ext = await c.fake!.seed({ labels: ["factory"], repo: REPO });
+/**
+ * An item in `state` on the board and in the factory, whose open run has PR `n` in REPO, approved by `approvers`. PBI
+ * 985's items are named: `named` gives the item's external id and title, on the board and in the factory.
+ */
+export async function holdItem(world: object, c: PollCtx, state: string, n: number, approvers: string[], named: { ext?: string; title?: string } = {}): Promise<string> {
+  const ext = await c.fake!.seed({ labels: ["factory"], repo: REPO, ...(named.ext ? { externalId: named.ext } : {}), ...(named.title ? { title: named.title } : {}) });
   const branch = `factory/pbi-${ext}-r1`;
   const headSha = `h${n}`;
   c.host!.prs.push({
@@ -74,9 +77,9 @@ export async function holdItem(world: object, c: PollCtx, state: string, n: numb
   const pool = need().pool;
   const item = await pool.query<{ id: string }>(
     `insert into item (source_id, external_id, title, state, repo, lease_generation, lease_owner, lease_expires)
-     values ($1, $2, 'test item', $3, $4, 1, case when $3 = 'InProgress' then 'cell-a' end, case when $3 = 'InProgress' then now() + interval '5 minutes' end)
+     values ($1, $2, $5, $3, $4, 1, case when $3 = 'InProgress' then 'cell-a' end, case when $3 = 'InProgress' then now() + interval '5 minutes' end)
      returning id`,
-    [c.sourceId, ext, state, REPO],
+    [c.sourceId, ext, state, REPO, named.title ?? "test item"],
   );
   const repoId = (await pool.query<{ id: string }>("select id from repo where url = $1", [`https://github.com/${REPO}`])).rows[0]?.id ?? null;
   await pool.query(

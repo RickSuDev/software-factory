@@ -18,6 +18,7 @@ import { attemptStatus, call, cellRun, ctx as p140, newCellContext } from "./pbi
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { runTheCell, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { pbi974 } from "./pbi-974.steps.ts";
 
 const RENEW_MS = 60_000;
 
@@ -237,6 +238,7 @@ Then(/^the cell reports (\S+)'s first attempt as passed$/, function (stage: stri
 });
 
 Then("the cell reports no attempt as stopped", function () {
+  if (pbi974.active(this)) return pbi974.noAttemptStopped(this);
   const stopped = stageCalls(finished(this)).filter((x) => x.body.status === "stopped").map((x) => `${x.body.stageId}:${x.body.attempt}`);
   assert.deepEqual(stopped, [], "the cell reported an attempt as stopped");
 });

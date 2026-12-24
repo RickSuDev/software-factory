@@ -4,6 +4,8 @@
 //   plain     listens on PORT and says so, as the BFF does, and exits when asked to stop.
 //   stubborn  listens on PORT and says so, and keeps running when sent SIGTERM, SIGINT or SIGHUP.
 //   silent    never listens on any port, and keeps running until it's killed.
+// In plain and stubborn modes, SIGUSR2 makes it stop listening on PORT and keep running, as PBI 829's steps ask of a
+// BFF that still runs after its run but no longer holds its port.
 import { appendFileSync } from "node:fs";
 import { createServer } from "node:http";
 
@@ -28,4 +30,8 @@ if (mode === "silent") {
     process.exit(1);
   });
   server.listen(port, () => console.log(`the BFF is listening on port ${port}`));
+  process.on("SIGUSR2", () => {
+    server.close(() => console.log(`the stand-in BFF stopped listening on port ${port}, and keeps running`));
+    setInterval(() => {}, 60_000);
+  });
 }

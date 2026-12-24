@@ -1,5 +1,6 @@
 // PBI 452: GitHub as the issue host a Retro files its retro PBIs, comments and `retro` label through, on the App's
 // installation token.
+import type { CloseReason } from "../types.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "../../control/retro-filing.ts";
 import type { GitHubClient } from "./repo-host.ts";
 
@@ -13,7 +14,12 @@ const parts = (repo: string) => {
 };
 const status = (e: unknown) => (e as { status?: number }).status;
 
-type RestIssue = { number: number; title: string; body?: string | null; state: string; labels: (string | { name?: string })[]; pull_request?: unknown };
+type RestIssue = {
+  number: number; title: string; body?: string | null; state: string; state_reason?: string | null; labels: (string | { name?: string })[]; pull_request?: unknown;
+};
+
+/** PBI 1028: the close reasons a closed issue can carry. Any other, or none, reads as no recorded reason. */
+const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "duplicate"];
 
 /** The RetroTracker on `client`, the installation's Octokit. */
 export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "request">>): RetroTracker {
@@ -26,9 +32,12 @@ export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "req
       for (const i of data) {
         // The issues API lists pull requests too, and an issue that covers a problem is never one.
         if (i.pull_request) continue;
+        const open = i.state === "open";
+        const closedAs = open ? undefined : CLOSE_REASONS.find((r) => r === i.state_reason);
         out.push({
-          repo, number: i.number, title: i.title, body: i.body ?? "", open: i.state === "open",
+          repo, number: i.number, title: i.title, body: i.body ?? "", open,
           labels: i.labels.map((l) => (typeof l === "string" ? l : l.name ?? "")).filter(Boolean),
+          ...(closedAs ? { closedAs } : {}),
         });
       }
       if (data.length < 100) break;
@@ -74,5 +83,23 @@ export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "req
         throw e;
       }
     },
+  };
+}
+
+/**
+ * PBI 917: the unified diff of pull request `number` in `repo`, what it put on its base once merged, or null when GitHub
+ * has no diff to give: the PR is gone, or its diff is too large for GitHub to render.
+ */
+export function githubPullDiff(client: () => Promise<Pick<GitHubClient, "request">>): (repo: string, number: number) => Promise<string | null> {
+  return async (repo, number) => {
+    try {
+      const { data } = await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}", {
+        ...parts(repo), pull_number: number, mediaType: { format: "diff" },
+      });
+      return typeof data === "string" ? data : null;
+    } catch (e) {
+      if (status(e) === 404 || status(e) === 406 || status(e) === 422) return null;
+      throw e;
+    }
   };
 }

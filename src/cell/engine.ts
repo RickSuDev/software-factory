@@ -1316,6 +1316,9 @@ export function prBodySection(line: string): string | null {
   return /["“`]([^"”`]+)["”`] section\b/i.exec(line)?.[1]?.trim() ?? null;
 }
 
+/** #1075: whether a Definition of Done line is about the PR body, judging the body the PR opens with, not the branch. */
+export const aboutBody = (c: Criterion): boolean => !c.run && prBodySection(c.text) !== null;
+
 /** Whether `body` has a Markdown heading named `section`, at any level. */
 export function hasSection(body: string, section: string): boolean {
   const want = section.trim().toLowerCase();
@@ -1889,11 +1892,22 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   let ciReadAt: string | null = null;
   // PBI 960: the summary Open PR's agent wrote, which the Definition of Done's PR body lines are checked against.
   let prSummary: string | undefined;
+  // #1075: the findings of failed lines about the PR body, held for Open PR's next brief while the item goes back to
+  // Green on a failed line about the branch.
+  let heldBodyFindings: string[] = [];
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
-  const checkDod = async (stageId: StageId, attempt: number): Promise<Verdict[]> => {
-    const dod = policies.dod;
+  // #1075: with `only`, the check judges just the lines it picks, at the head the last check judged, and keeps that
+  // check's verdicts on every other line. Green never judges a line about the PR body: Open PR checks those, and a
+  // change to the branch can't make one pass.
+  const checkDod = async (stageId: StageId, attempt: number, only?: (c: Criterion) => boolean): Promise<Verdict[]> => {
+    const all = policies.dod;
+    const pick = only ?? (stageId === "green" ? (c: Criterion) => !aboutBody(c) : null);
+    const dod = pick ? { ...all, criteria: all.criteria.filter(pick) } : all;
+    const picked = new Set(dod.criteria.map((c) => c.index));
+    const merged = (v: Verdict[]) => only
+      ? [...dodVerdicts.filter((x) => !picked.has(x.index)), ...v].sort((a, b) => a.index - b.index) : v;
     // PBI 229: a dod.md `ci:` check stands in for its line once a PR exists. Before then, as at Green, CI hasn't
     // judged the item's commits, and the cell API gives null for a commit the cell hasn't pushed. PBI 550: a Green
     // whose gate CI ran has pushed its commit and CI has judged it, so the check stands in for its line there too.
@@ -1904,8 +1918,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 827: what it read is kept, so the PR review's brief at the same head needn't ask CI again.
     const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks
       ? async (sha: string) => { const checks = await api.ciChecks!(sha); if (checks) dodChecks = { sha, checks }; return checks; } : null;
-    const prBody = prSummary ?? opened?.summary ?? undefined;
-    const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
+    const prBody = stageId === "green" ? undefined : prSummary ?? opened?.summary ?? undefined;
+    const { verdicts: own, missing, checkedSha } = await checkDefinitionOfDone({
       dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
       judge: async (judged, earlier) => {
         const r = await ask(stageId, brief(
@@ -1938,8 +1952,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         baseSha = b.sha;
         return `the base commit ${b.sha.slice(0, 7)} fails the same tests`;
       },
-      store: (checkedSha, verdicts) => sendPolicyResults({ file: "dod", source: dod.source, stageId, attempt, checkedSha, verdicts }),
+      store: (checkedSha, verdicts) => sendPolicyResults({ file: "dod", source: dod.source, stageId, attempt, checkedSha, verdicts: merged(verdicts) }),
     });
+    const verdicts = merged(own);
     dodVerdicts = verdicts;
     dodSha = checkedSha;
     // A missing check fails nothing, since its line fell back to its command, but the attempt's message says so, first,
@@ -1963,7 +1978,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return lines.length ? ["The team's Definition of Done requires these sections in the PR body. Add each to the summary as a section with that heading, saying what its line asks:", ...lines].join("\n") : "";
   };
   // PBI 960: Open PR checks again a line about the PR body, which an earlier check had no body for.
-  const bodyLines = () => policies.dod.criteria.some((c) => !c.run && prBodySection(c.text) !== null);
+  const bodyLines = () => policies.dod.criteria.some(aboutBody);
+  // #1075: the failed lines of the last check, split into those about the branch and those about the PR body.
+  const splitFindings = () => {
+    const body = new Set(policies.dod.criteria.filter(aboutBody).map((c) => c.index));
+    return {
+      branch: dodFindings(dodVerdicts.filter((v) => !body.has(v.index))),
+      body: dodFindings(dodVerdicts.filter((v) => body.has(v.index))),
+    };
+  };
   const freshDod = async (stageId: StageId, attempt: number) =>
     (await git.head()) === dodSha && dodFindings(dodVerdicts).length === 0 && !(stageId === "open-pr" && bodyLines())
       ? [] : dodFindings(await checkDod(stageId, attempt));
@@ -2738,16 +2761,72 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     // PBI 216: the reply is cleaned of chatter before it reaches the PR body. One that still doesn't start with a
     // `## Problem` heading fails the attempt, and the next one is told to reply with the body alone.
+    // #1075: a body that fails a Definition of Done line about the PR body, while every line about the branch passes,
+    // fails the attempt the same way, and the next one is told the line's finding and writes the body again, on the same
+    // commit, so CI isn't read again. Once the tries are spent, the item goes to Needs input with the finding. A failed
+    // line about the branch still goes back to Green, with the branch's findings only, and the body's finding waits for
+    // Open PR's next brief.
     const tries = retriesOf("open-pr") + 1;
     let text = "";
-    for (let tried = from.spent + 1, last: string[] = from.findings; ; tried++) {
+    let ci: CheckAnswer | null = null;
+    // The head at which every line about the branch passed, so a rewritten body is checked against the body lines alone.
+    let branchHeld: string | null = null;
+    const held = heldBodyFindings;
+    heldBodyFindings = [];
+    for (let tried = from.spent + 1, last: string[] = [...from.findings, ...held]; ; tried++) {
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       const clean = summaryOf(reply);
-      if ("body" in clean) { text = clean.body; prSummary = text; break; }
-      if (current) current.message = clean.finding;
-      if (tried >= tries) throw new Blocked(`Open-pr failed after ${tries} attempt${tries === 1 ? "" : "s"}:\n- ${clean.finding}`);
-      last = [clean.finding];
+      let failed: string[];
+      if ("body" in clean) {
+        text = clean.body;
+        prSummary = text;
+        const head = await git.head();
+        if (branchHeld === head) {
+          await checkDod("open-pr", attempt, aboutBody);
+        } else {
+          // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
+          // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at,
+          // and the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI
+          // 515), and the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the
+          // check's line, as at Green, and goes back to Green with the failed checks.
+          // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
+          await push();
+          if (gateChecks.length) {
+            const pushed = await git.head();
+            // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
+            keptNote(pushed);
+            if (!(ci && ciReadAt === pushed)) ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
+            ciReadAt = pushed;
+            if (ci.status === "failure") {
+              await checkDod("open-pr", attempt);
+              const { branch, body } = splitFindings();
+              heldBodyFindings = body;
+              // The failed line goes first in the attempt's message, before the CI failure's findings.
+              if (current) current.notes = [...(current.notes ?? []), ...branch];
+              return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
+            }
+          }
+          // After the summary's commit, so the checklist always names the head the PR is opened at.
+          await freshDod("open-pr", attempt);
+        }
+        const { branch, body } = splitFindings();
+        if (branch.length) {
+          heldBodyFindings = body;
+          return failOn(branch);
+        }
+        const moved = await dodHeadHeld();
+        if (moved.length) return failOn(moved);
+        if (!body.length) break;
+        branchHeld = head;
+        failed = body;
+        if (current) current.failure = { findings: failed, ...current.failure };
+      } else {
+        failed = [clean.finding];
+      }
+      if (current) current.message = failed.join("\n");
+      if (tried >= tries) throw new Blocked(`Open-pr failed after ${tries} attempt${tries === 1 ? "" : "s"}:\n${failed.map((f) => `- ${f}`).join("\n")}`);
+      last = failed;
       // PBI 393: under a drain or a restart being prepared, open-pr's next try waits for the next claim too.
       if (await endsAtAttempt()) {
         if (current) current.retryCarry = { tried, findings: last };
@@ -2757,31 +2836,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       attempt = await begin("open-pr");
     }
-    // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
-    // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at, and
-    // the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI 515), and
-    // the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the check's line,
-    // as at Green, and goes back to Green with the failed checks.
-    // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
-    let ci: CheckAnswer | null = null;
-    await push();
-    if (gateChecks.length) {
-      const pushed = await git.head();
-      // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
-      keptNote(pushed);
-      ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
-      ciReadAt = pushed;
-      if (ci.status === "failure") {
-        const dod = dodFindings(await checkDod("open-pr", attempt));
-        // The failed line goes first in the attempt's message, before the CI failure's findings.
-        if (current) current.notes = [...(current.notes ?? []), ...dod];
-        return failOn([...dod, ...backToGreen(await ciFailed(pushed))]);
-      }
-    }
-    // After the summary's commit, so the checklist always names the head the PR is opened at.
-    const stale = await freshDod("open-pr", attempt);
-    const moved = stale.length ? stale : await dodHeadHeld();
-    if (moved.length) return failOn(moved);
     // A cell resumed after green has no green report of its own, so the table lists the names and points at the evidence.
     if (!greenResults.size) {
       const parse = await bdd("parse");

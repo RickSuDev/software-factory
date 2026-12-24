@@ -1,6 +1,7 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
 import { TimedOctokit } from "./timed.ts";
+import { rateLimited } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
@@ -379,7 +380,8 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
 /**
  * PBI 292: the tests a failed GitHub Actions job's log names as failing. An Actions check run's id is its job's id. The
  * log needs the App's `actions: read`; a log naming no test gives none, and one the factory can't read gives null
- * (#1065), so the check still goes back to Green with its name and URL.
+ * (#1065), so the check still goes back to Green with its name and URL. A rate-limited read throws instead (#826), so
+ * a missing log never skips the comparison with main.
  */
 async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined): Promise<string[] | null> {
   if (typeof jobId !== "number") return null;
@@ -387,6 +389,8 @@ async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: str
     const { data } = await gh.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { ...r, job_id: jobId });
     return failingTests(logText(data) ?? "");
   } catch (e) {
+    // #826: a refused read says nothing about the log, so the caller waits for the limit rather than comparing without it.
+    if (rateLimited(e)) throw e;
     const why = (e as { status?: unknown })?.status === 403 ? " (the App needs `actions: read`; grant it and accept the new permission on the installation)" : "";
     console.error(`reading the log of job ${jobId} failed${why}, so its check names no failing test:`, e);
     return null;
@@ -422,7 +426,8 @@ export function refusedReason(e: unknown, request: string): string {
  * by their workflow run and each run gets one `rerun-failed-jobs`, which needs the App's `actions: write`. That re-runs
  * every failed job of the run, which are the checks the cell names, since it names each check that failed. A check from
  * another app is re-requested from that app. Each re-run is asked for apart, so one refused leaves the others started;
- * the answer says which checks were re-run and which were refused, and it rejects only when none was re-run.
+ * the answer says which checks were re-run and which were refused, and it rejects only when none was re-run. A rate-limit
+ * refusal (#826) is thrown as it is while nothing has been re-run, and after that is one more refused check.
  */
 async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, names: string[]): Promise<RerunAnswer> {
   // ponytail: one page of 100 check runs, as checksOn reads. GitHub refusing this read refuses every re-run, with its
@@ -431,7 +436,8 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   try {
     runs = (await gh.request(CHECK_RUNS, { ...r, ref: sha, per_page: 100 })).data.check_runs;
   } catch (e) {
-    if (githubFailed(e)) throw e;
+    // #826: a rate-limit refusal isn't GitHub turning the re-run down, so it's thrown as it is and the re-run asked again.
+    if (githubFailed(e) || rateLimited(e)) throw e;
     throw new RerunRefused(names.map((check) => ({ check, reason: refusedReason(e, CHECK_RUNS) })));
   }
   const failed = runs.filter(failedRun);
@@ -452,6 +458,9 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
         rerun.add(c.name);
       }
     } catch (e) {
+      // #826: a rate-limit refusal is thrown only while nothing has been re-run, so a started re-run is never lost to
+      // the caller; after one, the limited check counts as refused and the partial answer stands.
+      if (rateLimited(e) && !rerun.size) throw e;
       refused.set(c.name, refusedReason(e, request));
     }
   }
@@ -460,6 +469,7 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
       await gh.request(RERUN_FAILED_JOBS, { ...r, run_id: runId });
       for (const x of checks) rerun.add(x);
     } catch (e) {
+      if (rateLimited(e) && !rerun.size) throw e;
       for (const x of checks) refused.set(x, refusedReason(e, RERUN_FAILED_JOBS));
     }
   }

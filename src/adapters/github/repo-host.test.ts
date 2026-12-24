@@ -4,6 +4,7 @@ import { fakeRepoHost } from "../fake.ts";
 import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
+import { RateLimited } from "./rate-limit.ts";
 
 type Call = { route: string; params: Record<string, any> };
 
@@ -563,6 +564,17 @@ describe("githubRepoHost", () => {
     assert.deepEqual(calls.filter((c) => c.route.endsWith("/logs")).map((c) => c.params.job_id), [2, 3]);
   });
 
+  test("ciChecksOnSha throws a rate-limited log read as it is, so a missing log never skips the comparison with main (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 2, name: "ci", status: "completed", conclusion: "failure", html_url: "https://github.com/o/r/runs/2", app: { slug: "github-actions" } },
+      ] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => { throw limited; },
+    });
+    assert.equal(await host.ciChecksOnSha("o/r", "abc").then(() => null, (e: unknown) => e), limited);
+  });
+
   test("rerunChecksOnSha re-runs the failed jobs of each workflow run once, re-requests another app's check, and leaves the rest (PBI 233)", async () => {
     const run = (id: number, name: string, conclusion: string, slug = "github-actions") => ({ id, name, status: "completed", conclusion, app: { slug } });
     const { host, calls } = stubGitHub({
@@ -607,6 +619,33 @@ describe("githubRepoHost", () => {
       { check: "other", reason: "Not Found" },
       { check: "e2e", reason: "GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs: This workflow run is not retryable" },
     ]);
+  });
+
+  test("rerunChecksOnSha throws GitHub's rate-limit refusal as it is, not as the host turning the re-run down (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const run = (id: number, name: string) => ({ id, name, status: "completed", conclusion: "failure", app: { slug: "github-actions" } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(2, "ci")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": () => ({ run_id: 77 }),
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": () => { throw limited; },
+    });
+    assert.equal(await host.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (e: unknown) => e), limited);
+    const { host: unread } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => { throw limited; } });
+    assert.equal(await unread.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (e: unknown) => e), limited);
+  });
+
+  test("rerunChecksOnSha keeps the re-runs it started when the rate limit refuses a later one, counting that check refused (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const run = (id: number, name: string, slug = "github-actions") => ({ id, name, status: "completed", conclusion: "failure", app: { slug } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(4, "other", "circleci"), run(2, "ci"), run(3, "e2e")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": (p) => { if (p.job_id === 3) throw limited; return { run_id: 77 }; },
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": () => { throw limited; },
+      "POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest": () => ({}),
+    });
+    const answer = await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e", "other"]);
+    assert.deepEqual(answer.rerun, ["other"]);
+    assert.deepEqual(answer.refused.map((x) => x.check).sort(), ["ci", "e2e"]);
   });
 
   test("rerunChecksOnSha refuses a check that didn't fail on the sha, and re-runs nothing (PBI 233)", async () => {

@@ -1,6 +1,7 @@
 // The cell API (plan Task 12). A cell reaches the control plane only here, with a run token tied to its lease
 // generation. Each call checks the token under the item's row lock, in the same transaction as its writes, so a
 // re-claim or the cell's own transition can't slip in between the check and the write (Review Focus 2).
+import { RateLimited, rateLimited, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
@@ -56,6 +57,16 @@ export type CellApiDeps = {
   sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
+  /**
+   * #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. Once GitHub has said the
+   * installation's limit is reached, the cell API sends nothing until the reset and answers 503 naming it.
+   */
+  rateLimits?: RateLimitScope;
+  /**
+   * #826: the tracker's key for the owner's board token a source's board reads go on, when they do (Source.board), so
+   * the cell API answers 503 during that token's hold too rather than sleeping it out.
+   */
+  boardOf?: (sourceId: string) => string | undefined;
   /** #1065: the issue host flaky-test issues are filed and commented on through. Without one, `/flaky` answers 400. */
   flakyTracker?: FlakyTracker;
 };
@@ -960,8 +971,8 @@ const routes: Record<string, Route> = {
     };
     const { rerun, refused } = await deps.repoHost.rerunChecksOnSha(repo, sha, checks).catch((e: unknown) => {
       // The host re-ran nothing. A 400 rolls the record back and hands the cell the host's reason for its note.
-      // A GitHub 5xx keeps its 503.
-      if (githubFailed(e)) throw e;
+      // A GitHub 5xx keeps its 503, and GitHub's rate limit its 503 naming the reset (#826).
+      if (githubFailed(e) || rateLimited(e)) throw e;
       if (e instanceof RerunRefused) logRefused(e.refused);
       throw new BadRequest(`the repo host re-ran none of the checks: ${e instanceof Error ? e.message : String(e)}`);
     });
@@ -1256,7 +1267,8 @@ const routes: Record<string, Route> = {
  * user's sign-in token or none, gets 401 before anything else. A wrong or stale run token gets 409 next, a bad request
  * from the current generation gets 400, and either way nothing is written.
  */
-export function cellApi(deps: CellApiDeps): Handler {
+export function cellApi(given: CellApiDeps): Handler {
+  const deps = paced(given);
   const now = deps.now ?? (() => new Date());
   // A run's config_sha never changes, so each (repo, config_sha) is read once. Only successful reads are kept.
   const grants = new Map<string, Grant>();
@@ -1319,6 +1331,9 @@ export function cellApi(deps: CellApiDeps): Handler {
       // The body is read before the token check but judged after it, so a fenced cell always gets 409, never 400.
       const body = await readJson(req).catch((e: unknown) => e as Error);
       try {
+        // #826: the holds other processes saved are read before the transaction opens, never inside it, so the guard in
+        // `paced` sees them and a held call gets 503 rather than waiting with a pool client held.
+        await deps.rateLimits?.limits.refresh();
         const result = await withTx(deps.pool, async (c) => {
           const run = uuid.test(m[1]) ? await lockRun(c, m[1]) : null;
           if (!current(deps.secret, run, token)) throw new Fenced();
@@ -1330,13 +1345,53 @@ export function cellApi(deps: CellApiDeps): Handler {
         if (e instanceof Fenced) json(res, 409, { error: "this run's lease generation has moved on" });
         // GitHub failing or out of reach behind the cell API is 503, so the cell retries it, and 500 stays for the
         // cell API's own faults (PBI 259).
-        else if (githubFailed(e)) {
+        // #826: GitHub said the installation's limit is reached, so nothing went to it. 503 too, naming the reset, so the
+        // cell waits and retries as it does for any GitHub outage.
+        else if (rateLimited(e)) {
+          console.error(`the cell API request ${name} for run ${m[1]}: ${e.message}`);
+          json(res, 503, { error: e.message, resetAt: e.hold.until.toISOString() });
+        } else if (githubFailed(e)) {
           console.error(`the cell API request ${name} for run ${m[1]}: GitHub failed:`, e);
           json(res, 503, { error: `GitHub failed: ${e instanceof Error ? e.message : String(e)}` });
         } else throw e;
       }
       return true;
     });
+  };
+}
+
+/**
+ * #826: `deps` whose repo host, backlogs and flaky tracker send GitHub nothing once it has said the installation's
+ * limit is reached, or a board's token's, throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
+ * running cell's work isn't starved by the background reads. Without a tracker, `deps` as they are.
+ */
+function paced(deps: CellApiDeps): CellApiDeps {
+  const scope = deps.rateLimits;
+  if (!scope) return deps;
+  // Each key the target's calls may go on is checked, so even a hold short enough for the Octokit hook to sleep out is
+  // answered 503 here, rather than slept with the cell's transaction open.
+  const guard = <T extends object>(target: T, keys: string[]): T => new Proxy(target, {
+    get(t, k) {
+      const v = Reflect.get(t, k);
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        for (const key of keys) {
+          const hold = scope.limits.limitReached(key);
+          if (hold) throw new RateLimited(hold);
+        }
+        return (v as (...a: unknown[]) => unknown).apply(t, args);
+      };
+    },
+  });
+  const installation = [scope.installation];
+  return {
+    ...deps,
+    repoHost: guard(deps.repoHost, installation),
+    backlogFor: (id) => {
+      const board = deps.boardOf?.(id) ?? scope.board;
+      return guard(deps.backlogFor(id), board ? [...installation, board] : installation);
+    },
+    ...(deps.flakyTracker ? { flakyTracker: guard(deps.flakyTracker, installation) } : {}),
   };
 }
 

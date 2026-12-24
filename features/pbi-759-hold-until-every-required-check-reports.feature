@@ -12,6 +12,10 @@ Feature: The factory holds an item back until every required check on its commit
   NONE_AFTER_MS of when the item began waiting, the item is held back, as for a commit with no checks at all. Past
   NONE_AFTER_MS, it isn't held back, as for a commit with no checks today. A commit where every required check has
   passed, or where a required check is still running, is held back or not as it is today.
+  NONE_AFTER_MS lets an item go only when no check on the commit is still running. Since #1098 split CI across four
+  machines, the `ci` check run appears only after the jobs "tests (1)" to "tests (4)" have all finished. So for about
+  20 minutes after each push `lint` has passed, the tests jobs are running and `ci` has no check run yet. In that time
+  the item is held back however long it has waited, because a check on the commit is still running.
   A "required check" is one the repo requires to pass on a commit before it merges. In these scenarios the repo
   requires the check "ci" and doesn't require the check "lint". An item "waits on CI" when it is Queued and its stage
   ended its claim while CI on the commit it pushed was still running. An item the factory holds back is one the
@@ -135,6 +139,28 @@ Feature: The factory holds an item back until every required check on its commit
       And item "A" waits on CI on the commit "c0ffee1", began waiting 1 minute ago, and is first in the claim order
       And the check "lint" passed on "c0ffee1"
       And the check "ci" is still running on "c0ffee1"
+      And item "B" is new and Queued, and comes after item "A"
+      When the scheduler ticks once
+      Then item "A" is "Queued"
+      And item "B" is "InProgress"
+      And exactly one cell has started, for item "B"
+
+    @ac-4 @regression
+    Scenario: Lint passed, tests (1) is still running and ci has no check run 15 minutes into the wait, so the item is held back
+      Given item 759 waits on CI on the commit "c0ffee1", and began waiting 15 minutes ago
+      And the check "lint" passed on "c0ffee1"
+      And the check "tests (1)" is still running on "c0ffee1"
+      And the repo host lists no check run for "ci" on "c0ffee1"
+      When the factory works out which items wait on CI
+      Then it holds back exactly item 759
+
+    @ac-4 @regression
+    Scenario: The scheduler passes over an item whose tests are still running past NONE_AFTER_MS before ci has a check run, and claims the next item
+      Given the factory has 1 WIP slot
+      And item "A" waits on CI on the commit "c0ffee1", began waiting 15 minutes ago, and is first in the claim order
+      And the check "lint" passed on "c0ffee1"
+      And the check "tests (1)" is still running on "c0ffee1"
+      And the repo host lists no check run for "ci" on "c0ffee1"
       And item "B" is new and Queued, and comes after item "A"
       When the scheduler ticks once
       Then item "A" is "Queued"

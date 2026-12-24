@@ -172,11 +172,18 @@ const LENDS = `(${LIVE} or i.state = 'FeatureChangeRequest')`;
  * only when it's higher than the item's own; the higher priority wins, then the lower board rank, then the id.
  * `bug` is the item's own "bug" label (PBI 378), or its being the bug item of a break on main, standing or cleared
  * (#1058), never one of the items it takes its group or priority from.
+ * PBI 1080: a wider reach lends Start now and the bug items' place, one that passes through a Failed dependency too,
+ * since a Failed item is still an open dependency (`reach_open`). An item that an open item marked Start now depends on,
+ * directly or through other open dependencies, counts as Start now (`sn`), and `sn_from` and `sn_from_ext` name each
+ * marked item it comes from, in board order. It gets no override of its own, so the reach ends when the marked item's
+ * Start now is cleared (the scheduler clears it when the item goes to Failed), when the marked item is finished, or
+ * when the board drops the dependency. An item that an unfinished bug item, a Failed one included, depends on the same
+ * way is ordered among the bug items (`bug_first`), though `bug` stays its own label. Priority and the final-stage group still stop at a Failed item.
  */
 export const CLAIM_KEYS = `with recursive
   own as (
-    select i.id, i.source_id, i.external_id, i.blocked_by, i.backlog_rank, ${LENDS} as live,
-      coalesce(i.board_priority, 3)::int as p, ${OWN_FINAL_STAGE} as fs, ${BUG} as bug
+    select i.id, i.source_id, i.external_id, i.blocked_by, i.backlog_rank, ${LENDS} as live, ${LENDS} or i.state = 'Failed' as open,
+      coalesce(i.board_priority, 3)::int as p, ${OWN_FINAL_STAGE} as fs, ${BUG} as bug, ${START_NOW} as sn
     from item i
   ),
   reach (root, id) as (
@@ -185,27 +192,45 @@ export const CLAIM_KEYS = `with recursive
     select r.root, d.id from reach r join own a on a.id = r.id and a.live
       join own d on d.source_id = a.source_id and d.external_id = any(a.blocked_by)
   ),
+  reach_open (root, id) as (
+    select o.id, o.id from own o where o.open and (o.sn or o.bug)
+    union
+    select r.root, d.id from reach_open r join own a on a.id = r.id and a.open
+      join own d on d.source_id = a.source_id and d.external_id = any(a.blocked_by)
+  ),
   lent as (
     select r.id, l.id as from_id, l.external_id as from_ext, l.p, l.fs, l.backlog_rank
     from reach r join own l on l.id = r.root where r.root <> r.id
   ),
+  lent_open as (
+    select r.id, l.id as from_id, l.external_id as from_ext, l.backlog_rank, l.sn, l.bug
+    from reach_open r join own l on l.id = r.root where r.root <> r.id
+  ),
+  reached as (
+    select l.id,
+      array_agg(l.from_id order by l.backlog_rank nulls last, l.from_id) filter (where l.sn) as sn_from,
+      array_agg(l.from_ext order by l.backlog_rank nulls last, l.from_id) filter (where l.sn) as sn_from_ext,
+      bool_or(l.bug) as bug_lent
+    from lent_open l group by l.id
+  ),
   grouped as (
-    select o.id, o.p as own_p, o.fs as own_fs, o.bug, o.fs or coalesce(bool_or(l.fs), false) as fs,
+    select o.id, o.p as own_p, o.fs as own_fs, o.bug, o.sn as own_sn, o.fs or coalesce(bool_or(l.fs), false) as fs,
       min(l.p) filter (where l.fs) as fs_p,
       (array_agg(l.from_id order by l.p, l.backlog_rank nulls last, l.from_id) filter (where l.fs))[1] as fs_id,
       (array_agg(l.from_ext order by l.p, l.backlog_rank nulls last, l.from_id) filter (where l.fs))[1] as fs_ext,
       min(l.p) as any_p,
       (array_agg(l.from_id order by l.p, l.backlog_rank nulls last, l.from_id))[1] as any_id,
       (array_agg(l.from_ext order by l.p, l.backlog_rank nulls last, l.from_id))[1] as any_ext
-    from own o left join lent l on l.id = o.id group by o.id, o.p, o.fs, o.bug
+    from own o left join lent l on l.id = o.id group by o.id, o.p, o.fs, o.bug, o.sn
   ),
   claim_key as (
-    select g.id, g.own_p, g.fs, g.bug,
+    select g.id, g.own_p, g.fs, g.bug, g.bug or coalesce(x.bug_lent, false) as bug_first, g.own_sn or x.sn_from is not null as sn,
+      coalesce(x.sn_from, '{}') as sn_from, coalesce(x.sn_from_ext, '{}') as sn_from_ext,
       case when g.fs and not g.own_fs then g.fs_id end as fs_from, case when g.fs and not g.own_fs then g.fs_ext end as fs_from_ext,
       least(g.own_p, case when g.fs then g.fs_p else g.any_p end) as p,
       case when (case when g.fs then g.fs_p else g.any_p end) < g.own_p then (case when g.fs then g.fs_id else g.any_id end) end as p_from,
       case when (case when g.fs then g.fs_p else g.any_p end) < g.own_p then (case when g.fs then g.fs_ext else g.any_ext end) end as p_from_ext
-    from grouped g
+    from grouped g left join reached x on x.id = g.id
   )`;
 
 /** An item's claim key (PBI 320): its priority from 1 to 5 and whether it's final-stage, each with the item it comes from. */
@@ -220,27 +245,32 @@ export type ClaimKey = {
   finalStageFrom: { id: string; externalId: string } | null;
   /** PBI 378: whether the item itself carries the board's "bug" label, or is a break's bug item (#1058). It never comes from another item. */
   bug: boolean;
+  /** PBI 1080: the items marked Start now that depend on it, directly or down a chain, so it counts as Start now too. */
+  startNowFrom: { id: string; externalId: string }[];
 };
 
 /** The claim keys of the given items, or of every item, by id. */
 export async function claimKeys(c: pg.Pool | pg.PoolClient, ids?: string[]): Promise<Map<string, ClaimKey>> {
-  const rows = (await c.query<{ id: string; own_p: number; p: number; fs: boolean; bug: boolean; fs_from: string | null; fs_from_ext: string | null; p_from: string | null; p_from_ext: string | null }>(
+  const rows = (await c.query<{ id: string; own_p: number; p: number; fs: boolean; bug: boolean; fs_from: string | null; fs_from_ext: string | null; p_from: string | null; p_from_ext: string | null; sn_from: string[]; sn_from_ext: string[] }>(
     `${CLAIM_KEYS} select * from claim_key k where $1::uuid[] is null or k.id = any($1::uuid[])`, [ids ?? null],
   )).rows;
   return new Map(rows.map((r) => [r.id, {
     own: r.own_p, priority: r.p, finalStage: r.fs, bug: r.bug,
     priorityFrom: r.p_from ? { id: r.p_from, externalId: r.p_from_ext! } : null,
     finalStageFrom: r.fs_from ? { id: r.fs_from, externalId: r.fs_from_ext! } : null,
+    startNowFrom: r.sn_from.map((id, n) => ({ id, externalId: r.sn_from_ext[n] })),
   }]));
 }
 
 // PBI 514: an item that carries the "bug" label itself comes before every item that doesn't, whatever its group or
-// priority. It never comes from another item.
-const BUG_FIRST = `k.bug`;
+// priority. PBI 1080: so does an item that an unfinished bug item depends on, which still carries no label of its own.
+const BUG_FIRST = `k.bug_first`;
+// PBI 265, PBI 1080: an item marked Start now, or one that an item marked Start now depends on, comes first.
+const COUNTS_START_NOW = `k.sn`;
 // PBI 514: after a standing break's bug item and Start now, the bug items come first. Among them, and among the rest,
 // the final-stage group (PBI 320) comes first, then the claim priority, 1 first. Within one bug label, group and
 // priority, answered items come first, then the queue key: the oldest issue first, unless a move says otherwise.
-const orderBy = (finalStageFirst: boolean) => `order by ${MAIN_BREAK_BUG} desc, ${START_NOW} desc, ${BUG_FIRST} desc,${finalStageFirst ? " k.fs desc," : ""} k.p asc, i.state = 'Queued',
+const orderBy = (finalStageFirst: boolean) => `order by ${MAIN_BREAK_BUG} desc, ${COUNTS_START_NOW} desc, ${BUG_FIRST} desc,${finalStageFirst ? " k.fs desc," : ""} k.p asc, i.state = 'Queued',
      ${QUEUE_AT} asc nulls last, ${QUEUE_RANK} asc nulls last, ${QUEUE_TIE} asc, i.id`;
 const ORDER = orderBy(true);
 // PBI 711: the claim order among the items with an open factory PR. Every one of them is in the review loop, so the
@@ -259,10 +289,11 @@ const PR_ORDER = orderBy(false);
 // $5 is `noOpenPr` (PBI 735): no item whose run resumes at open-pr, for a slot lent at review capacity.
 // $6 is `noStartNow` (PBI 735): no item marked Start now, for a lent slot, since a Start now item's cell is never told to
 // hand back (PBI 712) and so can't be in a slot whose loan may be recalled.
+// $7 is `startNowFromOnly` (PBI 1080): only an item that counts as Start now through another item marked Start now.
 const CLAIMABLE = `from item i join claim_key k on k.id = i.id
      where not i.held and cardinality(i.blocked_by) = 0 and not (i.id = any($1::uuid[])) and (not $2 or ${MAIN_BREAK_BUG})
        and ($3::uuid[] is null or i.id = any($3::uuid[]))
-       and (not $4 or ${START_NOW}) and (not $6 or not ${START_NOW})
+       and (not $4 or ${COUNTS_START_NOW}) and (not $6 or not ${COUNTS_START_NOW}) and (not $7 or cardinality(k.sn_from) > 0)
        and (not $5 or not exists (select from run r where r.item_id = i.id and r.ended_at is null and r.next_stage = 'open-pr'))
        and (i.state = 'Queued' or ${ANSWERED})
      ${ORDER}`;
@@ -287,7 +318,7 @@ export async function moveInQueue(
   // Two moves at once would read the same neighbours, so they take turns.
   await c.query("select pg_advisory_xact_lock(265)");
   const rows = (await c.query<{ id: string; bug: boolean; first: boolean; fs: boolean; p: number; bug_first: boolean; queued: boolean; at: string | null; rank: string | null; tie: string; idnum: string; board: string | null }>(
-    `${CLAIM_KEYS} select i.id, ${MAIN_BREAK_BUG} as bug, ${START_NOW} as first, k.fs, k.p, ${BUG_FIRST} as bug_first, i.state = 'Queued' as queued,
+    `${CLAIM_KEYS} select i.id, ${MAIN_BREAK_BUG} as bug, ${COUNTS_START_NOW} as first, k.fs, k.p, ${BUG_FIRST} as bug_first, i.state = 'Queued' as queued,
        ${QUEUE_AT}::text as at, ${QUEUE_RANK}::text as rank, ${QUEUE_TIE}::text as tie, ${ID_NUM}::text as idnum, i.backlog_rank::text as board
      from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
   )).rows;
@@ -457,7 +488,7 @@ function decMid(a: string, b: string): string {
 export async function nextUp(
   c: pg.Pool | pg.PoolClient, limit: number, opts: ClaimFilter = {},
 ): Promise<{ id: string; external_id: string; title: string; state: ItemState }[]> {
-  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $7`,
+  return (await c.query<{ id: string; external_id: string; title: string; state: ItemState }>(`${CLAIM_KEYS} select i.id, i.external_id, i.title, i.state ${CLAIMABLE} limit $8`,
     [...claimParams(opts), limit])).rows;
 }
 
@@ -469,10 +500,13 @@ export async function nextUp(
  */
 export type ClaimFilter = {
   bugOnly?: boolean; skip?: Iterable<string>; only?: Iterable<string>; startNowOnly?: boolean; noOpenPr?: boolean; noStartNow?: boolean; lentBy?: string; lentDuringReview?: boolean;
+  /** PBI 1080: only an item that counts as Start now through another item marked Start now, for a free slot. */
+  startNowFromOnly?: boolean;
 };
 
 const claimParams = (o: ClaimFilter) =>
-  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false, o.noOpenPr ?? false, o.noStartNow ?? false];
+  [[...(o.skip ?? [])], o.bugOnly ?? false, o.only === undefined ? null : [...o.only], o.startNowOnly ?? false, o.noOpenPr ?? false, o.noStartNow ?? false,
+    o.startNowFromOnly ?? false];
 
 /**
  * PBI 711: an item with an open factory PR. Its open run records the PR the factory opened for it, which hasn't merged,
@@ -532,6 +566,48 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
        (case when i.state <> 'Queued' then ${LATEST_DECISION} end) as decision
      from item i join claim_key k on k.id = i.id where i.state = 'Queued' or ${ANSWERED} ${ORDER}`,
   )).rows;
+}
+
+/**
+ * PBI 1080: an open dependency of an item marked Start now. One the factory holds no item for has a null `id`, `title`
+ * and `state`, and only its issue number: it starts nothing, and waits for its issue to close.
+ */
+export type OpenDependency = {
+  id: string | null; external_id: string; title: string | null; state: ItemState | null; held: boolean; answered: boolean; waitsOn: string[];
+};
+
+/**
+ * PBI 1080: the item's open dependencies, down the chain: each item the board says it depends on that isn't Done, then
+ * each of theirs, followed through items whose dependencies stand (LENDS) and through a Failed one, as CLAIM_KEYS
+ * follows Start now, nearest first, then by board rank. Then each of the item's own blockers the factory holds no item
+ * for, by issue number, in the board's order. `waitsOn` is a dependency's own open dependencies, by external id, one
+ * outside the factory included, and `answered` whether it's a SignOff or NeedsInput item whose question was answered.
+ */
+export async function openDependencies(c: pg.Pool | pg.PoolClient, itemId: string): Promise<OpenDependency[]> {
+  const held = (await c.query<OpenDependency & { id: string }>(
+    `with recursive dep (id, depth, path) as (
+       select d.id, 1, array[a.id, d.id] from item a join item d on d.source_id = a.source_id and d.external_id = any(a.blocked_by)
+       where a.id = $1 and d.state <> 'Done'
+       union all
+       select d.id, x.depth + 1, x.path || d.id from dep x join item i on i.id = x.id and (${LENDS} or i.state = 'Failed')
+         join item d on d.source_id = i.source_id and d.external_id = any(i.blocked_by)
+       where d.state <> 'Done' and not d.id = any(x.path)
+     ),
+     nearest as (select id, min(depth) as depth from dep group by id)
+     select i.id, i.external_id, i.title, i.state, i.held, ${ANSWERED} as answered,
+       array(select x from unnest(i.blocked_by) with ordinality as b(x, n)
+         where not exists (select from item d where d.source_id = i.source_id and d.external_id = b.x and d.state = 'Done') order by b.n) as "waitsOn"
+     from nearest n join item i on i.id = n.id
+     order by n.depth, i.backlog_rank nulls last, i.id`,
+    [itemId],
+  )).rows;
+  const outside = (await c.query<{ external_id: string }>(
+    `select b.x as external_id from item a, unnest(a.blocked_by) with ordinality as b(x, n)
+     where a.id = $1 and not exists (select from item d where d.source_id = a.source_id and d.external_id = b.x)
+     order by b.n`,
+    [itemId],
+  )).rows;
+  return [...held, ...outside.map((o) => ({ id: null, external_id: o.external_id, title: null, state: null, held: false, answered: false, waitsOn: [] }))];
 }
 
 /**

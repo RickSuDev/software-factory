@@ -44,7 +44,7 @@ import type { FakeClock } from "../../src/clock.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { learnItems, rehome } from "./pbi-156.steps.ts";
-import { ctx as p157, dbUrl, endWorkers, lockSessions, type Tap, type Worker } from "./pbi-157.steps.ts";
+import { ctx as p157, dbUrl, endWorkers, lockSessions, ONE_CELL_LIMIT_MS, oneCellCheck, type Tap, type Worker } from "./pbi-157.steps.ts";
 import { ctx as p581 } from "./pbi-581.steps.ts";
 import { clockTimeout, pass } from "../support/worker-clocks.ts";
 
@@ -55,7 +55,7 @@ const SLOW_TICK_MS = 3_000;
 /** The longest of PBI 157's tick intervals, which "longer than one scheduler tick" outlasts by a second. */
 const SLOWEST_TICK_MS = 3_000;
 /** How long the check waits for a cell, in the workers' time. */
-const LIMIT_MS = 30_000;
+const LIMIT_MS = ONE_CELL_LIMIT_MS;
 /** The real time the check may take before the step gives up on it, well short of the step's own timeout. */
 const GUARD_MS = 200_000;
 const ITEM = "A";
@@ -233,20 +233,11 @@ async function runFor(world: object, ms: number): Promise<void> {
 async function makeCheck(world: object): Promise<Check> {
   const c = ctx(world);
   if (c.check) return c.check;
-  await learnItems(world);
-  const item = p17(world).items[ITEM];
-  assert.ok(item, `item ${ITEM} was never queued`);
-  const workers = p157(world).workers.map((w) => ({
-    name: w.name,
-    launched: () => [...w.launched],
-    ticked: () => (w.running?.runs.get("scheduler tick") ?? 0) > 0,
-    holdsLock: async () => (await lockSessions(w.app)).length > 0,
-  }));
   let guard: NodeJS.Timeout | undefined;
   const timeout = new Promise<Check>((resolve) => {
     guard = setTimeout(() => resolve({ timedOut: true, error: new Error(`the step's timeout: the check was still waiting after ${GUARD_MS} ms`) }), GUARD_MS);
   });
-  const made = exactlyOneCell({ item, label: ITEM, workers, limitMs: LIMIT_MS, wait: (ms) => runFor(world, ms) })
+  const made = oneCellCheck(world, ITEM, LIMIT_MS).then(exactlyOneCell)
     .then((): Check => ({}), (e: unknown): Check => ({ error: e instanceof Error ? e : new Error(String(e)) }));
   c.check = await Promise.race([made, timeout]);
   clearTimeout(guard);

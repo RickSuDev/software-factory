@@ -47,6 +47,7 @@ import type { FakeClock } from "../../src/clock.ts";
 import { startedWorker } from "../support/started-workers.ts";
 import { moved, onFakeClocks, pass, passUntil, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
+import { exactlyOneCell, type OneCellCheck } from "../../src/bdd/one-cell-check.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running, startWorker as startWorker156 } from "./pbi-156.steps.ts";
 
 const REPO = "ricksu978/software-factory";
@@ -499,6 +500,27 @@ async function runFor(world: object, ms: number): Promise<void> {
   await learnItems(world);
 }
 
+/** How long the check that exactly one cell started waits for it, in the workers' time (PBI 812). */
+export const ONE_CELL_LIMIT_MS = 30_000;
+
+/**
+ * The check that exactly one cell started for item `label` among the workers started together: each worker's name, its
+ * cells, whether its scheduler tick has run and whether its session holds the worker lock. It waits by moving every
+ * fake clock of the scenario on, as runFor does (PBI 812).
+ */
+export async function oneCellCheck(world: object, label: string, limitMs = ONE_CELL_LIMIT_MS): Promise<OneCellCheck> {
+  await learnItems(world);
+  const item = p17(world).items[label];
+  assert.ok(item, `item ${label} was never queued`);
+  const workers = ctx(world).workers.map((w) => ({
+    name: w.name,
+    launched: () => [...w.launched],
+    ticked: () => (w.running?.runs.get("scheduler tick") ?? 0) > 0,
+    holdsLock: async () => (await lockSessions(w.app)).length > 0,
+  }));
+  return { item, label, workers, limitMs, wait: (ms) => runFor(world, ms) };
+}
+
 /** Fails when the worker module is missing, or when any worker threw at start, so a crashed worker never passes for an idle standby. */
 function started(c: Ctx): void {
   if (c.missing) assert.fail(c.missing);
@@ -666,6 +688,11 @@ When("three workers start at the same time", long, async function () {
     return;
   }
   await Promise.all([startOne(this), startOne(this), startOne(this)]);
+  // The winner may still be waiting on a slow database when the scenario looks for its cell, so the check waits (PBI 812).
+  w156(this).oneCell = async (name) => {
+    started(c);
+    await exactlyOneCell(await oneCellCheck(this, name));
+  };
 });
 
 When("both workers have run for longer than one scheduler tick", long, async function () {

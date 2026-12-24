@@ -28,10 +28,54 @@ export type OneCellCheck = {
   wait(ms: number): Promise<void>;
 };
 
+/** How far the check lets the workers run on between its looks. */
+export const STEP_MS = 1_000;
+/**
+ * How long the check keeps looking once it has found a cell, so a second worker's cell a scheduler tick later still
+ * fails it. It outlasts the slowest of PBI 157's tick intervals, 3 seconds.
+ */
+export const SETTLE_MS = 5_000;
+
+const NUMBERS = ["none", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+const count = (n: number) => NUMBERS[n] ?? String(n);
+const span = (ms: number) => (ms % 1_000 === 0 ? `${ms / 1_000} seconds` : `${ms} ms`);
+
 /**
  * Resolves with the name of the one worker that launched a cell for the item. Rejects when no cell for it started by
  * the limit, or when more than one worker launched one.
  */
-export async function exactlyOneCell(_check: OneCellCheck): Promise<{ by: string }> {
-  throw new Error("exactlyOneCell isn't written yet");
+export async function exactlyOneCell(check: OneCellCheck): Promise<{ by: string }> {
+  const { item, label, workers, limitMs } = check;
+  const launchers = () => workers.filter((w) => w.launched().includes(item));
+  let waited = 0;
+  let foundAt: number | undefined;
+  for (;;) {
+    const by = launchers();
+    if (by.length > 1) {
+      throw new Error([
+        `${count(by.length)} workers started a cell for item "${label}", not one:`,
+        ...by.map((w) => `the ${w.name} worker launched a cell for item "${label}"`),
+      ].join("\n"));
+    }
+    if (by.length === 1) foundAt ??= waited;
+    if (foundAt !== undefined && waited - foundAt >= Math.min(SETTLE_MS, limitMs)) return { by: by[0].name };
+    if (foundAt === undefined && waited >= limitMs) throw await noCell(check, waited);
+    const ms = foundAt === undefined ? Math.min(STEP_MS, limitMs - waited) : STEP_MS;
+    await check.wait(ms);
+    waited += ms;
+  }
+}
+
+/** The failure when no cell started: how long the check waited, and which worker held the lock and whether it had ticked. */
+async function noCell(check: OneCellCheck, waited: number): Promise<Error> {
+  const { label, workers } = check;
+  const lines = [`no cell for item "${label}" had started when the check's limit of ${span(check.limitMs)} passed (it waited ${span(waited)})`];
+  const holders: CheckedWorker[] = [];
+  for (const w of workers) if (await w.holdsLock()) holders.push(w);
+  if (!holders.length) lines.push(`none of the ${count(workers.length)} workers held the worker lock`);
+  for (const w of holders) {
+    lines.push(`the ${w.name} worker held the worker lock`);
+    lines.push(`the ${w.name} worker ${w.ticked() ? "had ticked" : "had not ticked"}`);
+  }
+  return new Error(lines.join("\n"));
 }

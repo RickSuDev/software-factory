@@ -6275,6 +6275,12 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
 
     It's 15 when the key is missing.
 
+    This repo sets it to 90, since its full BDD suite runs past 40 minutes in a cell (PBI 1031).
+
+    As it starts, the worker prints the limit its own checkout's config gives each command a cell runs, as
+    <code>worker: the factory's own .factory/config.yml gives each command a cell runs 90 minutes (#1031)</code>,
+    since the limit acts only when a command runs past it.
+
     Unlike <code>failed_recheck_hours</code>,
 
     a value that isn't a whole number above zero makes the config invalid,
@@ -6363,8 +6369,6 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     so no run outlives its call in the checkout.
 
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
-
-    This repo sets 40.
 
     <span class="tag call">My call</span></li>
 

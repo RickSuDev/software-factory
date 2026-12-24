@@ -426,7 +426,8 @@ export function refusedReason(e: unknown, request: string): string {
  * by their workflow run and each run gets one `rerun-failed-jobs`, which needs the App's `actions: write`. That re-runs
  * every failed job of the run, which are the checks the cell names, since it names each check that failed. A check from
  * another app is re-requested from that app. Each re-run is asked for apart, so one refused leaves the others started;
- * the answer says which checks were re-run and which were refused, and it rejects only when none was re-run.
+ * the answer says which checks were re-run and which were refused, and it rejects only when none was re-run. A rate-limit
+ * refusal (#826) is thrown as it is while nothing has been re-run, and after that is one more refused check.
  */
 async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, names: string[]): Promise<RerunAnswer> {
   // ponytail: one page of 100 check runs, as checksOn reads. GitHub refusing this read refuses every re-run, with its
@@ -457,7 +458,9 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
         rerun.add(c.name);
       }
     } catch (e) {
-      if (rateLimited(e)) throw e;
+      // #826: a rate-limit refusal is thrown only while nothing has been re-run, so a started re-run is never lost to
+      // the caller; after one, the limited check counts as refused and the partial answer stands.
+      if (rateLimited(e) && !rerun.size) throw e;
       refused.set(c.name, refusedReason(e, request));
     }
   }
@@ -466,7 +469,7 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
       await gh.request(RERUN_FAILED_JOBS, { ...r, run_id: runId });
       for (const x of checks) rerun.add(x);
     } catch (e) {
-      if (rateLimited(e)) throw e;
+      if (rateLimited(e) && !rerun.size) throw e;
       for (const x of checks) refused.set(x, refusedReason(e, RERUN_FAILED_JOBS));
     }
   }

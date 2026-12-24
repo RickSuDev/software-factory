@@ -634,6 +634,20 @@ describe("githubRepoHost", () => {
     assert.equal(await unread.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (e: unknown) => e), limited);
   });
 
+  test("rerunChecksOnSha keeps the re-runs it started when the rate limit refuses a later one, counting that check refused (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const run = (id: number, name: string, slug = "github-actions") => ({ id, name, status: "completed", conclusion: "failure", app: { slug } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(4, "other", "circleci"), run(2, "ci"), run(3, "e2e")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": (p) => { if (p.job_id === 3) throw limited; return { run_id: 77 }; },
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": () => { throw limited; },
+      "POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest": () => ({}),
+    });
+    const answer = await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e", "other"]);
+    assert.deepEqual(answer.rerun, ["other"]);
+    assert.deepEqual(answer.refused.map((x) => x.check).sort(), ["ci", "e2e"]);
+  });
+
   test("rerunChecksOnSha refuses a check that didn't fail on the sha, and re-runs nothing (PBI 233)", async () => {
     const { host, calls } = stubGitHub({
       "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [

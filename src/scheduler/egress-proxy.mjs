@@ -66,3 +66,6 @@ server.on("connect", (req, socket, head) => {
 server.listen(Number(process.env.EGRESS_PORT ?? 3128), () => {
   console.log(`the egress proxy is listening on port ${server.address().port}`);
 });
+
+// A signal ends the proxy by process.exit, so a coverage run (#726) gets what it ran: one with no handler kills it outright.
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(0));

@@ -9,7 +9,8 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
   PBI 491 has since put the bug items first at priorities 2 to 5 outside the group too, and PBI 514 puts every bug
   item before every item without the label, whatever its group or priority. After the bug items, the order is as today: answered
   items, then the factory queue's order. Only an item's own label counts: an item that takes a priority or the
-  final-stage group from an item that depends on it doesn't take that item's label. Floor's "Production Line" shows the new
+  final-stage group from an item that depends on it doesn't take that item's label. Since PBI 1080, an item that an
+  unfinished bug item depends on is ordered among the bug items all the same. Floor's "Production Line" shows the new
   order, and Floor and Run detail mark a bug item.
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them. The board,
   GitHub and the cells are fakes. The factory has one free WIP slot and a review capacity of 3 unless a scenario
@@ -195,10 +196,10 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
       Then item "B" is "InProgress"
       And item "X" is "Queued"
 
-  Rule: Only an item's own "bug" label counts, never one from an item that depends on it
+  Rule: Only an item's own "bug" label marks it a bug item, though since PBI 1080 an item a bug item depends on is ordered among them
 
     @ac-4
-    Scenario: An item that joins the final-stage group from a bug item doesn't come first as a bug item
+    Scenario: An item that joins the final-stage group from a bug item is ordered among the bug items, as PBI 1080 has it
       Given item "A" has an open PR and is InReview, with priority 2, and carries the "bug" label
       And item "A" depends on item "D" on the board
       And item "D" is Queued and has priority 5
@@ -207,10 +208,10 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
       And the board orders the items "B", "D", "C", "A"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "C", "B", "D" to claim, in that order
+      Then Floor's "Production Line" lists "D", "C", "B" to claim, in that order
 
     @ac-4
-    Scenario: An item at priority 1 from a bug item doesn't come first as a bug item
+    Scenario: An item at priority 1 from a bug item is ordered among the bug items, as PBI 1080 has it
       Given item "H" is Queued, has priority 1, and carries the "bug" label
       And item "H" depends on item "D" on the board
       And item "D" is Queued and has priority 4
@@ -219,7 +220,7 @@ Feature: Bug-labelled items come first within a priority in the final-stage grou
       And the board orders the items "D", "X", "Y", "H"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "Y", "D", "X" to claim, in that order
+      Then Floor's "Production Line" lists "D", "Y", "X" to claim, in that order
 
     @ac-4
     Scenario: An item's own "bug" label counts when it joins the final-stage group from an item without it

@@ -4112,7 +4112,7 @@ Feature: Export invoices to CSV
 
     A step that waits for work on the real clock, such as a worker started again taking the lock, moves them 250 ms at a time instead, with a pause after each.
 
-    A worker's first tick, and the first run of each of its other jobs, starts at once, outside a timer,
+    A worker's first tick starts at once, and the first run of each of its other jobs starts once that tick has ended (#775), all outside a timer,
 
     so the worker hands it to its fake clock to hold, and a move ends only once that run has ended.
 

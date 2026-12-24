@@ -867,6 +867,7 @@ stateDiagram-v2
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
+  Queued --> Accepted: merged by a person while waiting at address or PR review
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
@@ -1437,6 +1438,40 @@ stateDiagram-v2
 
     so its slot goes to no other item (PBI 711).
 
+    Before it claims a Queued item whose run resumes at address or PR review,
+
+    or a Sign-off or Needs input item there whose question was answered,
+
+    the scheduler reads the item's PR.
+
+    One that has merged,
+
+    or closed without a merge,
+
+    leaves the stage nothing to do,
+
+    so the item is passed over:
+
+    no cell starts for it,
+
+    no attempt is recorded,
+
+    and it keeps no slot,
+
+    and the scheduler logs one line naming the item, the PR and its state,
+
+    so a free slot goes to the next item in claim order.
+
+    A held or blocked item isn't claimed, so its PR isn't read.
+
+    The poller then moves it to Accepted,
+
+    or withdraws it for a close.
+
+    A PR whose state the scheduler can't read holds nothing back,
+
+    and the item is claimed as before (#596).
+
     An item that a final-stage item depends on,
 
     directly or through other items,
@@ -1534,6 +1569,10 @@ stateDiagram-v2
     during address for example,
 
     or while it waits in Needs input after its PR opened,
+
+    or while it waits Queued with its PR open,
+
+    sent back to address or waiting for PR review (#596),
 
     counts the same way:
 
@@ -3458,6 +3497,12 @@ stateDiagram-v2
       before it merges the base,
 
       and leaves the item for the poller or the webhook to move to Accepted (PBI 194).
+
+      The scheduler doesn't claim an item at address or PR review whose PR it reads as merged or closed.
+
+      It starts no cell, records no attempt and leaves the item for the poller to move.
+
+      When it can't read the PR's state, it claims as before (#596).
 
       A merge or a close while the stage waits for CI on the addresser's fix ends the stage as failed,
 

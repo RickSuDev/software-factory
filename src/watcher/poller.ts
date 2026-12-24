@@ -444,9 +444,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    address on a review, a conflict or CI failing on its PR's head (PBI 235), and only reviews by allowlisted users
   //    count (Run contract 10). A NeedsInput item that waits on "no trusted review text to address" goes back too, once
   //    the factory answers it (PBI 305). An item waiting in FeatureChangeRequest has its PR's merge or close noticed too
-  //    (PBI 364).
+  //    (PBI 364), and so has a Queued item whose run has a PR, one the scheduler passes over at address or pr-review
+  //    since its PR merged or closed (#596). Nothing else about a Queued item's PR moves it.
   const trusted = (await pool.query<{ github_login: string }>(`select github_login from "user" where github_login is not null`)).rows.map((u) => u.github_login);
-  await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
+  await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     const repo = fi?.repo ?? repoFromUrl(row.run_repo_url);
     if (!repo || !row.pr_number) return;
@@ -456,7 +457,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     let failed: HeadCiFailure | null = null;
     if (pr.merged) {
       // A merge the factory asked for whose answer it never got is still logged as the factory's (PBI 181).
-      await move(pool, row.id, "merged", async (c) => {
+      await move(pool, row.id, row.state === "Queued" ? "merged_while_queued" : "merged", async (c) => {
         await c.query("update run set merge_sha = $2 where id = $1", [row.run_id, pr.mergeSha]);
         await logAttemptedMerge(c, row.id, row.pr_number!, pr.mergeSha, system);
       });

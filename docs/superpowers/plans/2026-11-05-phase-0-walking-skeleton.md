@@ -2493,7 +2493,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "stalled" | "ci_finished"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2512,6 +2512,10 @@ Azure comes in Task 19.
     `rules_edited` to Eligible
     and `merged` to Accepted,
     as an InProgress item does (PBI 364).
+    `merged_while_queued` moves a Queued item to Accepted
+    when a person merges its PR while it waits to be claimed at address or pr-review (#596).
+    It isn't `merged`,
+    since PBI 7's table of the edges `merged` takes leaves Queued out.
     `feature_change_decided` moves a FeatureChangeRequest item to Queued once the Product Owner approves or turns down its request,
     and the run resumes at the stage that asked,
     or for pr-review at the open-pr or address stage it ran under (PBI 365).
@@ -2556,6 +2560,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Failed", "rechecked", "Accepted"], ["Failed", "requeued_merged", "Accepted"],
   ["InProgress", "feature_change_requested", "FeatureChangeRequest"], ["FeatureChangeRequest", "merged", "Accepted"],
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
+  ["Queued", "merged_while_queued", "Accepted"],
   ["NotReady", "rule_change_approved", "Eligible"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).map((s) => [s, "rules_edited", "Eligible"]),
 ];
@@ -4033,12 +4038,16 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so the dashboard stops asking for an answer (PBI 194).
     A FeatureChangeRequest item whose open run has a `pr_number` does the same,
     since a person may merge its PR while it waits on the owner (PBI 364).
-    The PRs of all four states are read before withdrawal,
+    A Queued item whose open run has a `pr_number` does the same through `merged_while_queued`,
+    since a person may merge its PR while it waits to be claimed at address or pr-review,
+    and the scheduler passes such an item over (#596).
+    The PRs of all five states are read before withdrawal,
     so a merge that closed the board item still counts as a merge.
   - **Closed PR.**
     An InReview,
     InProgress,
-    NeedsInput or FeatureChangeRequest item whose PR reports `open: false` and `merged: false` moves to Abandoned through `withdrawn`,
+    NeedsInput,
+    FeatureChangeRequest or Queued item whose PR reports `open: false` and `merged: false` moves to Abandoned through `withdrawn`,
     as the `pr_closed` webhook does in Task 17.
     Without this,
     Phase 0a,
@@ -6971,6 +6980,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and an item whose stage waits on CI is still passed over (PBI 515).
     `tick` reads CI on those waiting items only when it has something to claim,
     so a full factory with no Start now item asks the repo host nothing.
+    #596: so it is with the PRs of the items a claim could take,
+    Queued or answered and neither held nor blocked,
+    whose run resumes at address or pr-review.
+    `prGone` in `src/store/pr-gone.ts` reads each such PR once, all at once,
+    and the tick passes over each item whose PR answers `open: false`, merged or closed without a merge,
+    whether main is red or not.
+    It logs one line for each, naming the item, the PR and its state.
+    Such an item starts no cell and records no attempt,
+    and is left out of the PR work, so it keeps no slot and lends none,
+    and a free slot goes to the next item in claim order.
+    The poller then moves it to Accepted, a Queued item through `merged_while_queued` and an answered one through `merged`, or withdraws it.
+    A read that fails passes over nothing, so the item is claimed as before.
     A pin failure or a start that throws ends that tick's starts,
     so an item sent back to Queued isn't claimed again in the same tick.
   - **Review Focus 5.**
@@ -9834,8 +9855,9 @@ from spec §6 rows 1 to 7:
   close or review from the PR's state.
   - `pr_merged` moves InReview,
     InProgress during address,
-    NeedsInput (PBI 194)
-    or FeatureChangeRequest (PBI 364) to Accepted through `merged`,
+    NeedsInput (PBI 194),
+    FeatureChangeRequest (PBI 364)
+    or Queued waiting to be claimed at address or pr-review (#596, through `merged_while_queued`) to Accepted through `merged`,
     and stores `run.merge_sha`.
     When the cached check status of `merge_sha` reaches `success`,
     through `checks_completed` matched on `merge_sha` or the poll in Task 13,

@@ -114,16 +114,17 @@ for (const r of REPORTS) {
   });
 }
 
-test("fileFlaky posts the re-run to /flaky and answers what became of each test (#1065)", async () => {
+test("fileFlaky posts the commit and its re-runs to /flaky and answers what became of each test (#1065)", async () => {
   const sent: { url: string; body: unknown }[] = [];
   const fetch = (async (url: string, init?: RequestInit) => {
     sent.push({ url, body: JSON.parse(String(init?.body)) });
     return json(200, { outcomes: [{ test: "t", issue: 1001, action: "filed" }] });
   }) as unknown as typeof globalThis.fetch;
   const rerun = { check: "ci", sha: "c0ffee1", firstRunUrl: "u1", rerunUrl: "u2", tests: ["t"] };
-  assert.deepEqual(await httpCellApi(cfg, { fetch }).fileFlaky!(rerun), [{ test: "t", issue: 1001, action: "filed" }]);
+  assert.deepEqual(await httpCellApi(cfg, { fetch }).fileFlaky!("c0ffee1", [rerun]), [{ test: "t", issue: 1001, action: "filed" }]);
   assert.ok(sent[0].url.endsWith("/flaky"), sent[0].url);
-  assert.deepEqual(sent[0].body, rerun);
+  // The control plane reads the re-run's URL from the repo host, so the cell doesn't send one.
+  assert.deepEqual(sent[0].body, { sha: "c0ffee1", reruns: [{ check: "ci", firstRunUrl: "u1", tests: ["t"] }] });
 });
 
 test("a 409 after a 503 is LeaseLost at once", async () => {

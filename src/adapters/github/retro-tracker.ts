@@ -108,11 +108,14 @@ export function githubPullDiff(client: () => Promise<Pick<GitHubClient, "request
 /** The most pages of 100 comments read on one issue when looking for a flaky-test comment the factory made (#1065). */
 const MAX_COMMENT_PAGES = 10;
 
-/** #1065: the FlakyTracker on `client`: the RetroTracker's issues and comments, and each issue's comments read back. */
+/**
+ * #1065: the FlakyTracker on `client`: the RetroTracker's issues, comments and labels, and each issue's comments read
+ * back.
+ */
 export function githubFlakyTracker(client: () => Promise<Pick<GitHubClient, "request">>): FlakyTracker {
   const t = githubRetroTracker(client);
   return {
-    issuesWithLabel: t.issuesWithLabel, fileIssue: t.fileIssue, comment: t.comment,
+    issuesWithLabel: t.issuesWithLabel, fileIssue: t.fileIssue, comment: t.comment, label: t.label, createLabel: t.createLabel,
     async comments(repo, number) {
       const gh = await client();
       const out: string[] = [];

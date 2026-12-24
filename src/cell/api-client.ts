@@ -172,11 +172,11 @@ export type CellApi = {
    */
   rerunFailedChecks?(sha: string, checks: string[]): Promise<RerunAnswer | void>;
   /**
-   * #1065: a check that failed on `rerun.sha` passed when it was re-run, so each test its first run named is filed as
-   * flaky in the item's repo, or commented on in the open flaky issue naming it (src/control/flaky-filing.ts). Answers
-   * what became of each test.
+   * #1065: checks that failed on `sha` passed when they were re-run, so each test their first runs named is filed as
+   * flaky in the item's repo, or commented on in the open flaky issue naming it (src/control/flaky-filing.ts). The
+   * checks go together, so a test several of them name is one occurrence. Answers what became of each test.
    */
-  fileFlaky?(rerun: FlakyRerun): Promise<FlakyOutcome[]>;
+  fileFlaky?(sha: string, reruns: FlakyRerun[]): Promise<FlakyOutcome[]>;
   /**
    * Ends the claim of a cell a restart stopped with no attempt open (PBI 140), or of one that ended at a stage boundary
    * while a restart was being prepared (PBI 301). Outside a restart it changes nothing.
@@ -269,8 +269,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       return Array.isArray(a?.rerun) ? { rerun: a.rerun, refused: Array.isArray(a.refused) ? a.refused : [] } : undefined;
     },
     // #1065: the control plane files each check run once at most, so a retry files nothing twice.
-    fileFlaky: async (rerun) => {
-      const a = await call("POST", "/flaky", rerun);
+    fileFlaky: async (sha, reruns) => {
+      const a = await call("POST", "/flaky", { sha, reruns: reruns.map((r) => ({ check: r.check, firstRunUrl: r.firstRunUrl, tests: r.tests })) });
       return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
     ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,

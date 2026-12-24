@@ -45,6 +45,8 @@ describe("cell API", dbTest, () => {
       return 1000 + flaky.length;
     },
     async comment(repo, n, body) { flaky.find((i) => i.repo === repo && i.number === n)?.comments.push(body); },
+    async label(_repo, name) { return { name, color: "fbca04", description: "" }; },
+    async createLabel() {},
   };
 
   before(async () => {
@@ -1640,7 +1642,8 @@ describe("cell API", dbTest, () => {
     host.branches.set(`${repo}@factory/pbi-7-r1`, ["0a0a0a0", "abc1234"]);
     host.branches.set(`${repo}@main`, ["0a0a0a0"]);
     host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }]);
-    const rerun = { check: "ci", sha: "abc1234", firstRunUrl: "https://github.com/acme/widgets/actions/runs/1", rerunUrl: "https://evil.test/x", tests: ["totals include VAT"] };
+    const one = { check: "ci", firstRunUrl: "https://github.com/acme/widgets/actions/runs/1", rerunUrl: "https://evil.test/x", tests: ["totals include VAT"] };
+    const rerun = { sha: "abc1234", reruns: [one] };
     // A green check the factory never re-ran files nothing: the cell can't file flaky issues for any passing check.
     const unrerun = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
     assert.equal(unrerun.status, 400);
@@ -1651,7 +1654,8 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "POST", "/rerun-checks", { sha: "abc1234", checks: ["ci"] })).body, { ok: true, rerun: ["ci"], refused: [] });
     // A check the re-run didn't cover files nothing either.
     host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }, { name: "lint", conclusion: "success", url: "u" }]);
-    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, check: "lint" })).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [{ ...one, check: "lint" }] })).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [] })).status, 400);
     assert.equal(flaky.length, 0);
     const first = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
     assert.deepEqual(first.body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "filed" }] });
@@ -1659,6 +1663,14 @@ describe("cell API", dbTest, () => {
     assert.ok(flaky[0].body.includes("#7") && flaky[0].body.includes("actions/runs/2") && !flaky[0].body.includes("evil.test"), flaky[0].body);
     assert.deepEqual((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "already" }] });
     assert.equal(flaky.length, 1);
+    // Past the cap of tests filed per check run, each test answers why it wasn't filed, so none is dropped unsaid.
+    t.mock.method(console, "error", () => {});
+    const many = Array.from({ length: 25 }, (_, n) => `t${n + 1}`);
+    const capped = (await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [{ ...one, firstRunUrl: "https://github.com/acme/widgets/actions/runs/3", tests: many }] })).body as { outcomes: { test: string; error?: string }[] };
+    assert.equal(capped.outcomes.length, 25);
+    assert.deepEqual(capped.outcomes.filter((o) => o.error).map((o) => o.test), many.slice(20));
+    assert.match(capped.outcomes[24].error!, /at most 20 tests per check run/);
+    flaky.length = 1;
     // A check that hasn't passed, or a commit off the branch, files nothing.
     host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "failure", url: "u" }]);
     assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).status, 400);

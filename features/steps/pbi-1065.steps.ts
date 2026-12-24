@@ -19,11 +19,11 @@
 //   filed by the factory gets the next number after every issue already in its repo, from 1001. A comment the factory
 //   makes is added to its issue. "The repo host refuses to file issues in <r>, answering <status> with the message
 //   <m>" makes each issue filed there throw an error with that status and message; comments still go through.
-// - The cell API's `fileFlaky(rerun)` (src/cell/api-client.ts) is the fake control plane's: it records a "/flaky"
-//   call with the re-run, and runs the real fileFlaky (src/control/flaky-filing.ts) over the fake issue host, for the
+// - The cell API's `fileFlaky(sha, reruns)` (src/cell/api-client.ts) is the fake control plane's: it records a "/flaky"
+//   call with the commit and its re-runs, and runs the real fileFlaky (src/control/flaky-filing.ts) over the fake issue host, for the
 //   item's repo and the item as `#<n>`, answering what it answers.
 // - Ending a claim. "The cell's claim ends right after the factory files the flaky issue for (comments on issue #<n>
-//   for) the check <c> on <commit>": once a `fileFlaky` call for that check and commit has filed an issue (commented on
+//   for) the check <c> on <commit>": once a `fileFlaky` call holding that check on that commit has filed an issue (commented on
 //   issue #<n>), every lease answer in the claim says a restart is being prepared, so the cell ends its claim at the
 //   next stage boundary and the item goes back to Queued, its run at the stage it was in (PBI 301). "That flaky issue
 //   is closed before the next claim" closes every flaky issue the factory filed as the next claim begins.
@@ -150,6 +150,11 @@ function tracker(world: object): FlakyTracker {
     async comment(repo: string, number: number, body: string): Promise<void> {
       find(repo, number).comments.push({ body, byFactory: true });
     },
+    // The fake repo has every label, so the factory creates none.
+    async label(_repo: string, name: string) {
+      return { name, color: "fbca04", description: "" };
+    },
+    async createLabel() {},
   };
 }
 
@@ -174,13 +179,13 @@ function layMine(world: object) {
       const answer = prevLease ? await prevLease(...a) : (run.calls.push({ route: "/lease", body: {}, at: at() }), { stop: false });
       return m.restarting ? { ...answer, restarting: true } : answer;
     },
-    async fileFlaky(rerun: FlakyRerun): Promise<FlakyOutcome[]> {
-      run.calls.push({ route: "/flaky", body: { ...rerun, tests: [...(rerun.tests ?? [])] }, at: at() });
+    async fileFlaky(sha: string, reruns: FlakyRerun[]): Promise<FlakyOutcome[]> {
+      run.calls.push({ route: "/flaky", body: { sha, reruns: reruns.map((r) => ({ ...r, tests: [...(r.tests ?? [])] })) }, at: at() });
       const filed = filedCount(m);
       const end = m.endAfter;
       const comments = end?.kind === "comment" ? commentCount(m, end.issue) : 0;
-      const out = await fileFlaky(tracker(world), m.itemRepo, `#${m.item}`, rerun);
-      if (end && rerun.check === end.check && rerun.sha === shaOf(world, end.label)) {
+      const out = await fileFlaky(tracker(world), m.itemRepo, `#${m.item}`, reruns);
+      if (end && reruns.some((r) => r.check === end.check) && sha === shaOf(world, end.label)) {
         if (end.kind === "file" ? filedCount(m) > filed : commentCount(m, end.issue) > comments) m.restarting = true;
       }
       return out;

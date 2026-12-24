@@ -62,15 +62,19 @@ export function refusedNotes(sha: string, checks: string[], e: unknown): string[
   });
 }
 
-/** #1065: a re-run check's first run, the one that failed: its URL, when CI gave one, and the tests its log named. */
-export type FirstRun = { name: string; url: string; tests: string[] };
+/**
+ * #1065: a re-run check's first run, the one that failed: its URL, when CI gave one, the tests its log named, and
+ * whether its log couldn't be read.
+ */
+export type FirstRun = { name: string; url: string; tests: string[]; logUnread?: boolean };
 
 /** #1065: each of `checks` as it failed in `before`, CI's checks before the re-run. */
 export function firstRuns(checks: string[], before: CiCheck[] | null): FirstRun[] {
   return checks.map((name) => {
     const failed = (before ?? []).filter((c) => c.name === name && c.conclusion === "failure");
     const tests = [...new Set(failed.flatMap((c) => c.failingTests ?? []))];
-    return { name, url: failed.find((c) => c.url)?.url ?? "", tests };
+    const unread = !tests.length && failed.some((c) => c.logUnread);
+    return { name, url: failed.find((c) => c.url)?.url ?? "", tests, ...(unread ? { logUnread: true } : {}) };
   });
 }
 
@@ -85,17 +89,25 @@ export function passedReruns(sha: string, rerun: string[], status: "success" | "
     const passed = after ? mine.length > 0 && mine.every((c) => c.conclusion === "success") : status === "success";
     if (!passed) return [];
     const f = first.find((x) => x.name === name);
-    return [{ check: name, sha, firstRunUrl: f?.url ?? "", rerunUrl: mine.find((c) => c.url)?.url ?? "", tests: [...(f?.tests ?? [])] }];
+    return [{
+      check: name, sha, firstRunUrl: f?.url ?? "", rerunUrl: mine.find((c) => c.url)?.url ?? "", tests: [...(f?.tests ?? [])],
+      ...(f?.logUnread ? { logUnread: true } : {}),
+    }];
   });
 }
 
 const quoteList = (xs: string[]) => xs.map((x) => `"${x}"`).join(xs.length === 2 ? " and " : ", ");
 
-/** #1065: one sentence per check that passed on the re-run, naming the tests its first run failed, or saying it named none. */
+/**
+ * #1065: one sentence per check that passed on the re-run, naming the tests its first run failed, or saying its log
+ * named none, or that its log couldn't be read.
+ */
 export function firstRunNotes(passed: FlakyRerun[]): string[] {
   return passed.map((r) => r.tests.length
     ? `The first run of the check "${r.check}" on ${short(r.sha)} failed the ${r.tests.length === 1 ? "test" : "tests"} ${quoteList(r.tests)}, so the factory takes ${r.tests.length === 1 ? "it" : "them"} for flaky.`
-    : `The first run of the check "${r.check}" on ${short(r.sha)} named no failing test in its log, so no flaky issue was filed for it.`);
+    : r.logUnread
+      ? `The factory couldn't read the log of the first run of the check "${r.check}" on ${short(r.sha)}, so it can't say which test failed, and no flaky issue was filed for it.`
+      : `The first run of the check "${r.check}" on ${short(r.sha)} named no failing test in its log, so no flaky issue was filed for it.`);
 }
 
 /** #1065: one sentence per test the flaky-test filing handled: the issue filed or commented on, or why it couldn't be filed. */

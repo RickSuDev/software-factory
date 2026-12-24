@@ -3109,9 +3109,15 @@ stateDiagram-v2
 
       A re-run that passed goes on as after a pass.
 
-      A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none (#1065).
+      A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
 
-      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item.
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+
+      The factory creates the label just before its first filing in a repo that lacks it.
+
+      A test that failed several checks on one commit is one occurrence, so it gets one issue or one comment listing each of those checks.
+
+      At most 20 tests of one check run are filed, and the message says so of each test past them.
 
       When an open issue labelled <code>flaky</code> already names the test, the factory comments there with the new occurrence instead, and files nothing.
 

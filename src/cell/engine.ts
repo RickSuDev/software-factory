@@ -2106,6 +2106,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #1065: the first runs as the claim that asked for the re-run saw them.
       const first = asked.checks.map((name): FirstRun => ({
         name, url: asked.old?.find((o) => o.name === name)?.url ?? "", tests: [...(asked.failingTests?.find((f) => f.name === name)?.tests ?? [])],
+        ...(asked.logUnread?.includes(name) ? { logUnread: true } : {}),
       }));
       await fileFlakyReruns(passedReruns(sha, asked.checks, status, after, first), sha);
     } else if (ci.status === "failure") ci = await rerunOnce(sha, ci, endClaim);
@@ -2155,19 +2156,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // named, or says it named none, and each named test is filed as flaky in the item's repo, or commented on in the
   // open flaky issue naming it, through the cell API. Filing that fails is said in the message, and the stage goes on
   // as after a pass. The control plane files each check run once at most, so a re-run result read again files nothing.
+  // The checks that passed on the commit go in one call, so a test several of them name is filed as one occurrence.
   const fileFlakyReruns = async (passed: ReturnType<typeof passedReruns>, sha: string) => {
     if (!passed.length) return;
     ciNotes(firstRunNotes(passed), sha);
-    for (const r of passed) {
-      if (!r.tests.length || !api.fileFlaky) continue;
-      const outcomes = await api.fileFlaky(r).catch((e: unknown) => {
-        if (e instanceof LeaseLost) throw e;
-        console.error(`filing the flaky tests of the check "${r.check}" on ${sha} failed:`, e);
-        const why = (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
-        return r.tests.map((test) => ({ test, error: why }));
-      });
-      ciNotes(flakyNotes(outcomes), sha);
-    }
+    const named = passed.filter((r) => r.tests.length);
+    if (!named.length || !api.fileFlaky) return;
+    const outcomes = await api.fileFlaky(sha, named).catch((e: unknown) => {
+      if (e instanceof LeaseLost) throw e;
+      console.error(`filing the flaky tests of ${named.map((r) => `"${r.check}"`).join(", ")} on ${sha} failed:`, e);
+      const why = (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
+      return [...new Set(named.flatMap((r) => r.tests))].map((test) => ({ test, error: why }));
+    });
+    ciNotes(flakyNotes(outcomes), sha);
   };
   const askAboutCi = () => ciQuestion(ciFailures, rerunSaid.get(ciFailures.at(-1)?.sha ?? "") ?? []);
   const rerunOnce = async (sha: string, ci: CheckAnswer, endClaim: boolean): Promise<CheckAnswer> => {
@@ -2208,7 +2209,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #1065: each re-run check's first run, whose failing tests are filed as flaky if the re-run passes.
     const first = firstRuns(rerun, before);
     const firstTests = first.filter((f) => f.tests.length).map((f) => ({ name: f.name, tests: f.tests }));
-    const asked: CarriedRerun = { checks: rerun, ...(old.length ? { old } : {}), ...(said.length ? { notes: [...said] } : {}), ...(firstTests.length ? { failingTests: firstTests } : {}) };
+    const unread = first.filter((f) => f.logUnread).map((f) => f.name);
+    const asked: CarriedRerun = {
+      checks: rerun, ...(old.length ? { old } : {}), ...(said.length ? { notes: [...said] } : {}), ...(firstTests.length ? { failingTests: firstTests } : {}),
+      ...(unread.length ? { logUnread: unread } : {}),
+    };
     // CI that can't be read by name can't show the old runs, so it reads as it stands, as before the re-run.
     // `/checks` answers failure as soon as one check fails again, so CI is also waited on while any re-run check is
     // still pending: a check whose re-run hasn't finished must not read as passed, nor go missing from Green's logs.

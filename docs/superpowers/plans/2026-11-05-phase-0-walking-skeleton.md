@@ -2060,7 +2060,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
-  Keep `reports/bdd.ndjson` as the run's `bdd-report` artifact, whether the scenarios passed or failed,
+  Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
+  and join them as the run's `bdd-report` when a machine failed,
   so the factory can later judge a commit's scenarios from CI's run.
   Add `reports/` to `.gitignore`.
   Once `ci.yml` is on `main`,
@@ -6455,7 +6456,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A 5 ms real pause follows each chunk that fired a timer, and the last,
   so work a timer starts outside a timer
   reaches the database before the clocks move further on.
-  The first run of each of the worker's jobs starts at once, not on a timer,
+  The worker's first tick starts at once, and the first run of each of its other jobs starts once that tick has ended (#775), none on a timer,
   so `every()` hands it to `hold(work)` on the clock.
   A fake clock fires no timer, and ends no move, until the work it holds has settled,
   as it waits for a timer's work.

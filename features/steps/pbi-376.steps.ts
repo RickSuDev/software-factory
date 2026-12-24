@@ -46,7 +46,7 @@ import { clockTimeout, moved, onFakeClocks, passWithin } from "../support/worker
 
 const repo = process.cwd();
 /** Long enough for 20 runs of the takeover scenario back to back. */
-const REPEAT_TIMEOUT_MS = 90 * 60_000;
+export const REPEAT_TIMEOUT_MS = 90 * 60_000;
 const FAULT_ENV = "PBI376_FAULT";
 type Fault = "never" | "late" | "first-keeps-working";
 /** How long after the first worker loses its lock the "late" fault gives the lock back. */
@@ -226,7 +226,7 @@ AfterAll({ timeout: REPEAT_TIMEOUT_MS }, async function () {
   await Promise.allSettled(startedHere.splice(0));
 });
 
-async function repeat(world: object, args: string[]): Promise<void> {
+export async function repeat(world: object, args: string[]): Promise<void> {
   const c = ctx(world);
   const run = c.fault && !c.practice && !c.env ? faultRun(c.fault, args) : startRepeat(args, { practiceDir: c.practice?.dir, fault: c.fault, env: c.env });
   c.result = await run;

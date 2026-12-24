@@ -594,10 +594,26 @@ function jobs(
   /** The jobs run by every(), which abandon() stops without waiting for a run under way. */
   const timed: { abandon(): void; busy(): boolean }[] = [schedulerTick];
   let abandoned = false;
-  const timedLoop = (...a: Parameters<typeof every>) => {
-    const loop = every(...a);
-    timed.push(loop);
-    return loop;
+  // #775: every other timed loop starts once the first scheduler tick has ended, passed or failed, so that tick never
+  // races the worker's own poll or outbox for a queued item's row lock and leaves the item to the next tick. A loop
+  // stopped or abandoned before then never starts.
+  const timedLoop = (...a: Parameters<typeof every>): Stop => {
+    let loop: ReturnType<typeof every> | undefined;
+    let cancelled = false;
+    void schedulerTick.first.then(() => {
+      if (!cancelled && !abandoned) loop = every(...a);
+    });
+    timed.push({
+      abandon() {
+        cancelled = true;
+        loop?.abandon();
+      },
+      busy: () => loop?.busy() ?? false,
+    });
+    return async () => {
+      cancelled = true;
+      if (loop) await loop();
+    };
   };
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
@@ -641,7 +657,12 @@ function jobs(
   loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, RECHECK, recheck, runs, log));
   const listening = onRewriteAccepted(d.pool, () => {
     if (abandoned) return;
-    void attempt(RECHECK, recheck, log).then(() => runs.set(RECHECK, (runs.get(RECHECK) ?? 0) + 1));
+    // #775: as the timed loops, a recheck waits for the first scheduler tick to end.
+    void schedulerTick.first.then(async () => {
+      if (abandoned) return;
+      await attempt(RECHECK, recheck, log);
+      runs.set(RECHECK, (runs.get(RECHECK) ?? 0) + 1);
+    });
   }, log).catch((e: Error) => {
     log.error("The worker couldn't listen for accepted rewrites, so they're rechecked on its tick:", e.message);
     return async () => {};

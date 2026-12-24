@@ -105,3 +105,38 @@ test("a read that already carries If-None-Match is sent as the caller asked", as
   await f("https://x/a", { headers: { authorization: "token a", "if-none-match": '"mine"' } });
   assert.equal(s.seen[1]!.inm, '"mine"');
 });
+
+test("an answer over the size limit is returned whole but never remembered", async () => {
+  const big = "x".repeat(2000);
+  const s = standIn(() => JSON.stringify({ big }));
+  const cache = etagCache();
+  const f = etagFetch(cache, s.base, 1000);
+  const r = await get(f, "https://x/log");
+  assert.deepEqual(await r.json(), { big });
+  assert.equal(cache.size(), 0);
+  await get(f, "https://x/log");
+  assert.equal(s.seen.at(-1)!.inm, null);
+});
+
+test("an answer that came through a redirect is never remembered", async () => {
+  const base = (async () => {
+    const res = new Response("log", { status: 200, headers: { etag: '"e"' } });
+    Object.defineProperty(res, "redirected", { value: true });
+    return res;
+  }) as typeof fetch;
+  const cache = etagCache();
+  const r = await get(etagFetch(cache, base), "https://x/jobs/1/logs");
+  assert.equal(await r.text(), "log");
+  assert.equal(cache.size(), 0);
+});
+
+test("past the byte limit, the answers used longest ago are dropped", async () => {
+  const s = standIn(() => "y".repeat(100));
+  const cache = etagCache(500, 250);
+  const f = etagFetch(cache, s.base);
+  for (const u of ["a", "b", "c"]) await get(f, `https://x/${u}`);
+  assert.equal(cache.size(), 2);
+  assert.equal(cache.bytes(), 200);
+  await get(f, "https://x/a");
+  assert.equal(s.seen.at(-1)!.inm, null);
+});

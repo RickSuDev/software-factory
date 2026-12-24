@@ -4944,9 +4944,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the clause doesn't find it testable,
     and the criterion isn't only part of a longer criterion the clause names,
     then `## Notes` with the model's own notes and a line for each criterion moved there with the judge's reason.
+    PBI 880: `rulesHold` runs `checkRuleChanges` over the proposal's "Changes the factory's rules" section with `ctx.factoryRules`,
+    as `ruleVerdicts` does for the item's own section,
+    and a proposal with any entry that has a problem is dropped,
+    logging `readiness: the rewrite proposed for item <id> quotes a rule that doesn't hold against main, so it isn't kept`,
+    and the worker prints `readiness: a proposed rewrite is kept only when its rules section holds against main (#880)` (`RULES_HOLD_LINE`) as it starts, beside the other live evidence lines, so no module prints on import.
     `ctx.rewrites.keep` inserts it into `item_rewrite`,
-    with a null body when the reply carried none,
-    and the readiness comment gets `PROPOSED_NOTE`.
+    with a null body when the reply carried none or the proposal was dropped,
+    so the text asks the coding model nothing again.
+    Only a kept proposal adds `PROPOSED_NOTE` to the readiness comment.
     The issue isn't edited.
     In step 4 the poller moves a NotReady item through `item_edited` and,
     in the same transaction,

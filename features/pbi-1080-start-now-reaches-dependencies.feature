@@ -159,13 +159,15 @@ Feature: Start now reaches the items an item depends on, so marking a blocked it
 
     @ac-2
     Scenario: The middle of a chain waits while the far end runs
-      Given items "A", "B" and "C" are Queued
+      Given item "X" is Queued and has priority 1
+      And items "A", "B" and "C" are Queued
       And item "A" depends on item "B" on the board
       And item "B" depends on item "C" on the board
       And the poller has read the board
       When the operator presses "Start now" on item "A" with the reason "customer demo on Friday"
       And the scheduler ticks
       Then item "C" is "InProgress"
+      And item "X" is "Queued"
       When the scheduler ticks again
       And the scheduler ticks again
       Then items "A" and "B" are "Queued"

@@ -869,6 +869,7 @@ stateDiagram-v2
   NeedsInput --> Accepted: merged by the factory or a person while waiting
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
+  NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
@@ -2898,6 +2899,24 @@ stateDiagram-v2
       a pass goes on as after a pass on that commit,
 
       and when GitHub reports that the PR merges cleanly the claim leaves the branch as it is on GitHub and pushes nothing.
+
+      The factory needn't wait for a person to answer it (#964).
+
+      The poller reads CI on the commit each unanswered pending-CI question names,
+
+      and once every check there passed, or one failed with none still running,
+
+      it answers the question itself, naming the commit and how CI ended, with nobody named as the one who answered.
+
+      The item goes back to Queued as a system event, leaves "Waiting on you", and its next claim resumes the wait as after a person's answer.
+
+      CI still running, only cancelled checks unpassed, or CI that can't be read leaves the question open.
+
+      So does a person's answer, which stands, and a Hold, until the first poll after its release.
+
+      A question asked before #941 names its commit in its body alone, under whatever cap it was asked, and is answered the same way.
+
+      The factory answers no other question this way.
 
       At address the threads the addresser already fixed are resolved once CI passes, without the PR addresser running again.
 

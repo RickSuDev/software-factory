@@ -5,7 +5,7 @@ import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type Clo
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
-import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
+import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion, pendingCiAnswer, pendingCiShaOf } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
@@ -557,6 +557,11 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //     the question itself and the scheduler claims the item again at its stage, merging the base as every claim does.
   await requeueAfterBasePassed(pool, repoHost, sourceId);
 
+  w.step("answering pending-CI questions whose CI finished");
+  // 3b'. Items waiting on the pending-CI question of #234 (#964). Once CI on the commit it names has passed or failed,
+  //     the factory answers the question itself and the item goes back to Queued at the stage that asked.
+  await answerPendingCi(pool, repoHost, sourceId);
+
   w.step("keeping queue moves in place");
   // 3c. With the board's new order read, every Move up and Move down is held on its side of the item it passed, or
   //     ended where the board itself now puts the two the other way round (PBI 311).
@@ -752,6 +757,73 @@ async function requeueAfterBasePassed(pool: pg.Pool, host: RepoHost, sourceId: s
       await c.query("update question set answer = $2, decision = 'answer', answered_at = now() where id = $1", [w.question_id, answer]);
       await appendEvent(c, { ...system, itemId: w.id, kind: REQUEUED_AFTER_BASE_PASSED, payload: { sha: green, base, failedSha: w.sha, questionId: w.question_id } });
     });
+  });
+}
+
+/**
+ * #964: the poller answering a pending-CI question is a rare event, so the worker prints this line as it starts, for
+ * the live evidence check.
+ */
+export const PENDING_CI_ANSWER_LINE = "poller: answers a pending-CI question itself once CI on its commit passes or fails";
+
+/**
+ * How CI on a pending-CI question's commit ended, as far as the factory answers it (#964): passed when every check
+ * passed, failed when a check failed and none still runs, and null otherwise, so the question stays open. A commit
+ * whose CI still runs, whose only unpassed checks were cancelled, or whose CI can't be read gets null. Cancelled CI
+ * waits for a re-run or a person, as the cell's own wait does (PBI 423).
+ */
+export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string): Promise<"passed" | "failed" | null> {
+  const status = await host.checksOnSha(repo, sha);
+  if (status === "success") return "passed";
+  if (status !== "failure") return null;
+  return (await host.pendingChecksOnSha(repo, sha)).length === 0 ? "failed" : null;
+}
+
+/**
+ * #964: answers the pending-CI question of #234 that a NeedsInput item which isn't held waits on, once CI on the commit
+ * it names has passed or failed. The question is the item's newest open one, and it names the commit in `pending_ci`
+ * (#941) or, asked before that, in its body alone, under whatever cap it was asked. The answer names the commit and how
+ * CI ended, leaves `answered_by` null, as PBI 260's does, and the item moves to Queued through `ci_finished`, a system
+ * event, at the stage that asked. A question that only named its commit in its body gets `pending_ci` from the run's
+ * next stage, so the claim after it reads CI on that commit through #941's wait as it does for a newer question: it goes
+ * on as after a pass, or back to Green with the commit's failed checks. A read of CI that fails leaves the question for
+ * the next poll. The item and question are re-read under a lock, so a person's answer, a Hold or another poll that came
+ * first wins and nothing is logged twice.
+ */
+async function answerPendingCi(pool: pg.Pool, host: RepoHost, sourceId: string): Promise<void> {
+  const waiting = (await pool.query<{ id: string; external_id: string; question_id: string; body: string; pending_ci: { stageId: string; sha: string } | null; repo: string | null }>(
+    `select i.id, i.external_id, q.id as question_id, q.body, q.pending_ci,
+            coalesce(i.repo, replace(rp.url, 'https://github.com/', '')) as repo
+     from item i
+     join lateral (select id, body, pending_ci from question where item_id = i.id and answer is null and closed_at is null
+                   order by asked_at desc limit 1) q on true
+     left join lateral (select repo_id from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
+     left join repo rp on rp.id = r.repo_id
+     where i.source_id = $1 and i.state = 'NeedsInput' and not i.held`,
+    [sourceId],
+  )).rows;
+  await each(waiting, (w) => `answering the pending-CI question of item ${w.external_id}`, async (w) => {
+    const sha = w.pending_ci?.sha ?? pendingCiShaOf(w.body);
+    if (!sha || !w.repo) return;
+    const outcome = await pendingCiOutcome(host, w.repo, sha);
+    if (!outcome) return;
+    const answered = await withTx(pool, async (c) => {
+      const cur = (await c.query<{ next_stage: string | null }>(
+        `select (select next_stage from run where item_id = i.id and ended_at is null order by started_at desc limit 1) as next_stage
+         from item i join question q on q.item_id = i.id
+         where i.id = $1 and q.id = $2 and i.state = 'NeedsInput' and not i.held and q.answer is null and q.closed_at is null
+         for update of i, q`,
+        [w.id, w.question_id],
+      )).rows[0];
+      if (!cur) return false;
+      const pendingCi = w.pending_ci ?? (cur.next_stage ? { stageId: cur.next_stage, sha } : null);
+      const answer = pendingCiAnswer(sha, outcome);
+      await c.query("update question set answer = $2, decision = 'answer', answered_at = now(), pending_ci = coalesce(pending_ci, $3) where id = $1",
+        [w.question_id, answer, pendingCi ? JSON.stringify(pendingCi) : null]);
+      await transitionItem(c, w.id, "ci_finished", system, { questionId: w.question_id, sha, outcome, ...(pendingCi ? { pendingCi: { stageId: pendingCi.stageId, sha } } : {}) });
+      return true;
+    });
+    if (answered) console.log(`poller: answered item ${w.external_id}'s pending-CI question: CI ${outcome} on ${sha}`);
   });
 }
 

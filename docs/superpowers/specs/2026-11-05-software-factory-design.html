@@ -10619,7 +10619,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       An address attempt's <code>finished</code> says whether its addresser ended with the stage's completion result,
 
-      and its <code>denied_tools</code> lists each tool call its addresser was denied, each input cut to a few thousand characters.
+      and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL replaced by U+FFFD.
 
       Both are null for any other stage's attempt (#545).</td></tr>
 

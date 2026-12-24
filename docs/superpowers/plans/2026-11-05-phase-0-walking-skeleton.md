@@ -1330,7 +1330,12 @@ A task that touches one of them follows this section and does not restate it.
       with a finding that gives the agent's last message and its denied tool calls.
       `foldMessages` reads `permission_denials` into `deniedTools` and the last assistant text into `lastMessage`,
       and `ask` gathers the denials of each call it makes, leaving out the background test runs the cell took.
+      A background test run the cell refused, as one the command itself also sends to the background with `&` or `nohup`,
+      ran nowhere, so it stays on the record as a denial.
       The attempt's report carries `finished`, `deniedTools` and, when it failed, `failureReason`.
+      An attempt stopped at its time limit never gets its call's result,
+      so it reports `finished: false` and the denials its call streamed before it stopped,
+      which `TimedOut` carries out of `ask`, with the time limit as its `failureReason`.
       Address takes its head when it starts and keeps it as `judgedFrom`, the tip it last pushed (not the engine-wide `pushedTip`).
       Whether the addresser changed what CI ran on is judged against `judgedFrom`, not against the attempt's own start,
       and each push moves `judgedFrom` to the head it pushed.
@@ -5749,6 +5754,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A `failed` report carries `failureReason`,
     which `/stage` stores in `stage_run.failure_reason`, from migration 033,
     cut to its first 2000 characters (#756).
+    An address attempt's report also carries `finished` and `deniedTools` (#545),
+    which `/stage` stores in `stage_run.finished` and `stage_run.denied_tools`, from migration 035.
+    `finished` must be a boolean, and `deniedTools` a list of `{ tool, input }` with `input` an object,
+    or `/stage` answers 400 and stores nothing (`deniedToolsOf` in `src/control/cell-api.ts`).
+    It keeps at most 50 calls, cuts each tool name to 200 characters,
+    and each string in an input, keys included, to 1,000, keeping at most 50 items of any list,
+    so a denied `Write` never stores its whole file.
+    Each NUL becomes U+FFFD, since Postgres refuses NUL in `jsonb` and one denied call would otherwise fail the whole report.
+    Another stage's report sends neither, and stores null in both.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
     Any other status stores null.

@@ -11,6 +11,7 @@ Feature: The factory claims bug items first, then the final-stage group, then by
   that share its bug label, group and priority. The move holds when the board is reordered or a newer issue joins.
   A standing break's bug item and Start now items still come before every bug item. Only an item's own "bug" label
   counts. An item that takes its group or priority from an item that depends on it doesn't take that item's label.
+  Since PBI 1080, an item that an unfinished bug item depends on is ordered among the bug items, without the label.
   Floor's "Production Line" lists the items in the new claim order.
   Every scenario needs Postgres, which each test starts for itself, so cells and CI both run them. The board, GitHub
   and the cells are fakes. The factory has one free WIP slot and a review capacity of 3 unless a scenario says
@@ -68,17 +69,6 @@ Feature: The factory claims bug items first, then the final-stage group, then by
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
       Then Floor's "Production Line" lists "B", "E" to claim, in that order
-
-    @ac-1
-    Scenario: An item that takes its priority from a bug item doesn't come first as a bug item
-      Given item "H" is Queued, has priority 1, and carries the "bug" label
-      And item "H" depends on item "D" on the board
-      And item "D" is Queued and has priority 5
-      And item "X" is Queued and has priority 2
-      And item "B" is Queued, has priority 5, and carries the "bug" label
-      When the poller reads the board
-      And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "B", "D", "X" to claim, in that order
 
     @ac-1
     Scenario: Once the "bug" label is removed, the item goes back behind the higher-priority items

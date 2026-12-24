@@ -231,6 +231,11 @@ export type CiCheck = {
   /** PBI 292: the tests a failed check names as failing, when its run reports them. Empty or absent when it names none. */
   failingTests?: string[];
   /**
+   * #1065: a failed check whose log the factory couldn't read, because the host refused it or the check isn't one
+   * whose log the factory reads, so its naming no failing test says nothing about whether one failed.
+   */
+  logUnread?: true;
+  /**
    * PBI 233: when the check's run finished, as an ISO time, when the host says. A check another app re-runs on request
    * may finish again under the same run and URL, so only this tells its re-run apart from the run before.
    */

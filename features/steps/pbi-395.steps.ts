@@ -100,6 +100,8 @@ export type Ctx = {
   comment?: string;
   /** The dor.md result the last "failed item ... on the line" step found. */
   finding?: { reason: string | null };
+  /** Whole files of the factory's repo, by ref, then by path, read as they are instead of as one rule (PBI 604). */
+  files?: Map<string, Map<string, string>>;
 };
 
 export function ctx(world: object): Ctx {
@@ -110,15 +112,15 @@ export function ctx(world: object): Ctx {
 
 const pool = () => need().pool;
 
-// PBI 414's feature runs on these steps too, with its own item.
-Before({ tags: "@pbi-395 or @pbi-414", ...long }, async function () {
+// PBI 414's feature runs on these steps too, with its own item, as do PBI 604's @ac-2 scenarios.
+Before({ tags: "@pbi-395 or @pbi-414 or (@pbi-604 and @ac-2)", ...long }, async function () {
   const d = await testDb();
   assert.ok(d, "src/store/test-db.ts doesn't exist");
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-// PBI 439's feature runs on these steps too.
-After({ tags: "@pbi-395 or @pbi-414 or @pbi-439", ...long }, async function () {
+// PBI 439's and PBI 880's features run on these steps too.
+After({ tags: "@pbi-395 or @pbi-414 or @pbi-439 or @pbi-880 or (@pbi-604 and @ac-2)", ...long }, async function () {
   // PBI 131's After only closes its own scenarios' server, and this feature builds its own API.
   await (this as { pbi395?: Ctx }).pbi395?.api?.close();
 });
@@ -158,6 +160,8 @@ function specHtml(sections: Map<string, string>): string {
 export function factoryRepo(c: Ctx): FactoryRepo {
   return {
     async readFile(ref, path) {
+      const whole = c.files?.get(ref)?.get(path);
+      if (whole !== undefined) return whole;
       const m = c.rules.get(ref);
       if (!m) return null;
       if (path === SPEC) return [...m.keys()].some((k) => k.startsWith("§")) ? specHtml(m) : null;
@@ -633,7 +637,7 @@ export async function lastResults(world: object, ext: string): Promise<Result[]>
 
 export const showResults = (rs: Result[]) => rs.map((r) => `${r.status}: ${r.criterion} (${r.reason ?? ""})`).join("\n") || "(no results)";
 
-async function isWaiting(world: object, ext: string): Promise<{ waiting: boolean; why: string }> {
+export async function isWaiting(world: object, ext: string): Promise<{ waiting: boolean; why: string }> {
   const state = await stateOf(world, ext);
   const rs = await lastResults(world, ext);
   const about = rs.filter((r) => r.criterion_index === 0 && r.status !== "passed" && /approv/i.test(`${r.criterion} ${r.reason ?? ""}`));

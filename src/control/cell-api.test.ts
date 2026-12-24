@@ -1,3 +1,4 @@
+import { FLAKY_LABEL, type FlakyTracker } from "./flaky-filing.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -32,6 +33,22 @@ describe("cell API", dbTest, () => {
   /** Runs after each wait the API asks for, so a test can put a commit on a branch partway through. */
   let onSleep: (() => void) | null = null;
 
+  /** #1065: the issues the cell API's flaky-test filing filed or commented on, in a fake issue host. */
+  const flaky: { repo: string; number: number; title: string; body: string; comments: string[] }[] = [];
+  const flakyTracker: FlakyTracker = {
+    async issuesWithLabel(repo) {
+      return flaky.filter((i) => i.repo === repo).map((i) => ({ repo, number: i.number, title: i.title, body: i.body, open: true, labels: [FLAKY_LABEL] }));
+    },
+    async comments(repo, n) { return flaky.find((i) => i.repo === repo && i.number === n)?.comments ?? []; },
+    async fileIssue(repo, p) {
+      flaky.push({ repo, number: 1001 + flaky.length, title: p.title, body: p.body, comments: [] });
+      return 1000 + flaky.length;
+    },
+    async comment(repo, n, body) { flaky.find((i) => i.repo === repo && i.number === n)?.comments.push(body); },
+    async label(_repo, name) { return { name, color: "fbca04", description: "" }; },
+    async createLabel() {},
+  };
+
   before(async () => {
     db = await startTestDb();
     upstream = createServer((req, res) => {
@@ -51,6 +68,7 @@ describe("cell API", dbTest, () => {
         return text.includes("WebSearch") ? ["WebSearch"] : [];
       },
       killSwitch: () => killed,
+      flakyTracker,
       now: () => clock,
       sleep: async (ms) => {
         slept.push(ms);
@@ -728,7 +746,7 @@ describe("cell API", dbTest, () => {
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
     const since = "2026-11-06T09:55:00.000Z";
-    const rerun = { checks: ["ci"], old: [{ name: "ci", url: "https://ci/1", completedAt: "2026-11-06T09:50:00Z" }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
+    const rerun = { checks: ["ci"], old: [{ name: "ci", url: "https://ci/1", completedAt: "2026-11-06T09:50:00Z" }], failingTests: [{ name: "ci", tests: ["totals include VAT"] }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, rerun }, message: "The factory re-ran \"ci\"" })).status, 200);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
     assert.ok(next);
@@ -740,7 +758,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
-    for (const rerun of [{}, { checks: "ci" }, { checks: ["ci"], old: [{ url: "u" }] }, { checks: ["ci"], notes: [1] }, null]) {
+    for (const rerun of [{}, { checks: "ci" }, { checks: ["ci"], old: [{ url: "u" }] }, { checks: ["ci"], notes: [1] }, { checks: ["ci"], failingTests: [{ name: "ci", tests: "t" }] }, null]) {
       const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", rerun } });
       assert.equal(r.status, 400, JSON.stringify(rerun));
     }
@@ -1016,6 +1034,19 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
   });
 
+  // PBI 1080: an item that an item marked Start now depends on counts as Start now, so its cell carries on too.
+  test("at review capacity, lease tells the cell of an item a Start now item depends on to carry on, and once Start now is cleared to hand back", async () => {
+    const cell = await claimed("green");
+    const lease = async () => (await send(cell.runId, cell.token, "POST", "/lease", { generation: cell.generation })).body;
+    await db.pool.query("update wip_policy set review_capacity = 0");
+    const marked = (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state, blocked_by) values ($1, '8', 'Marked', 'Queued', '{7}') returning id", [sourceId])).rows[0].id;
+    await db.pool.query("insert into override (scope, kind, target_id, reason) values ('item', 'start_now', $1, 'customer demo')", [marked]);
+    assert.deepEqual(await lease(), { ok: true, stop: false });
+    await db.pool.query("update override set cleared_at = now() where kind = 'start_now'");
+    assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
+  });
+
   // PBI 735: a cell in the slot lent by a PR item waiting on CI.
   async function onLoan(cell: { itemId: string }) {
     const lender = (await db.pool.query<{ id: string }>(
@@ -1285,6 +1316,36 @@ describe("cell API", dbTest, () => {
     await report(2, "started");
     await report(2, "failed");
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.retry, null);
+  });
+
+  test("context hands a claim the PR body's findings Open PR's last attempt held while it went back to Green (#1075)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["Definition of Done line 2 failed: the PR body has no \"Live evidence\" section"];
+    await report("open-pr", 1, "started");
+    assert.equal((await report("open-pr", 1, "failed", { bodyFindings: held })).status, 200);
+    // Green's pass back runs after it, and a claim may end there, while CI on Green's fix still runs.
+    await report("green", 1, "started");
+    await report("green", 1, "failed");
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
+    assert.equal((await report("open-pr", 2, "failed", { bodyFindings: [1] })).status, 400);
+    // Open PR's next attempt had them in its brief, so once it ends they're no longer held.
+    await report("open-pr", 2, "started");
+    await report("open-pr", 2, "passed");
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, undefined);
+  });
+
+  test("context hands a claim the PR body's findings PR review held when it went back to Open PR (#1075)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["Definition of Done line 2 failed: the named log line is no longer printed"];
+    await report("open-pr", 1, "started");
+    await report("open-pr", 1, "passed");
+    await report("pr-review", 1, "started");
+    assert.equal((await report("pr-review", 1, "failed", { bodyFindings: held })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
   });
 
   test("context hands a claim at open-pr green's carry when a pass back to green ended its claim at a failed attempt (PBI 393)", async () => {
@@ -1602,6 +1663,49 @@ describe("cell API", dbTest, () => {
     assert.equal(again.status, 400);
     assert.match(JSON.stringify(again.body), /already re-run once/);
     assert.equal(host.reruns.length, 1);
+  });
+
+  test("flaky: files each test of a check that passed on the run's own commit once, naming the item and the host's re-run URL (#1065)", async (t) => {
+    t.mock.method(console, "log", () => {});
+    flaky.length = 0;
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["0a0a0a0", "abc1234"]);
+    host.branches.set(`${repo}@main`, ["0a0a0a0"]);
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }]);
+    const one = { check: "ci", firstRunUrl: "https://github.com/acme/widgets/actions/runs/1", rerunUrl: "https://evil.test/x", tests: ["totals include VAT"] };
+    const rerun = { sha: "abc1234", reruns: [one] };
+    // A green check the factory never re-ran files nothing: the cell can't file flaky issues for any passing check.
+    const unrerun = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
+    assert.equal(unrerun.status, 400);
+    assert.match(JSON.stringify(unrerun.body), /wasn't re-run/);
+    assert.equal(flaky.length, 0);
+    // The check fails, the factory re-runs it, and the re-run passes.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "failure", url: "https://github.com/acme/widgets/actions/runs/1" }]);
+    assert.deepEqual((await send(cell.runId, cell.token, "POST", "/rerun-checks", { sha: "abc1234", checks: ["ci"] })).body, { ok: true, rerun: ["ci"], refused: [] });
+    // A check the re-run didn't cover files nothing either.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }, { name: "lint", conclusion: "success", url: "u" }]);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [{ ...one, check: "lint" }] })).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [] })).status, 400);
+    assert.equal(flaky.length, 0);
+    const first = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
+    assert.deepEqual(first.body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "filed" }] });
+    assert.equal(flaky.length, 1);
+    assert.ok(flaky[0].body.includes("#7") && flaky[0].body.includes("actions/runs/2") && !flaky[0].body.includes("evil.test"), flaky[0].body);
+    assert.deepEqual((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "already" }] });
+    assert.equal(flaky.length, 1);
+    // Past the cap of tests filed per check run, each test answers why it wasn't filed, so none is dropped unsaid.
+    t.mock.method(console, "error", () => {});
+    const many = Array.from({ length: 25 }, (_, n) => `t${n + 1}`);
+    const capped = (await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [{ ...one, firstRunUrl: "https://github.com/acme/widgets/actions/runs/3", tests: many }] })).body as { outcomes: { test: string; error?: string }[] };
+    assert.equal(capped.outcomes.length, 25);
+    assert.deepEqual(capped.outcomes.filter((o) => o.error).map((o) => o.test), many.slice(20));
+    assert.match(capped.outcomes[24].error!, /at most 20 tests per check run/);
+    flaky.length = 1;
+    // A check that hasn't passed, or a commit off the branch, files nothing.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "failure", url: "u" }]);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, sha: "0ff0ff0" })).status, 400);
+    assert.equal(flaky.length, 1);
   });
 
   test("rerun-checks: a re-run the host refuses isn't recorded, so it can be asked for again (PBI 233)", async (t) => {

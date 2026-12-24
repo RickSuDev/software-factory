@@ -211,6 +211,6 @@ describe("this repo's .factory/dor.md", () => {
     const lines = p?.criteria.map((c) => c.text).filter((t) => RULES_LINE.test(t)) ?? [];
     assert.equal(lines.length, 1);
     assert.ok(lines[0]!.includes("what a stage in the §6 stage table does"));
-    assert.ok(lines[0]!.includes("A change that leaves the words of every row of the stage table true changes no rule"));
+    assert.ok(lines[0]!.includes("What a stage does is what its row in the stage table says: a change that leaves every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule."));
   });
 });

@@ -12,7 +12,9 @@
 //
 // "Its copy on main" is the file as main had it before this item changed it, read as PBI 408's steps read it: at the
 // parent of the commit that first added this item's feature file, or origin/main's copy with no such commit. The
-// comparison sits in PBI 408's context, so its "exactly one line of the file differs" reads it.
+// comparison sits in PBI 408's context, so its "exactly one line of the file differs" reads it. On the branch the file
+// is the working tree's; once the item has merged it is the copy in the commit that added the feature file, so a later
+// item that changes another line of the file leaves this scenario green.
 //
 // The @ac-2 scenarios run on PBI 395's harness (features/steps/pbi-395.steps.ts): PBI 131's item in "acme/widgets",
 // whose repo's dor.md is this repo's .factory/dor.md, the fake judge, the real readiness check and what it recorded.
@@ -139,15 +141,35 @@ type Compared = { path: string | null; here: string[]; main: string[] };
 
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-/** The commit whose copy of a file is main's before this item: the parent of the commit that first added the feature. */
-function mainBefore(): string {
+/** The commit that first added this item's feature file, or null when there's none. */
+function addedCommit(): string | null {
   try {
-    const added = git("log", "--diff-filter=A", "--format=%H", "--", FEATURE).trim().split("\n").filter(Boolean).at(-1);
-    if (added) return `${added}^`;
+    return git("log", "--diff-filter=A", "--format=%H", "--", FEATURE).trim().split("\n").filter(Boolean).at(-1) ?? null;
   } catch {
-    // No history to read: fall back to origin/main.
+    return null;
   }
-  return "origin/main";
+}
+
+/** True when `commit` is on origin/main, so this item has merged. */
+function onMain(commit: string): boolean {
+  try {
+    git("merge-base", "--is-ancestor", commit, "origin/main");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The file as this item has it, and as main had it before this item. On the item's branch, "here" is the working tree.
+ * Once the item has merged, "here" is the commit that added the feature file, so later items that change other lines
+ * of the file don't turn this comparison red. "Main" is that commit's parent, or origin/main with no such commit.
+ */
+function sides(path: string): { here: string; main: string } {
+  const added = addedCommit();
+  const here = added && onMain(added) ? git("show", `${added}:${path}`) : thisRepos(path);
+  const main = git("show", `${added ? `${added}^` : "origin/main"}:${path}`);
+  return { here, main };
 }
 
 function compared(world: object): Compared {
@@ -157,8 +179,9 @@ function compared(world: object): Compared {
 }
 
 When("this repo's {string} is compared with its copy on main", function (path: string) {
-  const here = thisRepos(path).split(/\r?\n/);
-  const main = git("show", `${mainBefore()}:${path}`).split(/\r?\n/);
+  const s = sides(path);
+  const here = s.here.split(/\r?\n/);
+  const main = s.main.split(/\r?\n/);
   // PBI 408's "exactly one line of the file differs" reads its own context.
   (this as { pbi408?: Compared }).pbi408 = { path, here, main };
 });

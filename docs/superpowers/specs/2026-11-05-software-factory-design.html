@@ -2750,6 +2750,16 @@ stateDiagram-v2
 
       and the freed WIP slot starts the next item.
 
+      Open PR doesn't start its agent session while CI on its commit is queued or in progress (#701).
+
+      Before every attempt's session, a first attempt, a retry and a claim that takes the item back after a lease expired, the cell reads CI once on the branch head on GitHub.
+
+      CI still pending there ends the claim the same way, with no session, and the stopped report gives the reason "CI pending".
+
+      A running session asks about CI through its <code>ci_status</code> tool, which reads CI once and answers at once, never waiting.
+
+      A session told CI is pending ends the claim with the reason "CI pending" too, and the attempt isn't failed.
+
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.

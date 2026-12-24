@@ -2674,7 +2674,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       return null;
     });
     if (!s) return;
-    if (s.status === "pending") throw pendingStop(head, since, spent, findings);
+    if (s.status === "pending") {
+      console.log(`open-pr: CI on ${head} is pending, so no agent session starts and the claim ends with the reason "${CI_PENDING_REASON}"`);
+      throw pendingStop(head, since, spent, findings);
+    }
     // A run cancelled by a later push to the branch: the attempt stops for the commit that superseded it (PBI 423).
     if (s.status === "cancelled") {
       const now = await git.branchHead({ signal: fence.signal });

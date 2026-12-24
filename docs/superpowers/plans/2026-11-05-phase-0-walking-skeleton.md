@@ -615,6 +615,15 @@ A task that touches one of them follows this section and does not restate it.
    so address runs the PR addresser again with only those threads in its brief,
    and resolves the threads the earlier claim fixed along with its answers.
    A `ciWait` without `seen` passes as before.
+   Since #701 open-pr reads `/checks` once on the branch head on GitHub before every attempt's agent session,
+   a retry's and a resumed claim's included.
+   `pending` there ends the claim with no session,
+   through the same `stopped` report with `ciPending` and `reason: "CI pending"`,
+   carrying a retry's spent tries as `retryCarry`.
+   A finished answer is reused by open-pr's read of the same commit after its push.
+   The session gets `ciStatus` in its `AgentArgs`, served as the `ci_status` tool of an in-process MCP server,
+   which reads `/checks` once and answers at once.
+   A session told `pending` ends the claim the same way, whatever it replied.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.
    A pass holds for that commit alone:

@@ -8,12 +8,16 @@ import { format } from "node:util";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { createPool, withTx } from "../store/db.ts";
+import { writeOutboxRows } from "../store/outbox.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
+import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
+import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
+import { LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE } from "../scheduler/live-evidence.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -844,13 +848,48 @@ describe("the worker's default policies", dbTest, () => {
       }
     });
   }
+
+  // PBI 525: an /approve the worker applies from the outbox starts a scheduling pass at once, well before the next tick.
+  test("an /approve applied from the outbox runs a scheduling pass at once, apart from the periodic tick", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user", worker_heartbeat cascade');
+    const board = fakeBacklog();
+    const id = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [{ id, adapter: board.adapter }], repoHost: fakeRepoHost(), launcher: { start: async () => "cell", stop: async () => {} },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 600_000, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const beats = async () => (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows[0]?.ticked_at.getTime();
+      await until("the first tick runs", async () => (w.runs.get("scheduler tick") ?? 0) > 0 && (await beats()) !== undefined);
+      const first = await beats();
+      const ext = await board.seed({ repo: "acme/app" });
+      const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, $2, 't', 'SignOff') returning id", [id, ext])).rows[0].id;
+      await db.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true)`);
+      await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'sign-off', 'abc')", [itemId]);
+      await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [itemId]);
+      await sleep(5);
+      await withTx(db.pool, async (c) => {
+        const e = (await c.query<{ id: string }>(
+          "insert into event (actor, actor_id, kind, payload) values ('system', 'github', 'webhook', $1) returning id",
+          [{ event: { kind: "comment", externalId: ext, repo: "acme/app", login: "pat", body: "/approve", commentId: "c1" } }],
+        )).rows[0].id;
+        await writeOutboxRows(c, "comment_commands", e, [itemId]);
+      });
+      await until("the /approve's scheduling pass runs", async () => ((await beats()) ?? 0) > (first ?? 0), 5_000);
+      assert.equal(w.runs.get("scheduler tick"), 1, "the periodic tick ran again");
+    } finally {
+      await w.stop();
+    }
+  });
 });
 
 describe("the worker's start", () => {
-  test("prints #985's merge-hold line, #974's CI re-run line and #827's test-run line as main() starts, before it reads its settings", async (t) => {
+  test("prints #985's merge-hold line, #974's CI re-run line, #1053's unlisted re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line, #1034's re-reading line and #1005's failure-reason line as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
-    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, TEST_RUN_LINE]);
+    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE, FINDINGS_REASON_LINE]);
   });
 });

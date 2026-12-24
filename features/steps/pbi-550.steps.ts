@@ -1,6 +1,6 @@
 // Step definitions for the cell scenarios of features/pbi-550-green-gate-on-ci.feature. The @db scenarios, the
-// scheduler's, are in pbi-550-db.steps.ts. PBI 784's and PBI 958's scenarios run on
-// this harness too (pbi-784.steps.ts, pbi-958.steps.ts).
+// scheduler's, are in pbi-550-db.steps.ts. PBI 784's, PBI 958's and #1053's scenarios run on
+// this harness too (pbi-784.steps.ts, pbi-806.steps.ts, pbi-958.steps.ts, pbi-1053.steps.ts).
 //
 // Every scenario runs the engine through PBI 18's harness from Red (its "a run for item 482 whose scenarios were signed
 // off", "the cell runs" and runTheCell), with PBI 128's fake repo host and PR reviewer, which "CI passes on every commit
@@ -118,7 +118,7 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-Before({ tags: "@pbi-550 or @pbi-784 or @pbi-958" }, function () {
+Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053" }, function () {
   (this as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
@@ -266,7 +266,8 @@ function install(world: object) {
     },
   };
 
-  const prevChecks = c.checks!;
+  // A run no step put PBI 128's CI on, as #806's Red scenarios, has CI pass on every commit.
+  const prevChecks = c.checks ?? (async () => "success");
   c.checks = (async (sha: string) => {
     const ci = ciOn(world, sha);
     const read = (status: string) => m.reads.push({ claim: m.claim, sha, stage: c.stage, at: m.t, status, origin: originHead(c), index: c.calls.length - 1 });
@@ -326,7 +327,7 @@ export function prepare(world: object) {
   writeWhere(world, "");
 }
 
-BeforeStep({ tags: "(@pbi-550 or @pbi-784 or @pbi-958) and not @db" }, function ({ pickleStep }) {
+BeforeStep({ tags: "(@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053) and not @db" }, function ({ pickleStep }) {
   if (pickleStep.text === "the cell runs" && (this as { pbi18?: unknown }).pbi18) prepare(this);
 });
 

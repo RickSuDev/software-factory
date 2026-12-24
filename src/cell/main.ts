@@ -12,7 +12,7 @@ import { httpCellApi } from "./api-client.ts";
 import { loadInputs, runCell } from "./engine.ts";
 import { fail, finish } from "./exit.ts";
 import { cloneRun, shellGit } from "./git.ts";
-import { resumeOnImageSop } from "./sop-move.ts";
+import { block, resumeOnImageSop } from "./sop-move.ts";
 
 const exec = promisify(execFile);
 
@@ -52,7 +52,7 @@ async function main(): Promise<string> {
   const inputs = await loadInputs(read, ctx.configSha);
   const sop = loadSop(await readFile(join(import.meta.dirname, "..", "..", "sop", "default.yml"), "utf8"));
   if ("blocked" in inputs) {
-    await cell.transition({ event: "blocked", question: { kind: "needs_input", body: inputs.blocked } });
+    await block(cell, inputs.blocked);
     return "waiting";
   }
   // PBI 173: a run pinned to an older SOP moves to this image's SOP, unless the image's SOP lacks its next stage.

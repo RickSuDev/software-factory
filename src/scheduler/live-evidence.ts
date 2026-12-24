@@ -63,9 +63,14 @@ export const LIVE_EVIDENCE_REREAD_MS = 10 * 60_000;
 export type LiveEvidenceMemo = {
   contains: Map<string, { contains: boolean; at: number }>;
   hours: Map<string, { hours: number; at: number }>;
+  /**
+   * The runs whose merged PR's body this worker has read with its parser (PBI 1034). A merged PR's body is read once
+   * per worker, so a parser fix reaches the items already waiting when the worker that has it starts.
+   */
+  reread: Set<string>;
 };
 
-export const liveEvidenceMemo = (): LiveEvidenceMemo => ({ contains: new Map(), hours: new Map() });
+export const liveEvidenceMemo = (): LiveEvidenceMemo => ({ contains: new Map(), hours: new Map(), reread: new Set() });
 
 /** What Floor's Waiting on you row says of an item whose evidence is overdue: the check, what was found, the commit. */
 export type LiveEvidenceOverdue = { check: string; found: string; commit: string };
@@ -93,13 +98,31 @@ export function liveEvidenceSection(body: string): string | null {
 }
 
 /**
+ * The section without the trailer the factory adds after the cell's summary (PBI 1012): a line "Refs #N" followed by
+ * "Reviewed against" the review policy, which names the policy file in backticks. When "Live evidence" is the summary's
+ * last section the trailer sits under its heading, and everything from it on is the factory's, not the section's.
+ */
+function withoutTrailer(section: string): string {
+  const lines = section.split("\n");
+  const at = lines.findIndex((l, i) => {
+    if (!/^Refs #\d+\s*$/.test(l.trim())) return false;
+    const next = lines.slice(i + 1).find((n) => n.trim() !== "");
+    return next !== undefined && next.trim().startsWith("Reviewed against ");
+  });
+  return at < 0 ? section : lines.slice(0, at).join("\n").trim();
+}
+
+/**
  * What the PR body's "Live evidence" section names. A route is written `GET /route` in backticks, followed by what its
- * answer holds in backticks. A log line is the first text in backticks. Null when there's no section, or it names
- * neither, as a section saying the change touches no file the factory runs does: such an item is Done when CI passes on main.
+ * answer holds in backticks. A log line is the text in backticks on a line of its own, ahead of code the section's prose
+ * names (PBI 1012), or else the first text in backticks. The factory's trailer is never read. Null when there's no
+ * section, or it names neither, as a section saying the change touches no file the factory runs does: such an item is
+ * Done when CI passes on main.
  */
 export function parseLiveEvidence(body: string): LiveEvidence | null {
-  const section = liveEvidenceSection(body);
-  if (section === null) return null;
+  const found = liveEvidenceSection(body);
+  if (found === null) return null;
+  const section = withoutTrailer(found);
   const quoted = [...section.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).filter((q) => q !== "");
   const at = quoted.findIndex((q) => /^GET\s+\/\S*$/i.test(q));
   if (at >= 0) {
@@ -107,8 +130,13 @@ export function parseLiveEvidence(body: string): LiveEvidence | null {
     const holds = quoted[at + 1];
     return holds === undefined ? null : { kind: "route", route, holds };
   }
+  const own = section.split("\n").map((l) => /^`([^`\n]+)`$/.exec(l.trim())?.[1]?.trim()).find((q) => q);
+  if (own) return { kind: "log", line: own };
   return quoted.length ? { kind: "log", line: quoted[0]! } : null;
 }
+
+/** Printed once as the worker starts, as #1012's live evidence: the reading runs only when CI passes on main. */
+export const LIVE_EVIDENCE_READING_LINE = "live evidence: reads a PR's section up to the factory's trailer, and a log line quoted on its own line ahead of code its prose names (#1012)";
 
 /** The check the evidence names, in words, as Floor and the comment say it. */
 export function describeCheck(e: LiveEvidence): string {
@@ -121,7 +149,7 @@ const quote = (s: string) => (s.length > QUOTE_MAX ? `${s.slice(0, QUOTE_MAX)}â€
 
 type Row = {
   item_id: string; run_id: string; merge_sha: string; repo_url: string; source_id: string; external_id: string;
-  live_evidence: LiveEvidence; live_evidence_since: Date | null; live_evidence_overdue: LiveEvidenceOverdue | null;
+  pr_number: number | null; live_evidence: LiveEvidence; live_evidence_since: Date | null; live_evidence_overdue: LiveEvidenceOverdue | null;
 };
 
 type Shown = { ok: true; comment: string } | { ok: false; found: string };
@@ -134,7 +162,7 @@ type Shown = { ok: true; comment: string } | { ok: false; found: string };
  */
 export async function checkLiveEvidence(d: LiveEvidenceDeps): Promise<void> {
   const rows = (await d.pool.query<Row>(
-    `select i.id as item_id, r.id as run_id, r.merge_sha, repo.url as repo_url, i.source_id, i.external_id,
+    `select i.id as item_id, r.id as run_id, r.merge_sha, r.pr_number, repo.url as repo_url, i.source_id, i.external_id,
        r.live_evidence, r.live_evidence_since, r.live_evidence_overdue
      from item i join run r on r.item_id = i.id and r.ended_at is null and r.live_evidence is not null join repo on repo.id = r.repo_id
      where i.state = 'Accepted'
@@ -167,6 +195,13 @@ async function checkOne(d: LiveEvidenceDeps, row: Row, current: { sha: string; s
     await withTx(d.pool, (c) => transitionItem(c, row.item_id, "dod_verified", system));
     return;
   }
+  const evidence = await currentReading(d, repo, row);
+  if (evidence === null) {
+    // The current parser reads no evidence in the merged PR's body, and CI passed on main, so it's Done.
+    await withTx(d.pool, (c) => transitionItem(c, row.item_id, "dod_verified", system));
+    return;
+  }
+  row = { ...row, live_evidence: evidence };
   if (!(await containsMerge(d, repo, current.sha, row.merge_sha))) return;
   // The hours count from when the factory was first seen running a commit with the merge.
   const since = row.live_evidence_since && row.live_evidence_since < current.since ? row.live_evidence_since : current.since;
@@ -186,6 +221,44 @@ async function checkOne(d: LiveEvidenceDeps, row: Row, current: { sha: string; s
     : null;
   await d.pool.query("update run set live_evidence_since = $2, live_evidence_overdue = $3 where id = $1", [row.run_id, since, overdue ? JSON.stringify(overdue) : null]);
 }
+
+/**
+ * The evidence the current parser reads in the run's merged PR's body (PBI 1034). The factory kept what an older parser
+ * read when CI passed on main, so a parser fix since may read the body otherwise: the run then keeps the current
+ * reading, which the check looks for. Null when the current parser reads none. What the run kept when the run names no
+ * PR, its body can't be read, or this worker read it already.
+ */
+async function currentReading(d: LiveEvidenceDeps, repo: string, row: Row): Promise<LiveEvidence | null> {
+  if (row.pr_number === null || row.pr_number === undefined || d.memo?.reread.has(row.run_id)) return row.live_evidence;
+  let body: string;
+  try {
+    body = (await d.repoHost.mergeView(repo, row.pr_number)).body;
+  } catch (e) {
+    console.error(`live evidence: reading PR ${repo}#${row.pr_number}'s body failed, so the check looks for what it kept:`, e);
+    return row.live_evidence;
+  }
+  const now = parseLiveEvidence(body);
+  if (now && sameEvidence(now, row.live_evidence)) {
+    d.memo?.reread.add(row.run_id);
+    return row.live_evidence;
+  }
+  // The worker's output is what a log line check reads, so this line names no evidence: one naming the current reading
+  // would show that evidence itself, and the item would be Done without the line the PR names ever being printed.
+  console.log(now
+    ? `live evidence: PR ${repo}#${row.pr_number}'s body now reads otherwise than as kept when CI passed on main, so run ${row.run_id} keeps and looks for the current reading`
+    : `live evidence: PR ${repo}#${row.pr_number}'s body now names no evidence, so its item is Done, as CI passed on main`);
+  if (now) {
+    await d.pool.query("update run set live_evidence = $2 where id = $1", [row.run_id, JSON.stringify(now)]);
+    d.memo?.reread.add(row.run_id);
+  }
+  return now;
+}
+
+const sameEvidence = (a: LiveEvidence, b: LiveEvidence): boolean =>
+  a.kind === "log" ? b.kind === "log" && a.line === b.line : b.kind === "route" && a.route === b.route && a.holds === b.holds;
+
+/** Printed once as the worker starts, as #1034's live evidence: a changed reading is rare once the waiting items are read. */
+export const LIVE_EVIDENCE_REREAD_LINE = "live evidence: each worker reads an Accepted item's merged PR body with its own parser and looks for what it reads (#1034)";
 
 /** Whether the running factory shows the evidence, with the comment that quotes it, or what it found instead. */
 async function show(d: LiveEvidenceDeps, e: LiveEvidence, sha: string, workerOutput: () => Promise<{ startedAt: Date; lines: OutputLine[] }>): Promise<Shown> {

@@ -23,7 +23,7 @@ import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from
 import { failureReason, limitText, type FailureDetail } from "../core/failure-reason.ts";
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
-import { LeaseLost, Refused, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
@@ -275,8 +275,9 @@ class ClosedUnmerged extends Error {}
  */
 class Superseded extends Error {
   readonly head: string;
-  constructor(sha: string, head: string) {
-    super(`CI on ${sha} was cancelled, and the branch has moved on to ${head} since, as when a later push cancels a push's run. A cancelled run neither failed nor passed, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${head}.`);
+  /** #947: `message` replaces the cancelled-run wording, for a claim that stops on a push it never saw cancel a run. */
+  constructor(sha: string, head: string, message?: string) {
+    super(message ?? `CI on ${sha} was cancelled, and the branch has moved on to ${head} since, as when a later push cancels a push's run. A cancelled run neither failed nor passed, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${head}.`);
     this.head = head;
   }
 }
@@ -303,17 +304,39 @@ class CiRunning extends Error {
 }
 
 /**
- * PBI 784: the cell API turned an attempt's `/stage` report down with 400, its `started` report or its closing one. The report changed nothing, so the
- * item would stay InProgress, holding its WIP slot, until its lease ran out, and every later claim would send the same
- * report. The cell reports the attempt failed with this message instead, without the parts that were turned down, and
- * blocks the item with it as a question, so the item leaves InProgress at once and waits on a person.
+ * #806: the cell API turned one of the cell's reports down with a 4xx other than 409: an attempt's `started` or closing
+ * `/stage` report (PBI 784), a policy results report, a transition, the PR it opened or the release of its claim. The
+ * report changed nothing, so the item would stay InProgress, holding its WIP slot, until its lease ran out, and every
+ * later claim would send the same report. The cell sends it no second time: it reports the attempt failed instead,
+ * without the parts that were turned down, and blocks the item with this message as a question, so the item leaves
+ * InProgress at once and waits on a person. `what` names the report, `report` is the `/stage` report when it was one,
+ * and `event` the transition's event when it was one.
  */
-class ReportRefused extends Error {
-  readonly report: StageReport;
-  constructor(report: StageReport, why: string) {
-    super(`The cell API turned down ${report.stageId} attempt ${report.attempt}'s ${report.status} report with 400: ${why}. The report changed nothing, so the cell reported the attempt failed and blocked the item rather than hold it InProgress until its lease ran out. A report the cell API turns down is a bug in the factory: once it's fixed, answer this question and the item goes back to Queued at ${report.stageId}.`);
-    this.report = report;
+class ReportRejected extends Error {
+  readonly rejection: Rejected;
+  readonly report?: StageReport;
+  readonly event?: TransitionBody["event"];
+  constructor(what: string, rejection: Rejected, opts: { report?: StageReport; event?: TransitionBody["event"]; stageId?: string } = {}) {
+    const at = opts.report?.stageId ?? opts.stageId;
+    super(`The cell API turned down ${what} with ${rejection.status}: "${rejection.why}". The report changed nothing, so the cell sent it no second time, ended the attempt failed and blocked the item rather than hold it InProgress until its lease ran out. A report the cell API turns down is a bug in the factory: once it's fixed, answer this question and the item goes back to Queued${at ? ` at ${at}` : ""}.`);
+    this.rejection = rejection;
+    this.report = opts.report;
+    this.event = opts.event;
   }
+}
+
+/** #806: a `/stage` report as a question names it: the attempt, and what the report carries, the ci_pending, the gate run, or else its status. */
+function stageReportName(r: StageReport): string {
+  return `${r.stageId} attempt ${r.attempt}'s ${r.ciPending ? "ci_pending" : r.gateRun ? "gate-run" : r.status} report`;
+}
+
+/**
+ * #806: the cell couldn't report how its claim ended, since the cell API turned down the attempt's failed report or the
+ * block too. The client logged each refusal with its route, the run's id, the status and the reason, so the cell's
+ * process prints this one line and exits non-zero, without a stack trace.
+ */
+export class ClaimUnreported extends Error {
+  override name = "ClaimUnreported";
 }
 
 /**
@@ -1465,9 +1488,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await guard();
     if (restarting) throw new Restarting("a restart is being prepared");
   };
+  // #806: each report the cell API turns down with a 4xx other than 409 is a ReportRejected naming the report.
+  const rejecting = <T>(sent: Promise<T>, what: () => string, opts: ConstructorParameters<typeof ReportRejected>[2] = {}): Promise<T> =>
+    sent.catch((e: unknown) => { throw e instanceof Rejected ? new ReportRejected(what(), e, opts) : e; });
+  const sendStage = (r: StageReport) => rejecting(api.stage(r), () => stageReportName(r), { report: r });
+  const sendTransition = (b: TransitionBody) => rejecting(api.transition(b), () => `the ${b.event} transition`, { event: b.event });
+  const sendPolicyResults = (b: Parameters<CellApi["policyResults"]>[0]) =>
+    rejecting(api.policyResults(b), () => `${b.file === "dod" ? "the Definition of Done verdicts report" : "the PR review verdicts report"} of ${b.stageId} attempt ${b.attempt}`, { stageId: b.stageId });
+  const release = () => rejecting(api.release(), () => "the release of its claim");
   const transition = async (b: TransitionBody) => {
     await guard();
-    await api.transition(b);
+    await sendTransition(b);
   };
   // Each retry of the push checks the lease again, as the first try does, so the gap between a lease check and a
   // push stays one command however long the retries run (PBI 259).
@@ -1500,11 +1531,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
       ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) };
     startedReport = report;
-    await api.stage(report).catch((e: unknown) => {
-      if (!(e instanceof Refused)) throw e;
-      current = null;
-      meter.close();
-      throw new ReportRefused(report, e.why);
+    await sendStage(report).catch((e: unknown) => {
+      if (e instanceof ReportRejected) {
+        current = null;
+        meter.close();
+      }
+      throw e;
     });
     return attempt;
   };
@@ -1525,7 +1557,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // Uploads before a report that ends the claim are best effort: a failed blob PUT must not keep that report from going
     // out, or the item stays InProgress until its lease runs out. A lost lease still ends the run, since nothing more may be sent.
     const upload = async (kind: "transcript" | "report", body: string) => {
-      const sent = api.upload({ kind, stageId: c.stageId, attempt: c.attempt, body });
+      // #806: a turned-down `/upload-url` is a report turned down like any other. After the stage report it blocks the item.
+      const sent = rejecting(api.upload({ kind, stageId: c.stageId, attempt: c.attempt, body }), () => `${c.stageId} attempt ${c.attempt}'s ${kind} upload`, { stageId: c.stageId });
       if (!uploadsFirst) return sent;
       await sent.catch((e) => {
         if (e instanceof LeaseLost) throw e;
@@ -1552,9 +1585,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "failed" && endsClaim ? { endsClaim: true as const } : {}),
       // The SDK reports Unix seconds, and the cell API reads an ISO time.
       ...(m.usage ? { usage: { utilization: m.usage.utilization, resetsAt: m.usage.resetsAt === null ? null : new Date(m.usage.resetsAt * 1000).toISOString() } } : {}) };
-    await api.stage(report).catch((e: unknown) => {
-      throw e instanceof Refused ? new ReportRefused(report, e.why) : e;
-    });
+    await sendStage(report);
     if (!uploadsFirst) await uploads();
   };
 
@@ -1907,7 +1938,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         baseSha = b.sha;
         return `the base commit ${b.sha.slice(0, 7)} fails the same tests`;
       },
-      store: (checkedSha, verdicts) => api.policyResults({ file: "dod", source: dod.source, stageId, attempt, checkedSha, verdicts }),
+      store: (checkedSha, verdicts) => sendPolicyResults({ file: "dod", source: dod.source, stageId, attempt, checkedSha, verdicts }),
     });
     dodVerdicts = verdicts;
     dodSha = checkedSha;
@@ -1959,7 +1990,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // counts as CI still running, so it ends the claim too, under the cap from `since`.
   // PBI 853: the cap is the repo's `ci_pending_minutes`. Once it has passed, CI is read once more, at once, before the
   // question is asked, so a run that finished just then goes on as after a pass, or back to Green on a failure.
-  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean> }): Promise<CheckAnswer> => {
+  // #1053: with `rerun`, `running` is asked whatever CI answered, not only on a failure: right after a re-run is asked
+  // for, the repo host may list no run of the re-run check at all, and CI then answers `none`, or success on the other
+  // checks, while the re-run hasn't finished.
+  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean>; rerun?: boolean }): Promise<CheckAnswer> => {
     const began = (first?.since ?? d.now()).getTime();
     let lastRead = false;
     for (;;) {
@@ -1982,7 +2016,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const now = await git.branchHead({ signal: fence.signal });
         if (now && now !== sha) throw new Superseded(sha, now);
       } else if (!running) {
-        running = s.status === "failure" && !!first?.running && await first.running();
+        running = (s.status === "failure" || !!first?.rerun) && !!first?.running && await first.running();
         if (!running && !(stale && await stale())) return s;
       }
       const waited = d.now().getTime() - began;
@@ -2040,7 +2074,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const running = asked && api.ciChecks ? async () => rerunRunning(sha, asked)
       : api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha) ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
     const endClaim = !d.holdClaimOnPendingCi;
-    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim, running });
+    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim, running, rerun: !!asked });
     if (asked) {
       rerunWaits.delete(sha);
       if (current && asked.notes?.length) current.notes = [...(current.notes ?? []), ...asked.notes];
@@ -2054,9 +2088,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // one this claim asks for, which its stopped report hands the next claim.
   const rerunWaits = new Map<string, CarriedRerun>();
   const rerunRunning = async (sha: string, asked: CarriedRerun) => {
-    const now = await orNull(api.ciChecks!(sha));
-    if (!now) return false;
+    // A `/ci-checks` that can't be read is taken as it reads, so it comes back undefined, apart from null.
+    const now = await api.ciChecks!(sha).catch((e: unknown) => {
+      if (e instanceof LeaseLost) throw e;
+      console.error("reading CI's checks failed, so the re-run is taken as CI reads:", e);
+      return undefined;
+    });
+    if (now === undefined) return false;
+    // #1053: `/ci-checks` answers null when the repo host lists no check run at all, so no re-run check is listed yet.
+    if (!now) return true;
     if (now.some((c) => asked.checks.includes(c.name) && c.conclusion === "pending")) return true;
+    // #1053: a re-run check the repo host doesn't list yet hasn't finished: its old run is gone and the new one isn't there.
+    if (asked.checks.some((name) => !now.some((c) => c.name === name))) return true;
     return (asked.old ?? []).some((old) => !now.some((c) => c.name === old.name && rerunShown(old, c)));
   };
   const stillRunning = (checks: CiCheck[] | null) => !!checks && checks.some((c) => c.conclusion === "pending");
@@ -2126,7 +2169,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let again: CheckAnswer;
     if (endClaim) {
       rerunWaits.set(sha, asked);
-      again = await waitForChecks(sha, undefined, { since: d.now(), endClaim, running: stale }).catch((e: unknown) => {
+      again = await waitForChecks(sha, undefined, { since: d.now(), endClaim, running: stale, rerun: true }).catch((e: unknown) => {
         throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun) : e;
       });
       rerunWaits.delete(sha);
@@ -2180,6 +2223,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (current) current.notes = [...(current.notes ?? []), ...findings];
     const said = (f.rerunNotes ?? []).filter((n) => f.checks.some((c) => n.includes(`"${c.name}"`)));
     return [...findings, ...said];
+  };
+
+  // #1005: fails the open attempt on the findings it hands its retry, which are its failure reason over its message,
+  // as attempts() makes them. A PR body or a reviewer's last message says nothing of why the attempt failed.
+  const failOn = async (findings: string[]): Promise<string[]> => {
+    if (current) current.failure = { findings, ...current.failure };
+    await end("failed");
+    return findings;
   };
 
   // ---- the stages ----
@@ -2260,7 +2311,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...locked.map((p) => `\`${p}\`\n\n${fenced(files.get(p)!.trimEnd(), "gherkin")}`)].join("\n\n");
     await guard();
     if (mainRed) throw new Restarting("main is red");
-    await api.transition({ event: "scenarios_written", question: { kind: "sign_off", body }, scenariosSha: sha, lockedFiles: locked });
+    await sendTransition({ event: "scenarios_written", question: { kind: "sign_off", body }, scenariosSha: sha, lockedFiles: locked });
   };
 
   const red = async () => {
@@ -2346,7 +2397,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // The log's tail goes too only when CI named no failing scenario, so the brief names none that passed.
       const findings = ciFindings(f, "Green's commit");
       const logs = f.checks.some((c) => c.failingTests.length) ? null : ciLogs(`CI failed on ${sha}, Green's commit`, failedLogs.get(sha) ?? []);
-      return !logs ? findings : f.checks.length ? [...findings, logs] : [logs];
+      const out = !logs ? findings : f.checks.length ? [...findings, logs] : [logs];
+      // #1053: an attempt that goes on from a CI wait ran no agent, whose reply would be its message, so the failure it's
+      // charged for is its message, after what the factory said about re-running the checks.
+      if (waited && current && current.message === undefined) current.message = out.join("\n");
+      return out;
     }
     const inCell = (why: string) => {
       if (current) current.notes = [...(current.notes ?? []), `${why}, so Green's gate ran in the cell.`];
@@ -2506,7 +2561,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const pushed = pushedReviewNote("hold open");
       const r = await say("self-review", brief(await promptOf("self-review"), `The base is \`origin/${ctx.base}\`.`, suiteNote, locked, pushed, rubric, resumed("self-review"), carriedNote, undoneNote(), history), "factory-self-reviewer");
       const verdicts = parseJudgement(r.text, pr);
-      await api.policyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
+      await sendPolicyResults({ file: "pr-review", source: pr.source, stageId: "self-review", attempt: reviewRounds, checkedSha: await git.head(), verdicts });
       const last = lastLine(r.text);
       if (last === "DEADLOCK") throw new Blocked(`Self-review deadlocked:\n${r.text.slice(-2000)}`);
       // `OPEN: 0` says the same as APPROVED: no finding is open. A reviewer wrote it for five clean rounds on PBI 105.
@@ -2630,7 +2685,31 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // claim's base merge moved the head on from it, the merged head is pushed, as every other claim's stage pushes it,
   // and CI is read on it. So the PR review, the Definition of Done check and the hand-over judge a commit the PR holds.
   // CI still running on the merged head ends this claim too, and the next one waits on that commit.
+  // #947: a person may have pushed to the branch while the item waited. CI on the waited commit no longer judges the
+  // branch then, and re-running its failed checks would start CI on the branch again and cancel the run on the person's
+  // commit. So the claim leaves the waited commit's checks alone and reads CI on the head instead, as on any commit: CI still
+  // running ends the claim waiting on it, from now, and a failure is re-run there once and charged on it.
   const ciAfterWait = async (w: { sha: string; since: string }): Promise<{ sha: string; ci: CheckAnswer }> => {
+    const tip = await git.branchHead({ signal: fence.signal });
+    if (tip && tip !== w.sha) {
+      // PBI 515: a push that cancelled CI on the waited commit still sends the item back through ci_superseded. The
+      // waited commit's CI is only read for that, never re-run, and a read that fails leaves it to the head's CI.
+      const old = await api.checks(w.sha).catch((e: unknown) => {
+        if (e instanceof LeaseLost) throw e;
+        return null;
+      });
+      if (old?.status === "cancelled") throw new Superseded(w.sha, tip);
+      const head = await git.head();
+      // The clone may predate the person's push, as when they push while the base merge or setup runs. A push of it
+      // would be rejected, so the claim stops, charging nothing, and the next claim clones the person's commit.
+      if (head !== tip && (await git.historyFrom(tip)) !== "adds") {
+        throw new Superseded(w.sha, tip, `A person pushed ${tip} to \`${ctx.branch}\` after this claim cloned it, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${tip}.`);
+      }
+      if (head !== tip) await push();
+      if (current) current.notes = [...(current.notes ?? []), `A person pushed ${tip.slice(0, 7)} to \`${ctx.branch}\` while the factory waited on CI for ${w.sha.slice(0, 7)}, so this claim re-ran no check on ${w.sha.slice(0, 7)} and read CI on ${head.slice(0, 7)} instead.`];
+      keptNote(head);
+      return { sha: head, ci: await readCi(head) };
+    }
     keptNote(w.sha);
     const ci = await readCi(w.sha, w.since);
     const head = await git.head();
@@ -2712,15 +2791,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const dod = dodFindings(await checkDod("open-pr", attempt));
         // The failed line goes first in the attempt's message, before the CI failure's findings.
         if (current) current.notes = [...(current.notes ?? []), ...dod];
-        const findings = [...dod, ...backToGreen(await ciFailed(pushed))];
-        await end("failed");
-        return findings;
+        return failOn([...dod, ...backToGreen(await ciFailed(pushed))]);
       }
     }
     // After the summary's commit, so the checklist always names the head the PR is opened at.
     const stale = await freshDod("open-pr", attempt);
     const moved = stale.length ? stale : await dodHeadHeld();
-    if (moved.length) { await end("failed"); return moved; }
+    if (moved.length) return failOn(moved);
     // A cell resumed after green has no green report of its own, so the table lists the names and points at the evidence.
     if (!greenResults.size) {
       const parse = await bdd("parse");
@@ -2730,7 +2807,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const head = await git.head();
     const risk = await shadowTier();
     const pr = await d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(text, risk) });
-    await api.pr({ prNumber: pr.number, prUrl: pr.url });
+    await rejecting(api.pr({ prNumber: pr.number, prUrl: pr.url }), () => `its report of PR #${pr.number}`, { stageId: "open-pr" });
     opened = { number: pr.number, url: pr.url, summary: text, risk };
     return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head));
   };
@@ -2739,9 +2816,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const afterOpenPrCi = async (head: string, ci: CheckAnswer): Promise<string[] | null> => {
     if (ci.status === "none") throw new Blocked("no CI ran on the PR");
     if (ci.status === "failure") {
-      const findings = backToGreen(await ciFailed(head));
-      await end("failed");
-      return findings;
+      return failOn(backToGreen(await ciFailed(head)));
     }
     if (!reviews) {
       await riskOf(opened!);
@@ -2999,13 +3074,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     what = "the PR addresser's fix for the PR review's findings"): Promise<string[] | null> => {
     if (ci.status === "none") throw new Blocked("no CI ran on the PR");
     if (ci.status === "failure") {
-      const findings = backToGreen(await ciFailed(fixed), what);
-      await end("failed");
-      return findings;
+      return failOn(backToGreen(await ciFailed(fixed), what));
     }
     const stale = await freshDod("pr-review", attempt);
     const moved = stale.length ? stale : await dodHeadHeld();
-    if (moved.length) { await end("failed"); return moved; }
+    if (moved.length) return failOn(moved);
     return null;
   };
 
@@ -3156,7 +3229,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (findings.length) throw new Blocked(`Address failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await answerThreads(replies, ciBack ? new Set() : fixed, fixedCounts);
     // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
-    if (ciBack) { await end("failed"); return ciBack; }
+    if (ciBack) return failOn(ciBack);
     await end("passed");
     // PBI 130: the factory's own PR review looks at what address pushed, once CI passed on it, before people do again.
     // The PR already holds its body and its reviewers, so a clean review only hands it back to them.
@@ -3393,8 +3466,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     } catch (again) {
       // A stop or a lost lease while reporting an exit, such as a block under the kill switch, still just stops.
       if (again instanceof LeaseLost || again instanceof Stop) return "stopped";
-      // An exit's own report turned down, such as the stopped report on running CI (PBI 784).
-      if (again instanceof ReportRefused) return refused(again).catch((last) => (last instanceof LeaseLost || last instanceof Stop ? "stopped" : Promise.reject(last)));
+      // An exit's own report turned down, such as the stopped report on running CI (PBI 784), or its block (#806).
+      if (again instanceof ReportRejected) return refused(again).catch((last) => (last instanceof LeaseLost || last instanceof Stop ? "stopped" : Promise.reject(last)));
       throw again;
     }
   } finally {
@@ -3412,7 +3485,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (!(await pushWorkInProgress("work in progress, stopped")).leased) return "stopped";
     // A stop the guard found after a stage ended, before its transition, leaves no attempt open. The claim still ends.
     if (current) await end("stopped");
-    else await api.release();
+    else await release();
     return "stopped";
   }
 
@@ -3444,19 +3517,44 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   }
 
   /**
-   * PBI 784: an attempt's `started` or closing report was turned down. The attempt is reported failed without what was turned down,
-   * best effort, so no attempt is left looking as if it still runs, and the item is blocked with why, which ends the
-   * claim at once.
+   * PBI 784, #806: one of the cell's reports was turned down. The attempt is reported failed without what was turned
+   * down, so no attempt is left looking as if it still runs: the turned-down report's own attempt when it was a `/stage`
+   * report, else the attempt still open. Then the item is blocked with why, which ends the claim at once. A turned-down
+   * block is never sent again. When the failed report or the block is turned down too, the client has logged each
+   * refusal, and the claim ends with ClaimUnreported, so the cell exits non-zero without crashing.
    */
-  async function refused(e: ReportRefused): Promise<Outcome> {
+  async function refused(e: ReportRejected): Promise<Outcome> {
+    const unreported: string[] = [];
     const r = e.report;
-    await api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
-      costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}) })
-      .catch((again) => {
-        if (again instanceof LeaseLost) throw again;
-        console.error(`reporting ${r.stageId} attempt ${r.attempt} failed, after its ${r.status} report was turned down, failed too:`, again);
-      });
-    await transition({ event: "blocked", question: { kind: "needs_input", body: e.message } });
+    // A refusal is logged by the client; any other failure of the failed report is logged here, and the block still goes
+    // out. When the report turned down was the attempt's failed report already, the plain one is best effort (PBI 784):
+    // the block still ends the claim, and its refusal makes the claim no less reported.
+    // Only a turned-down `/stage` report leaves the failed report unsent: the open attempt's end uploads its transcript
+    // and report after its `/stage` report, and a turned-down upload then comes after a failed report the cell API took.
+    const failedReport = (sent: Promise<void>, what: string) => sent.catch((again: unknown) => {
+      if (again instanceof LeaseLost) throw again;
+      if (!(again instanceof Rejected || again instanceof ReportRejected)) console.error(`reporting ${what} failed, after a report was turned down, failed too:`, again);
+      else if (again instanceof ReportRejected && !again.report) return;
+      else if (r?.status !== "failed") unreported.push(what);
+    });
+    if (r) {
+      await failedReport(api.stage({ stageId: r.stageId, attempt: r.attempt, status: "failed", model: r.model, effort: r.effort, tokensIn: r.tokensIn, tokensOut: r.tokensOut,
+        costUsd: r.costUsd, message: e.message, failureReason: failureReason({ error: e.message, message: r.failureReason }), ...(r.usage ? { usage: r.usage } : {}) }),
+      `${r.stageId} attempt ${r.attempt}'s failed report`);
+    } else if (current) {
+      const what = `${current.stageId} attempt ${current.attempt}'s failed report`;
+      current.message = e.message;
+      current.failure = { error: e.message };
+      await failedReport(end("failed"), what);
+    }
+    if (e.event === "blocked") throw new ClaimUnreported(`the cell API turned down the block, so the item stays InProgress until its lease runs out${unreported.length ? `, and ${unreported.join(" and ")} too` : ""}`);
+    try {
+      await transition({ event: "blocked", question: { kind: "needs_input", body: e.message } });
+    } catch (again) {
+      if (!(again instanceof ReportRejected)) throw again;
+      unreported.push("the block");
+    }
+    if (unreported.length) throw new ClaimUnreported(`the cell API turned down ${unreported.join(" and ")}, after it turned down a report, so the run may not show how the claim ended`);
     return "waiting";
   }
 
@@ -3466,7 +3564,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // with no text leaves the reason to the attempt's message, else the fallback.
     if (current && current.failure?.timeoutMinutes === undefined) current.failure = { ...current.failure, error: e instanceof Error ? e.message : String(e) };
     if (e instanceof RenewalFailed) throw e;
-    if (e instanceof ReportRefused) return refused(e);
+    if (e instanceof ReportRejected) return refused(e);
     if (e instanceof Stop) return wrapUp();
     // PBI 301: the claim ends at a stage boundary with no attempt open, so there's no work in progress to push. The
     // release sends the item back to Queued until the restart is done, at the stage the run records. That is the next
@@ -3475,14 +3573,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // attempt failed, so it stays at open-pr or address. That attempt's failed report recorded the head CI failed on
     // (PBI 315), so the restarted cell finds it in failedCiHeads and goes back to Green without reading CI on it again.
     if (e instanceof Restarting) {
-      await api.release();
+      await release();
       return "restarting";
     }
     // PBI 423: the attempt's stopped report ends the claim, and the item goes back to Queued at the same stage. The
     // commit waited on is pushed already, and the branch has moved on from it, so nothing is pushed.
     if (e instanceof Superseded) {
       if (!current) {
-        await api.release();
+        await release();
         return "stopped";
       }
       current.message = e.message;
@@ -3494,7 +3592,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // commit CI runs on is pushed already, so nothing is pushed.
     if (e instanceof CiRunning) {
       if (!current) {
-        await api.release();
+        await release();
         return "stopped";
       }
       current.message = e.message;
@@ -3553,7 +3651,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (e instanceof PushFailed) {
       if (current) {
         current.messageFirst = true;
-        await end("failed", true).catch((again) => console.error("reporting the failed attempt failed:", again));
+        await end("failed", true).catch((again) => {
+          // #806: a turned-down failed report blocks the item, as any turned-down report does.
+          if (again instanceof ReportRejected) throw again;
+          console.error("reporting the failed attempt failed:", again);
+        });
       }
       throw e.error;
     }
@@ -3561,7 +3663,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       return "failed";
     }
-    await end("failed").catch((again) => console.error("reporting the failed attempt failed:", again));
+    await end("failed").catch((again) => {
+      // #806: a turned-down failed report blocks the item, as any turned-down report does.
+      if (again instanceof ReportRejected) throw again;
+      console.error("reporting the failed attempt failed:", again);
+    });
     throw e;
   }
 }

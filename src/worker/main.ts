@@ -9,7 +9,7 @@
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
 // PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
 import "./process-output.ts";
-import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
+import { LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE, liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
 import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
@@ -30,8 +30,10 @@ import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
 import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
-import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
+import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
+import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -559,7 +561,14 @@ function jobs(
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
   // against the current default Definition of Ready (PBI 452).
   const defaults = d.cellImage && mainDefaults(d.cellImage);
-  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
+  // One scheduling pass at a time: the periodic tick's, or one an /approve starts from the outbox (PBI 525).
+  let passing: Promise<unknown> = Promise.resolve();
+  const serial = (fn: () => Promise<void>): Promise<void> => {
+    const p = passing.then(fn);
+    passing = p.catch(() => {});
+    return p;
+  };
+  const schedulerPass = async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
     try {
@@ -578,9 +587,12 @@ function jobs(
         log.error("The worker heartbeat couldn't be written:", e);
       }
     }
+  };
+  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", () => serial(async () => {
+    await schedulerPass();
     if (!ticked) log.log("The worker ran its first scheduler tick.");
     ticked = true;
-  }, runs, log);
+  }), runs, log);
   const loops: Stop[] = [schedulerTick];
   /** The jobs run by every(), which abandon() stops without waiting for a run under way. */
   const timed: { abandon(): void; busy(): boolean }[] = [schedulerTick];
@@ -602,7 +614,12 @@ function jobs(
       if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
     }, runs, log));
   }
-  loops.push(timedLoop(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
+  // The outbox starts the pass an /approve asks for and goes on, so a tick under way never holds up its rows. Stop
+  // waits, after every loop has stopped, for a pass under way (PBI 525).
+  loops.push(timedLoop(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({
+    pool: d.pool, backlogFor, repoHost: d.repoHost,
+    schedulePass: async () => void serial(schedulerPass).catch((e) => log.error("The scheduling pass an /approve started failed:", e)),
+  }), runs, log));
   // Each rule an item says it changes is held to the factory's spec and policy files on that same fetched main (PBI 395).
   const factoryRepo = d.cellImage && factoryRepoAt(d.cellImage);
   // Each board files its splits as child issues on itself (PBI 144). One board's polls run one at a time, so a recheck
@@ -654,6 +671,8 @@ function jobs(
   }
   return Object.assign(async () => {
     await Promise.all(loops.map((stop) => stop()));
+    // The outbox's last run may have started a pass after the scheduler tick stopped.
+    await passing;
   }, {
     firstTick: schedulerTick.first,
     /** Stops each job from running again, without waiting for a run under way (PBI 377). */
@@ -671,8 +690,18 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
   console.log(DOD_MERGE_HOLD_LINE);
   console.log(CI_RERUN_LINE);
+  // #1053: the live evidence for a re-run check the repo host doesn't list yet (CI_RERUN_UNLISTED_LINE).
+  console.log(CI_RERUN_UNLISTED_LINE);
   // #827: the live evidence for agent test runs, which act only when an agent runs a test command (TEST_RUN_LINE).
   console.log(TEST_RUN_LINE);
+  // #1028: the live evidence for a comment on a closed not-planned retro issue (RETRO_NOT_PLANNED_LINE).
+  console.log(RETRO_NOT_PLANNED_LINE);
+  // #1012: how the live evidence check reads a PR body, which it does only when CI passes on main.
+  console.log(LIVE_EVIDENCE_READING_LINE);
+  // #1034: each worker reads a waiting item's merged PR body with its own parser, which matters only after a parser fix.
+  console.log(LIVE_EVIDENCE_REREAD_LINE);
+  // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
+  console.log(FINDINGS_REASON_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { httpCellApi, LeaseLost, Refused } from "./api-client.ts";
+import { httpCellApi, LeaseLost, Rejected, rejectedReport } from "./api-client.ts";
 import { NetworkError } from "./retry.ts";
 
 const cfg = { controlUrl: "http://cell-api.test", runId: "r1", runToken: "t", generation: 1 };
@@ -16,7 +16,7 @@ function scripted(answers: (number | Error)[]) {
     return a === 200 ? json(200, { status: "success", ok: true, stop: false }) : json(a, { error: `answered ${a}` });
   }) as typeof globalThis.fetch;
   const slept: number[] = [];
-  return { tries, slept, api: httpCellApi(cfg, { fetch, sleep: async (ms) => void slept.push(ms) }) };
+  return { tries, slept, api: httpCellApi(cfg, { fetch, sleep: async (ms) => void slept.push(ms), log: () => {} }) };
 }
 
 for (const status of [500, 502, 503, 504]) {
@@ -46,17 +46,73 @@ test("a call that fails on every try ends with NetworkError naming the call and 
 for (const status of [400, 401, 403, 404]) {
   test(`a ${status} after a 503 isn't tried again`, async () => {
     const s = scripted([503, status]);
-    await assert.rejects(s.api.checks("abc"), (e: unknown) => !(e instanceof NetworkError) && new RegExp(`: ${status} `).test(String(e)));
+    await assert.rejects(s.api.checks("abc"), (e: unknown) => e instanceof Rejected && e.route === "GET /checks" && e.status === status);
     assert.equal(s.tries.length, 2);
   });
 }
 
-test("a 400 is Refused, with why the cell API turned the call down, and isn't tried again (PBI 784)", async () => {
-  const s = scripted([400]);
-  await assert.rejects(s.api.stage({ stageId: "green", attempt: 1, status: "stopped", model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 }),
-    (e: unknown) => e instanceof Refused && e.why === "answered 400" && /^POST \/stage: 400 /.test(e.message));
-  assert.equal(s.tries.length, 1);
+test("the shared rejected-report handler makes a 409 a lost lease (#806)", () => {
+  const e = rejectedReport("POST /stage", 409, JSON.stringify({ error: "the lease generation moved on" }));
+  assert.ok(e instanceof LeaseLost);
+  assert.match(e.message, /^POST \/stage: /);
 });
+
+test("the shared rejected-report handler makes any other 4xx Rejected, with the route, the status and the cell API's reason (#806)", () => {
+  const e = rejectedReport("POST /transition", 422, JSON.stringify({ error: "question body is too long" }));
+  assert.ok(e instanceof Rejected);
+  assert.deepEqual({ route: e.route, status: e.status, why: e.why }, { route: "POST /transition", status: 422, why: "question body is too long" });
+  assert.equal(e.message, 'POST /transition: 422 "question body is too long"');
+});
+
+test("the shared rejected-report handler quotes a reason given as plain text as it came (#806)", () => {
+  const e = rejectedReport("POST /stage", 400, "bad stage report");
+  assert.ok(e instanceof Rejected);
+  assert.equal(e.why, "bad stage report");
+});
+
+// #806: every report method hands a 4xx answer to the shared rejected-report handler, sends the report once, and logs
+// the refusal with its route, the run's id, the status and the reason.
+const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof httpCellApi>) => Promise<unknown> }[] = [
+  { method: "stage", route: "POST /stage", send: (api) => api.stage({ stageId: "red", attempt: 1, status: "passed", model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 }) },
+  { method: "transition", route: "POST /transition", send: (api) => api.transition({ event: "blocked", question: { kind: "needs_input", body: "Why?" } }) },
+  { method: "policyResults", route: "POST /policy-results", send: (api) => api.policyResults({ file: "dod", source: "repo", stageId: "green", attempt: 1, checkedSha: "c0ffee1", verdicts: [] }) },
+  { method: "pr", route: "POST /pr", send: (api) => api.pr({ prNumber: 7, prUrl: "https://github.com/acme/app/pull/7" }) },
+  { method: "release", route: "POST /release", send: (api) => api.release() },
+  { method: "moveSop", route: "POST /sop-move", send: (api) => api.moveSop({ from: "0.1.0", to: "0.2.0" }) },
+  { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
+];
+
+// The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
+const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks"]);
+test("every report method of the client has a 4xx test through the shared rejected-report handler (#806)", () => {
+  const methods = Object.keys(httpCellApi(cfg)).filter((m) => !NOT_REPORTS.has(m)).sort();
+  assert.deepEqual(methods, REPORTS.map((r) => r.method).sort(), "a report method of the client has no entry in REPORTS");
+});
+
+for (const r of REPORTS) {
+  for (const status of [400, 403, 404, 422]) {
+    test(`${r.method} answered ${status} goes through the shared rejected-report handler, once, and is logged (#806)`, async () => {
+      const tries: string[] = [];
+      const logged: string[] = [];
+      const fetch = (async (url: string, init?: RequestInit) => {
+        tries.push(`${init?.method} ${url}`);
+        return json(status, { error: "not as sent" });
+      }) as typeof globalThis.fetch;
+      const api = httpCellApi(cfg, { fetch, sleep: async () => {}, log: (l) => void logged.push(l) });
+      await assert.rejects(r.send(api), (e: unknown) => e instanceof Rejected && e.route === r.route && e.status === status && e.why === "not as sent");
+      assert.equal(tries.length, 1);
+      assert.equal(logged.length, 1);
+      assert.ok(logged[0]!.includes(r.route) && logged[0]!.includes(cfg.runId) && logged[0]!.includes(` ${status} `) && logged[0]!.includes('"not as sent"'), logged[0]);
+    });
+  }
+
+  test(`${r.method} answered 409 is a lost lease, logged as no refusal (#806)`, async () => {
+    const logged: string[] = [];
+    const fetch = (async () => json(409, { error: "the lease generation moved on" })) as unknown as typeof globalThis.fetch;
+    await assert.rejects(r.send(httpCellApi(cfg, { fetch, sleep: async () => {}, log: (l) => void logged.push(l) })), LeaseLost);
+    assert.deepEqual(logged, []);
+  });
+}
 
 test("a 409 after a 503 is LeaseLost at once", async () => {
   const s = scripted([503, 409]);

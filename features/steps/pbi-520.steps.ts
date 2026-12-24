@@ -81,9 +81,17 @@ async function stateOf(b: Board, ext: string): Promise<string> {
 }
 
 Before({ tags: "@pbi-520", ...long }, async function () {
+  await onStandIn(this);
+});
+
+/**
+ * Clears the factory's items and readies a scenario to stand on PBI 470's stand-in board as PBI 520's do, so their
+ * shared steps look at that board, and keeps what the poll writes to its log. PBI 579's scenarios start here too.
+ */
+export async function onStandIn(world: object): Promise<void> {
   const d = await testDb();
   if (d) await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
-  const c = ctx(this);
+  const c = ctx(world);
   // A poll reports an issue it couldn't read in its log, so the scenario reads what the poll wrote there.
   const error = console.error;
   const warn = console.warn;
@@ -99,10 +107,25 @@ Before({ tags: "@pbi-520", ...long }, async function () {
     console.error = error;
     console.warn = warn;
   };
-});
+}
+
+/** Puts back the log onStandIn kept. */
+export function offStandIn(world: object): void {
+  ctx(world).restore?.();
+}
+
+/** What the poll wrote to its log since the scenario started. */
+export function logged(world: object): string[] {
+  return ctx(world).logs;
+}
+
+/** Whether `line` is the poll's report that it couldn't read issue `ext`. */
+export function failedRead(line: string, ext: string): boolean {
+  return new RegExp(`\\b${ext}\\b`).test(line) && /read/i.test(line);
+}
 
 After({ tags: "@pbi-520" }, function () {
-  ctx(this).restore?.();
+  offStandIn(this);
 });
 
 // ---- the board ----
@@ -401,7 +424,7 @@ Then("the poll reports that it couldn't read issue {string}", function (text: st
   settled(b);
   const { ext } = named(text);
   const lines = ctx(this).logs;
-  assert.ok(lines.some((l) => new RegExp(`\\b${ext}\\b`).test(l) && /read/i.test(l)),
+  assert.ok(lines.some((l) => failedRead(l, ext)),
     `the poll reported nothing about reading issue ${ext}: ${JSON.stringify(lines.map((l) => l.split("\n")[0]))}`);
 });
 

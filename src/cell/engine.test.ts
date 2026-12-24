@@ -5211,7 +5211,7 @@ describe("a failed attempt's reason (#756)", () => {
     let greens = 0;
     const h = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "why?" }] },
       script: (a, stage) => {
-        if (a.agent === "factory-pr-addresser") return { ok: true, text: "Kept it and said why" };
+        if (a.agent === "factory-pr-addresser") return { ok: true, text: `Kept it and said why\n${ADDRESS_DONE}` };
         if (stage === "green" && ++greens === 1) commitWork(a.cwd, "app.txt", "fixed for CI\n");
       } });
     h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });

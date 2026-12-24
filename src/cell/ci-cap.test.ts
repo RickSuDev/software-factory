@@ -33,6 +33,18 @@ describe("pendingCiQuestion", () => {
     assert.deepEqual(a.asked, [SHA]);
   });
 
+  test("waits the repo's own cap, and the question names it (PBI 853)", async () => {
+    const a = api(["ci"]);
+    const cap = 90 * 60_000;
+    assert.equal(await pendingCiQuestion(a.api, SHA, 61 * 60_000, cap), null);
+    assert.equal(await pendingCiQuestion(a.api, SHA, cap - 1, cap), null);
+    assert.deepEqual(a.asked, []);
+    const q = await pendingCiQuestion(a.api, SHA, cap, cap);
+    assert.ok(q);
+    assert.match(q, /pending for 90 minutes/);
+    assert.doesNotMatch(q, /60 minutes/);
+  });
+
   test("still asks a person when the cell API names no pending check, and says so", async () => {
     const q = await pendingCiQuestion(api([]).api, SHA, PENDING_CI_CAP_MS + 1);
     assert.ok(q);

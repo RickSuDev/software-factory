@@ -53,6 +53,9 @@ import { ctx as ctx260 } from "./pbi-260.steps.ts";
 import { ctx as ci292, install as install292, keyOf, namesWord, settled, shaOf } from "./pbi-292.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi941 } from "./pbi-941.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
+import { pbi947 } from "./pbi-947.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -298,8 +301,44 @@ Given("the check {string} fails again when it is re-run on {string}", function (
 
 // ---- the next claim ----
 
-/** PBI 515's steps run the next claim from pr-review too. */
-export async function runNextClaim(world: object, stage: string): Promise<void> {
+/** The people PBI 130's and #808's PR threads come from, whom the repo trusts. */
+const TRUSTED = new Set(["owner", "octo"]);
+
+/**
+ * An address claim's trusted comments and thread comment counts, read from PBI 128's fake repo host as the cell API
+ * reads them at the claim: the open review comments, so a thread the first claim resolved is gone, and one a person
+ * commented in since holds that comment (#808). A world with no fake repo host keeps its context as it is.
+ */
+function commentsNow(world: object, stage: string): Record<string, unknown> {
+  const review = (world as { pbi128?: { host: ReturnType<typeof pr128>["host"] } }).pbi128;
+  const run = cell(world);
+  if (stage !== "address" || !review || run.prNumber === null) return {};
+  const open = (review.host.reviewComments.get(`${String(run.context?.repo ?? "acme/app")}#${run.prNumber}`) ?? []).filter((x) => !x.resolved);
+  const threadCommentCounts: Record<string, number> = {};
+  for (const x of open) if (x.path !== null) threadCommentCounts[x.threadId] = (threadCommentCounts[x.threadId] ?? 0) + 1;
+  const trustedComments = open.filter((x) => TRUSTED.has(x.author)).map(({ threadId, path, line, author, body }) => ({ threadId, path, line, author, body }));
+  return { trustedComments, threadCommentCounts };
+}
+
+/** #941: the person's answer to the question the first claim asked, which the next claim carries, and when it came. */
+export type Answered = { decision: { kind: string; text: string; baseFailure?: boolean }; at: Date };
+
+/**
+ * #941: the wait the cell API hands the first claim after a person answered the pending-CI question: the question's
+ * `pendingCi`, when its stage is the one the claim resumes at, with the cap counted from the answer.
+ */
+function answeredWait(calls: CellCtx["calls"], stage: string, at: Date): Record<string, unknown> | undefined {
+  const asked = calls.filter((x) => x.route === "/transition" && x.body.event === "blocked").at(-1);
+  const p = asked?.body.question?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown } | undefined;
+  if (!p || p.stageId !== stage || typeof p.sha !== "string") return undefined;
+  return { stageId: stage, sha: p.sha, since: at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}) };
+}
+
+/**
+ * PBI 515's steps run the next claim from pr-review too. #941's run it after a person answered the question the first
+ * claim asked: that claim left the item in Needs input, and the next one carries the answer as its decision.
+ */
+export async function runNextClaim(world: object, stage: string, answered?: Answered): Promise<void> {
   const m = mine(world);
   const run = cell(world);
   const first: Claim = { calls: run.calls, error: run.error, startedOn: null };
@@ -311,8 +350,12 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
   let queued: string | null = null;
   try {
     const state = endState(run);
-    const at = resumesFrom(world);
-    if (state !== "Queued" || at !== stage) queued = `the first claim left the item ${state}, its run resuming from ${at}`;
+    if (answered) {
+      if (state !== "NeedsInput") queued = `the first claim left the item ${state}, with no question to answer`;
+    } else {
+      const at = resumesFrom(world);
+      if (state !== "Queued" || at !== stage) queued = `the first claim left the item ${state}, its run resuming from ${at}`;
+    }
   } catch (e) {
     queued = `the first claim failed: ${e instanceof Error ? e.message : String(e)}`;
   }
@@ -335,15 +378,21 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
   git(dir, "config", "user.email", "cell@example.com");
   git(dir, "config", "user.name", "cell");
   Object.assign(run, {
-    dir, nextStage: stage, decision: null, prNumber: pr ? Number(pr.body.prNumber) : run.prNumber,
+    dir, nextStage: stage, decision: answered?.decision ?? null, prNumber: pr ? Number(pr.body.prNumber) : run.prNumber,
     calls: [], agentCalls: [], stage: "", prBodies: [], result: null, error: null, earlierCalls: first.calls,
     startHead: git(dir, "rev-parse", "HEAD"),
   });
   // PBI 515: a stage that ended its claim while CI on its commit was still running, reported `stopped` with `ciPending`,
   // is resumed at that CI read: the cell API hands the next claim the commit and when the stage began waiting on it.
   const waited = first.calls.filter((x) => x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending).at(-1);
-  const ciWait = waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since) } : undefined;
-  run.context = { ...run.context, stageAttempts: attempts, failedCiHeads, ...(ciWait ? { ciWait } : {}) };
+  // Address's wait also names the threads its addresser marked fixed and those its attempt left open, which the cell
+  // API hands on as `fixed` and `seen` (#808). A stage that ended its claim on a re-run it asked for says what it re-ran
+  // and what the factory said about it, which the cell API hands on as `rerun` (#974).
+  const ciWait = answered ? answeredWait(first.calls, stage, answered.at) : waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since),
+    ...(waited.body.ciPending.fixed ? { fixed: waited.body.ciPending.fixed } : {}),
+    ...(waited.body.ciPending.seen ? { seen: waited.body.ciPending.seen } : {}),
+    ...(waited.body.ciPending.rerun !== undefined ? { rerun: waited.body.ciPending.rerun } : {}) } : undefined;
+  run.context = { ...run.context, stageAttempts: attempts, failedCiHeads, ...(ciWait ? { ciWait } : {}), ...commentsNow(world, stage) };
   m.claim = 2;
   m.startedOn = null;
   await runTheCell(world);
@@ -351,11 +400,16 @@ export async function runNextClaim(world: object, stage: string): Promise<void> 
 }
 
 When("the next claim's cell runs from open-pr", LONG, async function () {
+  // PBI 928's claim runs on PBI 807's harness, with main gaining a commit just before it.
+  if (pbi928.active(this)) return pbi928.runFromOpenPr(this);
   if (pbi807.active(this)) return pbi807.runFromOpenPr(this);
+  // #941's next claim comes after a person answered the pending-CI question.
+  if (pbi941.active(this)) return pbi941.nextClaim(this, "open-pr");
   await runNextClaim(this, "open-pr");
 });
 
 When("the next claim's cell runs from address", LONG, async function () {
+  if (pbi941.active(this)) return pbi941.nextClaim(this, "address");
   await runNextClaim(this, "address");
 });
 
@@ -370,6 +424,7 @@ export function nextClaim(world: object): Claim {
 }
 
 Then("in the next claim the factory read CI on {string}", function (label: string) {
+  if (pbi928.active(this)) return pbi928.readCi(this, label);
   const calls = nextClaim(this).calls;
   const sha = shaOf(this, label);
   const reads = calls.filter((x) => x.route === "/checks" && x.body.sha === sha).length;
@@ -475,6 +530,8 @@ When("GitHub delivers that a check suite completed on {string}", long, async fun
 });
 
 Then("the factory re-ran no check on {string}", function (sha: string) {
+  // #947's cell scenarios name a labelled commit, re-run (or not) through PBI 233's cell API re-runs.
+  if (pbi947.active(this)) return pbi947.reranNone(this, sha);
   const c = pollCtx(this);
   polled(c);
   const reruns = c.host!.reruns.filter((r) => r.key.endsWith(`@${sha}`));

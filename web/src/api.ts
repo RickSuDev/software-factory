@@ -89,7 +89,7 @@ export type PartOf = { id: string; external_id: string } | null;
 export type WaitingOnYouRow = Named & OpenPr & {
   state: string;
   since: string | null;
-  why: "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change";
+  why: "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
   /** The open question's text, for a question. */
   question?: string | null;
   /** The readiness lines it failed, for an item that's Not ready. */
@@ -98,14 +98,21 @@ export type WaitingOnYouRow = Named & OpenPr & {
   rechecked?: string | null;
   /** PBI 366: true for an item in FeatureChangeRequest, waiting on the Product Owner's decision. */
   feature_change?: boolean;
+  /** PBI 960: the live evidence check, what the factory found and the commit it runs, for an item whose evidence is overdue. */
+  live_evidence?: { check: string; found: string; commit: string };
+  /**
+   * PBI 985: set while the poller passes the item's PR over because the cell's last Definition of Done check at its
+   * head failed a line: the PR, the head and each failed line with its text and the cell's reason.
+   */
+  merge_withheld?: { prNumber: number; headSha: string; checkedSha: string; lines: { line: number; text: string; reason: string | null }[] };
   partOf: PartOf;
 };
 
 /**
  * PBI 337: a row of "Failed". `failed_at` is its last move to Failed, as an ISO time, and `event` the event it moved on:
- * `retries_exhausted`, `dod_failed`, or another.
+ * `retries_exhausted`, `dod_failed`, or another. `stage` is the stage that move names, as `cell_died` does (PBI 549).
  */
-export type FailedRow = Named & { failed_at: string | null; event: string | null; partOf: PartOf };
+export type FailedRow = Named & { failed_at: string | null; event: string | null; stage?: string | null; partOf: PartOf };
 
 /** PBI 430: a row of "Production Line", with In flight's columns for an InProgress item and null ones for a queued item. */
 export type ProductionLineRow = Named & OpenPr & {

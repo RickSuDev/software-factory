@@ -1,11 +1,11 @@
 // The poller (plan Task 8): one pass over a backlog source and the PRs of the items it holds.
 import { createHash } from "node:crypto";
 import type pg from "pg";
-import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type FactoryItem, type RepoHost } from "../adapters/types.ts";
+import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
-import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
+import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
@@ -17,7 +17,7 @@ import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
-import { logAttemptedMerge, mergeBlocker, mergedNote } from "./merge.ts";
+import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
@@ -74,7 +74,7 @@ type Row = {
 };
 
 type Readiness = {
-  sha: string; head: string; dor: Policy | null; policyErrors: string[]; dodExists: boolean; configValid: boolean; repoKnown: boolean;
+  sha: string; head: string; dor: Policy | null; policyErrors: string[]; dodExists: boolean; configValid: boolean; configError?: string; repoKnown: boolean;
   /** Each permission the App lacks on the repo (PBI 264). */
   missingPermissions: string[];
 };
@@ -85,6 +85,13 @@ const ACTIVE: ItemState[] = ["Queued", "InProgress", "SignOff", "NeedsInput", "I
 const GATING: ItemState[] = ["Eligible", "NotReady"];
 const POLICIES: PolicyName[] = ["dor", "scenarios", "pr-review", "risk", "dod"];
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/**
+ * PBI 985: a merge held for a failed Definition of Done line is a rare event, so the worker prints this line as it
+ * starts, for the live evidence check. It isn't printed as this module loads: a test or tool that imports the poller
+ * and reads its own stdout, such as cucumber's JSON dry run, would read it too.
+ */
+export const DOD_MERGE_HOLD_LINE = "poller: merges no PR while a Definition of Done line fails at its head";
 
 /** SHA-256 of an item's acceptance criteria. A change since the run started sends the item back through Specify. */
 export function criteriaHash(criteria: string[]): string {
@@ -142,6 +149,29 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
   if (final !== "Not Done") await adapter.close(parent.external_id);
   if (final === "Not Done") await move(pool, parent.id, "children_not_done");
   else await move(pool, parent.id, "children_done", undefined, final === "Done" ? undefined : { final });
+}
+
+/**
+ * How a Split parent's child's issue was closed, read from the issue in the repo its URL names, or else the parent's
+ * (PBI 426). Null when it's open, when the backlog can't say, or when the issue was deleted, which readIssue answers as
+ * closed with no reason (PBI 579), or GitHub answers 404 or 410 Gone: the child then counts as the factory holds it, so
+ * an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed.
+ * Any other failed read throws, so the parent stays Split and the next poll reads again, rather than one 502 closing it
+ * for good as though a child finished by hand were Not Done. Without readIssue, nothing is read.
+ */
+function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((child: ChildIssue) => Promise<CloseReason | null>) | undefined {
+  if (!adapter.readIssue) return undefined;
+  return async (child) => {
+    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/.exec(child.url)?.[1] ?? parentRepo;
+    try {
+      const issue = await adapter.readIssue!(child.externalId, repo);
+      return issue.closed ? issue.closedAs ?? null : null;
+    } catch (e) {
+      if (![404, 410].includes((e as { status?: number })?.status ?? 0)) throw e;
+      console.error(`poller: split child ${child.externalId}'s issue isn't found, counting it as the factory holds it:`, e);
+      return null;
+    }
+  };
 }
 
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
@@ -216,10 +246,12 @@ async function readiness(
     }
   }
   let configValid = true;
+  let configError: string | undefined;
   try {
     parseRepoConfig(texts.config);
-  } catch {
+  } catch (e) {
     configValid = false;
+    configError = (e as Error).message;
   }
   // A permission the owner grants later changes the sha, so a NotReady item it failed is gated again (PBI 264). A
   // repo missing none keeps the sha over its files and the logic alone.
@@ -227,7 +259,7 @@ async function readiness(
   const sha = readinessSha(texts, logic);
   return {
     sha: missingPermissions.length > 0 ? `${sha}:missing:${missingPermissions.join(",")}` : sha, head, dor: loaded.get("dor") ?? null, policyErrors,
-    dodExists: (loaded.get("dod") ?? null) !== null, configValid, repoKnown: true, missingPermissions,
+    dodExists: (loaded.get("dod") ?? null) !== null, configValid, configError, repoKnown: true, missingPermissions,
   };
 }
 
@@ -274,8 +306,8 @@ export async function pollOnce(deps: PollDeps): Promise<{ seen: number; cursor: 
 async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Promise<{ seen: number; cursor: string }> {
   const { pool, adapter, repoHost, judge, sourceId, split } = deps;
   w.step("reading the board");
-  const src = (await pool.query<{ url: string; cursor: string | null; paused: boolean; label: string | null; board_count: number | null }>(
-    "select url, cursor, paused, field_map->>'optInLabel' as label, board_count from backlog_source where id = $1", [sourceId],
+  const src = (await pool.query<{ url: string; cursor: string | null; paused: boolean; label: string | null; board_count: number | null; full_count: number | null; short_cursor: string | null }>(
+    "select url, cursor, paused, field_map->>'optInLabel' as label, board_count, full_count, short_cursor from backlog_source where id = $1", [sourceId],
   )).rows[0];
   if (!src) throw new Error(`no backlog source ${sourceId}`);
   board.name = src.url;
@@ -289,14 +321,46 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   const listed = await adapter.listEligible(src.cursor);
   // An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
   let onBoard: Map<string, FactoryItem> | undefined;
+  // The opted-in items changed since the cursor saved before short reads began, once the board reads in full again.
+  let missed: FactoryItem[] = [];
+  // The count of a read in full after short ones, saved with the cursor once this poll has listed what they missed.
+  let caughtUp: number | undefined;
+  // The count of a read that grew by more than 10% but stays short of the full count, saved with the cursor.
+  let grewTo: number | undefined;
   if (listed.board) {
     // A read holding fewer than 90% of the items the last one held is short, a page GitHub never served for example,
     // so the poll ends here, before anything is withdrawn or closed, and the next poll reads the board again (PBI 520).
     // Its count is kept all the same, so a board that really shrank is read in full by that next poll and held to it.
     const held = listed.board.length;
     const last = src.board_count;
-    await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
-    if (last !== null && held * 10 < last * 9) {
+    const full = src.full_count ?? last;
+    const short = last !== null && held * 10 < last * 9;
+    // A read short of the last full one, whether short of the last read or not, may have missed a page, and the poll
+    // after it moves the cursor past that page's changes. So the cursor before the first such read is kept, with the
+    // full read's count, and a read that holds 90% or more of that count again also lists what changed since that
+    // cursor (PBI 578). A board that really shrank stays under 90% of that count, so a read that holds more than 110%
+    // of the last read's count also lists what changed since that cursor, while keeping it, since the board may not
+    // have climbed back in full yet. A board that shrank and holds its new size lists from each poll's cursor.
+    const grew = last !== null && held * 10 > last * 11;
+    const below = src.short_cursor !== null && full !== null && held * 10 < full * 9;
+    if (short || (below && !grew)) {
+      await pool.query(
+        "update backlog_source set board_count = $2, full_count = coalesce(full_count, $3), short_cursor = coalesce(short_cursor, $4) where id = $1",
+        [sourceId, held, full, src.cursor],
+      );
+    } else if (src.short_cursor !== null) {
+      missed = listed.since?.(src.short_cursor) ?? [];
+      // A read that grew but stays under 90% of the full count keeps the old count until the poll saves its cursor, so
+      // a poll that fails to list a missed item leaves the next read growing again, and that read lists it again.
+      if (below) grewTo = held;
+      else {
+        await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
+        caughtUp = held;
+      }
+    } else {
+      await pool.query("update backlog_source set board_count = $2, full_count = $2 where id = $1", [sourceId, held]);
+    }
+    if (short) {
       throw new Error(`${board.name}: the board read held ${held} items where the last read held ${last}, under 90% of them, so the poll withdrew and closed nothing and the next poll reads the board again`);
     }
     onBoard = new Map();
@@ -322,7 +386,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
 
   // An item the factory holds that the board read left out may only be missing from that read, so its own issue is read
   // to tell whether it's withdrawn: closed, or without the opt-in label, the two grounds spec §5 names (PBI 520). A
-  // failed read throws, so the item stays put and the next poll looks again.
+  // deleted issue reads as closed (PBI 579). A failed read throws, so the item stays put and the next poll looks again.
   const leftOut = (ext: string): boolean => onBoard !== undefined && !onBoard.has(ext);
   const withdrawnIssue = async (row: Row): Promise<boolean> => {
     const repo = row.repo ?? repoFromUrl(row.run_repo_url);
@@ -357,8 +421,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    so the next poll lists it again.
   //    An item withdrawn before it was Queued that's listed again, its label back, returns to Eligible (PBI 168).
   //    An issue number listed twice, from two repos, goes in as its first copy, as the board map above keeps it.
+  //    A read in full after short ones lists the changes they missed too, older than the cursor though they are (PBI 578).
   const firsts = new Map<string, FactoryItem>();
-  for (const fi of listed.items) if (!firsts.has(fi.externalId)) firsts.set(fi.externalId, onBoard?.get(fi.externalId) ?? fi);
+  for (const fi of [...listed.items, ...missed]) if (!firsts.has(fi.externalId)) firsts.set(fi.externalId, onBoard?.get(fi.externalId) ?? fi);
   const unlisted = await each([...firsts.values()], (fi) => `listing item ${fi.externalId}`, async (fi) => {
     fetched.set(fi.externalId, fi);
     const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
@@ -422,7 +487,11 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       // PR (PBI 181, PBI 395). A
       // NeedsInput item's PR merges under the same rules as an InReview one's (PBI 262).
       await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted);
+      return;
     }
+    // Any other way, the poller didn't weigh the PR for a merge, so it isn't passing it over for a failed Definition of
+    // Done line, and a record of that from an earlier poll goes (PBI 985).
+    if (row.run_id) await clearMergeWithheld(pool, row.run_id);
   });
 
   w.step("checking the items the factory holds");
@@ -531,7 +600,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     if (!fi || !eligible(fi)) return;
     const r = await readinessOf(fi);
     const out = await gate(fi, {
-      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
+      readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
       missingPermissions: r.missingPermissions,
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
@@ -590,18 +659,23 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    Done is left open on the board for the Product Owner, who closed its children, to close.
   //    A Split parent with no "Split into" kept, one split before PBI 227 or moved to Split without filing, gets the
   //    children found here kept for it, so Floor and Run detail show it too (PBI 227). Once kept, they're read first.
+//    A child whose issue a person closed as completed counts as Done, closed by hand, whatever state the factory holds
+//    it in (PBI 426): each child not Done in the factory has its issue read, in its own repo, until one is still open.
   await each(await items(pool, sourceId, ["Split"]), (row) => `closing split parent ${row.external_id}`, async (row) => {
     const kept = (await splitChildren(pool, [row.id])).get(row.id)?.map(({ externalId, title, url }) => ({ externalId, title, url }));
     const filed = kept ?? (await filedChildren(pool, row.id)) ?? (await recoveredChildren(row));
     if (filed && !kept) await keepSplitChildren(pool, row.id, filed);
-    const closed = filed && (await closedChildren(pool, sourceId, filed));
+    const closed = filed && (await closedChildren(pool, sourceId, filed, childClosedAs(adapter, row.repo)));
     if (!closed) return;
     await closeSplitParent(pool, adapter, row, closed);
   });
 
   w.step("saving the cursor");
   if (unlisted > 0) return { seen: listed.items.length, cursor: src.cursor ?? "" };
+  if (grewTo !== undefined) await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, grewTo]);
   await pool.query("update backlog_source set cursor = $2 where id = $1", [sourceId, listed.cursor]);
+  // What short reads missed is listed, so the next poll lists from its cursor alone again.
+  if (caughtUp !== undefined) await pool.query("update backlog_source set short_cursor = null, full_count = $2 where id = $1", [sourceId, caughtUp]);
   return { seen: listed.items.length, cursor: listed.cursor };
 }
 
@@ -674,7 +748,7 @@ async function requeueAfterBasePassed(pool: pg.Pool, host: RepoHost, sourceId: s
         [w.id, w.question_id],
       );
       if (cur.rowCount === 0) return;
-      const answer = `CI passed on ${green}, a newer commit of the base ${base} than ${w.sha}, where the cell failed. The factory picks the item up again at its stage and merges the base first.`;
+      const answer = basePassedAnswer(green, base, w.sha);
       await c.query("update question set answer = $2, decision = 'answer', answered_at = now() where id = $1", [w.question_id, answer]);
       await appendEvent(c, { ...system, itemId: w.id, kind: REQUEUED_AFTER_BASE_PASSED, payload: { sha: green, base, failedSha: w.sha, questionId: w.question_id } });
     });
@@ -769,6 +843,10 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   const keys = new Set(trusted.map(loginKey));
   const read = await host.mergeView(repo, prNumber);
   const view = { ...read, approvedBy: read.approvedBy.filter((a) => keys.has(loginKey(a))) };
+  // PBI 985: a Definition of Done line the cell's last check at the PR's head failed holds the merge, whatever GitHub
+  // and the approvals say. A head no check ran at doesn't lift a hold: the run's newest check decides until one does. The run records it for Floor's Waiting on you row, and the item stays where it is.
+  if (row.run_id && !view.headSha) await clearMergeWithheld(pool, row.run_id);
+  if (row.run_id && view.headSha && !(await withholdForFailedDod(pool, row.run_id, prNumber, view.headSha))) return;
   if (mergeBlocker(view) !== null) return;
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
@@ -806,6 +884,29 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
     const waiting = row.state === "NeedsInput" ? { waitingIn: row.state, question: question?.body ?? null } : {};
     await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merged", payload: { repo, prNumber, mergeSha: res.sha, approvers: view.approvedBy, ...waiting } });
   });
+}
+
+/**
+ * PBI 985: records on the run the Definition of Done lines the deciding check failed (the cell's last check at the PR's
+ * head, or the run's newest check when none ran at the head), the PR's head and the commit the check ran at, or clears the record when none did, writing only when it changes. Returns whether the poller may go on to merge: no line failed.
+ */
+async function withholdForFailedDod(pool: pg.Pool, runId: string, prNumber: number, headSha: string): Promise<boolean> {
+  const { sha, lines } = await failedDodAtHead(pool, runId, headSha);
+  const withheld: MergeWithheld | null = lines.length ? { prNumber, headSha, checkedSha: sha, lines } : null;
+  const r = await pool.query(
+    "update run set merge_withheld = $2::jsonb where id = $1 and merge_withheld is distinct from $2::jsonb",
+    [runId, withheld ? JSON.stringify(withheld) : null],
+  );
+  if (withheld && r.rowCount) {
+    const at = sha === headSha ? `its head ${headSha}` : `${sha}, the last commit checked, while no check has run at its head ${headSha}`;
+    console.log(`poller: not merging PR #${prNumber} while Definition of Done line ${lines.map((l) => l.line).join(", ")} fails at ${at}`);
+  }
+  return withheld === null;
+}
+
+/** PBI 985: drops the run's record of a merge withheld for a failed Definition of Done line, if it holds one. */
+async function clearMergeWithheld(pool: pg.Pool, runId: string): Promise<void> {
+  await pool.query("update run set merge_withheld = null where id = $1 and merge_withheld is not null", [runId]);
 }
 
 /** The newest question the item waits on, still unanswered and open. */

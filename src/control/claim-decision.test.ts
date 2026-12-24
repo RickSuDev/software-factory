@@ -39,4 +39,28 @@ describe("the decision a claim carries (PBI 500)", () => {
     assert.deepEqual(decisionOf([row("answer", "first", 1), row("answer", "second", 2)]), { kind: "answer", text: "second" });
     assert.equal(decisionOf([]), null);
   });
+
+  test("PBI 525: a sign-off question records the owner's whole reply, and the claim carries the note without its command", () => {
+    assert.deepEqual(decisionOf([row("changes", "/changes Cover refunds\ntoo", 1)]), { kind: "changes", text: "Cover refunds\ntoo" });
+    assert.deepEqual(decisionOf([row("approve", "/approve", 1)]), { kind: "approve", text: "" });
+    // A dashboard note has no command, and is carried as it is.
+    assert.deepEqual(decisionOf([row("changes", "Cover refunds", 1)]), { kind: "changes", text: "Cover refunds" });
+    // An answer is the answer: one that starts with a word like /changes keeps it.
+    assert.deepEqual(decisionOf([row("answer", "/changes are fine", 1)]), { kind: "answer", text: "/changes are fine" });
+  });
+});
+
+describe("a decision that answered a question saying the base fails (PBI 754)", () => {
+  const based = (answer: string, m: number): Decided => ({ ...row("answer", answer, m), base_failure: true });
+
+  test("the poller's answer or an owner's, to the base question, is marked, so the claim merges the base", () => {
+    assert.deepEqual(decisionOf([based("CI passed on b4se002", 3)]), { kind: "answer", text: "CI passed on b4se002", baseFailure: true });
+    assert.deepEqual(decisionOf([row("answer", "Which file?", 1), based("I fixed main, go again.", 4)]),
+      { kind: "answer", text: "I fixed main, go again.", baseFailure: true });
+  });
+
+  test("an answer to any other question isn't marked, nor is a base answer an older one", () => {
+    assert.deepEqual(decisionOf([row("answer", "config/app.yml wins.", 2)]), { kind: "answer", text: "config/app.yml wins." });
+    assert.deepEqual(decisionOf([based("go", 1), row("answer", "config/app.yml wins.", 2)]), { kind: "answer", text: "config/app.yml wins." });
+  });
 });

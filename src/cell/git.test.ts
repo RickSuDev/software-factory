@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -114,6 +114,41 @@ describe("shellGit", () => {
     assert.equal(git(work, "rev-parse", "HEAD"), head);
   });
 
+  test("uncommitted lists every modified, deleted, staged, renamed and untracked path, and no ignored one (PBI 535)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    assert.deepEqual(await g.uncommitted(), []);
+    writeFileSync(join(work, ".gitignore"), "dist/\n");
+    commit(work, "b.txt", "b\n");
+    commit(work, "c.txt", "c\n");
+    commit(work, "e.txt", "e\n");
+    assert.deepEqual(await g.uncommitted(), []);
+    writeFileSync(join(work, "a.txt"), "edited\n");
+    rmSync(join(work, "b.txt"));
+    writeFileSync(join(work, "c.txt"), "staged\n");
+    git(work, "add", "c.txt");
+    git(work, "mv", "e.txt", "moved name.txt");
+    mkdirSync(join(work, "notes"));
+    writeFileSync(join(work, "notes", "todo.md"), "new\n");
+    mkdirSync(join(work, "dist"));
+    writeFileSync(join(work, "dist", "out.js"), "built\n");
+    const head = git(work, "rev-parse", "HEAD");
+    assert.deepEqual((await g.uncommitted()).sort(), ["a.txt", "b.txt", "c.txt", "e.txt", "moved name.txt", "notes/todo.md"]);
+    // It only reads: nothing is staged, committed or stashed.
+    assert.equal(git(work, "rev-parse", "HEAD"), head);
+    assert.equal(git(work, "diff", "--cached", "--no-renames", "--name-only"), "c.txt\ne.txt\nmoved name.txt");
+    assert.equal(git(work, "stash", "list"), "");
+  });
+
+  test("uncommitted names both paths of a rename in the worktree column, as after git add -N (PBI 535)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    commit(work, "e.txt", "e\n");
+    renameSync(join(work, "e.txt"), join(work, "moved.txt"));
+    git(work, "add", "-N", "moved.txt");
+    assert.deepEqual((await g.uncommitted()).sort(), ["e.txt", "moved.txt"]);
+  });
+
   test("historyFrom says a branch that only adds commits on top of the pushed tip adds (PBI 741)", async () => {
     const { work } = repos();
     const g = shellGit(work, "feature");
@@ -183,6 +218,22 @@ describe("shellGit", () => {
     const at = await g.fetchBase("main");
     assert.deepEqual(await g.mergeAt("main", at), ["a.txt"]);
     assert.deepEqual(await g.mergeAt("main", at), ["a.txt"]);
+  });
+
+  test("mergesCleanly says whether the commit merges into HEAD without a conflict, and leaves the checkout as it was (PBI 928)", async () => {
+    const { pusher, work } = repos();
+    commit(pusher, "b.txt", "base\n");
+    git(pusher, "push", "-q", "origin", "main");
+    const g = shellGit(work, "feature");
+    const clean = await g.fetchBase("main");
+    const head = await g.head();
+    assert.equal(await g.mergesCleanly(clean), true);
+    commit(pusher, "a.txt", "base moved on\n");
+    git(pusher, "push", "-q", "origin", "main");
+    const conflicting = await g.fetchBase("main");
+    assert.equal(await g.mergesCleanly(conflicting), false);
+    assert.equal(await g.head(), head);
+    assert.equal(git(work, "status", "--porcelain"), "");
   });
 
   test("mergeAt finds nothing to merge once the commit is merged", async () => {

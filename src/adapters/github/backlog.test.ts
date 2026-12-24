@@ -233,6 +233,12 @@ describe("parseGitHubWebhook", () => {
     assert.deepEqual(parseGitHubWebhook(h("issue_comment"), { ...body, action: "edited" }), { kind: "ignored" });
   });
 
+  test("PBI 525: an issue_comment carries the time it was posted, from the comment's created_at", () => {
+    const body = { action: "created", repository, issue: { number: 11 }, comment: { id: 99, body: "/approve", created_at: "2026-12-12T10:00:00Z", user: { login: "pat", type: "User" } } };
+    assert.deepEqual(parseGitHubWebhook(h("issue_comment"), body),
+      { kind: "comment", externalId: "11", repo: repository.full_name, login: "pat", body: "/approve", commentId: "99", postedAt: "2026-12-12T10:00:00Z" });
+  });
+
   test("a pull_request_review submitted maps to review with the state lowercased and the author's login", () => {
     const body = { action: "submitted", repository, pull_request: { number: 5 }, review: { state: "CHANGES_REQUESTED", body: "Split it", submitted_at: "2026-11-06T01:00:00Z", user: { login: "dev", type: "User" } } };
     assert.deepEqual(parseGitHubWebhook(h("pull_request_review"), body), { kind: "review", prNumber: 5, repo: "o/r", state: "changes_requested", submittedAt: "2026-11-06T01:00:00Z", author: "dev", body: "Split it" });
@@ -267,7 +273,12 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       async request(route: string, params: Record<string, any> = {}) {
         rest.push({ route, params });
         if (route.endsWith("/dependencies/blocked_by")) return { data: [{ number: 90, state: "closed" }, { number: 91, state: "open" }] };
-        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") return { data: { number: params.issue_number, state: "closed", labels: [{ name: "factory" }, "bug"] } };
+        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") {
+          // Issue 140 is open after a reopen; 141 to 143 are closed with a reason; the rest are closed with none.
+          const reasons: Record<number, string> = { 140: "reopened", 141: "completed", 142: "not_planned", 143: "duplicate" };
+          const state = params.issue_number === 140 ? "open" : "closed";
+          return { data: { number: params.issue_number, state, state_reason: reasons[params.issue_number] ?? null, labels: [{ name: "factory" }, "bug"] } };
+        }
         return { data: [] };
       },
       async graphql(query: string, vars: Record<string, any> = {}) {
@@ -317,6 +328,15 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     assert.deepEqual(rest.map((r) => [r.route, r.params.owner, r.params.repo, r.params.issue_number]), [["GET /repos/{owner}/{repo}/issues/{issue_number}", "acme", "gadgets", 131]]);
   });
 
+  test("readIssue says how a closed issue was closed, from its state reason, and nothing for an open one (PBI 426)", async () => {
+    const { adapter } = pagedBoard(many(1));
+    const labels = ["factory", "bug"];
+    assert.deepEqual(await adapter.readIssue!("140", "acme/gadgets"), { closed: false, labels });
+    assert.deepEqual(await adapter.readIssue!("141", "acme/gadgets"), { closed: true, labels, closedAs: "completed" });
+    assert.deepEqual(await adapter.readIssue!("142", "acme/gadgets"), { closed: true, labels, closedAs: "not_planned" });
+    assert.deepEqual(await adapter.readIssue!("143", "acme/gadgets"), { closed: true, labels, closedAs: "duplicate" });
+  });
+
   test("readIssue with no repo given or known throws, and reads no board for it (PBI 520)", async () => {
     const { adapter, pages, rest } = pagedBoard(many(150));
     await assert.rejects(adapter.readIssue!("131", null), /no repo known for issue 131/);
@@ -357,4 +377,84 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
       });
     }
   }
+});
+
+describe("githubBacklog: a deleted issue counts as closed (PBI 579)", () => {
+  /** Octokit's error for GitHub answering `status`. */
+  const http = (status: number, message = "x") => Object.assign(new Error(message), { name: "HttpError", status });
+  /**
+   * An org board whose issue read throws `issue` and whose repo read throws `repo`, or answers the repo when it's unset,
+   * with Issues turned on unless `hasIssues` says otherwise.
+   */
+  function refusing(issue: Error, repo?: Error, hasIssues = true) {
+    const rest: string[] = [];
+    const client = {
+      async request(route: string, params: Record<string, any> = {}) {
+        rest.push(`${route} ${params.owner}/${params.repo}`);
+        if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}") throw issue;
+        if (route === "GET /repos/{owner}/{repo}") {
+          if (repo) throw repo;
+          return { data: { full_name: `${params.owner}/${params.repo}`, has_issues: hasIssues } };
+        }
+        return { data: {} };
+      },
+      async graphql() {
+        return {};
+      },
+    };
+    const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
+    return { adapter, rest };
+  }
+
+  test("an issue read that answers 410 Gone in a repo with Issues turned on says the issue was deleted, closed", async () => {
+    const { adapter, rest } = refusing(http(410, "This issue was deleted"));
+    assert.deepEqual(await adapter.readIssue!("131", "acme/widgets"), { closed: true, labels: [], deleted: true });
+    assert.deepEqual(rest, ["GET /repos/{owner}/{repo}/issues/{issue_number} acme/widgets", "GET /repos/{owner}/{repo} acme/widgets"]);
+  });
+
+  test("an issue read that answers 410 Gone in a repo with Issues turned off throws the issue read's error", async () => {
+    // GitHub answers 410 for every issue in a repo with Issues turned off, deleted or not.
+    const issue = http(410, "Issues are disabled for this repo");
+    const { adapter } = refusing(issue, undefined, false);
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+  });
+
+  test("an issue read that answers 404 in a repo with Issues turned off throws the issue read's error", async () => {
+    const issue = http(404, "Not Found");
+    const { adapter } = refusing(issue, undefined, false);
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+  });
+
+  test("an issue read that answers 410 Gone in a repo whose read fails throws the issue read's error", async () => {
+    const issue = http(410, "This issue was deleted");
+    const { adapter } = refusing(issue, http(404, "Not Found: the repo"));
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+  });
+
+  test("an issue read that answers 404 in a repo that reads says the issue was deleted", async () => {
+    const { adapter, rest } = refusing(http(404, "Not Found"));
+    assert.deepEqual(await adapter.readIssue!("131", "acme/widgets"), { closed: true, labels: [], deleted: true });
+    assert.deepEqual(rest, ["GET /repos/{owner}/{repo}/issues/{issue_number} acme/widgets", "GET /repos/{owner}/{repo} acme/widgets"]);
+  });
+
+  test("an issue read that answers 404 in a repo that answers 404 too throws the issue read's error", async () => {
+    const issue = http(404, "Not Found: the issue");
+    const { adapter } = refusing(issue, http(404, "Not Found: the repo"));
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+  });
+
+  test("an issue read that answers 404 in a repo whose read fails any other way throws the issue read's error", async () => {
+    const issue = http(404, "Not Found: the issue");
+    const { adapter } = refusing(issue, http(502, "Bad Gateway"));
+    await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+  });
+
+  test("an issue read that fails any other way throws, and reads no repo", async () => {
+    for (const status of [500, 502, 503, 403, 429]) {
+      const issue = http(status);
+      const { adapter, rest } = refusing(issue);
+      await assert.rejects(adapter.readIssue!("131", "acme/widgets"), (e) => e === issue);
+      assert.equal(rest.length, 1);
+    }
+  });
 });

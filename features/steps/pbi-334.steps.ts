@@ -31,6 +31,7 @@ import { ctx as p16ctx } from "./pbi-16.steps.ts";
 import { ctx as p222ctx } from "./pbi-222.steps.ts";
 import { ctx as prReviewCtx, newPass, posted, raise } from "./pbi-128.steps.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi827 } from "./pbi-827-pr-review.steps.ts";
 
 const REPO = "acme/app";
 const PR = 57;
@@ -490,6 +491,8 @@ Given("GitHub's answer comparing PR {int}'s base with the reviewed head stalls i
 });
 
 When("the cell runs the PR review", cellStep, async function () {
+  // PBI 827's PR review scenarios share the words, and run the cell from Green on PBI 389's harness.
+  if (pbi827.active(this)) return pbi827.run(this);
   await runTheCell(this);
 });
 

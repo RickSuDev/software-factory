@@ -26,7 +26,7 @@ export type Ctx = {
   root: string; origin: string; dir: string; fixtures: string;
   /** What the fake risk classifier answers at open-pr (PBI 16): a tier, or anything else as unreadable text. */
   riskAnswer: string;
-  criteria: number; nextStage: string; decision: { kind: string; text: string } | null;
+  criteria: number; nextStage: string; decision: { kind: string; text: string; baseFailure?: boolean } | null;
   lockSha: string | null; lockedFiles: string[]; prNumber: number | null; startHead: string;
   scenarios: Scenario[]; skipCriterion: number | null; greenAtRed: boolean; editLockAtRed: boolean;
   dod: string; dodJudged: Map<string, string>;
@@ -79,6 +79,16 @@ function ctx(world: object): Ctx {
 }
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+
+/**
+ * Commits what a scripted Green agent wrote, as a real Green's agent does: Green passes only with a clean working tree
+ * (PBI 535). `paths` limits the commit to those files, so a change a scenario scripts beside them stays uncommitted;
+ * with none, everything is committed. Nothing is committed when the files already match HEAD.
+ */
+export function commitWork(cwd: string, msg: string, ...paths: string[]): void {
+  git(cwd, "add", ...(paths.length ? ["--", ...paths] : ["-A"]));
+  if (git(cwd, "diff", "--cached", "--name-only")) git(cwd, "commit", "-q", "-m", msg);
+}
 const fwd = (p: string) => p.replace(/\\/g, "/");
 
 // A Cucumber Messages report with one Action and one Outcome step per scenario, in the shape classify reads.
@@ -198,6 +208,9 @@ Given("the repo's Definition of Done has the line {string}", function (line: str
 });
 
 Given("the repo's Definition of Done has these lines:", function (table: DataTable) {
+  // PBI 985's scenarios run no cell. They keep the lines for their own verdicts, through `dodLines`.
+  const own = (this as { dodLines?: (rows: Record<string, string>[]) => void }).dodLines;
+  if (own) return own(table.hashes());
   const c = ctx(this);
   c.dod = table.hashes().map((r) => `- [ ] ${r.line}`).join("\n") + "\n";
   // PBI 215's tables say what each line does "on the item's branch": a judged line reads "judged <status>", and its
@@ -252,12 +265,15 @@ function agent(c: Ctx) {
       mkdirSync(join(a.cwd, "features"), { recursive: true });
       writeFileSync(join(a.cwd, FEATURE), featureText(c.scenarios));
       writeFileSync(join(c.fixtures, "parse.ndjson"), report(c.scenarios, () => "red"));
+      // PBI 367: Specify dry-runs bdd.run, which selects every scenario written, as a repo with no tag filter's does.
+      writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, () => "red"));
     } else if (c.stage === "red") {
       writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, (s) => (c.greenAtRed && s === c.scenarios[0] ? "green" : "red")));
       if (c.editLockAtRed) appendFileSync(join(a.cwd, FEATURE), "  # edited at red\n");
     } else if (c.stage === "green") {
       writeFileSync(join(c.fixtures, "run.ndjson"), report(c.scenarios, () => "green"));
       writeFileSync(join(a.cwd, "app.txt"), "bar\n");
+      commitWork(a.cwd, "green: implementation", "app.txt");
     } else if (c.stage === "open-pr") {
       // Open-pr's summary starts with "## Problem", as the PR body must (PBI 216).
       text = "## Problem\n\nItem 482 asked for it.";

@@ -37,6 +37,7 @@ import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { brief, ctx as ci292, install as installCi, keyOf, namesWord, saysFailedOn, settled, shaOf } from "./pbi-292.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi809 } from "./pbi-809.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -101,10 +102,12 @@ function prepare(world: object) {
   run.agent = async (a, base) => {
     const judge = a.mode === "judge" || String(a.prompt).startsWith("# Definition of Done");
     if (run.stage === "green" && !judge && o.startedOn === null) o.startedOn = git(a.cwd, "rev-parse", "HEAD");
+    // The head before the call, so a Green that makes no commit can undo the commit PBI 18's agent makes (PBI 535).
+    const before = git(a.cwd, "rev-parse", "HEAD");
     const r = prev ? await prev(a, base) : await base(a);
     const skip = o.claim === 2 ? o.noCommit.next : o.noCommit.first;
     if (run.stage === "green" && !judge && skip.has(greenStarts(run))) {
-      git(a.cwd, "checkout", "-q", "--", ".");
+      git(a.cwd, "reset", "-q", "--hard", before);
       git(a.cwd, "clean", "-fdq");
     }
     return r;
@@ -324,6 +327,8 @@ Then("in the next claim the factory read CI on {string} {int} times", function (
 
 Then("the factory read CI on {string}", function (label: string) {
   if (pbi807.active(this)) return pbi807.readCi(this, label);
+  // PBI 809's claim at address runs alone, with no next claim.
+  if (pbi809.active(this)) return pbi809.readCi(this, label);
   nextClaim(this);
   const sha = shaOf(this, label);
   const all = [...firstClaim(this).calls, ...nextClaim(this).calls];

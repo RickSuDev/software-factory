@@ -157,7 +157,8 @@ describe("pollOnce", dbTest, () => {
       const onBoard = await read();
       const l = await list(cursor);
       const kept = new Set(onBoard.map((i) => i.externalId));
-      return { ...l, items: l.items.filter((i) => kept.has(i.externalId)), board: onBoard };
+      const since = l.since && ((c: string | null) => l.since!(c).filter((i) => kept.has(i.externalId)));
+      return { ...l, items: l.items.filter((i) => kept.has(i.externalId)), board: onBoard, since };
     };
   }
 
@@ -244,6 +245,17 @@ describe("pollOnce", dbTest, () => {
     assert.ok(logged.some((l) => l.includes(`reading issue ${item.ext} directly failed`)), JSON.stringify(logged));
   });
 
+  test("an item a board read leaves out whose issue was deleted is withdrawn as a closed one is, and its PR closes (PBI 579)", async () => {
+    const item = await held("InProgress", { pr: true });
+    const kept = await seed();
+    fake.adapter.readIssue = async () => ({ closed: true, labels: [], deleted: true });
+    await db.pool.query("update item set repo = $1", [REPO]);
+    boardReads(() => wholeBoard([kept]));
+    await poll();
+    assert.equal((await row(item.ext)).state, "Abandoned");
+    assert.equal(host.prs.find((p) => p.number === item.pr)!.open, false);
+  });
+
   test("a board read holding fewer than 90% of the last read's items fails the poll naming both counts, and moves nothing (PBI 520)", async () => {
     const item = await held("InProgress", { pr: true });
     await fake.adapter.close(item.ext);
@@ -284,6 +296,153 @@ describe("pollOnce", dbTest, () => {
     await poll();
     onBoard = rest.slice(0, 9);
     await poll();
+  });
+
+  const source = async () =>
+    (await db.pool.query("select cursor, board_count, full_count, short_cursor from backlog_source where id = $1", [sourceId])).rows[0];
+
+  test("an item labelled off the board two short reads held goes in once the board reads in full again (PBI 578)", async () => {
+    const rest = await Promise.all(Array.from({ length: 9 }, () => seed()));
+    const late = await fake.seed({ labels: [], repo: REPO });
+    const all = [...rest, late];
+    let onBoard = all;
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    const before = (await source()).cursor;
+
+    onBoard = rest.slice(0, 8);
+    await assert.rejects(poll(), /the board read held 8 items where the last read held 10/);
+    assert.deepEqual(await source(), { cursor: before, board_count: 8, full_count: 10, short_cursor: before });
+
+    // Labelled, then an item the short read holds changes, and a read as short as the last moves the cursor past both.
+    await seed({ externalId: late });
+    await seed({ externalId: rest[0], title: "edited" });
+    await poll();
+    assert.equal(await row(late), undefined, "a short read doesn't list an item it left out");
+    assert.notEqual((await source()).cursor, before);
+    assert.equal((await source()).short_cursor, before);
+
+    onBoard = all;
+    await poll();
+    assert.ok(await row(late), "the read in full lists the change the short reads missed");
+    const after = await source();
+    assert.equal(after.short_cursor, null);
+    assert.equal(after.full_count, 10);
+  });
+
+  test("a board that really shrank lists from each poll's cursor and never from before it shrank (PBI 578)", async () => {
+    const rest = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    let onBoard = rest;
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    onBoard = rest.slice(0, 8);
+    await assert.rejects(poll(), /under 90%/);
+    const wrapped = fake.adapter.listEligible.bind(fake.adapter);
+    let missedLists = 0;
+    fake.adapter.listEligible = async (cursor) => {
+      const l = await wrapped(cursor);
+      return { ...l, since: (c) => { missedLists++; return l.since!(c); } };
+    };
+    for (let k = 0; k < 3; k++) await poll();
+    assert.equal(missedLists, 0);
+    assert.equal((await source()).board_count, 8);
+  });
+
+  test("a board that really shrank still lists what two short reads missed once it reads in full at its new size (PBI 578)", async () => {
+    const a = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    const late = await fake.seed({ labels: [], repo: REPO });
+    let onBoard = [...a, late];
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    // The board really shrinks from 11 items to 9 and stays there.
+    onBoard = [...a.slice(0, 8), late];
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    await poll();
+    // Two first-page-only reads of the 9-item board move the cursor past a label added off that page.
+    onBoard = a.slice(0, 5);
+    await seed({ externalId: late });
+    await seed({ externalId: a[0], title: "edited" });
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    assert.equal(await row(late), undefined);
+    onBoard = [...a.slice(0, 8), late];
+    await poll();
+    assert.ok(await row(late), "the read in full at the board's new size lists the change the short reads missed");
+  });
+
+  test("a read that grew lists a missed item again on the next poll when it failed to go in (PBI 578)", async () => {
+    const a = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    const late = await fake.seed({ labels: [], repo: REPO });
+    let onBoard = [...a, late];
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    onBoard = [...a.slice(0, 8), late];
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    await poll();
+    onBoard = a.slice(0, 5);
+    await seed({ externalId: late });
+    await seed({ externalId: a[0], title: "edited" });
+    await assert.rejects(poll(), /under 90%/);
+    await poll();
+    onBoard = [...a.slice(0, 8), late];
+    const query = db.pool.query.bind(db.pool);
+    let failOnce = true;
+    (db.pool as unknown as { query: unknown }).query = (text: unknown, params?: unknown[]) => {
+      if (failOnce && typeof text === "string" && text.includes("insert into item (source_id, external_id") && params?.[1] === late) {
+        failOnce = false;
+        return Promise.reject(new Error("transient"));
+      }
+      return query(text as string, params);
+    };
+    const error = console.error;
+    console.error = () => {};
+    try {
+      await poll();
+    } finally {
+      (db.pool as unknown as { query: unknown }).query = query;
+      console.error = error;
+    }
+    assert.equal(failOnce, false);
+    assert.equal(await row(late), undefined);
+    await poll();
+    assert.ok(await row(late), "the next poll's read grows again and lists the item that failed to go in");
+  });
+
+  test("a run of reads climbing back through a count still short of the full one keeps the missed changes listed (PBI 578)", async () => {
+    const a = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    const late = await fake.seed({ labels: [], repo: REPO });
+    const all = [...a, late];
+    let onBoard = all;
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    const before = (await source()).cursor;
+    onBoard = a.slice(0, 5);
+    await assert.rejects(poll(), /under 90%/);
+    await seed({ externalId: late });
+    await seed({ externalId: a[0], title: "edited" });
+    await poll();
+    // 8 items grew past 110% of 5, but is short of 90% of 11, so the cursor from before the short reads is kept.
+    onBoard = a.slice(0, 8);
+    await poll();
+    assert.equal((await source()).short_cursor, before);
+    onBoard = all;
+    await poll();
+    assert.ok(await row(late));
+    assert.equal((await source()).short_cursor, null);
+  });
+
+  test("a read within 10% of the last read's count lists from its cursor and keeps its count as the full one (PBI 578)", async () => {
+    const rest = await Promise.all(Array.from({ length: 10 }, () => seed()));
+    let onBoard = rest;
+    boardReads(() => wholeBoard(onBoard));
+    await poll();
+    onBoard = rest.slice(0, 9);
+    await poll();
+    const s = await source();
+    assert.equal(s.short_cursor, null);
+    assert.equal(s.full_count, 9);
   });
 
   test("an item that passes the gate is Queued, with its results and readiness sha stored", async () => {
@@ -466,6 +625,48 @@ describe("pollOnce", dbTest, () => {
     assert.match(said[0], /\[B\]\(u\/102\), closed as Not Done/);
     assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
   });
+
+  test("a failed read of a child closed as completed by hand keeps the parent at Split until a read works (PBI 426)", async () => {
+    const { ext, pollSplit, moves } = await splitting();
+    await pollSplit();
+    await closedChild("101", "Done", 61);
+    await closedChild("102", "Not Done");
+    await fake.seed({ externalId: "102", labels: [], repo: REPO });
+    await fake.closeAs("102", "completed");
+    const readIssue = fake.adapter.readIssue!.bind(fake.adapter);
+    let fail = true;
+    fake.adapter.readIssue = async (id, repo) => {
+      if (fail && id === "102") throw new Error("HTTP 502 Bad Gateway");
+      return readIssue(id, repo);
+    };
+    await pollSplit();
+    assert.equal((await row(ext)).state, "Split");
+    assert.deepEqual((await fake.comments(ext)).filter((b) => b.startsWith(SPLIT_CLOSED_HEADING) || b.startsWith(SPLIT_DONE_HEADING)), []);
+    fail = false;
+    await pollSplit();
+    const parent = await row(ext);
+    assert.equal(parent.state, "Done");
+    assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Done");
+    assert.deepEqual((await moves()).slice(-1), [{ from: "Split", event: "children_done", to: "Done" }]);
+  });
+
+  for (const status of [404, 410]) {
+    test(`a Not Done child whose issue GitHub answers ${status} counts as the factory holds it, so the parent closes as Partially Done (PBI 426)`, async () => {
+      const { ext, pollSplit } = await splitting();
+      await pollSplit();
+      await closedChild("101", "Done", 61);
+      await closedChild("102", "Not Done");
+      const readIssue = fake.adapter.readIssue!.bind(fake.adapter);
+      fake.adapter.readIssue = async (id, repo) => {
+        if (id === "102") throw Object.assign(new Error("gone"), { status });
+        return readIssue(id, repo);
+      };
+      await pollSplit();
+      const parent = await row(ext);
+      assert.equal(parent.state, "Done");
+      assert.equal((await db.pool.query("select final_stage from item where id = $1", [parent.id])).rows[0].final_stage, "Partially Done");
+    });
+  }
 
   test("a Split parent whose children all closed as Not Done moves to Abandoned as Not Done and stays open on the board (PBI 451)", async () => {
     const { ext, pollSplit, moves } = await splitting();

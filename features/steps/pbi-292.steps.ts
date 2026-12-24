@@ -62,6 +62,8 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { ctx as dashCtx, dashboard, escapeRe, get, text } from "./pbi-175.steps.ts";
 import { db as db215 } from "./pbi-215.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
+import { pbi974 } from "./pbi-974.steps.ts";
 
 const repo = process.cwd();
 const ADDRESSER = "factory-pr-addresser";
@@ -198,6 +200,8 @@ export function install(world: object) {
   if (!c.replyToPerson && c.noCommitFrom === null) return;
   const prev = run.agent;
   run.agent = async (a, base) => {
+    // The head before the call, so a Green that makes no commit can undo the commit PBI 18's agent makes (PBI 535).
+    const before = git(a.cwd, "rev-parse", "HEAD");
     const r = prev ? await prev(a, base) : await base(a);
     if (c.replyToPerson && a.agent === ADDRESSER && run.stage === "address") {
       const file = /reply file is `([^`]+)`/.exec(a.prompt)?.[1];
@@ -205,8 +209,10 @@ export function install(world: object) {
       if (file && person) appendFileSync(file, JSON.stringify({ threadId: person.threadId, body: "The tax table doesn't cover exports, so this keeps the rate." }) + "\n");
     }
     const judge = a.mode === "judge" || String(a.prompt).startsWith("# Definition of Done");
-    if (c.noCommitFrom !== null && run.stage === "green" && !judge && greenStarts(run) >= c.noCommitFrom) {
-      git(a.cwd, "checkout", "-q", "--", ".");
+    // #974: Green's attempts are counted across the run's claims, the first claim's first.
+    const starts = greenStarts(run) + (pbi974.active(world) ? (run.earlierCalls ?? []).filter((x) => x.route === "/stage" && x.body.stageId === "green" && x.body.status === "started").length : 0);
+    if (c.noCommitFrom !== null && run.stage === "green" && !judge && starts >= c.noCommitFrom) {
+      git(a.cwd, "reset", "-q", "--hard", before);
       git(a.cwd, "clean", "-fdq");
     }
     return r;
@@ -309,7 +315,8 @@ const ORDINALS: Record<string, number> = { "": 1, "first ": 1, "second ": 2, "th
 
 export function brief(world: object, which: string): string {
   const n = ORDINALS[which];
-  const all = greenBriefs(world);
+  // #974: Green's briefs are counted across the run's claims, the first claim's first.
+  const all = pbi974.active(world) ? pbi974.greenBriefs(world) : greenBriefs(world);
   assert.ok(all[n - 1], `Green ran ${all.length} time(s), so it has no brief ${n}`);
   return all[n - 1];
 }
@@ -329,7 +336,7 @@ const BRIEF = "Green's (|first |second |third )brief";
 
 Then(new RegExp(`^${BRIEF} says CI failed on "([^"]+)"$`), function (which: string, label: string) {
   const b = brief(this, which);
-  const sha = shaOf(this, label);
+  const sha = pbi928.active(this) ? pbi928.sha(this, label) : shaOf(this, label);
   assert.ok(saysFailedOn(b, sha), `Green's brief doesn't say CI failed on ${sha.slice(0, 7)}:\n${b}`);
 });
 

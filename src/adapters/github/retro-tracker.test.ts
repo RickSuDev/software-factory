@@ -1,7 +1,7 @@
 // PBI 452: GitHub as the issue host a Retro files through.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { githubRetroTracker } from "./retro-tracker.ts";
+import { githubPullDiff, githubRetroTracker } from "./retro-tracker.ts";
 
 type Call = { route: string; params: Record<string, unknown> };
 
@@ -29,6 +29,18 @@ test("lists the issues carrying the label, open and closed, without pull request
     { repo: "acme/shop", number: 2, title: "b", body: "x", open: false, labels: ["retro", "factory"] },
   ]);
   assert.deepEqual(calls[0].params, { owner: "acme", repo: "shop", labels: "retro", state: "all", per_page: 100, page: 1 });
+});
+
+test("a closed issue carries why it was closed, when GitHub records a reason it knows (PBI 1028)", async () => {
+  const { tracker } = stub(() => [
+    { number: 1, title: "a", state: "closed", state_reason: "not_planned", labels: ["retro"] },
+    { number: 2, title: "b", state: "closed", state_reason: "completed", labels: ["retro"] },
+    { number: 3, title: "c", state: "closed", state_reason: null, labels: ["retro"] },
+    { number: 4, title: "d", state: "closed", state_reason: "reopened", labels: ["retro"] },
+    { number: 5, title: "e", state: "open", state_reason: "reopened", labels: ["retro"] },
+  ]);
+  assert.deepEqual((await tracker.issuesWithLabel("acme/shop", "retro")).map((i) => i.closedAs), ["not_planned", "completed", undefined, undefined, undefined]);
+  assert.ok(!("closedAs" in (await tracker.issuesWithLabel("acme/shop", "retro"))[2]));
 });
 
 test("lists every open issue whatever its labels, without pull requests (PBI 547)", async () => {
@@ -78,4 +90,26 @@ test("any other failure is thrown, so the filing is tried again", async () => {
   });
   await assert.rejects(tracker.label("acme/shop", "retro"));
   await assert.rejects(tracker.createLabel("acme/shop", { name: "retro", color: "c5def5", description: "" }));
+});
+
+test("reads a pull request's diff, and none for one GitHub has gone or can't render (PBI 917)", async () => {
+  const calls: Call[] = [];
+  let fail = 0;
+  const diff = githubPullDiff(async () => ({
+    async request(route: string, params: Record<string, unknown> = {}) {
+      calls.push({ route, params });
+      if (fail) throw failing(fail);
+      return { data: "diff --git a/x b/x\n" };
+    },
+  }));
+  assert.equal(await diff("acme/shop", 42), "diff --git a/x b/x\n");
+  assert.deepEqual(calls[0], {
+    route: "GET /repos/{owner}/{repo}/pulls/{pull_number}", params: { owner: "acme", repo: "shop", pull_number: 42, mediaType: { format: "diff" } },
+  });
+  for (const s of [404, 406, 422]) {
+    fail = s;
+    assert.equal(await diff("acme/shop", 42), null, String(s));
+  }
+  fail = 502;
+  await assert.rejects(diff("acme/shop", 42), /502/);
 });

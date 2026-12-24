@@ -13,14 +13,17 @@ import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
+import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 // The poller compares against the same hash, so a claim and a poll can never disagree about unchanged criteria.
 import { criteriaHash } from "../watcher/poller.ts";
-import type { Launcher } from "./launcher.ts";
-import { shareSlots } from "./slots.ts";
+import type { CellExit, Launcher } from "./launcher.ts";
+import { checkStalls, STALL_TIMEOUT_MS } from "./stall.ts";
+import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
+import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
 const DAY_MS = 86_400_000;
@@ -42,6 +45,8 @@ export type TickDeps = {
   controlUrl: string;
   /** The version of the loaded SOP file, pinned on a run's first claim. */
   sopVersion: string;
+  /** PBI 739: how long an attempt may go without output or a progress report before it's failed. STALL_TIMEOUT_MS by default. */
+  stallTimeoutMs?: number;
   /** Where a tick that runs long warns, and the clock that times it (PBI 134). */
   slow?: Slow;
   /** Failed CI reads kept across ticks, so a long red main doesn't re-read every commit each tick. Absent, each pass reads afresh. */
@@ -50,12 +55,16 @@ export type TickDeps = {
   filesMemo?: FilesMemo;
   /** PBI 369: each repo's `failed_recheck_hours` kept across ticks. Absent, each pass reads config.yml afresh. */
   recheckHours?: RecheckHoursMemo;
+  /** PBI 960: what the live evidence check read from GitHub, kept across ticks. Absent, each pass reads afresh. */
+  liveEvidence?: LiveEvidenceMemo;
   /**
    * The transaction each claim runs in, its pick, lease and pins (PBI 582). The worker runs it on its lock connection,
    * so a claim holds an item's row lock only while the worker's lock session lives, and can't commit once that session
    * has ended. withTx on the pool by default.
    */
   claimTx?: <T>(fn: (c: pg.PoolClient) => Promise<T>) => Promise<T>;
+  /** PBI 960: the factory as it runs now, which the live evidence check reads. Absent, no item's live evidence is checked. */
+  factory?: RunningFactory;
 };
 export type TickResult = { started: string[]; stopped: string[]; expired: string[] };
 
@@ -88,8 +97,11 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   // The kill switch stops every cell with a live lease and starts nothing. Their leases then run out as usual.
   if (d.killFlag || factory("kill")) {
     w.step("stopping every cell");
-    for (const { execution_name } of await liveCells(d)) {
+    for (const { execution_name, run_id, generation } of await liveCells(d)) {
       await isolated(`stopping ${execution_name}`, async () => {
+        // PBI 739: the claim is marked stopped first, so the stall check never charges a try for the exit the factory
+        // caused, should the kill switch be cleared before the lease runs out. Lease expiry stops its attempt as before.
+        await d.pool.query("update run set cell_stopped_generation = $2 where id = $1", [run_id, generation]);
         await d.launcher.stop(execution_name);
         result.stopped.push(execution_name);
       });
@@ -99,13 +111,38 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
 
   await applyItemOverrides(d, overrides, result);
   w.step("expiring leases");
-  result.expired = await withTx(d.pool, (c) => expireLeases(c, d.now));
+  const exits = await deadCells(d);
+  result.expired = await withTx(d.pool, (c) => expireLeases(c, d.now, exits));
+  // PBI 739: after the leases that ran out, so a dead cell's attempt is stopped as before, an attempt whose live cell
+  // went silent past the stall timeout, or whose cell exited without a result, is failed and its lease released.
+  w.step("checking for stalled attempts");
+  await isolated("the stall check", async () => {
+    await checkStalls({
+      pool: d.pool, now: d.now, stallTimeoutMs: d.stallTimeoutMs ?? STALL_TIMEOUT_MS,
+      exited: async (name) => (await d.launcher.hasExited?.(name)) ?? false,
+      // PBI 719: a launcher that keeps how its cells ended hands the exit code and last lines to the failed attempt.
+      // It waits for the exit only while the launcher's watch may still read it, and fails the attempt without it after.
+      ...(d.launcher.exited ? {
+        exit: async (name: string) =>
+          (await d.launcher.exited!(name)) ?? ((await d.launcher.watching?.(name)) ? "pending" as const : null),
+      } : {}),
+    });
+  });
+  w.step("tidying cell watches");
+  await tidyCells(d);
   w.step("chasing questions");
   await chaseQuestions(d);
   w.step("reminding feature change requests");
   await chaseFeatureChanges(d);
   w.step("polling merged CI");
   await pollMergedCi(d);
+  if (d.factory) {
+    w.step("checking live evidence");
+    await checkLiveEvidence({
+      pool: d.pool, repoHost: d.repoHost, backlogFor: d.backlogFor, now: d.now, factory: d.factory,
+      ...(d.liveEvidence ? { memo: d.liveEvidence } : {}),
+    });
+  }
   w.step("re-checking Failed items");
   await recheckFailed(d);
   // Prepare restart (PBI 140): cells are told to stop at their next renewal and wrap up in their own time. The scheduler
@@ -125,6 +162,48 @@ async function liveCells(d: TickDeps) {
      where i.state = 'InProgress' and i.lease_expires > $1 and r.execution_name is not null`,
     [d.now],
   )).rows;
+}
+
+/**
+ * PBI 719: how the cell of each InProgress item whose lease has run out ended, by item ID, for the cells the launcher
+ * says have exited. A cell still running, or one the launcher can't tell about, is left out, and so is one whose read
+ * failed, so its attempt gets only the lease message. Read before the transaction that expires the leases, so no row
+ * lock waits on Docker.
+ */
+async function deadCells(d: TickDeps): Promise<Map<string, CellExit>> {
+  const exits = new Map<string, CellExit>();
+  const exited = d.launcher.exited?.bind(d.launcher);
+  if (!exited) return exits;
+  const { rows } = await d.pool.query<{ item_id: string; execution_name: string }>(
+    `select i.id as item_id, r.execution_name
+     from item i join lateral (select * from run where run.item_id = i.id and run.ended_at is null order by run.run_number desc limit 1) r on true
+     where i.state = 'InProgress' and i.lease_expires < $1 and r.execution_name is not null`,
+    [d.now],
+  );
+  for (const { item_id, execution_name } of rows) {
+    await isolated(`reading how ${execution_name} exited`, async () => {
+      const exit = await exited(execution_name);
+      if (exit) exits.set(item_id, exit);
+    });
+  }
+  return exits;
+}
+
+/**
+ * PBI 719: has the launcher forget how the cells no InProgress item's open run names ended, once the sweep has read
+ * them, and watch every cell such a run names. A cell of an InProgress item stays watched, so the sweep can still read
+ * how it ended when that item's lease runs out.
+ */
+async function tidyCells(d: TickDeps): Promise<void> {
+  const tidy = d.launcher.tidy?.bind(d.launcher);
+  if (!tidy) return;
+  await isolated("tidying cell watches", async () => {
+    const { rows } = await d.pool.query<{ execution_name: string }>(
+      `select r.execution_name from item i join run r on r.item_id = i.id and r.ended_at is null
+       where i.state = 'InProgress' and r.execution_name is not null`,
+    );
+    await tidy(rows.map((r) => r.execution_name));
+  });
 }
 
 async function itemRow(c: pg.Pool | pg.PoolClient, itemId: string) {
@@ -221,6 +300,9 @@ async function requeue(d: TickDeps, itemId: string) {
     await c.query("update item set held = false where id = $1", [itemId]);
     await clearItemOverrides(c, itemId);
     if (!row || (row.state !== "Failed" && row.state !== "Abandoned")) return;
+    // A requeue is a fresh start, so the open run's count of cell deaths starts again from 0 (PBI 549). Without this, an
+    // item that went to Failed through cell_died would go straight back to Failed the next time its cell died.
+    await c.query("update run set cell_deaths = 0, cell_death_stage = null where item_id = $1 and ended_at is null", [itemId]);
     // PBI 440: the merged work is already on main, so the item is Accepted on its run and waits on main. It's Done once
     // CI passes on a main commit that contains the merge and still holds the run's feature files (settleBranches).
     if (row.state === "Failed" && row.run_id && mergeSha) {
@@ -339,7 +421,7 @@ export type CiMemo = Map<string, number>;
 export type FilesMemo = Map<string, boolean>;
 const FILES_MEMO_MAX = 10_000;
 
-type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo">;
+type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo" | "factory">;
 
 /**
  * An Accepted item is Done once CI on its merge commit passes, and Failed when it never reports within an hour. A red
@@ -525,10 +607,14 @@ async function verdictOn(d: MergedCiDeps, status: Status, row: MergeRow): Promis
   // PBI 423: no check failed and none still runs, and one was cancelled, as when a later merge's push cancelled it.
   if (state === "cancelled") return { kind: "wait", why: "cancelled" };
   if (state !== "failure") return { kind: "not yet" };
+  // CI runs the scenarios on several machines, and the first to fail ends before the others. Charging it then would
+  // leave their failing tests out of the bug item, so the verdict waits for every check, for up to an hour.
+  const mergeRuns = await d.repoHost.checkRuns(repo, row.merge_sha);
+  if (mergeRuns.some((r) => r.status === "pending") && !late) return { kind: "not yet" };
 
   const parent = await d.repoHost.firstParent(repo, row.merge_sha);
   const parentRuns = parent ? await d.repoHost.checkRuns(repo, parent) : [];
-  const cmp = compareWithParent(await d.repoHost.checkRuns(repo, row.merge_sha), parentRuns);
+  const cmp = compareWithParent(mergeRuns, parentRuns);
   // A failed check still running on the first parent can't be compared yet. After an hour it counts as passed there.
   if (cmp.verdict === "undecided" && !late) return { kind: "not yet" };
   // No check failed on the merge: its only unpassed runs were cancelled, as when a later merge's push cancelled them
@@ -577,13 +663,13 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
     `select i.id as item_id, r.id as run_id, r.repo_id, r.merge_sha, r.pr_number, repo.url as repo_url, i.source_id, i.external_id,
        (select max(e.at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted') as merged_at
      from item i join run r on r.item_id = i.id and r.ended_at is null and r.merge_sha is not null join repo on repo.id = r.repo_id
-     where i.state = 'Accepted' and r.waits_on_branch is null
+     where i.state = 'Accepted' and r.waits_on_branch is null and r.live_evidence is null
      order by merged_at nulls last`,
   );
   for (const row of r.rows) {
     await isolated(`polling CI for item ${row.item_id}`, async () => {
       const v = await verdictOn(d, status, row);
-      if (v.kind === "passed") return void (await withTx(d.pool, (c) => transitionItem(c, row.item_id, "dod_verified", system)));
+      if (v.kind === "passed") return void (await passedOnMain(d, row));
       if (v.kind === "not yet") return;
       if (v.kind === "wait") {
         await withTx(d.pool, (c) => waitOnMain(d, c, row, v));
@@ -606,6 +692,23 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
       await charge(d, row, v.body, checks);
     });
   }
+}
+
+/**
+ * CI passed on main for the item's merge. It's Done, unless its PR's "Live evidence" section names evidence (PBI 960):
+ * then the run records it and the item stays Accepted until checkLiveEvidence sees the running factory show it. Only an
+ * item of the repo the running factory runs is held so: the factory can't show a change merged into another repo.
+ * `also` runs in the same transaction either way.
+ */
+async function passedOnMain(d: MergedCiDeps, row: { item_id: string; run_id: string; pr_number: number | null; repo_url: string },
+  also?: (c: pg.PoolClient) => Promise<unknown>) {
+  const repo = repoName(row.repo_url);
+  const evidence = isFactoryRepo(d.factory, repo) ? await evidenceOfPr(d.repoHost, repo, row.pr_number) : null;
+  await withTx(d.pool, async (c) => {
+    await also?.(c);
+    if (evidence) await c.query("update run set live_evidence = $2 where id = $1", [row.run_id, JSON.stringify(evidence)]);
+    else await transitionItem(c, row.item_id, "dod_verified", system);
+  });
 }
 
 /** Fails the item and comments why. With `broke`, the merge broke main: the break is recorded in the same transaction. */
@@ -663,12 +766,12 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
       if (green) await d.pool.query("update main_break set cleared_at = $2, cleared_sha = $3 where id = $1", [b.id, d.now, green]);
     });
   }
-  const waiting = await d.pool.query<{ item_id: string; run_id: string; merge_sha: string; branch: string; repo_url: string; files: string[] | null; requeued: boolean }>(
-    `select i.id as item_id, r.id as run_id, r.merge_sha, r.waits_on_branch as branch, repo.url as repo_url, r.locked_files as files,
+  const waiting = await d.pool.query<{ item_id: string; run_id: string; merge_sha: string; pr_number: number | null; branch: string; repo_url: string; files: string[] | null; requeued: boolean }>(
+    `select i.id as item_id, r.id as run_id, r.merge_sha, r.pr_number, r.waits_on_branch as branch, repo.url as repo_url, r.locked_files as files,
        (select e.payload->>'event' from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted'
         order by e.at desc, e.id desc limit 1) = 'requeued_merged' as requeued
      from item i join run r on r.item_id = i.id and r.ended_at is null and r.merge_sha is not null join repo on repo.id = r.repo_id
-     where i.state = 'Accepted' and r.waits_on_branch is not null
+     where i.state = 'Accepted' and r.waits_on_branch is not null and r.live_evidence is null
      order by (select max(e.at) from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted') nulls last`,
   );
   for (const row of waiting.rows) {
@@ -683,10 +786,7 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
         await d.pool.query("update run set features_missing = $2 where id = $1", [row.run_id, missing]);
         return;
       }
-      await withTx(d.pool, async (c) => {
-        await c.query("update run set features_missing = null where id = $1", [row.run_id]);
-        await transitionItem(c, row.item_id, "dod_verified", system);
-      });
+      await passedOnMain(d, row, (c) => c.query("update run set features_missing = null where id = $1", [row.run_id]));
     });
   }
 }
@@ -718,16 +818,24 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * a failed start sent back to Queued is never claimed twice in one tick, and either ends the starts of other work.
  * A Start now item is the exception to the limit and to review_capacity: it's claimed on the tick, in a cell over the
  * limit if every slot is taken, and counts as running (PBI 712).
+ * PBI 735: the slot kept for a PR item waiting on CI is lent to the next item in claim order, at or over review_capacity
+ * too, though there never to an item whose run resumes at open-pr. Once CI on the lender's PR finishes and no slot is
+ * free, the tick recalls the loan. PBI 897: so is the slot kept for an InReview PR item waiting on a reviewer, recalled
+ * once the review sends it back. #921: and the slot kept for one waiting on CI at address or green, or on a person in
+ * NeedsInput or FeatureChangeRequest, recalled once it can be claimed again. A borrower that handed back a recalled loan returns its slot to the lender.
  */
 async function startNext(d: TickDeps, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
     "select current_wip, review_capacity, usage_paused_until from wip_policy limit 1",
   )).rows[0];
   if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
-  const counts = (await d.pool.query<{ running: number; resuming: boolean; start_now: boolean; broken: boolean }>(
+  const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: boolean; broken: boolean }>(
     `select
        exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
+       (select count(*)::int from item i where i.state = 'InProgress' and exists (select from override o where o.scope = 'item'
+         and o.kind = 'start_now' and o.target_id = i.id and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())))
+         as running_start_now,
        exists (select from override o join item i on i.id = o.target_id where o.scope = 'item' and o.kind = 'start_now'
          and o.cleared_at is null and (o.expires_at is null or o.expires_at > now()) and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
@@ -741,17 +849,32 @@ async function startNext(d: TickDeps, result: TickResult) {
   // its cell counts as running, so once main passes, items are claimed only under the limit again.
   // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other.
   if (await mainIsRed(d.pool)) {
-    const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+    const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
     while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
     return;
   }
+  // PBI 735: once the tick's claims are done, a loan whose lender can be claimed with no slot free is recalled.
+  const ci: { skip?: Set<string> } = {};
+  await claimFree(d, result, policy, counts, ci);
+  await recallLoans(d, policy.current_wip, ci.skip);
+}
+
+/** The claims into the free slots under the WIP limit, and Start now's over it. `ci.skip` gets the tick's CI read. */
+async function claimFree(
+  d: TickDeps, result: TickResult, policy: { current_wip: number; review_capacity: number },
+  counts: { running: number; running_start_now: number; start_now: boolean; broken: boolean }, ci: { skip?: Set<string> },
+) {
   let free = policy.current_wip - counts.running;
-  // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot and no Start
-  // now item to claim stops here. It asks the repo host nothing.
-  if (free <= 0 && (!counts.start_now || counts.broken)) return;
+  // PBI 897: a slot a borrower handed back on a recalled review loan is its lender's, even when a Start now cell fills
+  // the count. One handed back on a CI loan goes to its lender only when a slot is free, as under PBI 735.
+  const returned = await returnedLoans(d.pool);
+  // PBI 712: a Start now item is claimed even with every slot taken, so only a factory with no free slot, no slot handed
+  // back and no Start now item to claim stops here. It asks the repo host nothing.
+  if (free <= 0 && returned.length === 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
-  // finishes or the 60-minute cap is up. Read once per tick. PBI 711: a PR item's slot stays kept for it all the same.
-  const skip = await waitingOnCi(d.pool, d.repoHost, d.now);
+  // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
+  const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
+  ci.skip = skip;
   // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work and ahead of
   // Start now too. With no such bug item, no claim is tried for one. A bug item this tick tried is never tried again in
   // it, even one a failed start sent back to Queued.
@@ -759,13 +882,42 @@ async function startNext(d: TickDeps, result: TickResult) {
     "select bug_item_id as id from main_break where cleared_at is null and bug_item_id is not null")).rows.map((r) => r.id);
   if (bugs.length > 0) while (free > 0 && (await startOne(d, { bugOnly: true, skip }, result)) === "started") free--;
   const tried = new Set([...skip, ...bugs]);
-  const work = free > 0 ? await prWork(d.pool) : [];
+  // PBI 897: each lender whose borrower handed back its recalled loan is claimed into the slot handed back, ahead of the
+  // kept slots and the rest. For a loan lent while the lender waited on a reviewer, a Start now cell over the limit may
+  // still fill the count (PBI 712), so the claim doesn't wait for a free slot then: it's claimed while the count, less
+  // the running Start now cells, is under the limit. The Start now cell is never the one to hand back. A slot a standing
+  // break's bug item took is gone, though, and while a break stands nothing goes over the limit (PBI 712), so then the
+  // lender waits for a free slot as under PBI 735. A loan lent while CI ran works as under PBI 735: its lender is
+  // claimed only into a free slot.
+  // Each returned loan is settled on this tick, claimed or not, so its slot goes back once only. A lender that can't be
+  // claimed now takes a free slot later.
+  if (returned.length > 0) await settleReturned(d.pool, returned.map((r) => r.borrower));
+  for (const { lender, duringReview } of returned) {
+    if (tried.has(lender)) continue;
+    if (free <= 0 && (!duringReview || counts.broken || free + counts.running_start_now <= 0)) continue;
+    const outcome = await startOne(d, { only: [lender], skip: tried }, result);
+    tried.add(lender);
+    if (outcome === "halt") return;
+    if (outcome === "started") free--;
+  }
+  const work = free > 0 ? await lendingWork(d.pool, skip) : [];
   const share = shareSlots(free, work, policy.review_capacity);
-  // A kept slot whose item can't be claimed now, InReview or waiting on CI, stays empty. Each item is tried once.
+  // A kept slot whose item can't be claimed now, one held by a running dependency say, stays empty. Each item is tried once.
   for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
   const others = new Set([...tried, ...work.map((w) => w.id)]);
   for (let free = share.others; free > 0; free--) {
     const outcome = await startOne(d, { skip: others }, result);
+    if (outcome === "halt") return;
+    if (outcome === "none") break;
+  }
+  // PBI 735: the slot kept for a PR item waiting on CI, or on a reviewer (PBI 897), takes the next item in claim order, on loan, after the free
+  // slots, so a claim a free slot could take holds no loan. At or over review capacity, no item whose run resumes at
+  // open-pr takes one, so no PR opens from a lent slot. No Start now item takes one either: its cell is never told to
+  // hand back (PBI 712), so the Start now claims below take it over the limit, with no loan to recall.
+  const capped = work.filter((w) => w.pr).length >= policy.review_capacity;
+  const review = new Set(work.filter((w) => w.review).map((w) => w.id));
+  for (const lender of share.lent) {
+    const outcome = await startOne(d, { skip: others, lentBy: lender, lentDuringReview: review.has(lender), noOpenPr: capped, noStartNow: true }, result);
     if (outcome === "halt") return;
     if (outcome === "none") break;
   }
@@ -780,9 +932,60 @@ async function startNext(d: TickDeps, result: TickResult) {
   while ((await startOne(d, { startNowOnly: true, skip: once }, result)) === "started");
 }
 
+/**
+ * PBI 735: the PR work, each item marked `lending` when it's a PR item waiting on CI at pr-review: Queued at pr-review
+ * while CI on its PR's head still runs (`skip`). #921: at address or green too.
+ * PBI 897: a PR item InReview, its PR waiting on a reviewer, is marked `lending` too, since it can't be claimed until
+ * the review sends it back. #921: and so is one waiting on a person, in NeedsInput with its question unanswered, or in
+ * FeatureChangeRequest until the Product Owner decides. `lendsSlot` holds the rule.
+ * PBI 899: each PR item waiting on CI, at any stage, is marked `waiting`, so it ranks behind the ones with work to do now.
+ * A lender still waiting whose slot a borrower holds now takes no part in the sharing: its slot is already filled.
+ * Once it can be claimed (CI finished, the review sent it back, the question was answered or the Product Owner decided) it keeps its slot again, so a free slot claims it,
+ * or its loan is recalled.
+ */
+async function lendingWork(pool: pg.Pool, skip: Set<string>) {
+  const work = await prWork(pool);
+  const prs = work.filter((w) => w.pr).map((w) => w.id);
+  const ready = new Set(work.filter((w) => w.ready).map((w) => w.id));
+  const rows = prs.length === 0 ? [] : (await pool.query<{ id: string; state: string; next_stage: string | null }>(
+    `select i.id, i.state, (select r.next_stage from run r where r.item_id = i.id and r.ended_at is null
+       order by r.started_at desc limit 1) as next_stage
+     from item i where i.id = any($1::uuid[])`,
+    [prs])).rows.filter((r) => lendsSlot({ state: r.state, nextStage: r.next_stage, ciRunning: skip.has(r.id), answered: ready.has(r.id) }));
+  const review = new Set(rows.filter((r) => r.state === "InReview").map((r) => r.id));
+  const lenders = new Set(rows.map((r) => r.id));
+  // A lender still waiting whose slot is out on loan already has it filled by its borrower, so it neither keeps a slot
+  // nor lends one again this tick: its kept slot is lent once, and no other item's kept slot goes to a second loan.
+  // Once it can be claimed it keeps a slot as before, so a free slot claims it this tick.
+  const lent = work.length === 0 ? new Set<string>() : new Set((await pool.query<{ lender: string }>(
+    `select distinct lent_by as lender from item
+     where state = 'InProgress' and lent_by = any($1::uuid[]) and lent_generation = lease_generation`,
+    [work.map((w) => w.id)])).rows.map((r) => r.lender));
+  return work.map((w) => lent.has(w.id) && lenders.has(w.id)
+    ? { ...w, keeps: false, lending: false, review: false, waiting: w.pr && skip.has(w.id) }
+    : { ...w, lending: lenders.has(w.id), review: review.has(w.id), waiting: w.pr && skip.has(w.id) });
+}
+
+/**
+ * PBI 735: recalls each loan whose lender, a PR item, can be claimed now that CI on its PR has finished, its review
+ * sent it back (PBI 897), or its question was answered or its feature change request decided (#921), while no slot is free for it. The borrower's cell is then told on its lease renewal to hand back its claim at its next stage
+ * boundary, and the lender is claimed into the slot on the tick after. With a free slot, this tick claimed the lender
+ * already. `skip` is the tick's CI read, made here only when a loan is open.
+ */
+async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefined) {
+  const loans = await openLoans(d.pool);
+  if (loans.length === 0) return;
+  const running = (await d.pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress'")).rows[0].n;
+  if (running < wip) return;
+  const waiting = skip ?? (await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost));
+  const claimable = new Set((await prWork(d.pool)).filter((w) => w.pr && w.keeps && w.ready && !waiting.has(w.id)).map((w) => w.id));
+  for (const { borrower, lender } of loans) if (claimable.has(lender)) await recallLoan(d.pool, borrower);
+}
+
 /** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
- * the one PR item a kept slot may take (PBI 711), and Start now claims over the limit (PBI 712). */
-type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[] };
+ * the one PR item a kept slot may take (PBI 711), Start now claims over the limit (PBI 712), and a claim into a lent
+ * slot (PBI 735). */
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
@@ -854,6 +1057,10 @@ async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
       "select r.next_stage, r.config_sha, i.source_id, i.external_id from run r join item i on i.id = r.item_id where r.id = $1",
       [claim.runId],
     )).rows[0];
+    // A claimed run is the cell's again, so the poller isn't passing its PR over for a failed Definition of Done line
+    // any more: the record of that goes, and the next poll at the PR's head writes it again if a line still fails
+    // there (PBI 985).
+    await c.query("update run set merge_withheld = null where id = $1 and merge_withheld is not null", [claim.runId]);
     // A run's first claim pins the repo, its config commit and the SOP, and records the criteria it started from.
     // Any failure rolls the claim back, so the item stays where it was.
     if (run.config_sha === null) {

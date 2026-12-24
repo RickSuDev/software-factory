@@ -2,6 +2,7 @@
 // floor() reads the rows from the database. twoLists puts them in order and makes sure no item shows twice. Today's
 // Floor, the SPA's Floor and GET /v1/floor all show what it returns.
 import type { CiFailure, Issue, OpenPr } from "../api/shapes.ts";
+import type { MergeWithheld } from "../watcher/merge.ts";
 
 /** "Production Line" holds up to this many rows, the InProgress items included. */
 export const PRODUCTION_LINE_ROWS = 10;
@@ -12,9 +13,10 @@ export type PartOf = { id: string; external_id: string } | null;
 /**
  * What a row of "Waiting on you" waits on. A question or sign-off waits from the oldest open question's asked_at. An
  * item in review waits from its move to InReview, a Not ready item from its move to NotReady, one that failed on main
- * from its move to Failed, and a feature change request (PBI 366) from its move to FeatureChangeRequest.
+ * from its move to Failed, and a feature change request (PBI 366) from its move to FeatureChangeRequest. An Accepted item
+ * whose live evidence is overdue (PBI 960) waits from when the running factory began running a commit with its merge.
  */
-export type WaitingWhy = "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change";
+export type WaitingWhy = "sign-off" | "question" | "review" | "not-ready" | "failed-on-main" | "feature-change" | "live-evidence";
 
 export type WaitingOnYouRow = Issue & OpenPr & {
   id: string; title: string; state: string;
@@ -29,6 +31,13 @@ export type WaitingOnYouRow = Issue & OpenPr & {
   rechecked?: Date | null;
   /** True for an item in FeatureChangeRequest (PBI 366). */
   feature_change?: boolean;
+  /** PBI 960: the live evidence check, what the factory found and the commit it runs, for an item whose evidence is overdue. */
+  live_evidence?: { check: string; found: string; commit: string };
+  /**
+   * PBI 985: set while the poller passes the item's PR over because the cell's last Definition of Done check at its
+   * head failed a line: the PR, the head and each failed line.
+   */
+  merge_withheld?: MergeWithheld;
   partOf: PartOf;
 };
 
@@ -66,6 +75,8 @@ export type FailedRow = Issue & {
   failed_at: Date | null;
   /** The event it went to Failed on: `retries_exhausted`, `dod_failed`, or another. */
   event: string | null;
+  /** PBI 549: the stage its move to Failed names, the one its cell died at three times in a row, or null. */
+  stage: string | null;
   partOf: PartOf;
 };
 

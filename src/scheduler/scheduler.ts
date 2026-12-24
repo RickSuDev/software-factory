@@ -88,7 +88,6 @@ async function isolated(what: string, fn: () => Promise<void>): Promise<void> {
   }
 }
 
-/** One tick. One that runs for 5 minutes warns, and again every 5 minutes, naming the step it is in (PBI 134). */
 /** #826: true while the rate-limit tracker holds the tick's installation's background reads back. */
 function held(d: TickDeps): boolean {
   return d.rateLimits?.limits.backgroundHold(d.rateLimits.installation) != null;
@@ -103,6 +102,7 @@ async function ciSkip(d: TickDeps): Promise<Set<string>> {
   return waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
 }
 
+/** One tick. One that runs for 5 minutes warns, and again every 5 minutes, naming the step it is in (PBI 134). */
 export async function tick(d: TickDeps): Promise<TickResult> {
   const w = watch(SLOW_TICK_MS, SLOW_TICK_MS, (ms, step) => `slow: the scheduler tick has run for ${minutes(ms)}, in step "${step}"`, d.slow);
   return watched(w, () => tickSteps(d, w));

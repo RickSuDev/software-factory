@@ -520,6 +520,37 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.pendingChecksOnSha("o/r", "abc"), ["ci", "e2e", "deploy/preview"]);
   });
 
+  test("commitStatusesOnSha names each commit status by context with its state, and none when none reported (#725)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 2, statuses: [
+        { context: "deploy/preview", state: "pending" },
+        { context: "license", state: "error" },
+      ] }),
+    });
+    assert.deepEqual(await host.commitStatusesOnSha!("o/r", "abc"), [
+      { context: "deploy/preview", state: "pending" },
+      { context: "license", state: "error" },
+    ]);
+    assert.equal(calls[0].params.ref, "abc");
+    const none = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 0, statuses: [] }) });
+    assert.deepEqual(await none.host.commitStatusesOnSha!("o/r", "abc"), []);
+  });
+
+  test("requiredChecks names the checks a branch's protection and rulesets require, once each, and none when neither does (#725)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks": () => ({ contexts: ["ci"], checks: [{ context: "ci" }, { context: "lint" }] }),
+      "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => ([
+        { type: "pull_request" },
+        { type: "required_status_checks", parameters: { required_status_checks: [{ context: "scenarios" }, { context: "lint" }] } },
+      ]),
+    });
+    assert.deepEqual(await host.requiredChecks!("o/r", "main"), ["ci", "lint", "scenarios"]);
+    assert.ok(calls.every((c) => c.params.branch === "main"));
+    // A branch without protection answers 404, and so does one the App can't read the protection of.
+    const none = stubGitHub({ "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => [] });
+    assert.deepEqual(await none.host.requiredChecks!("o/r", "main"), []);
+  });
+
   test("ciChecksOnSha names each check run with its verdict and URL, and gives null when none reported (PBI 229)", async () => {
     const run = (name: string, status: string, conclusion: string | null) => ({ name, status, conclusion, html_url: `https://github.com/o/r/runs/${name}` });
     const { host, calls } = stubGitHub({

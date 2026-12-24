@@ -4,7 +4,7 @@ import { TimedOctokit } from "./timed.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type CommitStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -353,6 +353,34 @@ async function pendingChecksOn(gh: GitHubClient, r: { owner: string; repo: strin
   return [...runs.filter((c) => c.status !== "completed").map((c) => c.name), ...statuses.filter((s) => s.state === "pending").map((s) => s.context)];
 }
 
+/** #725: each commit status on the sha, by context, as the combined status lists it, apart from its check runs. */
+async function statusesOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<CommitStatus[]> {
+  // ponytail: the combined status's first page, as pendingChecksOn reads.
+  const statuses = ((await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha })).data.statuses ?? []) as { context: string; state: string }[];
+  return statuses.map((s) => ({ context: s.context, state: (["success", "failure", "error"].includes(s.state) ? s.state : "pending") as CommitStatus["state"] }));
+}
+
+/**
+ * #725: the checks a PR into `branch` must pass, by name, once each: those its classic protection requires, then those
+ * its rulesets do. Protection the App can't read, or a branch without it, adds none: reading it needs `administration:
+ * read`, which the factory doesn't ask for, while the rulesets that apply to a branch are open to any reader.
+ */
+async function requiredOn(gh: GitHubClient, r: { owner: string; repo: string }, branch: string): Promise<string[]> {
+  const unread = (e: unknown) => {
+    const status = (e as { status?: number }).status;
+    if (status === 403 || status === 404) return null;
+    throw e;
+  };
+  const classic = await gh.request("GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks", { ...r, branch })
+    .then((x) => x.data as { contexts?: string[]; checks?: { context: string }[] }, unread);
+  const rules = await gh.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { ...r, branch })
+    .then((x) => x.data as { type: string; parameters?: { required_status_checks?: { context: string }[] } }[], unread);
+  return [...new Set([
+    ...(classic?.contexts ?? []), ...(classic?.checks ?? []).map((c) => c.context),
+    ...(rules ?? []).filter((x) => x.type === "required_status_checks").flatMap((x) => (x.parameters?.required_status_checks ?? []).map((c) => c.context)),
+  ])];
+}
+
 /**
  * Each check run on the sha, by name: neutral and skipped pass, as checksOn reads them, a cancelled run is `cancelled`
  * (PBI 423), and any other end fails.
@@ -522,6 +550,14 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
 
     async ciChecksOnSha(repo, sha) {
       return namedChecksOn(await client(), split(repo), sha);
+    },
+
+    async commitStatusesOnSha(repo, sha) {
+      return statusesOn(await client(), split(repo), sha);
+    },
+
+    async requiredChecks(repo, branch) {
+      return requiredOn(await client(), split(repo), branch);
     },
 
     async rerunChecksOnSha(repo, sha, checks) {

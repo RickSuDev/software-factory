@@ -1,8 +1,8 @@
 // PBI 728: the reads of CI for the items waiting on it run at once, one per commit.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { CiCheck } from "../adapters/types.ts";
-import { capsOf, heldOnCi, withinCap, type CiWait } from "./ci-wait.ts";
+import type { CiCheck, CommitStatus } from "../adapters/types.ts";
+import { capsOf, ciOnHead, heldOnCi, heldOnHead, withinCap, type CiWait, type HeadWait } from "./ci-wait.ts";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const ago = (min: number) => new Date(NOW.getTime() - min * 60_000);
@@ -107,5 +107,60 @@ describe("capsOf and withinCap", () => {
     const waits = [{ ...wait("A", "c1", ago(61), "acme/widgets"), capMs: 90 * 60_000 }, { ...wait("B", "c2", ago(61), "acme/widgets"), capMs: 60 * 60_000 }];
     assert.deepEqual(withinCap(waits, new Map([["acme/widgets", 120 * 60_000]]), NOW).map((w) => w.itemId), ["A"], "main's higher cap holds none past the cell's");
     assert.deepEqual(withinCap(waits, caps, NOW).map((w) => w.itemId), ["A"], "main's lower cap frees none before the cell's");
+  });
+});
+
+describe("ciOnHead and heldOnHead (#725)", () => {
+  type Head = { runs?: CiCheck[] | null; statuses?: CommitStatus[]; required?: string[]; head?: string | null; fail?: boolean };
+  const check = (name: string, conclusion: CiCheck["conclusion"]) => ({ name, conclusion, url: "" });
+  function headHost(by: Record<string, Head>) {
+    const of = (repo: string, sha: string) => {
+      const h = by[`${repo}@${sha}`] ?? {};
+      if (h.fail) throw new Error("boom");
+      return h;
+    };
+    return {
+      async prState(repo: string, n: number) {
+        return { merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, headSha: by[`${repo}#${n}`]?.head ?? null };
+      },
+      async ciChecksOnSha(repo: string, sha: string) { return of(repo, sha).runs ?? null; },
+      async commitStatusesOnSha(repo: string, sha: string) { return of(repo, sha).statuses ?? []; },
+      async requiredChecks(repo: string) { return by[`${repo}@main`]?.required ?? []; },
+    };
+  }
+  const R = "acme/shop";
+
+  it("is unfinished while a check run is pending, a status is pending or a required check hasn't reported, and final once every one has ended", async () => {
+    const host = headHost({
+      [`${R}@run`]: { runs: [check("ci", "pending"), check("lint", "failure")] },
+      [`${R}@status`]: { runs: [check("ci", "success")], statuses: [{ context: "deploy/preview", state: "pending" }] },
+      [`${R}@done`]: { runs: [check("ci", "failure"), check("e2e", "cancelled")], statuses: [{ context: "deploy/preview", state: "error" }] },
+    });
+    assert.equal(await ciOnHead(host, R, "run"), "unfinished");
+    assert.equal(await ciOnHead(host, R, "status"), "unfinished");
+    assert.equal(await ciOnHead(host, R, "done"), "final");
+    assert.equal(await ciOnHead(host, R, "nothing"), "final", "nothing reported and nothing required doesn't hold");
+    const required = headHost({ [`${R}@main`]: { required: ["ci", "deploy/preview"] }, [`${R}@half`]: { runs: [check("ci", "success")] },
+      [`${R}@both`]: { runs: [check("ci", "success")], statuses: [{ context: "deploy/preview", state: "success" }] } });
+    assert.equal(await ciOnHead(required, R, "half"), "unfinished");
+    assert.equal(await ciOnHead(required, R, "nothing"), "unfinished");
+    assert.equal(await ciOnHead(required, R, "both"), "final");
+  });
+
+  const hw = (itemId: string, since: Date, prNumber = 1): HeadWait => ({ itemId, repo: R, prNumber, since });
+
+  it("holds an item while CI on its PR's head is unfinished within the cap, and names one past it as overdue", async () => {
+    const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { runs: [check("ci", "pending")] }, [`${R}#2`]: { head: "h2" }, [`${R}@h2`]: { runs: [check("ci", "success")] } });
+    const caps = new Map([[R, 60 * 60_000]]);
+    const out = await heldOnHead([hw("held", ago(59)), hw("late", ago(61)), hw("free", ago(5), 2)], host, NOW, caps);
+    assert.deepEqual([...out.held], ["held"]);
+    assert.deepEqual([...out.overdue], [["late", { sha: "h1", since: ago(61) }]]);
+  });
+
+  it("holds nothing whose head or CI can't be read", async () => {
+    const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { fail: true } });
+    const out = await heldOnHead([hw("1", ago(5)), hw("2", ago(5), 2)], host, NOW, new Map());
+    assert.deepEqual([...out.held], []);
+    assert.deepEqual([...out.overdue], []);
   });
 });

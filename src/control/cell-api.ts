@@ -633,6 +633,23 @@ async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: st
     ...(p.rerun ? { rerun: p.rerun } : {}) };
 }
 
+/**
+ * #725: the wait on CI on its PR's head that this claim at address was dispatched past, the repo's pending-CI cap run
+ * out with CI there still unfinished, as the scheduler recorded it on the claim's transition. The cell reads CI on that
+ * head from when the wait began, so it asks the owner about the pending CI at once. Its `seen` is empty: no addresser
+ * has read any thread yet, so once CI has finished the addresser answers every trusted thread (#808). Null otherwise.
+ */
+async function headWaitOfClaim(c: pg.PoolClient, run: { item_id: string; next_stage: string | null }) {
+  if (run.next_stage !== "address") return null;
+  const w = (await c.query<{ head_wait: { sha?: unknown; since?: unknown } | null }>(
+    `select payload->'headWait' as head_wait from event
+     where item_id = $1 and kind = 'transition' and payload->>'event' = 'claimed' order by at desc, id desc limit 1`,
+    [run.item_id],
+  )).rows[0]?.head_wait;
+  if (typeof w?.sha !== "string" || typeof w.since !== "string") return null;
+  return { stageId: "address", sha: w.sha, since: w.since, seen: {} as Record<string, number> };
+}
+
 const routes: Record<string, Route> = {
   "POST lease": async (deps, { c, run, now }) => {
     await renewLease(c, run.item_id, run.generation, now);
@@ -732,7 +749,7 @@ const routes: Record<string, Route> = {
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
-        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : (await answeredWait(c, run)) ?? (await headWaitOfClaim(c, run));
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.

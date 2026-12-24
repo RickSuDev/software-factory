@@ -9157,6 +9157,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     GitHub answers 304 when nothing changed, which doesn't count against the hourly API limit, and the factory uses the answer it remembered.
     So items waiting on CI that doesn't change cost one full answer per URL, however many ticks pass.
     The factory remembers at most 500 answers, and reading a new URL past that drops the one used longest ago.
+    It never remembers an answer over 256 KiB, such as a job log, a compare diff or a file's contents, nor one that came through a redirect, and passes either on as it came.
+    The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
     An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
 
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.

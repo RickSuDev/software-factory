@@ -1699,6 +1699,14 @@ A task that touches one of them follows this section and does not restate it.
       It holds `ETAG_ANSWERS`,
       500,
       answers and drops the one used longest ago past that.
+      It never remembers an answer over `ETAG_ANSWER_BYTES`,
+      256 KiB,
+      by its `Content-Length` or its body,
+      nor one that came through a redirect, such as a job log on blob storage:
+      either passes through as it came.
+      The remembered bodies together hold at most `ETAG_TOTAL_BYTES`,
+      32 MiB,
+      and past that the cache drops the answer used longest ago too.
       Any other method,
       GraphQL's POST included,
       and a GET that already carries `If-None-Match`,

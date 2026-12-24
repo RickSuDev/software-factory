@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { githubFailed } from "./errors.ts";
-import { GitHubRateLimits, githubOctokit, RATE_LIMIT_LINE, RateLimited } from "./rate-limit.ts";
+import { GitHubRateLimits, githubOctokit, RATE_LIMIT_LINE, RateLimited, rateLimited, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
 
 const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
 const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
@@ -93,7 +93,7 @@ test("an answer with budget again after a low one lifts the hold", () => {
   assert.equal(limits.backgroundHold("acme"), null);
 });
 
-test("hold waits out a short retry-after, and lets a long one go to GitHub", async () => {
+test("hold waits out a short retry-after, and throws RateLimited for a long one", async () => {
   const slept: number[] = [];
   const t = { now: at("14:00") };
   const limits = new GitHubRateLimits({ now: () => t.now, log: () => {}, sleep: async (ms) => void slept.push(ms) });
@@ -101,7 +101,7 @@ test("hold waits out a short retry-after, and lets a long one go to GitHub", asy
   limits.record("acme", { status: 429, headers: { "retry-after": "20" } });
   await limits.hold("acme");
   limits.record("acme", { status: 429, headers: { "retry-after": "600" } });
-  await limits.hold("acme");
+  await assert.rejects(limits.hold("acme"), (e: unknown) => rateLimited(e) && e.hold.until.toISOString() === at("14:10").toISOString());
   assert.deepEqual(slept, [20_000]);
 });
 
@@ -131,7 +131,7 @@ test("githubOctokit holds before the time limit starts and records GitHub's answ
   const Kit = githubOctokit({ limits, installation: "acme", fetch: fake, timeout: (ms) => (deadlines.push(t.ms + ms), new AbortController().signal) });
   const error = await new Kit({ auth: "ghs_test" }).request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" }).then(() => null, (e: unknown) => e);
   assert.deepEqual(deadlines, [75_000]);
-  assert.equal((error as { status?: number }).status, 403);
+  assert.ok(error instanceof RateLimited, `a refusal is thrown as RateLimited, not ${String(error)}`);
   assert.ok(!githubFailed(error));
   assert.equal(limits.backgroundHold("acme")?.until.toISOString(), at("14:01", 30).toISOString());
 });
@@ -148,4 +148,90 @@ test("each resource's budget is kept apart, so a GraphQL answer doesn't lift a l
   t.now = at("14:31");
   assert.equal(limits.limitReached("acme"), null);
   assert.equal(limits.backgroundHold("acme"), null);
+});
+
+/** A paced Octokit for "acme" over a fake GitHub answering `answer`, with the paths that reached it. */
+function paced(answer: (path: string) => Response, start = at("14:10")) {
+  const sent: string[] = [];
+  const t = { now: start };
+  const limits = new GitHubRateLimits({ now: () => t.now, log: () => {}, sleep: async () => {} });
+  const fake = (async (input: unknown) => {
+    const path = new URL(String(input)).pathname;
+    sent.push(path);
+    return answer(path);
+  }) as typeof fetch;
+  const Kit = githubOctokit({ limits, installation: "acme", fetch: fake });
+  return { sent, t, limits, kit: new Kit({ auth: "ghs_test" }) };
+}
+const json = (body: unknown, status: number, headers: Record<string, string>) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+const counts = (remaining: number, reset = at("14:30")) => ({ "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": epoch(reset) });
+
+test("a request made during a hold longer than a minute isn't sent, and throws RateLimited", async () => {
+  const { sent, limits, kit } = paced(() => json({}, 200, counts(4000)));
+  limits.record("acme", { status: 403, headers: counts(0), message: "API rate limit exceeded" });
+  const error = await kit.request("GET /repos/{owner}/{repo}/pulls/57", { owner: "o", repo: "r" }).then(() => null, (e: unknown) => e);
+  assert.deepEqual(sent, []);
+  assert.ok(error instanceof RateLimited);
+  assert.equal(error.hold.until.toISOString(), at("14:30").toISOString());
+});
+
+test("the refused request itself throws RateLimited, naming the reset", async () => {
+  const { kit } = paced(() => json({ message: "API rate limit exceeded" }, 403, counts(0, at("14:30"))));
+  const error = await kit.request("GET /repos/{owner}/{repo}/pulls/57", { owner: "o", repo: "r" }).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof RateLimited, String(error));
+  assert.match(error.message, /2026-12-24T14:30:00\.000Z/);
+});
+
+test("a 403 for anything else stays Octokit's error", async () => {
+  const { kit } = paced(() => json({ message: "Resource not accessible by integration" }, 403, counts(4000)));
+  const error = await kit.request("GET /repos/{owner}/{repo}/pulls/57", { owner: "o", repo: "r" }).then(() => null, (e: unknown) => e);
+  assert.ok(!rateLimited(error));
+  assert.equal((error as { status?: number }).status, 403);
+});
+
+test("GraphQL's secondary rate limit, answered with 200, holds the installation and throws RateLimited", async () => {
+  const { limits, kit } = paced(() => json({ errors: [{ type: "RATE_LIMITED", message: "You have exceeded a secondary rate limit." }] }, 200, { ...counts(4200), "x-ratelimit-resource": "graphql", "retry-after": "120" }));
+  const error = await kit.graphql("{ viewer { login } }").then(() => null, (e: unknown) => e);
+  assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:12").toISOString());
+  assert.ok(error instanceof RateLimited, String(error));
+});
+
+test("an issue body that names the secondary rate limit isn't a refusal", async () => {
+  const { limits, kit } = paced(() => json({ data: { node: { body: "You have exceeded a secondary rate limit." } } }, 200, { ...counts(4200), "x-ratelimit-resource": "graphql" }));
+  await kit.graphql("{ node(id: \"x\") { ... on Issue { body } } }");
+  assert.equal(limits.backgroundHold("acme"), null);
+});
+
+test("the App's own GET /repos/{owner}/{repo}/installation doesn't lift the installation's hold", async () => {
+  const { limits, kit } = paced(() => json({ permissions: {} }, 200, counts(4990)));
+  limits.record("acme", { status: 200, headers: counts(400) });
+  await kit.request("GET /repos/{owner}/{repo}/installation", { owner: "o", repo: "r" });
+  assert.ok(limits.backgroundHold("acme"));
+});
+
+test("a refusal's hold goes to the store, and another process's tracker keeps to it once it refreshes", async () => {
+  const rows: RateLimitHold[] = [];
+  const store: HoldStore = { save: async (h) => void rows.push(h), load: async (now) => rows.filter((h) => h.until > now) };
+  const t = { now: at("14:00") };
+  const cellApi = new GitHubRateLimits({ now: () => t.now, log: () => {}, store });
+  const worker = new GitHubRateLimits({ now: () => t.now, log: () => {}, store });
+  cellApi.record("acme", { status: 429, headers: { "retry-after": "60" } });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(rows.length, 1);
+  assert.equal(worker.backgroundHold("acme"), null);
+  await worker.refresh();
+  assert.equal(worker.backgroundHold("acme")?.until.toISOString(), at("14:01").toISOString());
+  assert.equal(worker.limitReached("acme")?.until.toISOString(), at("14:01").toISOString());
+  t.now = at("14:01", 1);
+  assert.equal(worker.backgroundHold("acme"), null);
+});
+
+test("a low budget isn't shared, since each process learns the count from its own answers", async () => {
+  const rows: RateLimitHold[] = [];
+  const store: HoldStore = { save: async (h) => void rows.push(h), load: async () => rows };
+  const limits = new GitHubRateLimits({ now: () => at("14:00"), log: () => {}, store });
+  limits.record("acme", budget(5000, 400, at("14:30")));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(rows, []);
 });

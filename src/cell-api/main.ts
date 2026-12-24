@@ -18,6 +18,7 @@ import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
 import { githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { createPool } from "../store/db.ts";
+import { pgHoldStore } from "../store/rate-holds.ts";
 
 /** The cell API's port when PORT doesn't set one (design §10). */
 export const CELL_API_PORT = 7401;
@@ -82,11 +83,12 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
 
   const pool = createPool(dbUri);
   try {
-    // #826: the installation's requests go through an App paced by the cell API's own rate-limit tracker, so once
-    // GitHub says the limit is reached, a cell's call gets 503 naming the reset rather than reaching GitHub.
-    const limits = new GitHubRateLimits();
+    // #826: the installation's requests go through an App paced by the rate-limit tracker, so once GitHub says the
+    // limit is reached, a cell's call gets 503 naming the reset rather than reaching GitHub. The holds are shared with
+    // the worker and the API through the database.
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
     const appFor = pacedApps(limits, appId, appKey);
-    const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor);
+    const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     const served = await serveCellApi({
       pool, sources, repoHost, secret, claudeToken, modelUpstream: "https://api.anthropic.com",

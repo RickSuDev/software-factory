@@ -18,6 +18,7 @@ import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
 import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
@@ -636,7 +637,7 @@ function jobs(
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
       ...(factoryRepo ? { factoryRepo } : {}),
-      ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation } } : {}),
+      ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation, ...(s.board ? { board: s.board } : {}) } } : {}),
     })));
     polls.set(s.id, poll);
     loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
@@ -708,9 +709,10 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
 
   const pool = createPool(dbUri);
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
-  const rateLimits = new GitHubRateLimits();
+  // The holds GitHub announces are shared with the API and the cell API through the database.
+  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
   const appFor = pacedApps(rateLimits, appId, appKey);
-  const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor);
+  const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
   const app = installationId === null ? new App({ appId, privateKey: appKey, Octokit: TimedOctokit }) : appFor(installationId);
   const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);

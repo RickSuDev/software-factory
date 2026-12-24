@@ -1,6 +1,7 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
 import { TimedOctokit } from "./timed.ts";
+import { rateLimited } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
@@ -430,7 +431,8 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   try {
     runs = (await gh.request(CHECK_RUNS, { ...r, ref: sha, per_page: 100 })).data.check_runs;
   } catch (e) {
-    if (githubFailed(e)) throw e;
+    // #826: a rate-limit refusal isn't GitHub turning the re-run down, so it's thrown as it is and the re-run asked again.
+    if (githubFailed(e) || rateLimited(e)) throw e;
     throw new RerunRefused(names.map((check) => ({ check, reason: refusedReason(e, CHECK_RUNS) })));
   }
   const failed = runs.filter(failedRun);
@@ -451,6 +453,7 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
         rerun.add(c.name);
       }
     } catch (e) {
+      if (rateLimited(e)) throw e;
       refused.set(c.name, refusedReason(e, request));
     }
   }
@@ -459,6 +462,7 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
       await gh.request(RERUN_FAILED_JOBS, { ...r, run_id: runId });
       for (const x of checks) rerun.add(x);
     } catch (e) {
+      if (rateLimited(e)) throw e;
       for (const x of checks) refused.set(x, refusedReason(e, RERUN_FAILED_JOBS));
     }
   }

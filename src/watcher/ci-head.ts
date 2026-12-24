@@ -3,6 +3,7 @@
 // a failure on an older commit of the PR, or on any commit that isn't the head when the factory reads it, is ignored.
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { ChangeCause, CiCheck, RepoHost } from "../adapters/types.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { ciFailureOf, ciFindings, ciSharedWithBase, type CiFailure } from "../core/ci-findings.ts";
@@ -120,7 +121,8 @@ async function afterRerun(
         rerun = (await host.rerunChecksOnSha(repo, sha, failed)).rerun;
       } catch (e) {
         await reruns.settle(sha, []);
-        if (githubFailed(e)) throw e;
+        // #826: GitHub's rate limit refused the ask, so nothing was re-run and the next poll asks again.
+        if (githubFailed(e) || rateLimited(e)) throw e;
         console.error(`re-running ${failed.join(", ")} on ${sha} failed, so the red CI stands:`, e);
       }
       if (!rerun.length) return asRead(checks);

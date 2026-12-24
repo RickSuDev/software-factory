@@ -322,7 +322,12 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   if (src.paused) return { seen: 0, cursor: src.cursor ?? "" };
   // #826: an installation near or at its rate limit gets nothing from this poll until the tracker lets it go, and no
   // item changes meanwhile. The tracker logs the hold once.
-  if (deps.rateLimits?.limits.backgroundHold(deps.rateLimits.installation)) return { seen: 0, cursor: src.cursor ?? "" };
+  // The owner's board token, when the board's reads go on it, is held back by its own budget as well.
+  if (deps.rateLimits) {
+    const { limits, installation, board: token } = deps.rateLimits;
+    await limits.refresh();
+    if (limits.backgroundHold(installation) || (token && limits.backgroundHold(token))) return { seen: 0, cursor: src.cursor ?? "" };
+  }
   // The same field Task 7's adapter lists by, so the two can't disagree about which items are in.
   const label = src.label ?? "factory";
   const eligible = (fi: FactoryItem | null): boolean => fi !== null && !fi.closed && fi.labels.includes(label);

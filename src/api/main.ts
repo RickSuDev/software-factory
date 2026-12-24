@@ -13,13 +13,15 @@ import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { githubRepoHost } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { pgHoldStore } from "../store/rate-holds.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
-import { blobReader, githubSources, missing } from "../sources.ts";
+import { blobReader, githubSources, missing, pacedApps } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
 import { setOverride, type OverrideKind } from "../store/overrides.ts";
@@ -473,9 +475,13 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
 
   const pool = createPool(dbUri);
   try {
+    // #826: the API's GitHub calls, Floor's CI reads among them, are paced by the installation's rate limit too, and keep
+    // to the holds GitHub announced to the worker and the cell API.
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    const appFor = pacedApps(limits, appId, appKey);
     const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
-    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
+    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     // PBI 439: the owner's accepted rewrite is read from and written over the issue by the factory's App, on the one
     // Phase 0 board. Its rewrite_accepted event wakes the worker, which checks the item again at once
     // (src/worker/rechecks.ts), so recheck has nothing more to do here: the API runs no judge.

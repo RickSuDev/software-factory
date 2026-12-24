@@ -4,6 +4,7 @@ import { fakeRepoHost } from "../fake.ts";
 import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
+import { RateLimited } from "./rate-limit.ts";
 
 type Call = { route: string; params: Record<string, any> };
 
@@ -607,6 +608,19 @@ describe("githubRepoHost", () => {
       { check: "other", reason: "Not Found" },
       { check: "e2e", reason: "GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs: This workflow run is not retryable" },
     ]);
+  });
+
+  test("rerunChecksOnSha throws GitHub's rate-limit refusal as it is, not as the host turning the re-run down (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const run = (id: number, name: string) => ({ id, name, status: "completed", conclusion: "failure", app: { slug: "github-actions" } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(2, "ci")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": () => ({ run_id: 77 }),
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": () => { throw limited; },
+    });
+    assert.equal(await host.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (e: unknown) => e), limited);
+    const { host: unread } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => { throw limited; } });
+    assert.equal(await unread.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (e: unknown) => e), limited);
   });
 
   test("rerunChecksOnSha refuses a check that didn't fail on the sha, and re-runs nothing (PBI 233)", async () => {

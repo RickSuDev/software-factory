@@ -1,7 +1,7 @@
 // The cell API (plan Task 12). A cell reaches the control plane only here, with a run token tied to its lease
 // generation. Each call checks the token under the item's row lock, in the same transaction as its writes, so a
 // re-claim or the cell's own transition can't slip in between the check and the write (Review Focus 2).
-import { RateLimited, type RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { RateLimited, rateLimited, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
@@ -926,8 +926,8 @@ const routes: Record<string, Route> = {
     };
     const { rerun, refused } = await deps.repoHost.rerunChecksOnSha(repo, sha, checks).catch((e: unknown) => {
       // The host re-ran nothing. A 400 rolls the record back and hands the cell the host's reason for its note.
-      // A GitHub 5xx keeps its 503.
-      if (githubFailed(e)) throw e;
+      // A GitHub 5xx keeps its 503, and GitHub's rate limit its 503 naming the reset (#826).
+      if (githubFailed(e) || rateLimited(e)) throw e;
       if (e instanceof RerunRefused) logRefused(e.refused);
       throw new BadRequest(`the repo host re-ran none of the checks: ${e instanceof Error ? e.message : String(e)}`);
     });
@@ -1253,7 +1253,7 @@ export function cellApi(given: CellApiDeps): Handler {
         // cell API's own faults (PBI 259).
         // #826: GitHub said the installation's limit is reached, so nothing went to it. 503 too, naming the reset, so the
         // cell waits and retries as it does for any GitHub outage.
-        else if (e instanceof RateLimited) {
+        else if (rateLimited(e)) {
           console.error(`the cell API request ${name} for run ${m[1]}: ${e.message}`);
           json(res, 503, { error: e.message, resetAt: e.hold.until.toISOString() });
         } else if (githubFailed(e)) {

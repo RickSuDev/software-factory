@@ -99,7 +99,10 @@ function held(d: TickDeps): boolean {
  */
 async function ciSkip(d: TickDeps): Promise<Set<string>> {
   if (held(d)) return new Set((await ciWaits(d.pool)).map((w) => w.itemId));
-  return waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
+  const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
+  // GitHub may have refused one of those reads: from then on, every item waiting on CI is passed over too.
+  if (held(d)) for (const w of await ciWaits(d.pool)) skip.add(w.itemId);
+  return skip;
 }
 
 /** One tick. One that runs for 5 minutes warns, and again every 5 minutes, naming the step it is in (PBI 134). */
@@ -110,6 +113,8 @@ export async function tick(d: TickDeps): Promise<TickResult> {
 
 async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   const result: TickResult = { started: [], stopped: [], expired: [] };
+  // #826: the holds GitHub announced to the factory's other processes count for this tick's reads too.
+  await d.rateLimits?.limits.refresh();
   w.step("applying overrides");
   const overrides = await activeOverrides(d.pool, d.now);
   const factory = (kind: string) => overrides.some((o) => o.scope === "factory" && o.kind === kind);

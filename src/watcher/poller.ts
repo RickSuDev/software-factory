@@ -1,4 +1,5 @@
 // The poller (plan Task 8): one pass over a backlog source and the PRs of the items it holds.
+import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
@@ -64,6 +65,11 @@ export type PollDeps = {
    * its deadline has passed (PBI 394). Unset, it's the real clock.
    */
   clock?: Clock;
+  /**
+   * #826: the rate-limit tracker and the installation this board's GitHub calls go to. While the tracker holds the
+   * installation's background reads back, the poll sends GitHub nothing and changes no item. Unset, nothing holds it.
+   */
+  rateLimits?: RateLimitScope;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */
@@ -317,6 +323,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   if (!src) throw new Error(`no backlog source ${sourceId}`);
   board.name = src.url;
   if (src.paused) return { seen: 0, cursor: src.cursor ?? "" };
+  // #826: an installation near or at its rate limit gets nothing from this poll until the tracker lets it go, and no
+  // item changes meanwhile. The tracker logs the hold once.
+  // The owner's board token, when the board's reads go on it, is held back by its own budget as well.
+  if (deps.rateLimits) {
+    const { limits, installation, board: token } = deps.rateLimits;
+    await limits.refresh();
+    if (limits.backgroundHold(installation) || (token && limits.backgroundHold(token))) return { seen: 0, cursor: src.cursor ?? "" };
+  }
   // The same field Task 7's adapter lists by, so the two can't disagree about which items are in.
   const label = src.label ?? "factory";
   const eligible = (fi: FactoryItem | null): boolean => fi !== null && !fi.closed && fi.labels.includes(label);

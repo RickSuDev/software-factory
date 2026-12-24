@@ -5,7 +5,7 @@
 // and tried again at the next poll. A poll never waits for a fill, so no cell waits for one either.
 import type { RepoHost } from "../adapters/types.ts";
 import { ConfigError, parseRepoConfig } from "../config/repo-config.ts";
-import { cacheVolume, type CacheFill } from "../scheduler/launcher.ts";
+import { CACHE_VOLUME_PREFIX, cacheVolume, type CacheFill } from "../scheduler/launcher.ts";
 
 /** The files whose change on main makes a refill. */
 export const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"] as const;
@@ -25,12 +25,13 @@ export type FilledCache = { sha: string; volume: string };
 export type CacheStore = {
   get(repo: string): Promise<FilledCache | null>;
   set(repo: string, filled: FilledCache): Promise<void>;
+  delete(repo: string): Promise<void>;
 };
 
 /** A store that lives as long as the worker. After a restart each repo's cache is filled afresh at the first poll. */
 export function memoryCacheStore(): CacheStore {
   const m = new Map<string, FilledCache>();
-  return { get: async (repo) => m.get(repo) ?? null, set: async (repo, filled) => void m.set(repo, filled) };
+  return { get: async (repo) => m.get(repo) ?? null, set: async (repo, filled) => void m.set(repo, filled), delete: async (repo) => void m.delete(repo) };
 }
 
 export type SetupCacheDeps = {
@@ -49,6 +50,12 @@ export type SetupCacheDeps = {
    * each poll. Absent, replaced volumes stay.
    */
   remove?: (volume: string) => Promise<void>;
+  /**
+   * Lists every cache volume on the host, those named with `CACHE_VOLUME_PREFIX`. With `remove`, each poll removes the
+   * ones no listed repo's cells mount and no fill is writing, so a volume a previous run of the worker made, or one a
+   * failed fill left, doesn't stay on the host's disk. Absent, only the volumes this run replaced are removed.
+   */
+  listVolumes?: () => Promise<string[]>;
   log: (line: string) => void;
 };
 
@@ -68,11 +75,16 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
   const filling = new Set<string>();
   /** Volumes a refill replaced that couldn't be removed yet. */
   const retired = new Set<string>();
+  /** The volumes fills under way are writing to. */
+  const writing = new Set<string>();
+  /** The repos the latest poll listed. Only their cells mount a cache, so a repo that drops setup_cache gets none. */
+  let listed = new Set<string>();
 
   const startFill = (r: CacheRepo, sha: string, old: FilledCache | null) => {
     const volume = name(r.repo, sha);
     const what = old ? "refill" : "fill";
     filling.add(r.repo);
+    writing.add(volume);
     d.log(`setup cache: ${what} of ${r.repo}'s cache from main at ${sha} started`);
     void d.fill({ repo: r.repo, sha, setup: r.setup, folder: r.folder, volume })
       .then(async () => {
@@ -81,7 +93,7 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
         if (old && old.volume !== volume) retired.add(old.volume);
       })
       .catch((e) => d.log(`setup cache: ${what} of ${r.repo}'s cache from main at ${sha} failed, so its cells keep ${old ? `the cache from ${old.sha}` : "starting without one"} and the next poll tries again: ${reasonOf(e)}`))
-      .finally(() => filling.delete(r.repo));
+      .finally(() => { filling.delete(r.repo); writing.delete(volume); });
   };
 
   const pollRepo = async (r: CacheRepo) => {
@@ -109,6 +121,16 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
         d.log(`setup cache: the repos that set commands.setup_cache couldn't be read, so no cache is filled at this poll: ${reasonOf(e)}`);
         return;
       }
+      const now = new Set(repos.map((r) => r.repo));
+      for (const gone of listed) {
+        if (now.has(gone)) continue;
+        // The repo no longer sets commands.setup_cache: its cells stop mounting the cache, and its volume goes.
+        const old = await d.store.get(gone).catch(() => null);
+        await d.store.delete(gone).catch(() => {});
+        if (old) retired.add(old.volume);
+        d.log(`setup cache: ${gone} no longer sets commands.setup_cache, so its cells start without a cache`);
+      }
+      listed = now;
       for (const r of repos) {
         try {
           await pollRepo(r);
@@ -122,13 +144,22 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
           const v = (await d.store.get(r.repo).catch(() => null))?.volume;
           if (v) inUse.add(v);
         }
+        if (d.listVolumes) {
+          const all = await d.listVolumes().catch((e) => {
+            d.log(`setup cache: the cache volumes couldn't be listed, so stale ones are looked for again at the next poll: ${reasonOf(e)}`);
+            return [] as string[];
+          });
+          for (const v of all) if (v.startsWith(CACHE_VOLUME_PREFIX) && !inUse.has(v) && !writing.has(v)) retired.add(v);
+        }
         for (const v of [...retired]) {
           if (inUse.has(v)) { retired.delete(v); continue; }
+          if (writing.has(v)) continue;
           await d.remove(v).then(() => retired.delete(v), () => {});
         }
       }
     },
     async volumeFor(repo) {
+      if (!listed.has(repo)) return null;
       return (await d.store.get(repo))?.volume ?? null;
     },
   };

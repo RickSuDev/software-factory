@@ -80,6 +80,29 @@ describe("setupCacheKeeper (PBI 1076)", () => {
     assert.equal(w.jobs.filter((j) => j.sha === "bbb222").length, 2);
   });
 
+  test("a repo that drops commands.setup_cache gets no cache mount, and its volume is removed", async () => {
+    let repos = [repo];
+    const w = world({ repos: async () => repos });
+    await w.keeper.poll();
+    await w.settle();
+    assert.equal(await w.keeper.volumeFor("acme/app"), "factory-cache-acme-app-aaa111");
+    repos = [];
+    await w.keeper.poll();
+    assert.equal(await w.keeper.volumeFor("acme/app"), null);
+    assert.equal(await w.store.get("acme/app"), null);
+    assert.deepEqual(w.removed, ["factory-cache-acme-app-aaa111"]);
+  });
+
+  test("removes cache volumes no listed repo mounts and no fill writes, such as one a previous run left", async () => {
+    const onHost = ["factory-cache-acme-app-old000", "factory-cache-acme-app-aaa111", "other-volume"];
+    const w = world({ listVolumes: async () => onHost });
+    await w.keeper.poll();
+    assert.deepEqual(w.removed, ["factory-cache-acme-app-old000"], "the volume a fill is writing stays");
+    await w.settle();
+    await w.keeper.poll();
+    assert.deepEqual(w.removed, ["factory-cache-acme-app-old000", "factory-cache-acme-app-old000"], "the filled volume stays");
+  });
+
   test("a main that can't be read is logged and the poll still resolves", async () => {
     const w = world({ mainHead: async () => { throw new Error("502 Bad Gateway"); } });
     await w.keeper.poll();

@@ -25,7 +25,7 @@ import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
-import { dockerCacheFill, dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
+import { CACHE_VOLUME_PREFIX, dockerCacheFill, dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
 import { memoryCacheStore, repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
 import { repoName } from "../store/runs.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
@@ -744,6 +744,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     store: memoryCacheStore(),
     fill: dockerCacheFill({ image, token: async (repo) => (await repoHost.cellToken(repo)).token }),
     remove: async (volume) => void (await execFileAsync("docker", ["volume", "rm", volume])),
+    listVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `name=${CACHE_VOLUME_PREFIX}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
     log: (line) => console.log(line),
   });
   return startWorker({

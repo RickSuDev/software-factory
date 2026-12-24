@@ -316,7 +316,7 @@ function keeper(c: C): SetupCacheKeeper {
     repos: async () => [{ repo: REPO, folder: c.folder ?? ".npm-cache", setup: c.setup === DEFAULT_SETUP ? "npm ci" : c.setup }],
     mainHead: async (repo) => { c.headsAsked.push(repo); return c.heads.get("main")!; },
     changedFiles: async (_repo, from, to) => c.changes.get(`${from}..${to}`) ?? [],
-    store: { get: async (repo) => c.store.get(repo) ?? null, set: async (repo, filled) => void c.store.set(repo, filled) },
+    store: { get: async (repo) => c.store.get(repo) ?? null, set: async (repo, filled) => void c.store.set(repo, filled), delete: async (repo) => void c.store.delete(repo) },
     fill: (job) => { const p = fill(job); c.pending.push(p.catch(() => {})); return p; },
     volume: volumeName,
     log: (line) => c.workerLog.push(line),

@@ -174,10 +174,10 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
       Then item "S" is "InProgress"
       And item "X" is "Queued"
 
-  Rule: Only an item's own "bug" label counts, never one from the item it takes its priority from
+  Rule: Only an item's own "bug" label marks it a bug item, though since PBI 1080 an item a bug item depends on is ordered among them
 
     @ac-4
-    Scenario: An item at priority 3 from a bug item doesn't come first as a bug item
+    Scenario: An item at priority 3 from a bug item is ordered among the bug items, as PBI 1080 has it
       Given item "H" is Queued, has priority 3, and carries the "bug" label
       And item "H" depends on item "D" on the board
       And item "D" is Queued and has priority 5
@@ -186,7 +186,7 @@ Feature: A bug item comes first within its priority at priorities 2 to 5 too, no
       And the board orders the items "D", "X", "Y", "H"
       When the poller reads the board
       And the operator opens Floor before the scheduler ticks
-      Then Floor's "Production Line" lists "Y", "D", "X" to claim, in that order
+      Then Floor's "Production Line" lists "D", "Y", "X" to claim, in that order
 
     @ac-4
     Scenario: An item's own "bug" label counts when it takes its priority from an item without it

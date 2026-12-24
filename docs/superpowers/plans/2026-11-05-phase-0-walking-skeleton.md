@@ -1324,8 +1324,25 @@ A task that touches one of them follows this section and does not restate it.
       A run whose `ctx.fixesBreak` is true reads no CI on the base (PBI 564),
       so its CI failure goes back to Green as its own,
       counted against Green's retries.
-      Address takes its head before the addresser's call.
-      When CI fails on a fix the addresser committed,
+      Since #545 address passes an attempt only when the addresser's call succeeded
+      and the last line of its last message is `ADDRESS DONE` (`addressEnd` in `src/cell/address-end.ts`).
+      Any other end fails the attempt before its push,
+      with a finding that gives the agent's last message and its denied tool calls.
+      `foldMessages` reads `permission_denials` into `deniedTools` and the last assistant text into `lastMessage`,
+      and `ask` gathers the denials of each call it makes, leaving out the background test runs the cell took.
+      A background test run the cell refused, as one the command itself also sends to the background with `&` or `nohup`,
+      ran nowhere, so it stays on the record as a denial.
+      The attempt's report carries `finished`, `deniedTools` and, when it failed, `failureReason`.
+      An attempt stopped at its time limit never gets its call's result,
+      so it reports `finished: false` and the denials its call streamed before it stopped,
+      which `TimedOut` carries out of `ask`, with the time limit as its `failureReason`.
+      Address takes its head when it starts and keeps it as `judgedFrom`, the tip it last pushed (not the engine-wide `pushedTip`).
+      Whether the addresser changed what CI ran on is judged against `judgedFrom`, not against the attempt's own start,
+      and each push moves `judgedFrom` to the head it pushed.
+      An unfinished attempt's commits aren't pushed,
+      so a later attempt that adds nothing still pushes them,
+      and they count as the addresser's fix (#545).
+      When CI fails on a fix the addresser committed, in this attempt or an earlier unfinished one,
       address retries with the findings,
       as before.
       When the addresser committed nothing,
@@ -2906,7 +2923,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     the charged `item_id` and its `pr_number`,
     `failed_checks` as `[{ name, url, tests }]`,
     the bug item's `bug_external_id` once filed and `bug_item_id` once the poller holds it,
-    and `cleared_at` and `cleared_sha` once CI passes on a later commit.
+    and `cleared_at` and `cleared_sha` once CI passes on a later commit, or on a re-run of the broken one.
+    `cause_comment_due`, added by `db/migrations/035_main_break_cause_comment.sql`, is set as the break clears when its bug item has no run with a `merge_sha`, or isn't linked yet, so its comment waits for the link.
+    The tick then comments once on the bug item's issue with `causeStandsComment`,
+    naming the green commit and saying the cause still stands,
+    keyed `break-cleared:<break id>`,
+    and clears the flag, so a comment that fails is retried next tick (#1058).
+    The bug item stays where it is.
+    A withdrawn bug item, one in Abandoned, gets no comment, and its flag stays set, so it gets the comment if it's re-queued.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
     or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.
@@ -3097,9 +3121,18 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
     With `bugOnly`, it picks nothing else (PBI 562).
-    Then it picks an item with an active `start_now` override,
+    Then it picks an item that counts as Start now,
     then every item whose own `bug_label` is set,
+    or that is a `main_break`'s `bug_item_id`, standing or cleared (#1058),
     then the rest (PBI 514).
+    PBI 1080: `CLAIM_KEYS` follows a wider reach than the one that lends priority and the final-stage group, `reach_open`,
+    which passes through a Failed dependency too, since a Failed item is still an open dependency.
+    So an item that an item with an active `start_now` override depends on, directly or down a chain of open dependencies, counts as Start now (`sn`),
+    with `sn_from` naming each such item,
+    and an item that an unfinished bug item, a Failed one included, depends on the same way sorts among the bug items (`bug_first`),
+    though its own `bug` stays false.
+    `openDependencies` lists an item's open dependencies down the chain, each with its state, hold, answer and own open dependencies,
+    which Run detail of an item marked Start now shows under "Open dependencies".
     Among the bug items,
     and among the rest,
     it picks the final-stage group first,
@@ -5737,6 +5770,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A `failed` report carries `failureReason`,
     which `/stage` stores in `stage_run.failure_reason`, from migration 033,
     cut to its first 2000 characters (#756).
+    An address attempt's report also carries `finished` and `deniedTools` (#545),
+    which `/stage` stores in `stage_run.finished` and `stage_run.denied_tools`, from migration 035.
+    `finished` must be a boolean, and `deniedTools` a list of `{ tool, input }` with `input` an object,
+    or `/stage` answers 400 and stores nothing (`deniedToolsOf` in `src/control/cell-api.ts`).
+    It keeps at most 50 calls, cuts each tool name to 200 characters,
+    and each string in an input, keys included, to 1,000, keeping at most 50 items of any list,
+    so a denied `Write` never stores its whole file.
+    Each NUL and each unpaired surrogate becomes U+FFFD, since Postgres refuses both in `jsonb` and one denied call would otherwise fail the whole report.
+    Another stage's report sends neither, and stores null in both.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
     Any other status stores null.
@@ -6779,7 +6821,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which `tick` sets for every lent slot,
     it passes over an item marked Start now (PBI 735).
     With `startNowOnly`,
-    only an item with an active `start_now` override counts (PBI 712).
+    only an item that counts as Start now does (PBI 712):
+    one with an active `start_now` override,
+    or one that such an item depends on, directly or down a chain of open dependencies, a Failed one included (PBI 1080).
 
 - [ ] **Step 1:
   Write failing tests** with `fakeLauncher` and the test DB:
@@ -6799,7 +6843,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `tick` fills free slots first,
     the standing break's bug item, then the slots kept for PR work (PBI 711), then the claim order,
     so a standing break's bug item still comes before a Start now item.
-    Then it claims every item with an active `start_now` that's still claimable through `claimNext` with `startNowOnly`,
+    PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead of the slots kept for PR work, its own kept slot when it keeps one, though never a lent one.
+    An item with only its own Start now leaves a PR item its kept slot.
+    Then it claims every item that counts as Start now and is still claimable through `claimNext` with `startNowOnly`,
     each in its own cell over `current_wip`,
     also with the open factory PRs at `review_capacity`.
     A lease renewal at review capacity doesn't tell a Start now item's cell to hand back.
@@ -6974,8 +7020,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the failing tests under "Failing tests",
     a line of its own that starts "Implements:" and names the spec's §10 "Red main" rule,
     so the readiness gate finds the spec section it implements (PBI 354),
-    and one acceptance criterion,
-    CI passing on main again.
+    and acceptance criteria that ask for each failed check,
+    and each failing test it lists,
+    to pass on every run,
+    so the same cause can't break main again,
+    and say a CI run passing on a re-run doesn't meet them (#1058).
     The poller takes it in like any item,
     and the tick sets `bug_item_id` once it does.
     When the first parent failed every check that failed,

@@ -34,6 +34,14 @@ function cell(world: object): CellCtx {
 }
 
 Given("a run for item {int} whose PR is in review", function (_item: number) {
+  // A Background that already set up a run and said "CI passes on every commit unless a scenario says otherwise" put
+  // PBI 128's fakes on that run (#947). This run replaces it, so its fakes go on this run instead, from the first step
+  // that needs them.
+  const w = this as { pbi128?: unknown; pbi128Later?: boolean };
+  if (w.pbi128) {
+    delete w.pbi128;
+    w.pbi128Later = true;
+  }
   const run = setUp(this, "address", true);
   run.prNumber = PR;
 });

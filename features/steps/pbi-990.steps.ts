@@ -8,8 +8,10 @@
 //
 // "The suite runs the scenario" runs that one scenario with cucumber-js, in one worker, in a scratch clone of the repo:
 // its history is the repo's, its files are the repo's as they stand, committed as main, so origin/main and HEAD are
-// that commit, as on main once this item merges. On "an item's branch cut from main", HEAD is one commit on top of it,
-// which adds a note and touches no deadlock code. "The list of files the fix changed also names README.md" adds
+// that commit, as on main once this item merges. "The code as main holds it now, with #971's deadlock fix merged"
+// asks only that the branch holds the fix, 1ba833e, so a branch behind origin/main that holds it runs these scenarios
+// as main does (#997). On "an item's branch cut from main", HEAD is one commit on top of it, which adds a note and
+// touches no deadlock code. "The list of files the fix changed also names README.md" adds
 // README.md to DEADLOCK.fixFiles in the clone's src/bdd/deadlock.ts. The nested run takes one of the suite's nested-run
 // slots (features/support/nested-runs.ts), as other nested runs do.
 //
@@ -21,7 +23,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, appendFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { DEADLOCK, putBackWithoutFix, type WithoutFix } from "../../src/bdd/deadlock.ts";
+import { DEADLOCK, missingFix, putBackWithoutFix, type WithoutFix } from "../../src/bdd/deadlock.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { cleanEnv, ctx as pbi390, run, runInScratch, scratchRepo, type Run } from "./pbi-390.steps.ts";
 import { describeOutcome, passed, runRegression, tally, testsFailed, testsRan, type Outcome } from "./pbi-649.steps.ts";
@@ -44,7 +46,7 @@ type Ctx = {
   suite?: Run;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi990?: Ctx };
   w.pbi990 ??= { extraFixFiles: [] };
   return w.pbi990;
@@ -188,15 +190,17 @@ function nestedRun(world: object): Nested {
 
 // ---- Givens ----
 
+// What these scenarios need is the fix, not main's newest commit (#997): an item branch cut before main moved on holds
+// the fix but not origin/main, and runs them as main would.
 Given("the code as main holds it now, with #971's deadlock fix merged", function () {
-  const main = mainRef();
-  assert.ok(isAncestor(FIX, main), `${main} doesn't hold ${FIX}, #971's merge`);
-  assert.ok(isAncestor(main, "HEAD"), `this branch doesn't hold ${main}`);
+  const missing = missingFix(repo);
+  assert.equal(missing, null, missing ?? "");
 });
 
+// CI runs one of #1072's scenarios that starts here, so this too asks for the fix and not for main's newest commit.
 Given("the code as main holds it now", function () {
-  const main = mainRef();
-  assert.ok(isAncestor(main, "HEAD"), `this branch doesn't hold ${main}`);
+  const missing = missingFix(repo);
+  assert.equal(missing, null, missing ?? "");
 });
 
 Given("an item's branch cut from main as main holds it now, with one commit of its own that touches no deadlock code", function () {

@@ -41,6 +41,17 @@ describe("parseLiveEvidence", () => {
     assert.equal(parseLiveEvidence(body("None.")), null);
   });
 
+  test("the factory's trailer ends the section, so the policy it names isn't the log line", () => {
+    const trailer = "\n\nRefs #482\n\nReviewed against [`.factory/pr-review.md`](https://github.com/a/b/blob/c/.factory/pr-review.md).";
+    assert.equal(parseLiveEvidence(body(`None.${trailer}`)), null);
+    assert.equal(parseLiveEvidence("## Live evidence\n\nNone.\n\nRefs #482\n\nReviewed against the factory's default `pr-review.md`."), null);
+    assert.deepEqual(parseLiveEvidence(body(`The worker prints \`a b\`.${trailer}`)), { kind: "log", line: "a b" });
+  });
+
+  test("a span on a line of its own is the log line, ahead of code the prose names", () => {
+    assert.deepEqual(parseLiveEvidence(body("The `check` pass logs. It prints:\n\n`checked 3 items`")), { kind: "log", line: "checked 3 items" });
+  });
+
   test("no section names no evidence", () => {
     assert.equal(parseLiveEvidence("## Problem\n\nThe `x` file."), null);
   });
@@ -102,5 +113,97 @@ describe("checkLiveEvidence's GitHub reads", () => {
     assert.deepEqual(calls, ["compare"]);
     await checkLiveEvidence(deps(new Date(at + LIVE_EVIDENCE_REREAD_MS), memo));
     assert.deepEqual(calls, ["compare", "compare"]);
+  });
+});
+
+describe("checkLiveEvidence reads the merged PR's body with the current parser (PBI 1034)", () => {
+  const kept = { kind: "log", line: "outbox started" };
+  const prBody = "## Live evidence\n\nOnce the outbox empties, the worker prints `outbox drained 0 rows` in its output.";
+  const setup = (o: { body?: string; prNumber?: number | null; mergeViewFails?: boolean; evidence?: object } = {}) => {
+    const row = {
+      item_id: "i1", run_id: "r1", merge_sha: "m3rge01", repo_url: "https://github.com/acme/factory", source_id: "s1", external_id: "482",
+      pr_number: o.prNumber === undefined ? 57 : o.prNumber, live_evidence: o.evidence ?? kept,
+      live_evidence_since: new Date("2026-12-18T09:00:00Z"), live_evidence_overdue: null,
+    };
+    const calls: string[] = [];
+    const writes: { sql: string; params: unknown[] }[] = [];
+    const pool = {
+      query: async (sql: string, params: unknown[] = []) => {
+        if (/^\s*select/i.test(sql)) return { rows: [row] };
+        writes.push({ sql, params });
+        return { rows: [] };
+      },
+    } as unknown as pg.Pool;
+    const repoHost = {
+      commitsAfter: async () => ["n3wer01"],
+      readFile: async () => "live_evidence_hours: 24\n",
+      mergeView: async (_repo: string, n: number) => {
+        calls.push(`mergeView ${n}`);
+        if (o.mergeViewFails) throw new Error("GitHub is down");
+        return { body: o.body ?? prBody };
+      },
+    } as unknown as RepoHost;
+    const factory: RunningFactory = {
+      repo: "acme/factory",
+      commit: async () => ({ sha: "n3wer01", since: new Date("2026-12-18T09:00:00Z") }),
+      workerOutput: async () => ({ startedAt: new Date("2026-12-18T09:00:00Z"), lines: [] }),
+      answer: async () => ({ status: 404, body: "" }),
+    };
+    const deps = (memo?: LiveEvidenceMemo) => ({
+      pool, repoHost, backlogFor: () => ({}) as never, now: new Date("2026-12-19T09:30:00Z"), factory, ...(memo ? { memo } : {}),
+    });
+    const overdue = () => {
+      const w = writes.find((x) => /live_evidence_overdue = \$3/.test(x.sql));
+      assert.ok(w, "the check recorded no outcome");
+      return w.params[2] === null ? null : JSON.parse(w.params[2] as string) as { check: string };
+    };
+    const kept_ = () => writes.filter((x) => /set live_evidence = \$2/.test(x.sql)).map((x) => JSON.parse(x.params[1] as string));
+    return { calls, deps, overdue, kept: kept_ };
+  };
+
+  test("when the current reading differs from the kept one, it keeps the current reading and looks for it", async () => {
+    const s = setup();
+    await checkLiveEvidence(s.deps());
+    assert.deepEqual(s.kept(), [{ kind: "log", line: "outbox drained 0 rows" }]);
+    const o = s.overdue();
+    assert.ok(o);
+    assert.match(o.check, /outbox drained 0 rows/);
+    assert.doesNotMatch(o.check, /outbox started/);
+  });
+
+  test("when the current reading matches the kept one, nothing is rewritten and the check is as before", async () => {
+    const s = setup({ evidence: { kind: "log", line: "outbox drained 0 rows" } });
+    await checkLiveEvidence(s.deps());
+    assert.deepEqual(s.kept(), []);
+    assert.match(s.overdue()!.check, /outbox drained 0 rows/);
+  });
+
+  test("when the PR's body can't be read, or the run has no PR, it looks for what it kept", async () => {
+    for (const o of [{ mergeViewFails: true }, { prNumber: null }]) {
+      const s = setup(o);
+      await checkLiveEvidence(s.deps());
+      assert.deepEqual(s.kept(), []);
+      assert.match(s.overdue()!.check, /outbox started/);
+    }
+  });
+
+  test("what it prints as it changes the reading doesn't show the evidence it now looks for", async (t) => {
+    // The worker's output holds the worker's own lines, so a line naming the evidence would show it.
+    const s = setup();
+    const printed: string[] = [];
+    t.mock.method(console, "log", (...a: unknown[]) => { printed.push(a.map(String).join(" ")); });
+    await checkLiveEvidence(s.deps());
+    assert.equal(printed.length, 1);
+    for (const line of printed) {
+      assert.doesNotMatch(line, /outbox drained 0 rows/);
+      assert.doesNotMatch(line, /outbox started/);
+    }
+  });
+
+  test("with a memo, reads each run's PR body once over many ticks", async () => {
+    const s = setup();
+    const memo = liveEvidenceMemo();
+    for (let t = 0; t < 3; t++) await checkLiveEvidence(s.deps(memo));
+    assert.deepEqual(s.calls, ["mergeView 57"]);
   });
 });

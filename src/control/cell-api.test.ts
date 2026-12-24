@@ -1786,3 +1786,11 @@ describe("cell API", dbTest, () => {
     assert.ok(!shown?.labels.includes("factory:in-progress"));
   });
 });
+
+test("prTextNumber reads a positive PR number and turns down anything else (PBI 838)", async () => {
+  const { prTextNumber } = await import("./cell-api.ts");
+  assert.equal(prTextNumber(new URLSearchParams("pr=57")), 57);
+  for (const q of ["", "pr=", "pr=0", "pr=-1", "pr=5a", "pr=1.5", "pr=12345678901"]) {
+    assert.throws(() => prTextNumber(new URLSearchParams(q)), /pr must be a PR number/, q);
+  }
+});

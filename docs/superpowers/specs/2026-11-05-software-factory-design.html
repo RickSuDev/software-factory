@@ -5594,6 +5594,10 @@ Feature: Export invoices to CSV
     while it may run a single scenario with the repo's tag filter, or a single test file, to check a finding.
 
     With no such result on record, the brief still tells it to run no full suite, since CI runs it on the PR's head (PBI 827).
+    The cell has no <code>gh</code>, so each round's brief holds the PR's title and body word for word, which the cell reads through the cell API's <code>GET /pr-text?pr=&lt;n&gt;</code> at the start of the round, so a person's edit between rounds reaches the next brief.
+    They sit in a fenced block, marked as the PR's title and body to review, whose fence is longer than any backtick run in them, and the brief says the cell has no <code>gh</code> and the title and body in the brief are the PR's.
+    The cell API answers a run's own PR only, and turns down any other PR, or a run with no PR, with a 400 before it asks the repo host.
+    A PR review round whose PR title and body can't be read, after the client's retries, fails its attempt before the reviewer is called, with a message naming the PR title and body read (PBI 838).
 
     The repo host posts its findings as one review at that commit,
 

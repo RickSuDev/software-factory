@@ -334,6 +334,10 @@ export function fakeRepoHost(): RepoHost & {
       ]);
       return { merged: p.merged, mergeSha: p.mergeSha, open: p.open, mergeable: p.mergeable, headSha: p.headSha, lastChangesRequestedAt: cause?.submittedAt ?? null, lastChangesRequested: cause };
     },
+    async prText(repo, n) {
+      const p = pr(repo, n);
+      return { title: p.title, body: p.body };
+    },
     async closePr(repo, n, comment) {
       const p = pr(repo, n);
       p.open = false;

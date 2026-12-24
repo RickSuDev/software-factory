@@ -271,9 +271,10 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       return Array.isArray(a?.rerun) ? { rerun: a.rerun, refused: Array.isArray(a.refused) ? a.refused : [] } : undefined;
     },
     ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
-    // PBI 838: a stub until the item is built.
-    prText: async () => {
-      throw new Error("GET /pr-text: not built yet");
+    prText: async (prNumber) => {
+      const a = await call("GET", `/pr-text?pr=${encodeURIComponent(String(prNumber))}`);
+      if (typeof a?.title !== "string" || typeof a?.body !== "string") throw new Error(`GET /pr-text: the answer holds no title and body`);
+      return { title: a.title, body: a.body };
     },
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });

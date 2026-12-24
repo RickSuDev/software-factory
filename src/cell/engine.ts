@@ -19,6 +19,7 @@ import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../co
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
+import { prTextBrief, readPrText } from "./pr-text.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from "../config/sop.ts";
 import { failureReason, limitText, type FailureDetail } from "../core/failure-reason.ts";
@@ -2984,9 +2985,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       prRounds++;
       if (round > 1 || !tookUp) await readPersonReplies(pr.number);
       const head = await git.head();
+      // PBI 838: the PR's title and body as they are now, read afresh each round so a person's edit reaches the brief.
+      // A read that fails after the client's retries fails the attempt here, before the reviewer is called.
+      const prText = api.prText ? prTextBrief(pr.number, await readPrText(api.prText, pr.number)) : "";
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
-        await prSuiteNote(head),
+        prText, await prSuiteNote(head),
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
         pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);

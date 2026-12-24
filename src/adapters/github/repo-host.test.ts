@@ -564,6 +564,17 @@ describe("githubRepoHost", () => {
     assert.deepEqual(calls.filter((c) => c.route.endsWith("/logs")).map((c) => c.params.job_id), [2, 3]);
   });
 
+  test("ciChecksOnSha throws a rate-limited log read as it is, so a missing log never skips the comparison with main (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 2, name: "ci", status: "completed", conclusion: "failure", html_url: "https://github.com/o/r/runs/2", app: { slug: "github-actions" } },
+      ] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => { throw limited; },
+    });
+    assert.equal(await host.ciChecksOnSha("o/r", "abc").then(() => null, (e: unknown) => e), limited);
+  });
+
   test("rerunChecksOnSha re-runs the failed jobs of each workflow run once, re-requests another app's check, and leaves the rest (PBI 233)", async () => {
     const run = (id: number, name: string, conclusion: string, slug = "github-actions") => ({ id, name, status: "completed", conclusion, app: { slug } });
     const { host, calls } = stubGitHub({

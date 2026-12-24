@@ -380,7 +380,8 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
 /**
  * PBI 292: the tests a failed GitHub Actions job's log names as failing. An Actions check run's id is its job's id. The
  * log needs the App's `actions: read`; a log naming no test gives none, and one the factory can't read gives null
- * (#1065), so the check still goes back to Green with its name and URL.
+ * (#1065), so the check still goes back to Green with its name and URL. A rate-limited read throws instead (#826), so
+ * a missing log never skips the comparison with main.
  */
 async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined): Promise<string[] | null> {
   if (typeof jobId !== "number") return null;
@@ -388,6 +389,8 @@ async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: str
     const { data } = await gh.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { ...r, job_id: jobId });
     return failingTests(logText(data) ?? "");
   } catch (e) {
+    // #826: a refused read says nothing about the log, so the caller waits for the limit rather than comparing without it.
+    if (rateLimited(e)) throw e;
     const why = (e as { status?: unknown })?.status === 403 ? " (the App needs `actions: read`; grant it and accept the new permission on the installation)" : "";
     console.error(`reading the log of job ${jobId} failed${why}, so its check names no failing test:`, e);
     return null;

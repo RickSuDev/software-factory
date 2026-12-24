@@ -11,6 +11,7 @@
     "build": "node scripts/build-spa.ts",
     "bdd": "node scripts/bdd.ts",
     "bdd:repeat": "node scripts/bdd-repeat.ts",
+    "merge-check": "node scripts/merge-check.ts",
     "start:cell": "node src/cell/main.ts",
     "aspire:start": "npm --prefix aspire-apphost run aspire:start",
     "aspire:build": "npm --prefix aspire-apphost run aspire:build",

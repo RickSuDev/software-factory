@@ -9,7 +9,9 @@ import type { Policy } from "../policy/policy.ts";
 import { ISSUE_REFERENCE_RULE } from "./issue-refs.ts";
 
 test("the issue reference rule says #N, never PBI N, and no closing word in any tense before #N", () => {
-  assert.match(ISSUE_REFERENCE_RULE, /Reference an issue as #N/);
+  assert.match(ISSUE_REFERENCE_RULE, /Reference an issue or PR as #N/);
+  assert.match(ISSUE_REFERENCE_RULE, /owner\/repo#N when it is in another repo/);
+  assert.match(ISSUE_REFERENCE_RULE, /quote.*stays word for word/);
   assert.match(ISSUE_REFERENCE_RULE, /never as "PBI N"/);
   assert.match(ISSUE_REFERENCE_RULE, /no closing word/);
   for (const w of ["fix", "close", "resolve", "any tense"]) assert.match(ISSUE_REFERENCE_RULE, new RegExp(`\\b${w}\\b`));

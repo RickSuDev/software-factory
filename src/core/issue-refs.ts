@@ -3,6 +3,9 @@
 // prompts carries this line in the factory's own words, outside the data it hands over, so it appears whatever that
 // data says.
 
-/** One line: reference an issue as #N, never "PBI N", and put no closing word in any tense right before #N. */
+/**
+ * One line: reference an issue or PR as #N (owner/repo#N in another repo), never "PBI N", put no closing word in any
+ * tense right before #N, and keep quoted text, such as a rule change's Before, word for word.
+ */
 export const ISSUE_REFERENCE_RULE =
-  'Reference an issue as #N, never as "PBI N", so GitHub links it, and put no closing word (fix, close or resolve, in any tense) right before #N, since a merge would close that issue.';
+  'Reference an issue or PR as #N, or as owner/repo#N when it is in another repo, never as "PBI N", so GitHub links it, and put no closing word (fix, close or resolve, in any tense) right before #N, since a merge would close that issue. Text you quote, such as a rule change\'s Before, stays word for word, even where it says "PBI N".';

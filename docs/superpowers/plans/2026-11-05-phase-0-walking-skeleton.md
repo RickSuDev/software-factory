@@ -9803,7 +9803,7 @@ A PBI with no stage attempt, no `stage_run` row in any of its runs, gets no Retr
 - Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts` and `features/pbi-710-no-retro-before-any-stage-ran.feature`.
 
 **Issue references in the judge-mode writers' prompts (PBI 568).**
-`ISSUE_REFERENCE_RULE` in `src/core/issue-refs.ts` is one line: reference an issue as `#N`, never as "PBI N", and put no closing word (fix, close or resolve, in any tense) right before `#N`.
+`ISSUE_REFERENCE_RULE` in `src/core/issue-refs.ts` is one line: reference an issue or PR as `#N`, or as `owner/repo#N` when it is in another repo, never as "PBI N", and put no closing word (fix, close or resolve, in any tense) right before `#N`. Quoted text, such as a rule change's Before, stays word for word, so it still matches `main`.
 - `writerPrompt`, `retroPrompt`, `splitPrompt` and `rewritePrompt` each add it as a line of its own after the reply's shape, outside any fenced data, since these agents run in judge mode and never load the repo's `CLAUDE.md`.
 - The line is part of `splitPrompt`'s template, which `splitKey` and the readiness logic's fingerprint cover, so it counts as a split prompt change as PBI 159 describes.
 - Tests: `src/core/issue-refs.test.ts` and `features/pbi-568-judge-mode-writers-reference-issues-as-hash-n.feature`.

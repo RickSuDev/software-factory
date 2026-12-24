@@ -2028,9 +2028,11 @@ stateDiagram-v2
 
     So each of their prompts carries that rule itself, in one line of the factory's own words:
 
-    reference an issue as <code>#N</code>, never as "PBI N", so GitHub links it,
+    reference an issue or PR as <code>#N</code>, or as <code>owner/repo#N</code> when it is in another repo, never as "PBI N", so GitHub links it,
 
     and put no closing word, such as fix, close or resolve, in any tense, right before <code>#N</code>, since a merge would close that issue.
+
+    Text the agent quotes, such as a rule change's Before, stays word for word even where it says "PBI N", since the Before must match <code>main</code>.
 
     The line stands outside the data the prompt hands over,
 

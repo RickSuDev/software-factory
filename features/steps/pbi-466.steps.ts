@@ -29,6 +29,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { cleanUp, ctx as p223, startScenarioProxy, type ProxyHooks } from "./pbi-223.steps.ts";
 import { long } from "./pbi-8.steps.ts";
+import { probe as pbi815 } from "../support/pbi-815-probe.ts";
 import { MARK, startFailure, startResult, startStep, stopOthers, takePort, takenPorts } from "./start-step.steps.ts";
 
 const FIXTURES = join(process.cwd(), "features", "fixtures");
@@ -142,8 +143,13 @@ When(
     const p = p223(this);
     const hooks: ProxyHooks = {
       ...c.hooks,
-      up: (port) => {
+      picked: async (port) => {
+        await c.hooks.picked?.(port);
+        await pbi815.offered(s, port);
+      },
+      up: async (port) => {
         c.ups.push({ port, proxyRunning: !!p.proxy && p.proxy.exitCode === null, heldByOther: takenPorts(s).includes(port) });
+        await pbi815.runs(s, port);
       },
     };
     try {
@@ -152,6 +158,7 @@ When(
     } catch (e) {
       s.start = e instanceof Error ? e : new Error(String(e));
     }
+    await pbi815.started(s, p.proxySpawns);
   },
 );
 

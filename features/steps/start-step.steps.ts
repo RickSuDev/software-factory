@@ -8,6 +8,7 @@
 import { Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
+import { probe } from "../support/pbi-815-probe.ts";
 
 export const MARK = "x-pbi-418-other";
 
@@ -27,6 +28,8 @@ export function startStep(world: object): StartStep {
 
 /** Takes `port` with an HTTP server that records every call it gets. */
 export async function takePort(s: StartStep, port: number): Promise<void> {
+  const standIn = s.others.length;
+  await probe.standInPicked(s, standIn, port);
   const o: Other = { port, server: createServer(), calls: [] };
   o.server.on("request", (req, res) => {
     o.calls.push({ method: req.method ?? "", path: req.url ?? "" });
@@ -39,6 +42,7 @@ export async function takePort(s: StartStep, port: number): Promise<void> {
   });
   assert.ok(!err, `the other program couldn't take port ${port}: ${err?.message}`);
   s.others.push(o);
+  await probe.standInTook(s, standIn, port);
 }
 
 /** Stops every other program the scenario started. */

@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { answers, Browser, cleanUp, ctx as shared, signIn, startScenarioBff, type Ctx as Shared, type Seen, type StartHooks } from "./pbi-288.steps.ts";
 import { ctx as pbi390, runInScratch, type Run } from "./pbi-390.steps.ts";
 import { long } from "./pbi-8.steps.ts";
+import { probe } from "../support/pbi-815-probe.ts";
 import { MARK, startFailure, startStep, stopOthers, takePort, takenPorts, type Other, type StartStep } from "./start-step.steps.ts";
 
 const SILENT_BFF = join(process.cwd(), "features", "fixtures", "pbi-418-silent-bff.ts");
@@ -136,8 +137,13 @@ When("the scenario starts its BFF against that provider as its issuer", long, as
   const s = shared(this);
   const hooks: StartHooks = {
     ...c.hooks,
-    up: (port) => {
+    picked: async (port) => {
+      await c.hooks.picked?.(port);
+      await probe.offered(c.step, port);
+    },
+    up: async (port) => {
       c.ups.push({ port, bffRunning: !!s.bff && s.bff.exit === undefined, heldByOther: takenPorts(c.step).includes(port) });
+      await probe.runs(c.step, port);
     },
   };
   try {
@@ -148,6 +154,7 @@ When("the scenario starts its BFF against that provider as its issuer", long, as
   } catch (e) {
     c.step.start = e instanceof Error ? e : new Error(String(e));
   }
+  await probe.started(c.step, s.spawns ?? 0);
 });
 
 When("a browser with no session cookie opens {string} on the BFF", long, async function (path: string) {

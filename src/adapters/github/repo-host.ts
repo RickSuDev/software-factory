@@ -693,7 +693,10 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     // the cancelled run would sit on the base's tip (or the head) beside its own, so checksOn would read it `cancelled`.
     // So the branch first takes a scratch commit with the base's tree on top of the base, GitHub merges the head into
     // that, and the branch ends on a commit with the merge's tree whose parents are the base's tip and the head, as
-    // branchMerge reads them. Only commits made here, which nothing else reads, carry the runs a later push cancels.
+    // branchMerge reads them. The scratch commit and GitHub's merge carry `[skip ci]`, so their pushes start no run at
+    // all: only the last commit, the one checksOn reads, runs CI. When GitHub can't merge the pair (409 on a conflict,
+    // which a PR whose mergeable state still reads `unknown`, or a stale `clean`, can bring), the branch is deleted
+    // before the error is rethrown, so it isn't left at the scratch commit on GitHub until the PR merges or closes.
     async mergeIntoBranch({ repo, branch, baseSha, headSha }) {
       const gh = await client();
       const r = split(repo);
@@ -702,7 +705,7 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       const commit = async (tree: string, parents: string[], message: string) =>
         ((await gh.request("POST /repos/{owner}/{repo}/git/commits", { ...r, tree, parents, message })).data as { sha: string }).sha;
       const point = (sha: string) => gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", { ...r, ref: `heads/${branch}`, sha, force: true });
-      const scratch = await commit(await treeOf(baseSha), [baseSha], `merge-check: start from ${baseSha}`);
+      const scratch = await commit(await treeOf(baseSha), [baseSha], `merge-check: start from ${baseSha} [skip ci]`);
       try {
         await point(scratch);
       } catch (e) {
@@ -710,9 +713,15 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
         if (status !== 404 && status !== 422) throw e;
         await gh.request("POST /repos/{owner}/{repo}/git/refs", { ...r, ref: `refs/heads/${branch}`, sha: scratch });
       }
-      const merged = (await gh.request("POST /repos/{owner}/{repo}/merges", {
-        ...r, base: branch, head: headSha, commit_message: `merge-check: merge ${headSha} into ${scratch}`,
-      })).data as { sha?: string } | undefined;
+      let merged: { sha?: string } | undefined;
+      try {
+        merged = (await gh.request("POST /repos/{owner}/{repo}/merges", {
+          ...r, base: branch, head: headSha, commit_message: `merge-check: merge ${headSha} into ${scratch} [skip ci]`,
+        })).data as { sha?: string } | undefined;
+      } catch (e) {
+        await gh.request("DELETE /repos/{owner}/{repo}/git/refs/{ref}", { ...r, ref: `heads/${branch}` }).catch(() => undefined);
+        throw e;
+      }
       // GitHub answers 204 with no body when the base already holds the head, so the merge's tree is the base's own. The
       // branch still ends on a commit whose parents are the pair, so branchMerge reads it as this pair's merge and the
       // next poll reads the check on it, instead of merging the pair again at every poll.

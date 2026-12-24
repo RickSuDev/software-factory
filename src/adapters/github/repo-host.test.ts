@@ -936,6 +936,21 @@ describe("githubRepoHost's merge check calls (#1073)", () => {
     assert.deepEqual(pushed, ["scr4tch", "f1nal02"]);
   });
 
+  test("mergeIntoBranch deletes the branch and rethrows when GitHub can't merge the pair, and its scratch pushes skip CI", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+      "POST /repos/{owner}/{repo}/merges": () => { throw Object.assign(new Error("Merge conflict"), { status: 409 }); },
+      "DELETE /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+    }));
+    await assert.rejects(host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), { status: 409 });
+    const deleted = calls.find((c) => c.route === "DELETE /repos/{owner}/{repo}/git/refs/{ref}")!;
+    assert.equal(deleted.params.ref, "heads/merge-check/pr-57");
+    const scratch = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/git/commits")!;
+    assert.match(scratch.params.message, /\[skip ci\]/);
+    const merge = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/merges")!;
+    assert.match(merge.params.commit_message, /\[skip ci\]/);
+  });
+
   test("branchMerge answers the tip and the pair a merge tip merged, nulls for a tip that is no merge, and null for no branch", async () => {
     const tip = (parents: string[]) => stubGitHub({
       "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "m3rg002" } }),

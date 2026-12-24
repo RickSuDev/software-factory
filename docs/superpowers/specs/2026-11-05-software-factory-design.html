@@ -8638,6 +8638,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     When CI passes on <code>main</code> for an item whose merged PR names such evidence, the item stays Accepted, and the run records the evidence.
 
+    Each worker reads a waiting item's merged PR body again with its own parser the first time it checks the item, so a parser fix reaches items already waiting (#1034).
+
+    When that reading differs from what the run recorded, the run records the new reading and the factory looks for it; when it names no evidence, the item is Done, as CI passed on <code>main</code>.
+
+    When it matches, or the body can't be read, the check is as before.
+
     On each tick the factory then reads the commit it runs.
 
     While that commit is older than the merge, nothing moves.

@@ -1895,6 +1895,17 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Some of those change `process.env` while they run,
   as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
   So every script started ahead takes the environment as it was when the first of them started.
+  #726 adds `npm run coverage` (`scripts/coverage.ts`, with its logic in `src/coverage/run.ts`).
+  It runs `scripts/bdd.ts` with `--tags "not @local"`, as CI does, and any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
+  Once the suite ends it reads the coverage each process wrote of the files under `src/`, and writes `reports/coverage-summary.json` in istanbul's json-summary shape: an entry per source file under `src/`, keyed `src/a.ts`, unit tests left out, and the totals as `total`.
+  `src/coverage/summarize.ts` turns V8's block ranges into figures with no coverage library.
+  A line is covered when some process ran the innermost range around its first character, and a blank line, a comment, a line of types or closing punctuation alone isn't counted.
+  A file's branches come from its parsed source (rolldown's `parseAst`, which vite already brings), so a file has the same branch total in every summary and a run that covers more never shows as a drop: each side of an if, its implicit else too, each side of a ternary, each operand of `&&`, `||` and `??`, and each `case`.
+  A side is covered when some process ran the innermost range around its start, and an implicit else when some process ran the if more often than its then side, so a function that took one side of its one if is at 50%.
+  A file no process loaded has its lines and branches uncovered.
+  `npm run coverage:compare -- <baseline> <new>` (`src/coverage/compare.ts`) exits 1 naming each file whose line or branch percentage fell, with both figures, and 2 when a summary can't be read, naming its path.
+  It compares only files both summaries list, and not the totals, since a new file with little coverage lowers those though no file dropped.
+  It names each file the baseline lists and the new summary doesn't as no longer in the summary, without changing the exit code.
 
 - [ ] **Step 1:
   Write `package.json`** with `"type": "module"`,
@@ -2434,7 +2445,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2460,6 +2471,8 @@ Azure comes in Task 19.
     `feature_change_decided` moves a FeatureChangeRequest item to Queued once the Product Owner approves or turns down its request,
     and the run resumes at the stage that asked,
     or for pr-review at the open-pr or address stage it ran under (PBI 365).
+    `ci_finished` moves a NeedsInput item to Queued once the poller answers its pending-CI question itself,
+    after CI on the commit the question names passed or failed (#964).
   - `function next(from: ItemState, event: ItemEvent): ItemState | null`,
     which returns null for an edge the diagram doesn't draw.
   - `function overrideTo(from: ItemState, to: ItemState): ItemState`,
@@ -2487,6 +2500,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
   ["InProgress", "attempt_failed", "Queued"],
+  ["NeedsInput", "ci_finished", "Queued"],
   ["InProgress", "cell_died", "Failed"],
   ["InProgress", "stalled", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
@@ -4032,6 +4046,41 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so the first poll after its release answers it.
     A question with no `base_failure` waits for a person,
     as before.
+  - **Pending CI finished (#964).**
+    After the base-passed step,
+    a NeedsInput item that isn't held,
+    whose newest open question is the pending-CI question,
+    gets that question answered once CI on the commit it names has finished.
+    The commit is `question.pending_ci.sha`,
+    or for a question asked before #941 the one `pendingCiShaOf` in `src/core/questions.ts` reads from its body,
+    which `pendingCiQuestion` wrote under the flat 60-minute cap or the repo's `ci_pending_minutes`.
+    `pendingCiOutcome` reads `checksOnSha` on it:
+    `success` is a pass,
+    and `failure` is a failure only when `pendingChecksOnSha` names no check still running.
+    When `pending_ci.rerun` names a re-run,
+    neither counts until `ciChecksOnSha` lists each re-run check as finished and none still shows its old run (#974, #1053).
+    Anything else,
+    still running,
+    only cancelled checks unpassed,
+    or a read that throws,
+    leaves the question for the next poll.
+    The poller then re-reads the item and question under a lock,
+    answers with `pendingCiAnswer(sha, outcome)`,
+    which names the commit and says CI passed or failed on it,
+    with `decision` `answer` and `answered_by` null,
+    and moves the item to Queued through `ci_finished`,
+    a system transition whose payload holds `{ questionId, sha, outcome, pendingCi }`.
+    A question with no `pending_ci` gets `{ stageId, sha }` from the run's `next_stage`,
+    so `/context` hands the next claim the wait as its `ciWait` as for a newer question,
+    and `claimNext` reads the wait off `ci_finished` as it does off `blocked`.
+    That claim goes on as after a pass on the commit,
+    or back to green with its failed checks,
+    charging no retry for the wait.
+    A person's answer, a Hold or another poll that came first wins,
+    a held item is answered on the first poll after its release,
+    and the item leaves Floor's "Waiting on you" once it's Queued.
+    The worker prints `PENDING_CI_ANSWER_LINE` as it starts,
+    and the poller logs a line naming the item, the commit and how CI ended each time it answers.
   - **No review text (PBI 305).**
     In step 2,
     a NeedsInput item that isn't held,
@@ -4615,6 +4664,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The engine passing the rules line (PBI 414) is an engine rule too,
     so `READINESS_VERSION` is 5,
     and each raise re-checks every NotReady item under the new rules.
+    This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
+    It's policy text, not engine logic,
+    so `READINESS_VERSION` stays as it is,
+    and the new text changes the readiness sha, which re-checks the repo's NotReady items.
   - **Oversized items (PBI 143).**
     The judge's last line is `{"flags":[...],"oversized":true|false}`.
     The gate reads `oversized` from the last flags line,

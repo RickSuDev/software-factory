@@ -13,7 +13,7 @@ export type ItemEvent =
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
   | "returned" | "split_filed" | "children_done" | "children_not_done" | "rechecked" | "rule_change_approved" | "rules_edited"
   | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"
-  | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled";
+  | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Eligible", "readiness_failed", "NotReady"],
@@ -45,6 +45,9 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Accepted", "dod_failed", "Failed"],
   ["InProgress", "retries_exhausted", "Failed"],
   ["NeedsInput", "timed_out", "Abandoned"],
+  // #964: CI finished on the commit the item's pending-CI question names, so the poller answers the question itself
+  // and the item goes back to Queued at the stage that asked.
+  ["NeedsInput", "ci_finished", "Queued"],
   ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"],
   // PBI 549: the item's lease ran out for the third time in a row at one stage, so its cell keeps dying there.

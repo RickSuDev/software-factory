@@ -25,6 +25,7 @@ import { cleanEnv, run, scratchRepo } from "./pbi-390.steps.ts";
 import { tally } from "./pbi-649.steps.ts";
 import { practiceRunExitedZero } from "./pbi-661.steps.ts";
 import { ctx as pbi990 } from "./pbi-990.steps.ts";
+import { coverageExits0, coverageRan, coverageSuiteClean } from "./pbi-726.steps.ts";
 
 const repo = process.cwd();
 const SPEC = "docs/superpowers/specs/2026-11-05-software-factory-design.html";
@@ -249,9 +250,11 @@ Then("no step in it matched more than one step definition", function () {
   assert.deepEqual(v.ambiguousSteps, [], `steps of "${s.name}" matched more than one step definition`);
 });
 
-// #661's budget scenarios say the same of their practice run, and a step has one definition, so this one judges both.
+// #661's budget scenarios and #726's coverage runs share this step, and a step has one definition, so it hands their
+// runs to their own step files.
 Then("the run exits 0", function () {
   if (practiceRunExitedZero(this)) return;
+  if (coverageRan(this)) return coverageExits0(this);
   const n = nestedRun(this);
   assert.ok(!n.stopped, `the run was killed at its time limit:\n${tail(n.out)}`);
   assert.equal(n.status, 0, `the run exited ${n.status}: ${n.verdicts.filter((v) => v.status !== "PASSED").map(describe).join("\n")}\n${tail(n.out)}`);
@@ -304,7 +307,9 @@ Then("each of #{int}'s {word} spec-row scenarios passes", function (item: number
   assert.deepEqual(bad.map(describe), [], `#${item}'s spec-row scenarios didn't all pass`);
 });
 
+// #726's whole-suite coverage run shares this step, and its step file reads it.
 Then("the run exits 0, with no scenario failed, ambiguous, undefined or pending", function () {
+  if (coverageRan(this)) return coverageSuiteClean(this);
   const r = pbi990(this).suite;
   assert.ok(r, "the suite didn't run");
   const t = tally(r.report);

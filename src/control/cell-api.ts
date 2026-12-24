@@ -74,6 +74,21 @@ export function answeredAtOf(v: unknown): string | null {
   return new Date(v).toISOString();
 }
 
+/** #545: an address attempt's `deniedTools`, each tool call its addresser was denied, at most 50, with every string in a
+ * call's input cut to 1,000 characters, so a denied Write doesn't store its whole file, and each NUL or unpaired surrogate replaced by U+FFFD.
+ * Anything else is turned down. */
+export function deniedToolsOf(v: unknown): { tool: string; input: Record<string, unknown> }[] {
+  const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+  if (!Array.isArray(v) || !v.every((d) => isObject(d) && typeof d.tool === "string" && isObject(d.input))) {
+    throw new BadRequest("deniedTools must be a list of { tool, input }");
+  }
+  // Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD: a denied call never fails the whole report.
+  const text = (x: string, n: number) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, n).join("");
+  const capped = (x: unknown): unknown => typeof x === "string" ? text(x, 1000)
+    : Array.isArray(x) ? x.slice(0, 50).map(capped)
+    : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [text(k, 1000), capped(y)])) : x;
+  return v.slice(0, 50).map((d) => ({ tool: text(d.tool as string, 200), input: capped(d.input) as Record<string, unknown> }));
+}
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550): the tries its
  * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
  * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
@@ -970,6 +985,10 @@ const routes: Record<string, Route> = {
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
     if (!isEffort(body.effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(", ")}`);
+    // #545: how an address attempt's addresser ended, read before anything is written, so a malformed one changes nothing.
+    if (body.finished !== undefined && typeof body.finished !== "boolean") throw new BadRequest("finished must be true or false");
+    const finished = body.finished === undefined ? null : body.finished;
+    const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
       body.effort, gateRun,
@@ -978,20 +997,21 @@ const routes: Record<string, Route> = {
       // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
-      answeredAtOf(body.answeredAt)];
+      answeredAtOf(body.answeredAt),
+      finished, deniedTools];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
-         answered_at = coalesce($20, answered_at)
+         answered_at = coalesce($20, answered_at), finished = coalesce($21, finished), denied_tools = coalesce($22::jsonb, denied_tools)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, finished, denied_tools)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21, $22::jsonb)`,
         values,
       );
     }

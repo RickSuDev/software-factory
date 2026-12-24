@@ -388,6 +388,44 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "pr-review", attempt: 2, status: "passed", restates: [{ round: "x" }] })).status, 400);
   });
 
+  test("an address attempt keeps its denied tool calls and whether it finished (#545)", async () => {
+    const cell = await claimed("address");
+    const deniedTools = [{ tool: "Read", input: { file_path: "/tmp/outside-the-repo/secret.txt" } }, { tool: "Write", input: { file_path: "big.txt", content: "x".repeat(5000) } }];
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "address", attempt: 1, status: "passed", finished: true, deniedTools });
+    assert.equal(r.status, 200);
+    const row = (await db.pool.query("select * from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.match(JSON.stringify(row), /secret\.txt/);
+    assert.equal(row.finished, true);
+    assert.deepEqual(row.denied_tools[0], deniedTools[0]);
+    // A denied Write's whole file isn't stored: each string in its input is cut.
+    assert.equal(row.denied_tools[1].input.content.length, 1000);
+    // A malformed report changes nothing.
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "address", attempt: 2, status: "failed", finished: "no" })).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "address", attempt: 2, status: "failed", deniedTools: [{ tool: "Read" }] })).status, 400);
+    // Another stage's attempt has neither.
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "pr-review", attempt: 1, status: "started" });
+    const other = (await db.pool.query("select finished, denied_tools from stage_run where run_id = $1 and stage_id = 'pr-review'", [cell.runId])).rows[0];
+    assert.deepEqual(other, { finished: null, denied_tools: null });
+  });
+
+  test("a denied call whose input holds a NUL is still recorded (#545)", async () => {
+    const cell = await claimed("address");
+    const deniedTools = [{ tool: "Bash", input: { command: "printf 'a\u0000b'" } }];
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "address", attempt: 1, status: "passed", finished: true, deniedTools });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = (await db.pool.query("select denied_tools from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.equal(row.denied_tools[0].input.command, "printf 'a\uFFFDb'");
+  });
+
+  test("a denied call whose input holds an unpaired surrogate is still recorded (#545)", async () => {
+    const cell = await claimed("address");
+    const deniedTools = [{ tool: "Bash", input: { command: "a\ud800b" } }];
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "address", attempt: 1, status: "passed", finished: true, deniedTools });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = (await db.pool.query("select denied_tools from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.equal(row.denied_tools[0].input.command, "a\uFFFDb");
+  });
+
   test("context after an approved sign-off hands red the lock", async () => {
     const cell = await claimed("red");
     await db.pool.query("update run set features_lock_sha = '5c3a1f0', locked_files = '{features/a.feature}', config_sha = 'cfg1' where id = $1", [cell.runId]);

@@ -9,3 +9,4 @@ A reviewer asked for changes on this branch's pull request. Make one pass over t
 - Don't edit the locked feature files. The factory undoes a change to one, restoring it to the lock commit, and fails the attempt.
 - Run only the tests for the code you changed. Leave the full suite to CI and the Definition of Done check: the factory waits for CI on your push, then checks the Definition of Done.
 - Commit your work when you're done.
+- When you've worked every comment and committed, end your last message with the line `ADDRESS DONE`, on its own. Only that line tells the factory you finished: an attempt whose last message ends any other way fails, as when you stop to wait for instructions. Nobody answers a question you ask here, so don't stop to wait for one. When a tool call is denied, find another way or reply on the thread, and still finish.

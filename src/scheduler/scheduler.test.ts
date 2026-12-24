@@ -823,11 +823,11 @@ describe("scheduler", dbTest, () => {
     assert.equal((await state(other)).state, "InProgress");
   });
 
-  test("a bug item stops coming first once main is green again (PBI 255)", async () => {
+  test("once main is green again, a bug item stops coming first and is ordered as any bug item, and its issue says the cause still stands (PBI 255, #1058)", async () => {
     const charged = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
     await run();
     const bug = await item(backlog.filed[0], "Queued", "issue_created_at = '2026-09-02'");
-    const urgent = await item("90", "Queued", "issue_created_at = '2026-09-01'");
+    const urgent = await item("90", "Queued", "issue_created_at = '2026-09-01', bug_label = true, board_priority = 1");
     assert.ok(charged && bug && urgent);
     repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "f1"]);
     repoHost.checks.set(`${REPO}@f1`, "success");
@@ -838,6 +838,49 @@ describe("scheduler", dbTest, () => {
     await run();
     assert.equal((await state(urgent)).state, "InProgress");
     assert.equal((await state(bug)).state, "Queued");
+    const comments = await backlog.comments(backlog.filed[0]);
+    assert.equal(comments.length, 1);
+    assert.match(comments[0], /green at commit `f1`.*cause that broke `main` still stands/s);
+  });
+
+  test("a break that clears before the poller brings its bug item in comments once the bug item is linked (#1058)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    await run();
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await run();
+    assert.equal((await db.pool.query("select cleared_sha from main_break")).rows[0]?.cleared_sha, "f1");
+    assert.deepEqual(await backlog.comments(backlog.filed[0]), []);
+    await item(backlog.filed[0], "Queued");
+    await run();
+    await run();
+    const comments = await backlog.comments(backlog.filed[0]);
+    assert.equal(comments.length, 1);
+    assert.match(comments[0], /green at commit `f1`.*cause that broke `main` still stands/s);
+  });
+
+  test("a break cleared by a merged change of its bug item comments nothing on it (#1058)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    await run();
+    const bug = await item(backlog.filed[0], "Accepted");
+    await db.pool.query(
+      "insert into run (item_id, run_number, next_stage, merge_sha, repo_id, config_sha) values ($1, 1, 'open-pr', 'f1', (select id from repo limit 1), 'c1')", [bug]);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "f1"]);
+    repoHost.checks.set(`${REPO}@f1`, "success");
+    await run();
+    assert.equal((await db.pool.query("select cleared_sha from main_break where bug_item_id = $1", [bug])).rows[0]?.cleared_sha, "f1");
+    assert.deepEqual(await backlog.comments(backlog.filed[0]), []);
+  });
+
+  test("a withdrawn bug item gets no comment when its break clears (#1058)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    await run();
+    const bug = await item(backlog.filed[0], "Abandoned");
+    await backlog.adapter.close!(backlog.filed[0]);
+    repoHost.checks.set(`${REPO}@m1`, "success");
+    await run();
+    assert.equal((await db.pool.query("select cleared_sha from main_break where bug_item_id = $1", [bug])).rows[0]?.cleared_sha, "m1");
+    assert.deepEqual(await backlog.comments(backlog.filed[0]), []);
   });
 
   test("a bug item whose merge leaves main red with the same checks is charged, not set to wait (PBI 255)", async () => {

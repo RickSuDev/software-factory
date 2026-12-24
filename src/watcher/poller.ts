@@ -26,6 +26,7 @@ import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
 import { acceptanceUnfinished, keepRewrite, rewriteAsked, withdrawRewrites } from "../store/rewrites.ts";
+import { squashMessage } from "../core/skip-ci.ts";
 
 export const POLL_INTERVAL_MS = 300_000;
 
@@ -958,7 +959,11 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: "the item was held or moved before the merge" } });
       return;
     }
-    const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha });
+    // #1132: a skip-CI marker in the PR's title or a commit's message would stop CI on main's squash commit, so the
+    // factory then sends that commit's subject and body itself, with no marker.
+    const message = squashMessage(view.title ?? "", prNumber, view.commits ?? []);
+    if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker`);
+    const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha, ...(message ?? {}) });
     if (!res.merged) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: res.reason } });
       return;

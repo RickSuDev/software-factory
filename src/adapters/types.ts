@@ -249,6 +249,10 @@ export type MergeView = {
   body: string;
   /** Each reviewer whose latest review that isn't a plain comment approves the PR. */
   approvedBy: string[];
+  /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
+  title?: string;
+  /** #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. */
+  commits?: string[];
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */

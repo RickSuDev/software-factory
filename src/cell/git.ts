@@ -1,7 +1,11 @@
 // The cell's git, through the git CLI in its checkout (plan Task 14). Tokens never touch .git/config: main.ts
 // configures a credential helper that asks the cell API for a fresh token on demand.
 import { execFile } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
+import { dropSkipMarkers, holdsSkipMarker } from "../core/skip-ci.ts";
 import { realSleep, type RetryFence, withRetries } from "./retry.ts";
 
 const run = promisify(execFile);
@@ -64,6 +68,14 @@ export type Git = {
    * when the tree is clean. It only reads: nothing is staged, committed or stashed.
    */
   uncommitted(): Promise<string[]>;
+  /**
+   * #1132: takes GitHub's skip-CI markers out of the messages of the commits a push would add, those in HEAD's history
+   * that neither `keep`, the branch's tip on origin, nor any remote-tracking ref holds, so main's commits a base merge
+   * took in keep their SHAs. Each such commit is made again with its tree, authors and dates, and the rest of its
+   * message, on its rewritten parents, and the branch moves to the new HEAD; the working tree and the index stay as
+   * they were. Returns HEAD, unchanged when no such commit holds a marker.
+   */
+  dropSkipMarkers(keep: string | null): Promise<string>;
 };
 
 /** Runs one git command in `cwd`. It rejects as execFile does, with the exit code, signal and stderr on the error. */
@@ -184,6 +196,40 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
         if ("RC".includes(f[0]!) || "RC".includes(f[1]!)) paths.push(fields[++i]!);
       }
       return [...new Set(paths)];
+    },
+    async dropSkipMarkers(keep) {
+      const head = await git("rev-parse", "HEAD");
+      const shas = (await git("rev-list", "--reverse", "--topo-order", "HEAD", "--not", "--remotes", ...(keep ? [keep] : [])))
+        .split("\n").filter(Boolean);
+      const raws = new Map<string, string>();
+      for (const sha of shas) raws.set(sha, (await exec(["cat-file", "commit", sha], { cwd: dir })).stdout);
+      const bodyOf = (raw: string) => raw.slice(raw.indexOf("\n\n") + 2);
+      if (![...raws.values()].some((r) => holdsSkipMarker(bodyOf(r)))) return head;
+      const made = new Map<string, string>();
+      const tmp = mkdtempSync(join(tmpdir(), "skip-markers-"));
+      try {
+        for (const sha of shas) {
+          const raw = raws.get(sha)!;
+          const cut = raw.indexOf("\n\n");
+          // A signature no longer matches the rewritten commit, so it's dropped with its continuation lines.
+          const headers: string[] = [];
+          let signature = false;
+          for (const h of raw.slice(0, cut).split("\n")) {
+            if (h.startsWith(" ")) { if (!signature) headers.push(h); continue; }
+            signature = /^gpgsig(-sha256)? /.test(h);
+            if (signature) continue;
+            headers.push(h.startsWith("parent ") ? `parent ${made.get(h.slice(7)) ?? h.slice(7)}` : h);
+          }
+          const file = join(tmp, sha);
+          writeFileSync(file, `${headers.join("\n")}\n\n${dropSkipMarkers(bodyOf(raw))}`);
+          made.set(sha, await git("hash-object", "-t", "commit", "-w", file));
+        }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+      const now = made.get(head) ?? head;
+      await git("update-ref", "-m", "drop skip-CI markers (#1132)", "HEAD", now, head);
+      return now;
     },
     async historyFrom(tip) {
       if (await git("merge-base", "--is-ancestor", tip, "HEAD").then(() => true, () => false)) return "adds";

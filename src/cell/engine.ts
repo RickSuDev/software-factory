@@ -1510,10 +1510,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // push stays one command however long the retries run (PBI 259).
   // PBI 741: a push only adds commits to the branch head on GitHub, as the engine last pushed it or cloned it. A local
   // branch whose history lost that head is never pushed.
-  const push = async () => {
+  // #1132: the commits it adds lose any skip-CI marker in their messages first, so CI runs on them, and it returns the
+  // commit it pushed, whose SHA then differs from the head the caller read before.
+  const push = async (): Promise<string> => {
     await guard();
-    const head = await git.head();
-    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(head, pushedTip));
+    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
+    const head = await git.dropSkipMarkers(pushedTip);
     // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
     // would anywhere else. Only the push's own failure is a PushFailed.
     let checked: unknown;
@@ -1522,6 +1524,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       throw e === checked || fence.signal.aborted ? e : new PushFailed(e);
     });
     pushedTip = head;
+    return head;
   };
 
   /** Starts the stage's next attempt and returns its number. */
@@ -2727,17 +2730,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (head !== tip && (await git.historyFrom(tip)) !== "adds") {
         throw new Superseded(w.sha, tip, `A person pushed ${tip} to \`${ctx.branch}\` after this claim cloned it, so this attempt counts against no retries, and the item goes back to Queued at this stage, whose next claim starts from ${tip}.`);
       }
-      if (head !== tip) await push();
-      if (current) current.notes = [...(current.notes ?? []), `A person pushed ${tip.slice(0, 7)} to \`${ctx.branch}\` while the factory waited on CI for ${w.sha.slice(0, 7)}, so this claim re-ran no check on ${w.sha.slice(0, 7)} and read CI on ${head.slice(0, 7)} instead.`];
-      keptNote(head);
-      return { sha: head, ci: await readCi(head) };
+      const sha = head !== tip ? await push() : head;
+      if (current) current.notes = [...(current.notes ?? []), `A person pushed ${tip.slice(0, 7)} to \`${ctx.branch}\` while the factory waited on CI for ${w.sha.slice(0, 7)}, so this claim re-ran no check on ${w.sha.slice(0, 7)} and read CI on ${sha.slice(0, 7)} instead.`];
+      keptNote(sha);
+      return { sha, ci: await readCi(sha) };
     }
     keptNote(w.sha);
     const ci = await readCi(w.sha, w.since);
     const head = await git.head();
     if (ci.status !== "success" || head === w.sha) return { sha: w.sha, ci };
-    await push();
-    return { sha: head, ci: await readCi(head) };
+    const pushed = await push();
+    return { sha: pushed, ci: await readCi(pushed) };
   };
 
   // Returns findings that send the item back to green, or null once the PR is open and CI passed. The item stays
@@ -2967,9 +2970,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
     // judged as any head the PR gets: CI is read on it, a failure goes back to Green, CI still running ends the claim
     // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
-    const merged = await git.head();
-    if (merged !== pushedTip) {
-      await push();
+    if ((await git.head()) !== pushedTip) {
+      const merged = await push();
       const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
       if (back) return back;
     }
@@ -3551,7 +3553,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     // A retry checks the lease again, and a lease lost meanwhile ends the retries, as before the first try.
     const leased = async () => { await api.lease(); };
-    const head = await git.head();
+    const head = await git.dropSkipMarkers(pushedTip).catch((e: unknown) => {
+      console.error("taking skip-CI markers out of the work in progress failed, so it's pushed as it is:", e);
+      return git.head();
+    });
     const pushed = await git.push({ signal: fence.signal, beforeRetry: leased }).then(() => true, (e) => { console.error("pushing the work in progress failed:", e); return false; });
     if (pushed) pushedTip = head;
     return { leased: true, pushed };

@@ -1318,6 +1318,36 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.retry, null);
   });
 
+  test("context hands a claim the PR body's findings Open PR's last attempt held while it went back to Green (#1075)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["Definition of Done line 2 failed: the PR body has no \"Live evidence\" section"];
+    await report("open-pr", 1, "started");
+    assert.equal((await report("open-pr", 1, "failed", { bodyFindings: held })).status, 200);
+    // Green's pass back runs after it, and a claim may end there, while CI on Green's fix still runs.
+    await report("green", 1, "started");
+    await report("green", 1, "failed");
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
+    assert.equal((await report("open-pr", 2, "failed", { bodyFindings: [1] })).status, 400);
+    // Open PR's next attempt had them in its brief, so once it ends they're no longer held.
+    await report("open-pr", 2, "started");
+    await report("open-pr", 2, "passed");
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, undefined);
+  });
+
+  test("context hands a claim the PR body's findings PR review held when it went back to Open PR (#1075)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["Definition of Done line 2 failed: the named log line is no longer printed"];
+    await report("open-pr", 1, "started");
+    await report("open-pr", 1, "passed");
+    await report("pr-review", 1, "started");
+    assert.equal((await report("pr-review", 1, "failed", { bodyFindings: held })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
+  });
+
   test("context hands a claim at open-pr green's carry when a pass back to green ended its claim at a failed attempt (PBI 393)", async () => {
     const cell = await claimed("open-pr");
     const carry = { tried: 2, findings: ["totals include VAT fails"] };

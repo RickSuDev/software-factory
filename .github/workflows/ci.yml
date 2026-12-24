@@ -109,11 +109,13 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  # The required check. It passes only when every shard passed. always() keeps it from being skipped, since GitHub and
-  # the factory both count a skipped check as passed.
+  # The required check. GitHub and the factory both count a skipped check as passed, so when every shard passed this job
+  # is skipped: it reports at once, where a run waited about 7 minutes, and up to 27, for a machine to say so. Any other
+  # result runs it, and it fails or ends cancelled. always() is what makes that so: without it, GitHub skips the job
+  # when a shard failed, and the check would read as passed.
   ci:
     needs: tests
-    if: always()
+    if: always() && needs.tests.result != 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -131,9 +133,9 @@ jobs:
           done
           sleep 120
           exit 1
-      # One report for the whole suite, as before the split, kept when scenarios fail too. A shard with no report leaves
-      # the run with none, since a part would read as scenarios that never ran.
-      - if: needs.tests.result == 'success' || needs.tests.result == 'failure'
+      # One report for the whole suite of a failed run, as before the split. A shard with no report leaves the run with
+      # none, since a part would read as scenarios that never ran. A run that passed keeps only its shards' reports.
+      - if: needs.tests.result == 'failure'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -172,4 +174,4 @@ jobs:
             curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "logs/$id.txt" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" || rm -f "logs/$id.txt"
           done
           node scripts/ci-failures.ts logs/*.txt
-      - run: test "${{ needs.tests.result }}" = success
+      - run: exit 1

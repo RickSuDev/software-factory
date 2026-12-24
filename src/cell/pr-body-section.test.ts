@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { checkDefinitionOfDone, hasSection, prBodySection } from "./engine.ts";
+import { aboutBody, checkDefinitionOfDone, hasSection, prBodySection } from "./engine.ts";
 import type { Policy } from "../policy/policy.ts";
 
 const LINE = `The PR body's "Live evidence" section names a log line or an API answer that proves the change in the running factory.`;
@@ -13,6 +13,17 @@ describe("prBodySection (PBI 960)", () => {
   test("null for a line that isn't about the PR body", () => {
     assert.equal(prBodySection(`The "Live evidence" section of the spec is current.`), null);
     assert.equal(prBodySection("Typecheck passes."), null);
+  });
+});
+
+describe("aboutBody (#1075)", () => {
+  test("a judged line requiring a section of the PR body is about the PR body", () => {
+    assert.equal(aboutBody({ index: 1, text: LINE, run: null }), true);
+  });
+
+  test("a line about the branch, or one with a command, isn't", () => {
+    assert.equal(aboutBody({ index: 1, text: "The spec describes any behaviour this change adds or alters.", run: null }), false);
+    assert.equal(aboutBody({ index: 1, text: LINE, run: "npm test" }), false);
   });
 });
 

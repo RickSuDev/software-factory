@@ -1205,6 +1205,20 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await db.pool.query("select 1 from question where item_id = $1 and closed_at is null", [id])).rowCount, 0);
   });
 
+  test("a Queued item whose PR merged moves to Accepted with its merge commit, one whose PR closed is withdrawn, and one whose PR is open stays (#596)", async () => {
+    const merged = await held("Queued", { pr: true });
+    Object.assign(host.prs.find((p) => p.number === merged.pr)!, { open: false, merged: true, mergeSha: "m5" });
+    const closed = await held("Queued", { pr: true });
+    Object.assign(host.prs.find((p) => p.number === closed.pr)!, { open: false });
+    const open = await held("Queued", { pr: true });
+    await db.pool.query("update run set next_stage = 'address' where id = any($1::uuid[])", [[merged.run, closed.run, open.run]]);
+    await poll();
+    assert.equal((await row(merged.ext)).state, "Accepted");
+    assert.equal((await db.pool.query("select merge_sha from run where id = $1", [merged.run])).rows[0].merge_sha, "m5");
+    assert.equal((await row(closed.ext)).state, "Abandoned");
+    assert.equal((await row(open.ext)).state, "Queued");
+  });
+
   test("a NeedsInput item whose PR closed without a merge is withdrawn (PBI 194)", async () => {
     const { ext, pr, run } = await held("NeedsInput", { pr: true });
     Object.assign(host.prs.find((p) => p.number === pr)!, { open: false });
@@ -1882,6 +1896,118 @@ describe("pollOnce", dbTest, () => {
         const q = (await db.pool.query("select closed_at, closed_note from question where item_id = $1", [h.id])).rows[0];
         assert.deepEqual(q, { closed_at: null, closed_note: null });
       }
+    });
+
+    describe("the merge check (#1073)", () => {
+      /** The repo's config at the tip of main names the merge check "mc", and the host can merge into a branch. */
+      function withMergeCheck(holds: boolean) {
+        commit("b1", { ".factory/config.yml": `${files[".factory/config.yml"]}merge_check: mc\n` });
+        const merges = new Map<string, { baseSha: string; headSha: string }>();
+        Object.assign(host, {
+          holdsCommit: async (_r: string, sha: string, ancestor: string) => holds || sha === ancestor,
+          mergeIntoBranch: async (p: { branch: string; baseSha: string; headSha: string }) => {
+            const sha = `m-${p.headSha}-${p.baseSha}`;
+            merges.set(sha, { baseSha: p.baseSha, headSha: p.headSha });
+            host.branches.set(`${REPO}@${p.branch}`, [p.baseSha, sha]);
+            return sha;
+          },
+          branchMerge: async (_r: string, branch: string) => {
+            const tip = host.branches.get(`${REPO}@${branch}`)?.at(-1);
+            return tip ? { sha: tip, baseSha: merges.get(tip)?.baseSha ?? null, headSha: merges.get(tip)?.headSha ?? null } : null;
+          },
+          deleteBranch: async (_r: string, branch: string) => { host.branches.delete(`${REPO}@${branch}`); },
+        });
+      }
+      const report = (sha: string, conclusion: "success" | "failure") => host.ciChecks.set(`${REPO}@${sha}`, [{ name: "mc", conclusion, url: "u" }]);
+
+      for (const how of ["merges", "closes"] as const) {
+        test(`a person ${how} the PR while its merge check runs, and the poller deletes the merge check branch`, async () => {
+          await allow("octo");
+          withMergeCheck(false);
+          const { ext, pr, p } = await ready();
+          await poll();
+          assert.ok(host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+          p.open = false;
+          if (how === "merges") { p.merged = true; p.mergeSha = "m9"; }
+          await poll();
+          assert.equal((await row(ext)).state, how === "merges" ? "Accepted" : "Abandoned");
+          assert.equal(host.branches.has(`${REPO}@merge-check/pr-${pr}`), false);
+        });
+      }
+
+      test("a ready PR behind main isn't merged: GitHub merges its head into main's tip on its merge check branch", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr } = await ready();
+        await poll();
+        assert.deepEqual(host.mergeCalls, []);
+        assert.equal((await row(ext)).state, "InReview");
+        assert.deepEqual(host.branches.get(`${REPO}@merge-check/pr-${pr}`), ["b1", "m-h1-b1"]);
+      });
+
+      test("a ready PR whose head holds main's tip merges as before, with no merge check branch", async () => {
+        await allow("octo");
+        withMergeCheck(true);
+        const { ext, pr } = await ready();
+        await poll();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a merge check started while GitHub still works out the merge state merges on the poll that reads the PR clean", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr, p } = await ready();
+        p.mergeState = "unknown";
+        await poll();
+        report("m-h1-b1", "success");
+        await poll();
+        assert.equal((await row(ext)).state, "InReview");
+        assert.ok(host.branches.has(`${REPO}@merge-check/pr-${pr}`), "a pass the PR can't merge on yet keeps its branch");
+        p.mergeState = "clean";
+        await poll();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a merge GitHub refuses keeps the pass, so the next poll merges on it with no new merge check", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr, p } = await ready();
+        let merges = 0;
+        const mergeInto = (host as any).mergeIntoBranch;
+        (host as any).mergeIntoBranch = async (x: unknown) => { merges++; return mergeInto(x); };
+        await poll();
+        report("m-h1-b1", "success");
+        p.refusals = ["Base branch was modified."];
+        await poll();
+        assert.equal((await row(ext)).state, "InReview");
+        assert.deepEqual(host.branches.get(`${REPO}@merge-check/pr-${pr}`), ["b1", "m-h1-b1"], "a refused merge keeps the pass's branch");
+        await poll();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`), "the branch goes once GitHub merged the PR");
+        assert.equal(merges, 1, "no second merge check started for the same pair");
+      });
+
+      test("a merge check that fails again on its re-run sends the item to Queued at green, naming the failure", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr, run } = await ready();
+        await poll();
+        report("m-h1-b1", "failure");
+        host.logs.set(`${REPO}@m-h1-b1:mc`, "Two steps match");
+        await poll();
+        assert.deepEqual(host.reruns, [{ key: `${REPO}@m-h1-b1`, checks: ["mc"] }]);
+        assert.equal((await row(ext)).state, "InReview");
+        await poll();
+        assert.deepEqual(host.mergeCalls, []);
+        assert.equal((await row(ext)).state, "Queued");
+        assert.equal((await db.pool.query("select next_stage from run where id = $1", [run])).rows[0].next_stage, "green");
+        const moved = (await db.pool.query<{ payload: any }>("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested'", [(await row(ext)).id])).rows[0].payload;
+        assert.deepEqual(moved.cause, { kind: "merge_check_failed", check: "mc", sha: "m-h1-b1", headSha: "h1", baseSha: "b1", base: "main", output: "Two steps match" });
+        assert.ok(moved.findings[0].includes("Two steps match"));
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
     });
   });
 

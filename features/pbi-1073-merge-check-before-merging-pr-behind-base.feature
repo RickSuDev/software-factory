@@ -125,7 +125,7 @@ Feature: The factory checks the merged result before it merges a PR that is behi
       And the factory holds item 482 in state "Accepted"
       And the item's run records the merge commit "abc123"
 
-    @ac-3
+    @ac-3 @regression
     Scenario: The merge after a passed merge check runs no full CI on the branch first
       Given the repo's config names the merge check "merge-check"
       And the tip of "main" is commit "b4se002"

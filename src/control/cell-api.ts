@@ -93,10 +93,6 @@ export function passedReviewOf(v: unknown): PassedReview | null {
   return { attempt: r.attempt!, sha: r.sha, scenarioNotes: notes };
 }
 
-// #713: a failed self-review's passed review reaches its retry only on a rare event, a push that failed after an
-// approval, so this line, printed as the module loads, shows the running factory holds the change.
-console.log("cell API: a self-review retry after a failed push gets the passed review of its last attempt (#713)");
-
 /**
  * Reads a passed `/stage` report's `gateRun` (PBI 680): the commit Green's gate passed at, its commands, at most 10, each
  * cut to 2,000 characters, and the counts of scenarios that passed and failed. A gate CI ran (PBI 550) also names its

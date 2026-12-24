@@ -86,6 +86,10 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);
+    // #713: a failed self-review's passed review reaches its retry only on a rare event, a push that failed after an
+    // approval, so this line, printed as the service starts, shows the running factory holds the change. Not at module
+    // load: the scenario steps import the cell API, and a line there lands in cucumber-js's message output (#571).
+    console.log("cell API: a self-review retry after a failed push gets the passed review of its last attempt (#713)");
     return {
       async stop() {
         await served.stop();

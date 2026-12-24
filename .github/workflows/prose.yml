@@ -2,6 +2,8 @@ name: prose
 run-name: "Prose - #${{ github.run_number }}"
 on:
   push:
+    # merge-check.yml checks these branches.
+    branches-ignore: ["merge-check/**"]
 jobs:
   lint:
     runs-on: ubuntu-latest

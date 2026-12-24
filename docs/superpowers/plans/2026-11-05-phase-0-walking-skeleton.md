@@ -1890,9 +1890,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and each file that defines a parameter type a chosen file uses.
   A definition built at run time from one literal is read as an unanchored regular expression, and from several by their plain words in order, which can only choose more.
   A file with a definition that holds no literal at all is chosen whenever some step matches no definition, so a step it defines is still found.
-  PBI 396's `runSuite`, PBI 419's inner run, and the nested runs of #571, #876, #990, #997 and #1072 go through it.
+  #396's `runSuite`, #419's inner run, and the nested runs of #571, #876, #990, #997 and #1072 go through it.
   `WITHOUT_HELPER` in the same file lists by name, each with its reason, the step files that start cucumber-js some other way,
-  such as PBI 390's, #468's, #486's and #649's, which check `npm run bdd` itself, and PBI 376's, which checks `bdd:repeat`.
+  such as #390's, #468's, #486's and #649's, which check `npm run bdd` itself, and #376's, which checks `bdd:repeat`.
   #681's @ac-3 scenarios read every step file, comments taken out, for cucumber-js's bin, `npx cucumber-js`, `npm run bdd`, `npm run bdd:repeat`,
   cucumber-js's API, `scripts/bdd.ts` and `src/bdd/run.ts`'s `main`, and fail on a file that names one and isn't on that list.
   `findRepeats` in `src/bdd/repeats.ts` reads the When steps of the scenarios CI runs, outlines filled in, for a number of runs and a quoted name of one of the suite's scenarios,
@@ -6437,7 +6437,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When the Then gives up, its message reads `pg_locks` and that count.
   It says the worker lock was still held in Postgres, naming the sessions other than the standby's that held it, or that it was free.
   It says the standby made no retry of the worker lock, or that it retried it and took it, or that it retried it and never took it.
-  PBI 798's @ac-2 scenario runs the takeover scenario through `bdd:repeat` as a scenario CI selects, beside the rest of the suite,
+  #798's @ac-2 scenario runs the takeover scenario through `bdd:repeat` as a scenario CI selects, beside the rest of the suite,
   3 times since #681, which lets no scenario CI runs repeat one of the suite's own more than 3 times.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,

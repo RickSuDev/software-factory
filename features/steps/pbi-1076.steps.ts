@@ -45,6 +45,12 @@ const LOCK_AT: Record<string, string[]> = {
   ccc333: ["left-pad", "chalk", "kleur"],
 };
 const pkgFile = (name: string) => `${name}-1.0.0.tgz`;
+/**
+ * The timeout for a step that starts a cell, runs npm or awaits a fill. A cell start makes real git repos and runs the
+ * engine, as PBI 18's "the cell runs" does under the same 60 seconds; cucumber's default of 5 seconds failed these
+ * steps on a loaded CI runner while the scenarios passed alone.
+ */
+const SLOW = { timeout: 60_000 };
 
 type Logged = { seq: number; line: string };
 type ShellRun = { seq: number; command: string; cwd: string; folder: string[] | null; endSeq?: number; result?: ShResult };
@@ -180,7 +186,7 @@ function npmProject(c: C, dir: string): void {
 
 // --- A cell ------------------------------------------------------------------------------------------------------
 
-const CELL_ENV = { RUN_ID: "r1076", ITEM_ID: "1076", GENERATION: "1", RUN_TOKEN: "tok", CONTROL_URL: "http://host.docker.internal:7401", RESUME_FROM: "red" };
+const CELL_ENV = { RUN_ID: "r1076", ITEM_ID: "1076", GENERATION: "1", RUN_TOKEN: "tok", CONTROL_URL: "http://host.docker.internal", RESUME_FROM: "red" };
 
 async function startCell(world: object, opts: { volume?: string | null } = {}): Promise<C["cells"][number]> {
   const c = ctx(world);
@@ -390,15 +396,15 @@ async function fillNpmCache(c: C, except: string | null): Promise<void> {
   c.filled = listing(dir) ?? [];
 }
 
-Given("the worker's cache for that repo holds every package file {string} names", async function (_lock: string) {
+Given("the worker's cache for that repo holds every package file {string} names", SLOW, async function (_lock: string) {
   await fillNpmCache(ctx(this), null);
 });
 
-Given("the worker's cache for that repo holds every package file {string} names except {string}", async function (_lock: string, except: string) {
+Given("the worker's cache for that repo holds every package file {string} names except {string}", SLOW, async function (_lock: string, except: string) {
   await fillNpmCache(ctx(this), except);
 });
 
-Given("the cell reaches the registry through a recorder that counts package file downloads", async function () {
+Given("the cell reaches the registry through a recorder that counts package file downloads", SLOW, async function () {
   const c = ctx(this);
   await registry(c);
 });
@@ -419,19 +425,19 @@ Given("the worker holds a filled cache for a different repo", function () {
 
 // --- Cells starting ------------------------------------------------------------------------------------------------
 
-When("a cell for that repo starts", async function () {
+When("a cell for that repo starts", SLOW, async function () {
   await startCell(this);
 });
 
-When("a cell for the first repo starts", async function () {
+When("a cell for the first repo starts", SLOW, async function () {
   await startCell(this);
 });
 
-When("a cell for that repo starts and {string} runs in it", async function (_setup: string) {
+When("a cell for that repo starts and {string} runs in it", SLOW, async function (_setup: string) {
   await startCell(this);
 });
 
-Given("a running cell of a repo whose config sets {string}, started from a filled cache", async function (_key: string) {
+Given("a running cell of a repo whose config sets {string}, started from a filled cache", SLOW, async function (_key: string) {
   const c = ctx(this);
   c.folder = ".npm-cache";
   c.volume = volumeName(REPO, "aaa111");
@@ -440,7 +446,7 @@ Given("a running cell of a repo whose config sets {string}, started from a fille
   await startCell(this);
 });
 
-Given("a running cell of a repo whose config sets {string} to the folder {string}", async function (_key: string, folder: string) {
+Given("a running cell of a repo whose config sets {string} to the folder {string}", SLOW, async function (_key: string, folder: string) {
   const c = ctx(this);
   c.folder = folder;
   c.volume = volumeName(REPO, "aaa111");
@@ -449,7 +455,7 @@ Given("a running cell of a repo whose config sets {string} to the folder {string
   await startCell(this);
 });
 
-When("the next cell for that repo starts", async function () {
+When("the next cell for that repo starts", SLOW, async function () {
   await startCell(this);
 });
 
@@ -684,11 +690,11 @@ Given("the registry can't be reached", function () {
   ctx(this).registryDown = true;
 });
 
-Given("the worker's next poll has begun refilling the cache and the refill hasn't finished", async function () {
+Given("the worker's next poll has begun refilling the cache and the refill hasn't finished", SLOW, async function () {
   await poll(ctx(this));
 });
 
-Given("a cell for that repo is running", async function () {
+Given("a cell for that repo is running", SLOW, async function () {
   const c = ctx(this);
   c.fill = dockerCacheFill({ image: "factory-cell", run: async (_file, args) => { c.fillDocker.push(args); return { stdout: "" }; } });
   const launched: string[][] = [];
@@ -697,21 +703,21 @@ Given("a cell for that repo is running", async function () {
   c.cells.push({ cell: undefined as unknown as CellCtx, log: [], runs: [], dockerArgs: launched.at(-1) ?? [] });
 });
 
-When("the worker next polls", async function () {
+When("the worker next polls", SLOW, async function () {
   await poll(ctx(this));
 });
 
-When("a cell for that repo starts while that fill hasn't finished", async function () {
+When("a cell for that repo starts while that fill hasn't finished", SLOW, async function () {
   await startCell(this);
 });
 
-When("the worker next polls and refills the cache", async function () {
+When("the worker next polls and refills the cache", SLOW, async function () {
   const c = ctx(this);
   await poll(c);
   await settle(c);
 });
 
-When("the worker next polls and the refill fails", async function () {
+When("the worker next polls and the refill fails", SLOW, async function () {
   const c = ctx(this);
   await poll(c);
   await settle(c);
@@ -742,11 +748,11 @@ async function assertHolds(c: C, sha: string): Promise<void> {
   assert.deepEqual(listing(volumeDir(c, volume)), (LOCK_AT[sha] ?? []).map(pkgFile).sort());
 }
 
-Then("the refilled cache holds the package files {string} names at commit {string}", async function (_lock: string, sha: string) {
+Then("the refilled cache holds the package files {string} names at commit {string}", SLOW, async function (_lock: string, sha: string) {
   await assertHolds(ctx(this), sha);
 });
 
-Then("the filled cache holds the package files {string} names at commit {string}", async function (_lock: string, sha: string) {
+Then("the filled cache holds the package files {string} names at commit {string}", SLOW, async function (_lock: string, sha: string) {
   await assertHolds(ctx(this), sha);
 });
 
@@ -816,14 +822,14 @@ Then("the running cell mounts the cache volume read-only", function () {
 
 // --- @ac-5: a failed refill ----------------------------------------------------------------------------------------
 
-Then("the cache still holds exactly the package files it was filled with at commit {string}", async function (sha: string) {
+Then("the cache still holds exactly the package files it was filled with at commit {string}", SLOW, async function (sha: string) {
   const c = ctx(this);
   const volume = await keeper(c).volumeFor(REPO);
   assert.equal(volume, volumeName(REPO, sha), `${REPO}'s cells would mount ${volume}, not the cache filled at ${sha}`);
   assert.deepEqual(listing(volumeDir(c, volume!)), (LOCK_AT[sha] ?? []).map(pkgFile).sort());
 });
 
-Then("a cell for that repo that starts next copies that cache into its cache folder before {string} runs", async function (_setup: string) {
+Then("a cell for that repo that starts next copies that cache into its cache folder before {string} runs", SLOW, async function (_setup: string) {
   const c = ctx(this);
   const volume = await keeper(c).volumeFor(REPO);
   await startCell(this, { volume });
@@ -837,7 +843,7 @@ Then("the worker's log says the refill failed and gives the reason that the regi
     `the worker's log doesn't say the refill failed because the registry couldn't be reached:\n${c.workerLog.join("\n") || "(nothing)"}`);
 });
 
-Then("at the poll after that, the worker tries the refill from {string} at commit {string} again", async function (_branch: string, sha: string) {
+Then("at the poll after that, the worker tries the refill from {string} at commit {string} again", SLOW, async function (_branch: string, sha: string) {
   const c = ctx(this);
   const before = fillsAt(c, sha).length;
   assert.ok(before > 0, `the worker never tried a refill at ${sha}`);

@@ -16,14 +16,15 @@ function folder(t: { after(fn: () => void): void }, files: Record<string, string
 
 const gives = (line: string) => `export const line = (): string => ${JSON.stringify(line)};\n`;
 
-test("reads the line of each .ts file in the folder, by file name, skipping test files and other files", async (t) => {
+test("reads the line of each .ts file in the folder, given as text or by a function, by file name, skipping test files and other files", async (t) => {
   const dir = folder(t, {
     "b.ts": gives("B is live."),
+    "c.ts": "export const line = \"C is live.\";\n",
     "a.ts": "export const line = async (): Promise<string> => \"A is live.\";\n",
     "a.test.ts": gives("not a line"),
     "notes.md": "not a line",
   });
-  assert.deepEqual(await readStartLines(dir), [{ file: "a.ts", line: "A is live." }, { file: "b.ts", line: "B is live." }]);
+  assert.deepEqual(await readStartLines(dir), [{ file: "a.ts", line: "A is live." }, { file: "b.ts", line: "B is live." }, { file: "c.ts", line: "C is live." }]);
 });
 
 test("gives a reason for a file that exports no line, whose function throws, or that gives empty or non-text", async (t) => {
@@ -38,7 +39,7 @@ test("gives a reason for a file that exports no line, whose function throws, or 
   assert.deepEqual(read.map((r) => r.file), ["broken.ts", "empty.ts", "no-line.ts", "number.ts", "two.ts"]);
   assert.ok(read.every((r) => "reason" in r), JSON.stringify(read));
   assert.match((read[0] as { reason: string }).reason, /line text not ready/);
-  assert.match((read[2] as { reason: string }).reason, /exports no function `line`/);
+  assert.match((read[2] as { reason: string }).reason, /exports no `line`/);
 });
 
 test("prints each line once and logs each faulty file by name with its reason", async (t) => {

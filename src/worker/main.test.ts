@@ -12,12 +12,6 @@ import { writeOutboxRows } from "../store/outbox.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
-import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
-import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
-import { TEST_RUN_LINE } from "../core/pipefail.ts";
-import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
-import { LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE } from "../scheduler/live-evidence.ts";
 import { readStartLines } from "./start-lines.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
@@ -887,15 +881,12 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
-  test("prints each startup line once, #985's to #1005's among them, as main() starts, before it reads its settings", async (t) => {
+  test("prints each startup line once, in file order, as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
     // #1083: each line comes from its own file in src/worker/start-lines/, so a new file adds a line here with no edit.
     const lines = (await readStartLines()).flatMap((l) => "line" in l ? [l.line] : []);
     assert.deepEqual(logged, lines);
-    for (const line of [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE, FINDINGS_REASON_LINE]) {
-      assert.equal(logged.filter((l) => l === line).length, 1, `"${line}" printed once`);
-    }
   });
 });

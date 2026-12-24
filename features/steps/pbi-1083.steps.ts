@@ -12,7 +12,7 @@
 // the startup lines to that settings check, whose message is "Azure mode isn't wired yet...".
 //
 // What a startup line file is, as these steps read one: a `.ts` file in `src/worker/start-lines/`, other than a
-// `*.test.ts` file, that exports a function `line`, which gives the line's text (as a string, or a promise of one).
+// `*.test.ts` file, that exports `line`: the line's text, or a function that gives it (as a string, or a promise of one).
 // A scenario's file that "gives the line X" is `export const line = (): string => "X";`.
 //
 // The startup lines' unit test is `src/worker/start-lines.test.ts`, and it reads the folder beside it,
@@ -148,14 +148,14 @@ function lineFiles(dir: string): string[] {
   return readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).sort();
 }
 
-/** What each startup line file in the folder at `dir` gives, read by importing it and calling its `line`. */
+/** What each startup line file in the folder at `dir` gives, read by importing it and reading or calling its `line`. */
 async function readFolder(dir: string): Promise<FileLine[]> {
   const out: FileLine[] = [];
   for (const file of lineFiles(dir)) {
     try {
       const mod = await import(pathToFileURL(join(dir, file)).href) as { line?: unknown };
-      if (typeof mod.line !== "function") out.push({ file, error: "exports no function `line`" });
-      else out.push({ file, line: await (mod.line as () => unknown)() });
+      if (mod.line === undefined) out.push({ file, error: "exports no `line`" });
+      else out.push({ file, line: typeof mod.line === "function" ? await (mod.line as () => unknown)() : mod.line });
     } catch (e) {
       out.push({ file, error: e instanceof Error ? e.message : String(e) });
     }

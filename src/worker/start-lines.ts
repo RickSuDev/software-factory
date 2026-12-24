@@ -1,8 +1,9 @@
 // #1083: the lines the worker prints as it starts, each the live evidence for a rare event, one file per line in
-// src/worker/start-lines/. Each `.ts` file there, other than a `*.test.ts` file, exports a function `line` that gives
-// the line's text, or a promise of it. Adding a line means adding a file, so two items that each add one don't edit
-// the same lines of src/worker/main.ts. A file that gives no line is logged by name with the reason, and the rest are
-// printed.
+// src/worker/start-lines/. Each `.ts` file there, other than a `*.test.ts` file, exports `line`: the line's text, or a
+// function that gives it (or a promise of it) when the line needs a value from the config or the environment. A file
+// is named after the issue whose line it gives, such as `1053.ts`. Adding a line means adding a file, so two items that
+// each add one don't edit the same lines of src/worker/main.ts. A file that gives no line is logged by name with the
+// reason, and the rest are printed.
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,11 +19,11 @@ export async function readStartLines(dir: string = START_LINES_DIR): Promise<Sta
   for (const file of files) {
     try {
       const mod = await import(pathToFileURL(join(dir, file)).href) as { line?: unknown };
-      if (typeof mod.line !== "function") {
-        out.push({ file, reason: "it exports no function `line`" });
+      if (mod.line === undefined) {
+        out.push({ file, reason: "it exports no `line`" });
         continue;
       }
-      const line: unknown = await (mod.line as () => unknown)();
+      const line: unknown = typeof mod.line === "function" ? await (mod.line as () => unknown)() : mod.line;
       if (typeof line !== "string") out.push({ file, reason: `its \`line\` gave ${typeof line}, not text` });
       else if (line.trim() === "") out.push({ file, reason: "its `line` gave empty text" });
       else if (line.includes("\n")) out.push({ file, reason: "its `line` gave more than one line" });

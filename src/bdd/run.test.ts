@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { cucumberArgs, DEFAULT_WORKERS, main, workerCount } from "./run.ts";
-import { running } from "./scenario-processes.ts";
+import { waitUntilGone } from "./scenario-processes.ts";
 import { WATCH_FILE } from "./watch-file.ts";
 import { IDLE_SETTING, STOPPED_EXIT } from "./watchdog.ts";
 
@@ -77,7 +77,8 @@ test("a process a run's scenario started and left running is gone once the run e
     writeFileSync(join(cwd, "package.json"), JSON.stringify({ type: "module" }));
     assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1" }), 1);
     const pid = Number(readFileSync(join(cwd, "started.pid"), "utf8"));
-    assert.ok(!running(pid), `the process ${pid} the run started is still running`);
+    // #993: a killed process can take a moment to go on a loaded runner, so wait for it rather than ask once.
+    await waitUntilGone(pid);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -119,7 +120,7 @@ test("a run that goes quiet for the idle window is stopped, with every process u
     assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), STOPPED_EXIT);
     assert.ok(Date.now() - began < 15_000, `the run took ${Date.now() - began} ms to stop`);
     const pid = Number(readFileSync(join(cwd, "started.pid"), "utf8"));
-    assert.ok(!running(pid), `the process ${pid} under the stopped run is still running`);
+    await waitUntilGone(pid);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

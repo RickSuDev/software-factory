@@ -22,6 +22,7 @@ import { ctx as pollCtx, polled } from "./pbi-12.steps.ts";
 import { CELL_SECRET } from "./pbi-89.steps.ts";
 import { standIn, standUp, type Answer, type Board } from "./pbi-470.steps.ts";
 import { failedRead, logged, offStandIn, onStandIn } from "./pbi-520.steps.ts";
+import { readBacklogRow } from "./pbi-578.steps.ts";
 
 const SPEC = "docs/superpowers/specs/2026-11-05-software-factory-design.html";
 
@@ -246,8 +247,12 @@ function sentences(row: string): string[] {
   return row.split(/(?<=[.;])\s+/);
 }
 
+// PBI 578's feature reads the row with a step of the same words, so this one definition reads it for both items' Thens.
+// Each item keeps the row only in its own scenarios, whose Before made its context, so neither marks the other's.
 When("the owner reads the Backlog watcher row of the spec's §4", function () {
-  ctx(this).row = specRow("Backlog watcher");
+  const own = (this as { pbi579?: Ctx }).pbi579;
+  if (own) own.row = specRow("Backlog watcher");
+  readBacklogRow(this);
 });
 
 function row(world: object): string {

@@ -34,7 +34,8 @@ export type FactoryWebhookEvent =
   | { kind: "pr_merged"; prNumber: number; repo: string; mergeSha: string }
   | { kind: "pr_closed"; prNumber: number; repo: string; by: string } // `by`: the login that closed it
   | { kind: "checks_completed"; sha: string; repo: string }
-  | { kind: "comment"; externalId: string; repo: string; login: string; body: string; commentId: string }
+  // `postedAt`: when the comment was posted, GitHub's ISO `created_at`, which a sign-off answer records (PBI 525).
+  | { kind: "comment"; externalId: string; repo: string; login: string; body: string; commentId: string; postedAt?: string }
   | { kind: "review"; prNumber: number; repo: string; state: "changes_requested" | "approved" | "commented"; submittedAt: string; author: string; body: string }
   | { kind: "ignored" };
 
@@ -43,8 +44,10 @@ export interface BacklogAdapter {
   /**
    * The open, opted-in items changed since `cursor`. A backlog that reads its whole board to list them hands back every
    * item that read found as `board` (PBI 470), so a poll looks each item up there and never reads the board again.
+   * `since` lists the open, opted-in items of that same read changed since an earlier cursor, so a poll lists the
+   * changes short reads missed without reading the board again (PBI 578).
    */
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>;
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[]; since?: (cursor: string | null) => FactoryItem[] }>;
   getItem(externalId: string): Promise<FactoryItem | null>;
   /**
    * The item's own issue, read directly rather than found on the board: whether it's closed and the labels it carries

@@ -7746,6 +7746,23 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   which adds a "Commit messages" section quoting each paragraph or list item of the repo's root `CLAUDE.md` that mentions commit messages, read as the brief is written (`src/cell/commit-rules.ts`, PBI 741).
   Its fix pass runs `keepPushed` after the addresser's session ends and before `keepLock`,
   and when that put rewritten work back, the next round's reviewer brief carries the note naming the rewritten commits as `rewroteNote`, under "Edits the factory undid".
+  Before address or pr-review pushes the PR addresser's commit, `holdFailingPush` runs `prePushFindings` at it (#1074).
+  `prePushFailures` runs each `dod.md` line with a `run:` command and no `ci:` check in the checkout, and gives each failed line with its reason and the failing tests its output names.
+  `prePushFindings` words one `dodFindings` finding per failed line, with what its command printed.
+  On a standing break's bug item (`ctx.fixesBreak`), a failed line that names failing tests fails the attempt at once, running nothing on the base, as PBI 564 has it.
+  Otherwise, when every failed line names failing tests and `onBase` fails each line's tests too, it throws `BaseFails` marked `held`, as PBI 215 has it, but pushing nothing: `finish` skips `pushWorkInProgress` for a held `BaseFails`, and `baseQuestion(…, "held")` says the latest commit wasn't pushed, so the branch holds only what was pushed before.
+  A head that equals `pushedTip` runs nothing, as when the addresser only replied.
+  A failed line holds the push, and the addresser runs again in the same attempt, on a fresh brief carrying `failedLinesNote(failed)`, and its commit goes through `keepLock` again.
+  It gets a failed line at most `PRE_PUSH_RETURNS` (2) times in one attempt.
+  A commit that still fails after that isn't pushed, and the attempt fails on the failed lines.
+  At address that is a finding for `attempts()`, so address retries.
+  At pr-review it goes to `failOn`, so the run goes back to Green, and the PR reviewer never reviews that commit.
+  The claim's base merge goes through `holdFailingPush` too, before pr-review pushes it and before address pushes it when no trusted comment is left to brief.
+  With no addresser to hand a line to, its `again` returns the failed lines: pr-review sends them to `failOn`, and address sets `ciBack`, so the run goes back to Green.
+  A hand-back reuses the round's reply file, so `lastPerThread` keeps the last line for each thread, and one round posts and counts one reply per thread.
+  At pr-review the `rewroteNote` gathers every call's undone rewrite in the round, so a clean hand-back keeps the earlier call's note.
+  A line naming a CI check is left to CI on the pushed commit.
+  The check acts only when an addresser commits, so the worker's `main` prints `PRE_PUSH_DOD_LINE` from `src/core/pre-push.ts` once as it starts, as #1074's live evidence.
   Understand and specify skip the lock restore,
   since no lock exists until sign-off and `restoreLock` throws on an empty file list.
   Every brief from red on,

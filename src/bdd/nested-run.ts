@@ -7,7 +7,18 @@
 // `npm run bdd:repeat`, goes through nestedRun, apart from the places WITHOUT_HELPER lists by name, each with its
 // reason, such as a step that checks `npm run bdd` itself.
 //
-// Not built yet: nestedRun starts nothing, and WITHOUT_HELPER lists no place.
+// The run is cucumber-js's bin, started as `npm run bdd` starts it (src/bdd/run.ts): from `cwd`, with every file under
+// features/support, and from features/steps only what src/bdd/step-files.ts chooses for the scenarios the run selects.
+// It runs in one worker unless the arguments say otherwise, with --force-exit, writes its Cucumber Messages report to a
+// temp file it reads back, and prints progress. It's started in a process group of its own, so its time limit kills
+// everything under it. It takes one of the suite's nested-run slots (features/support/nested-runs.ts) unless told not
+// to, so a caller that holds one already doesn't wait on itself.
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inNestedSlot } from "../../features/support/nested-runs.ts";
+import { stepFilesFor } from "./step-files.ts";
 
 /** What to run, and where. */
 export type NestedRunOptions = {
@@ -21,7 +32,14 @@ export type NestedRunOptions = {
   env?: NodeJS.ProcessEnv;
   /** How long the run may take before it's killed, with everything it started. */
   timeoutMs?: number;
+  /** Further support or step files to load, outside features/steps, relative to `cwd`, such as a practice step file. */
+  imports?: string[];
+  /** Whether the run takes one of the suite's nested-run slots; true when unset. */
+  slot?: boolean;
 };
+
+/** How long a run may take when its caller sets no limit. */
+export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
 /** A finished nested run. */
 export type NestedRun = {
@@ -33,16 +51,139 @@ export type NestedRun = {
   out: string;
   /** Its Cucumber Messages report, as ndjson. */
   report: string;
+  /** The step files under features/steps it loaded, relative to `cwd`. */
+  stepFiles: string[];
 };
 
 /** A place in a step file that starts a nested run without the helper, and why. */
 export type WithoutHelper = { file: string; reason: string };
 
 /** The places that start a nested run without the helper, each a step file under features/steps, with its reason. */
-export const WITHOUT_HELPER: WithoutHelper[] = [];
+export const WITHOUT_HELPER: WithoutHelper[] = [
+  {
+    file: "features/steps/pbi-89.steps.ts",
+    reason: "A @local step that runs PBI 2's AppHost scenarios with `npx cucumber-js` on the owner's machine, as the owner runs them; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-208.steps.ts",
+    reason: "A @local step that runs the AppHost suites of PBI 6, 89 and 156 with `npx cucumber-js` on the owner's machine, as the owner runs them; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-376.steps.ts",
+    reason: "It checks `npm run bdd:repeat` itself, so it starts that script; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
+    file: "features/steps/pbi-390.steps.ts",
+    reason: "It checks `npm run bdd` itself, its worker count and its report, so it starts `npm run bdd` and cucumber-js's bin over practice suites.",
+  },
+  {
+    file: "features/steps/pbi-468.steps.ts",
+    reason: "It checks that `npm run bdd` and cucumber-js end the BFFs their scenarios start, so it starts them itself and watches their process tree as they run.",
+  },
+  {
+    file: "features/steps/pbi-486.steps.ts",
+    reason: "It checks that `npm run bdd` stops every Postgres server its run started, however the run ends, so it starts `npm run bdd` itself.",
+  },
+  {
+    file: "features/steps/pbi-503.steps.ts",
+    reason: "A dry run of one practice feature in an empty temp directory, which loads no step file at all, only to read the feature's report.",
+  },
+  {
+    file: "features/steps/pbi-649.steps.ts",
+    reason: "It checks `npm run bdd`'s watchdog over practice suites, so it starts `npm run bdd` itself.",
+  },
+  {
+    file: "features/steps/pbi-681.steps.ts",
+    reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
+  },
+  {
+    file: "features/steps/pbi-876.steps.ts",
+    reason: "Its nested run goes through the helper; it names scripts/bdd.ts only in the list of files whose history it reads for a retry setting, which starts nothing.",
+  },
+  {
+    file: "features/steps/pbi-958.steps.ts",
+    reason: "It starts no run: it writes a stand-in `npx` that turns `npx cucumber-js` into PBI 550's fake `npm run bdd`.",
+  },
+  {
+    file: "features/steps/pbi-961.steps.ts",
+    reason: "It starts no run: it reads the cucumber-js arguments out of a command that would run the suite, such as `npm run bdd`.",
+  },
+];
+
+/** The arguments cucumber-js's bin gets for a nested run that loads `stepFiles`, writing its report to `report`. */
+export function nestedArgs(options: NestedRunOptions, stepFiles: string[], report: string): string[] {
+  const args = options.args ?? [];
+  const has = (flag: string) => args.some((a) => a === flag || a.startsWith(`${flag}=`));
+  return [
+    "--import", "features/support/**/*.ts",
+    ...stepFiles.flatMap((f) => ["--import", f]),
+    ...(options.imports ?? []).flatMap((f) => ["--import", f]),
+    "--format", `message:${report}`,
+    ...(stdoutFormat(args) ? [] : ["--format", "progress"]),
+    ...(has("--parallel") ? [] : ["--parallel", "1"]),
+    ...(has("--force-exit") ? [] : ["--force-exit"]),
+    ...args,
+    ...options.paths,
+  ];
+}
+
+/** Whether `args` name a --format that writes to stdout, one without `:<file>`, of which cucumber-js takes only one. */
+function stdoutFormat(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const m = /^--format(?:=(.*))?$/.exec(args[i]!);
+    if (!m) continue;
+    const v = m[1] ?? args[i + 1] ?? "";
+    if (!/^[\w@./-]+:/.test(v) || /^\w:[\\/]/.test(v)) return true;
+  }
+  return false;
+}
+
+/** The step files a nested run of `options` loads: those its scenarios need, or every one when its features can't be read. */
+export function nestedStepFiles(options: NestedRunOptions): string[] {
+  try {
+    return stepFilesFor({ cwd: options.cwd, paths: options.paths, args: options.args });
+  } catch {
+    // A feature file that doesn't parse: cucumber-js reports it, as a run that loads every step file would.
+    return ["features/steps/**/*.ts"];
+  }
+}
 
 /** Starts a nested run of `options.paths` that loads features/support and only the step files that define its steps. */
 export async function nestedRun(options: NestedRunOptions): Promise<NestedRun> {
-  void options;
-  throw new Error("there is no shared helper that starts a nested run yet (#681)");
+  const stepFiles = nestedStepFiles(options);
+  const start = () => startRun(options, stepFiles);
+  return options.slot === false ? start() : inNestedSlot(start);
+}
+
+function startRun(options: NestedRunOptions, stepFiles: string[]): Promise<NestedRun> {
+  const dir = mkdtempSync(join(tmpdir(), "bdd-nested-run-"));
+  const report = join(dir, "report.ndjson");
+  const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  delete env.CUCUMBER_WORKER_ID;
+  const bin = join(options.cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
+  const child = spawn(process.execPath, [bin, ...nestedArgs(options, stepFiles, report)], { cwd: options.cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const out: string[] = [];
+  for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
+  let stopped = false;
+  const timer = setTimeout(() => {
+    stopped = true;
+    try {
+      process.kill(-child.pid!, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  return new Promise<NestedRun>((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      const text = existsSync(report) ? readFileSync(report, "utf8") : "";
+      rmSync(dir, { recursive: true, force: true });
+      return text;
+    };
+    child.on("error", (e) => {
+      done();
+      reject(e);
+    });
+    child.on("close", (status) => resolve({ status, stopped, out: out.join(""), report: done(), stepFiles }));
+  });
 }

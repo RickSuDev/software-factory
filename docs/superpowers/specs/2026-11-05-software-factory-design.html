@@ -4197,6 +4197,36 @@ Feature: Export invoices to CSV
 
     So a run that passes under that fault shows which way the news got past it.
 
+    Each run loads from <code>features/steps</code> only the step files the scenario needs, as a nested run does (#681).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Nested runs load only what they run.</b>
+
+    Some scenarios start a cucumber-js run inside them, a nested run, to check how other scenarios behave.
+
+    Each starts it through one shared helper, <code>nestedRun</code> in <code>src/bdd/nested-run.ts</code>,
+
+    which loads <code>features/support</code>, as every run does,
+
+    and from <code>features/steps</code> only the step files that define the steps of the scenarios it runs,
+
+    not the close to 300 others.
+
+    It reads the step files as text and loads none to choose:
+
+    a file that defines one of the steps, has a hook the scenarios' tags select, or defines a parameter type a chosen file uses is loaded.
+
+    A step no file defines still fails the run, which names it as undefined, as a run that loads every file does.
+
+    A step file that starts cucumber-js some other way is named, with its reason, in the helper's own list,
+
+    such as a step that checks <code>npm run bdd</code> itself.
+
+    And no scenario CI runs repeats one of the suite's own scenarios more than 3 times;
+
+    a repeat of 20 runs in a row is tagged <code>@local</code>, for the owner to run (#681).
+
     <span class="tag call">My call</span></li>
 
     <li><b>A coverage baseline for the suite.</b>

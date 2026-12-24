@@ -1879,6 +1879,25 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
   and waits for one when both are taken:
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
+  #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.
+  It runs cucumber-js's bin from the directory it's given, as `npm run bdd` runs it,
+  with `features/support/**/*.ts` and from `features/steps` only the files `stepFilesFor` in `src/bdd/step-files.ts` chooses,
+  in one worker unless told otherwise, with `--force-exit`, and gives back the run's exit code, output and Cucumber Messages report.
+  `stepFilesFor` compiles the run's features to pickles with `@cucumber/gherkin`, keeps those its `--tags` and `--name` select,
+  and reads each step file as text: its `Given`, `When`, `Then` and `defineStep` calls, its hooks' tags and its `defineParameterType` calls.
+  It chooses each file with a definition that matches one of the steps, through `@cucumber/cucumber-expressions`,
+  each file with a hook whose tags one of the scenarios carries,
+  and each file that defines a parameter type a chosen file uses.
+  A definition built at run time from one literal is read as an unanchored regular expression, and from several by their plain words in order, which can only choose more.
+  A file with a definition that holds no literal at all is chosen whenever some step matches no definition, so a step it defines is still found.
+  PBI 396's `runSuite`, PBI 419's inner run, and the nested runs of #571, #876, #990, #997 and #1072 go through it.
+  `WITHOUT_HELPER` in the same file lists by name, each with its reason, the step files that start cucumber-js some other way,
+  such as PBI 390's, #468's, #486's and #649's, which check `npm run bdd` itself, and PBI 376's, which checks `bdd:repeat`.
+  #681's @ac-3 scenarios read every step file, comments taken out, for cucumber-js's bin, `npx cucumber-js`, `npm run bdd`, `npm run bdd:repeat`,
+  cucumber-js's API, `scripts/bdd.ts` and `src/bdd/run.ts`'s `main`, and fail on a file that names one and isn't on that list.
+  `findRepeats` in `src/bdd/repeats.ts` reads the When steps of the scenarios CI runs, outlines filled in, for a number of runs and a quoted name of one of the suite's scenarios,
+  and #681's @ac-4 scenario fails on any that repeats one more than 3 times.
+  So #798's and #829's CI scenarios run their scenario 3 times in a row, not 20.
   The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
   That directory is named for the process's id and start time (`src/bdd/process-identity.ts`, #649), as is PBI 376's directory of runs started ahead.
   Named for the id alone, it was the deadlock behind a parallel run that now and then hung:
@@ -1897,7 +1916,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
-  Then it runs cucumber-js with `npm run bdd`'s `--import` n times,
+  Then it runs cucumber-js n times, importing from `features/steps` only the files `stepFilesFor` chooses for that scenario (#681),
   one process per run,
   in `BDD_REPEAT_CWD` when that's set.
   It prints "run <i> of <n> failed" with that run's output for each failure,
@@ -6418,7 +6437,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When the Then gives up, its message reads `pg_locks` and that count.
   It says the worker lock was still held in Postgres, naming the sessions other than the standby's that held it, or that it was free.
   It says the standby made no retry of the worker lock, or that it retried it and took it, or that it retried it and never took it.
-  PBI 798's @ac-2 scenario runs the takeover scenario 20 times through `bdd:repeat` as a scenario CI selects, beside the rest of the suite.
+  PBI 798's @ac-2 scenario runs the takeover scenario through `bdd:repeat` as a scenario CI selects, beside the rest of the suite,
+  3 times since #681, which lets no scenario CI runs repeat one of the suite's own more than 3 times.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.

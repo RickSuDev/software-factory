@@ -23,13 +23,13 @@
 // cucumber-js list, in a dry run with the suite's step definitions, the scenarios that expression selects.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { long } from "./pbi-8.steps.ts";
 import { ctx as p376, FAULTS } from "./pbi-376.steps.ts";
 import { exactName } from "../../src/bdd/repeat.ts";
+import { nestedRun } from "../../src/bdd/nested-run.ts";
 
 const repo = process.cwd();
 
@@ -172,22 +172,14 @@ function ciTags(): string {
   return m[1];
 }
 
-/** A dry run of cucumber-js over the suite with CI's tags, in the message format. */
-function dryRun(tags: string, name: string): Promise<string> {
-  const bin = join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const args = [bin, "--dry-run", "--import", "features/support/**/*.ts", "--import", "features/steps/**/*.ts", "--tags", tags, "--name", exactName(name), "--format", "message"];
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, args, { cwd: repo, stdio: ["ignore", "pipe", "pipe"] });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout.on("data", (b: Buffer) => out.push(b));
-    child.stderr.on("data", (b: Buffer) => err.push(b));
-    child.on("error", reject);
-    child.on("close", (code) => {
-      if (code !== 0) reject(new Error(`cucumber-js couldn't list CI's scenarios (code ${code}):\n${Buffer.concat(err).toString()}`));
-      else resolve(Buffer.concat(out).toString());
-    });
-  });
+/**
+ * A dry run of cucumber-js over the suite with CI's tags, through the shared helper (#681), which loads only the step
+ * files of the scenario named `name`, and gives back its Cucumber Messages report.
+ */
+async function dryRun(tags: string, name: string): Promise<string> {
+  const r = await nestedRun({ cwd: repo, paths: [], args: ["--dry-run", "--tags", tags, "--name", exactName(name)] });
+  if (r.status !== 0) throw new Error(`cucumber-js couldn't list CI's scenarios (code ${r.status}):\n${r.out}`);
+  return r.report;
 }
 
 const FIRST_KEEPS_WORKING = "The takeover scenario fails when the first worker keeps working without the lock";

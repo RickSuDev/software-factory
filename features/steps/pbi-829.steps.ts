@@ -413,9 +413,9 @@ Given("another process that opens a server on each port a BFF of a BDD run liste
 
 // "Beside the rest of the suite, as CI runs it": in CI, a server another scenario starts now and then lands on a port a
 // BFF of the run freed, and the run-end check then fails the run. Which port another scenario picks is chance, so it
-// seldom comes in 20 runs on a quiet machine. The rest of the suite's servers are stood in for here by the other
+// seldom comes in a few runs on a quiet machine. The rest of the suite's servers are stood in for here by the other
 // process, which takes each port a BFF frees, so every run meets what CI meets only now and then.
-const CI_SCENARIO = "The scenario passes on each of 20 runs in a row beside the rest of the suite, as CI runs it";
+const CI_SCENARIO = "The scenario passes on each of 3 runs in a row beside the rest of the suite, as CI runs it";
 
 Before({ tags: "@pbi-829 and @ac-3", timeout: 60_000 }, async function ({ pickle }) {
   if (pickle.name === CI_SCENARIO) await watchFreedPorts(this);

@@ -872,6 +872,17 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(await backlog.comments(backlog.filed[0]), []);
   });
 
+  test("a withdrawn bug item gets no comment when its break clears (#1058)", async () => {
+    await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
+    await run();
+    const bug = await item(backlog.filed[0], "Abandoned");
+    await backlog.adapter.close!(backlog.filed[0]);
+    repoHost.checks.set(`${REPO}@m1`, "success");
+    await run();
+    assert.equal((await db.pool.query("select cleared_sha from main_break where bug_item_id = $1", [bug])).rows[0]?.cleared_sha, "m1");
+    assert.deepEqual(await backlog.comments(backlog.filed[0]), []);
+  });
+
   test("a bug item whose merge leaves main red with the same checks is charged, not set to wait (PBI 255)", async () => {
     await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "success")]);
     await run();

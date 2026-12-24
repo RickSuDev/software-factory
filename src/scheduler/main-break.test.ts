@@ -88,8 +88,11 @@ describe("bugItem (PBI 255)", () => {
   });
 
   test("#1058: says a CI run that passes on a re-run doesn't meet the criteria, and no criterion asks only for CI to pass on main", () => {
-    const got = criteria(bugItem({ ...base, checks: [{ name: "test", url: "u1", tests: ["parses the config"] }] }).body);
-    assert.ok(got.some((c) => /re-run/.test(c) && /doesn't meet/.test(c)), JSON.stringify(got));
+    const { body } = bugItem({ ...base, checks: [{ name: "test", url: "u1", tests: ["parses the config"] }] });
+    const got = criteria(body);
+    const section = body.slice(body.indexOf("## Acceptance criteria"), body.indexOf("## Failed checks")).split("\n");
+    assert.ok(section.some((l) => /re-run/.test(l) && /doesn't meet/.test(l) && !l.startsWith("- ")), section.join("\n"));
+    assert.ok(!got.some((c) => /re-run/.test(c)), JSON.stringify(got));
     assert.deepEqual(got.filter((c) => /pass/.test(c) && /\bmain\b/.test(c) && !/every run/.test(c)), []);
   });
 
@@ -98,7 +101,13 @@ describe("bugItem (PBI 255)", () => {
     const got = criteria(bugItem({ ...base, checks: [{ name: "test", url: "u1", tests }] }).body);
     assert.ok(got.some((c) => c.includes('"t19"')));
     assert.ok(!got.some((c) => c.includes('"t20"')));
-    assert.ok(got.some((c) => /other 3 failing tests/.test(c) && /every run/.test(c)), JSON.stringify(got));
+    assert.ok(got.some((c) => /and 3 more/.test(c) && /every run/.test(c)), JSON.stringify(got));
+  });
+
+  test("#1058: each failed check gets at most two criteria, however many tests fail", () => {
+    const tests = Array.from({ length: 22 }, (_, i) => `t${i}`);
+    const checks = [1, 2, 3, 4].map((n) => ({ name: `tests (${n})`, url: `u${n}`, tests })).concat([{ name: "ci", url: "u5", tests: [] }]);
+    assert.equal(criteria(bugItem({ ...base, checks }).body).length, 9);
   });
 });
 

@@ -805,12 +805,13 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
  * #1058: comments once on the issue of each bug item whose break cleared with no change of it merged, naming the commit
  * the branch is green at and saying the cause still stands. The bug item stays where it is, open and in the queue, so
  * the flaky test that broke the branch gets fixed. The break's id keys the comment, so a retry posts it once, and one
- * that fails is tried again on the next pass.
+ * that fails is tried again on the next pass. A withdrawn (Abandoned) bug item gets no comment while it stays withdrawn:
+ * its issue is closed. The flag stays set, so one re-queued later still gets it.
  */
 async function commentCauseStands(d: MergedCiDeps) {
   const due = await d.pool.query<{ id: string; branch: string; merge_sha: string; cleared_sha: string; source_id: string; external_id: string }>(
     `select b.id, b.branch, b.merge_sha, b.cleared_sha, i.source_id, i.external_id
-     from main_break b join item i on i.id = b.bug_item_id where b.cause_comment_due order by b.cleared_at`,
+     from main_break b join item i on i.id = b.bug_item_id where b.cause_comment_due and i.state <> 'Abandoned' order by b.cleared_at`,
   );
   for (const b of due.rows) {
     await isolated(`commenting that ${b.merge_sha}'s cause still stands`, async () => {

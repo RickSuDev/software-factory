@@ -41,21 +41,30 @@ export const CAUSE_STANDS_LINE = "worker: a break on main that clears with no fi
 /** At most this many failing tests are listed for each check, so a log full of failures can't swamp the item. */
 const TESTS_PER_CHECK = 20;
 
+/** The failing tests of a check, quoted: the first TESTS_PER_CHECK by name and a count of the rest. */
+function listed(tests: string[]): string {
+  const named = tests.slice(0, TESTS_PER_CHECK).map((t) => `"${t}"`);
+  const rest = tests.length - named.length;
+  if (rest > 0) return `${named.join(", ")}, and ${rest} more`;
+  return named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}` : named[0];
+}
+
 /**
  * The bug item the factory files when `sha` broke `branch`: it names the commit, the PR and item it came from, each
  * failed check with its URL on one line, and the failing tests the logs name. It says on a line of its own that it
  * implements the design spec's §10 "Red main" rule, so it meets the Definition of Ready's need for a spec section (PBI
- * 354). Its acceptance criteria ask for each failed check, and each failing test the logs name, to pass on every run, so
- * the same cause can't break the branch again, and say a CI run that passes on a re-run doesn't meet them (#1058): a
- * flaky test turns the branch green on a re-run with nothing fixed.
+ * 354). Its acceptance criteria ask for each failed check, and in one more criterion for each check the failing tests its
+ * log names, to pass on every run, so the same cause can't break the branch again (#1058). Each check gets at most two
+ * criteria, so a merge that breaks many tests still files an item Specify can cover. A line of prose under them, not a
+ * criterion, says a CI run that passes on a re-run doesn't meet them: a flaky test turns the branch green on a re-run
+ * with nothing fixed.
  */
 export function bugItem(p: { sha: string; branch: string; prNumber: number | null; prUrl: string | null; itemExternalId: string; checks: FailedCheck[] }): { title: string; body: string } {
   const pr = p.prNumber === null ? "a PR" : `PR #${p.prNumber}${p.prUrl ? ` (${p.prUrl})` : ""}`;
   const tests = p.checks.flatMap((c) => [...c.tests.slice(0, TESTS_PER_CHECK), ...(c.tests.length > TESTS_PER_CHECK ? [`and ${c.tests.length - TESTS_PER_CHECK} more in ${c.name}`] : [])]);
   const criteria = p.checks.flatMap((c, i) => [
     `- The check \`${c.name}\` passes on every run${i === 0 ? `, so the same cause can't break \`${p.branch}\` again` : ""}.`,
-    ...c.tests.slice(0, TESTS_PER_CHECK).map((t) => `- The failing test "${t}" in \`${c.name}\` passes on every run.`),
-    ...(c.tests.length > TESTS_PER_CHECK ? [`- The other ${c.tests.length - TESTS_PER_CHECK} failing tests the log of \`${c.name}\` names pass on every run.`] : []),
+    ...(c.tests.length ? [`- The failing tests in \`${c.name}\` pass on every run: ${listed(c.tests)}.`] : []),
   ]);
   const body = [
     `CI failed on \`${p.branch}\` for the merge commit ${p.sha}, the merge of ${pr} for item #${p.itemExternalId}. At least one of the checks below passed on the commit's first parent, so this merge broke \`${p.branch}\`. While \`${p.branch}\` is red, the factory fixes it before it builds anything else.`,
@@ -65,7 +74,8 @@ export function bugItem(p: { sha: string; branch: string; prNumber: number | nul
     "## Acceptance criteria",
     "",
     ...(criteria.length ? criteria : [`- CI passes every check on every run, so the same cause can't break \`${p.branch}\` again.`]),
-    "- A CI run that passes on a re-run doesn't meet these criteria: a change of this item fixes what made the checks fail.",
+    "",
+    "A CI run that passes on a re-run doesn't meet these criteria: a change of this item fixes what made the checks fail.",
     "",
     "## Failed checks",
     "",
@@ -79,8 +89,8 @@ export function bugItem(p: { sha: string; branch: string; prNumber: number | nul
 /**
  * #1058: the comment on a bug item's issue when its break cleared with no change of the item merged, as when a re-run of
  * the broken commit, or CI on a later commit, passed. It names the commit the branch is green at and says the cause
- * still stands, so the item stays open and queued.
+ * still stands, so the item stays open. It doesn't say "queued", since the item may be in progress, waiting or failed.
  */
 export function causeStandsComment(p: { branch: string; greenSha: string; mergeSha: string }): string {
-  return `\`${p.branch}\` is green at commit \`${p.greenSha}\`, so the factory cleared the break that the merge commit ${p.mergeSha} made. No change of this item has merged, so the cause that broke \`${p.branch}\` still stands: a CI run that passed on a re-run or on a later commit fixes nothing. The item stays open and queued, ordered as any bug item is, until its own change makes the failed checks pass on every run.`;
+  return `\`${p.branch}\` is green at commit \`${p.greenSha}\`, so the factory cleared the break that the merge commit ${p.mergeSha} made. No change of this item has merged, so the cause that broke \`${p.branch}\` still stands: a CI run that passed on a re-run or on a later commit fixes nothing. The item stays open until its own change makes the failed checks pass on every run.`;
 }

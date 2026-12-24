@@ -8,7 +8,8 @@
 import { Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { takeOwnPort } from "../../src/bdd/ports.ts";
+import type { Server as NetServer } from "node:net";
+import { freePort } from "../../src/bdd/ports.ts";
 import { probe } from "../support/pbi-815-probe.ts";
 
 export const MARK = "x-pbi-418-other";
@@ -27,32 +28,79 @@ export function startStep(world: object): StartStep {
   return w.startStep;
 }
 
+/** A scenario's own setup failed, as opposed to the step or hook the scenario tests (PBI 815). */
+export class SetupError extends Error {
+  override name = "SetupError";
+}
+
 /**
- * Takes a port with an HTTP server that records every call it gets, and gives back the port it took. It tries `port`
- * first. When another worker's server takes that port between its pick and the listen, it picks another free port and
- * tries there (PBI 815), so the caller must offer the program under test the port this gives back. When it can't take
- * any port, it throws a SetupError, which the step under test passes on rather than counting as its own failure.
+ * Takes a port of its own for a scenario's stand-in, the server a test starts to hold the port the program under test
+ * is about to start on (PBI 815). A free port can be taken by another worker's server between its pick and the
+ * stand-in's listen, so when `open` fails with EADDRINUSE the stand-in picks another free port and tries there, up to
+ * `tries` ports, and gives back the port it holds. When it can't take any port, or `open` fails for another reason, it
+ * throws a SetupError saying the scenario's setup failed.
  */
-export async function takePort(s: StartStep, port: number): Promise<number> {
-  const standIn = s.others.length;
+export async function takeOwnPort<T>(
+  open: (port: number) => Promise<T>,
+  o: { first?: number; picked?: (port: number) => Promise<void>; tries?: number } = {},
+): Promise<{ port: number; held: T }> {
+  const tries = o.tries ?? 5;
+  const tried: string[] = [];
+  for (let i = 0; i < tries; i++) {
+    let port: number;
+    try {
+      port = i === 0 && o.first !== undefined ? o.first : await freePort();
+    } catch (e) {
+      throw new SetupError(`the scenario's setup failed: the stand-in couldn't take a port, since it found none to pick: ${(e as Error).message}`);
+    }
+    await o.picked?.(port);
+    try {
+      return { port, held: await open(port) };
+    } catch (e) {
+      tried.push(`${port} (${(e as Error).message})`);
+      if ((e as { code?: unknown })?.code !== "EADDRINUSE") break;
+    }
+  }
+  throw new SetupError(`the scenario's setup failed: the stand-in couldn't take a port; it tried ${tried.join(", ")}`);
+}
+
+/** An HTTP stand-in on `port` that records every call it gets, PBI 466's and PBI 418's other program. Not yet listening. */
+export function httpOther(port: number): Other {
+  const o: Other = { port, server: createServer(), calls: [] };
+  o.server.on("request", (req, res) => {
+    o.calls.push({ method: req.method ?? "", path: req.url ?? "" });
+    req.resume();
+    res.writeHead(200, { [MARK]: "1", "content-type": "application/json" }).end("{}");
+  });
+  return o;
+}
+
+/**
+ * Takes a port with a stand-in that `make` builds for it, and gives back the port it took. It tries `port` first. When
+ * another worker's server takes that port between its pick and the listen, it picks another free port and tries there
+ * (PBI 815), so the caller must offer the program under test the port this gives back. When it can't take any port, it
+ * throws a SetupError, which the step or hook under test passes on rather than counting as its own failure. PBI 466 and
+ * PBI 418 pass httpOther; PBI 876 passes a TCP server that counts connections.
+ */
+export async function takePort<O extends { port: number; server: NetServer }>(
+  owner: { others: O[] },
+  port: number,
+  make: (port: number) => O,
+): Promise<number> {
+  const standIn = owner.others.length;
   const { port: took, held } = await takeOwnPort(
     async (p) => {
-      const o: Other = { port: p, server: createServer(), calls: [] };
-      o.server.on("request", (req, res) => {
-        o.calls.push({ method: req.method ?? "", path: req.url ?? "" });
-        req.resume();
-        res.writeHead(200, { [MARK]: "1", "content-type": "application/json" }).end("{}");
-      });
+      const o = make(p);
       await new Promise<void>((resolve, reject) => {
         o.server.once("error", reject);
         o.server.listen({ port: p, exclusive: true }, () => resolve());
       });
       return o;
     },
-    { first: port, picked: (p) => probe.standInPicked(s, standIn, p) },
+    { first: port, picked: (p) => probe.standInPicked(owner, standIn, p) },
   );
-  s.others.push(held);
-  await probe.standInTook(s, standIn, took);
+  owner.others.push(held);
+  await probe.standInTook(owner, standIn, took);
   return took;
 }
 

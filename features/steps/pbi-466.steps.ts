@@ -30,9 +30,8 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { cleanUp, ctx as p223, startScenarioProxy, type ProxyHooks } from "./pbi-223.steps.ts";
 import { long } from "./pbi-8.steps.ts";
-import { SetupError } from "../../src/bdd/ports.ts";
 import { probe as pbi815 } from "../support/pbi-815-probe.ts";
-import { MARK, startFailure, startResult, startStep, stopOthers, takePort, takenPorts } from "./start-step.steps.ts";
+import { httpOther, MARK, startFailure, startResult, startStep, stopOthers, SetupError, takePort, takenPorts } from "./start-step.steps.ts";
 
 const FIXTURES = join(process.cwd(), "features", "fixtures");
 const SILENT_PROXY = join(FIXTURES, "pbi-466-silent-proxy.ts");
@@ -59,7 +58,7 @@ function takeFirst(world: object, n: number): void {
   let picks = 0;
   c.hooks.picked = async (port) => {
     picks += 1;
-    if (picks <= n) return takePort(s, port);
+    if (picks <= n) return takePort(s, port, httpOther);
   };
   assert.ok(c.hooks.picked, "the other program isn't set to take a port");
 }

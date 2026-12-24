@@ -23,13 +23,14 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { freePort, SetupError, takeOwnPort } from "../../src/bdd/ports.ts";
+import { freePort } from "../../src/bdd/ports.ts";
 import type { StartedPg } from "../../src/bdd/pg-container.ts";
 import { standInDocker, type StandInContainer, type StandInDocker } from "../support/stand-in-docker.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { probe } from "../support/pbi-815-probe.ts";
 import { ownPostgres } from "./pbi-133.steps.ts";
 import { cleanEnv, run } from "./pbi-390.steps.ts";
+import { SetupError, takePort } from "./start-step.steps.ts";
 
 type Output = Awaited<ReturnType<typeof run>>;
 import { long } from "./pbi-8.steps.ts";
@@ -69,34 +70,16 @@ function ctx(world: object): Ctx {
 
 // ---- other programs ----
 
-/**
- * Takes a port with the scenario's other program, trying `port` first, and gives back the port it took. When another
- * worker's server takes the port between its pick and the listen, it picks another free port and tries there (PBI
- * 815). When it can't take any port, it throws a SetupError, which the hook's start passes on rather than counting as
- * its own failure.
- */
-async function takePort(c: Ctx, port: number): Promise<number> {
-  const standIn = c.others.length;
-  const { port: took, held } = await takeOwnPort(
-    async (p) => {
-      const o: Other = { port: p, server: createServer(), connections: 0, sockets: new Set() };
-      o.server.on("connection", (s) => {
-        o.connections++;
-        o.sockets.add(s);
-        s.on("error", () => undefined);
-        s.destroy();
-      });
-      await new Promise<void>((resolve, reject) => {
-        o.server.once("error", reject);
-        o.server.listen({ port: p, exclusive: true }, () => resolve());
-      });
-      return o;
-    },
-    { first: port, picked: (p) => probe.standInPicked(c, standIn, p) },
-  );
-  c.others.push(held);
-  await probe.standInTook(c, standIn, took);
-  return took;
+/** PBI 876's other program on `port`: a TCP server that counts the connections it gets and ends each at once. */
+function tcpOther(port: number): Other {
+  const o: Other = { port, server: createServer(), connections: 0, sockets: new Set() };
+  o.server.on("connection", (s) => {
+    o.connections++;
+    o.sockets.add(s);
+    s.on("error", () => undefined);
+    s.destroy();
+  });
+  return o;
 }
 
 const taken = (c: Ctx) => c.others.map((o) => o.port);
@@ -106,7 +89,7 @@ function picker(c: Ctx): () => Promise<number> {
   let picked = 0;
   return async () => {
     let port = await freePort();
-    if (picked++ < c.take) port = await takePort(c, port);
+    if (picked++ < c.take) port = await takePort(c, port, tcpOther);
     await probe.offered(c, port);
     return port;
   };
@@ -352,7 +335,7 @@ When("the PBI 133 scenario {string} runs", nested, async function (name: string)
   const c = ctx(this);
   const first: number[] = [];
   for (let i = 0; i < c.take; i++) {
-    first.push(await takePort(c, await freePort()));
+    first.push(await takePort(c, await freePort(), tcpOther));
   }
   const dir = mkdtempSync(join(tmpdir(), "pbi876-nested-"));
   const report = join(dir, "report.ndjson");

@@ -24,9 +24,8 @@ import { join } from "node:path";
 import { answers, Browser, cleanUp, ctx as shared, signIn, startScenarioBff, type Ctx as Shared, type Seen, type StartHooks } from "./pbi-288.steps.ts";
 import { ctx as pbi390, runInScratch, type Run } from "./pbi-390.steps.ts";
 import { long } from "./pbi-8.steps.ts";
-import { SetupError } from "../../src/bdd/ports.ts";
 import { probe } from "../support/pbi-815-probe.ts";
-import { MARK, startFailure, startStep, stopOthers, takePort, takenPorts, type Other, type StartStep } from "./start-step.steps.ts";
+import { httpOther, MARK, startFailure, startStep, stopOthers, SetupError, takePort, takenPorts, type Other, type StartStep } from "./start-step.steps.ts";
 
 const SILENT_BFF = join(process.cwd(), "features", "fixtures", "pbi-418-silent-bff.ts");
 const ownerRun = { timeout: 12 * 60 * 60_000 };
@@ -68,7 +67,7 @@ function takeFirst(world: object, n: number): void {
   let picks = 0;
   c.hooks.picked = async (port) => {
     picks += 1;
-    if (picks <= c.take) return takePort(c.step, port);
+    if (picks <= c.take) return takePort(c.step, port, httpOther);
   };
   assert.ok(c.hooks.picked, "the other program isn't set to take a port");
 }

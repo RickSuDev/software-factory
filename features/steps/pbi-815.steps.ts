@@ -89,7 +89,8 @@ async function hold(c: Ctx, port: number): Promise<void> {
     h.server.once("error", resolve);
     h.server.listen({ port, exclusive: true }, () => resolve(null));
   });
-  if (err) c.missed.push({ port, error: err.message });
+  // EADDRINUSE means some other process already holds the port, which is all the Given asks for: count it as held.
+  if (err && (err as NodeJS.ErrnoException).code !== "EADDRINUSE") c.missed.push({ port, error: err.message });
   else c.held.push(h);
 }
 

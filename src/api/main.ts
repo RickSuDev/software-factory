@@ -501,13 +501,15 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
 }
 
 // A signal stops the API and exits, as the BFF does, so a coverage run (#726) gets what it ran: a process the signal
-// kills outright writes no coverage.
+// kills outright writes no coverage. A signal is a rare event, so the API says it handles one once its handlers are set.
+export const SIGNAL_LINE = "The orchestrator API stops and exits with code 0 on SIGINT or SIGTERM.";
 if (import.meta.main) {
   main(process.env).then(
     (api) => {
       for (const signal of ["SIGINT", "SIGTERM"] as const) {
         process.once(signal, () => void api.stop().finally(() => process.exit(0)));
       }
+      console.log(SIGNAL_LINE);
     },
     (e) => {
       console.error(e instanceof Error ? e.message : e);

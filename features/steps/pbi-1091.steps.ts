@@ -520,10 +520,7 @@ Then("the self-reviewer's brief in each round says a feature file whose scenario
 
 const repoDor = () => readFileSync(join(process.cwd(), DOR), "utf8");
 
-Given("this repo's {string}", function (path: string) {
-  assert.equal(path, DOR);
-  repoDor();
-});
+// "Given this repo's {string}" is #604's step (pbi-604.steps.ts); line 1's Then reads the file itself.
 
 Then("its line 1 reads {string}", function (text: string) {
   const first = parseCriteria(repoDor())[0];

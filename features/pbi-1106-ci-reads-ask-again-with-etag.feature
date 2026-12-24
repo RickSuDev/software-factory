@@ -97,8 +97,8 @@ Feature: The factory asks GitHub again with the last answer's ETag, so a CI read
     Scenario: Reading a new URL when 500 answers are remembered drops the one used longest ago
       Given the factory has remembered answers for 500 URLs, read one after another, the first being "/repos/acme/widgets/commits/a0001/check-runs"
       When the factory reads a new URL "/repos/acme/widgets/commits/b0001/check-runs"
-      And the factory reads "/repos/acme/widgets/commits/a0001/check-runs" again
       And the factory reads the second of the 500 URLs again
+      And the factory reads "/repos/acme/widgets/commits/a0001/check-runs" again
       Then the read of "/repos/acme/widgets/commits/a0001/check-runs" carried no `If-None-Match`
       And GitHub answered 200 to it
       And the read of the second of the 500 URLs carried `If-None-Match` with the ETag GitHub gave it before

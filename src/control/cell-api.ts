@@ -22,6 +22,7 @@ import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
+import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
@@ -279,12 +280,18 @@ export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked
  */
 export function decisionOf(decided: Decided[], unlock?: { reason: string; created_at: Date }): ClaimDecision {
   const at = (d: Date | null) => d?.getTime() ?? -Infinity;
+  // PBI 525: a sign-off by comment records the owner's whole reply, its command included. The claim carries the note.
+  const note = (r: Decided) => {
+    const said = r.answer ?? "";
+    const command = r.decision === "answer" ? null : parseCommand(said);
+    return command?.kind === r.decision ? command.text : said;
+  };
   const rows = [...decided].sort((a, b) => at(b.answered_at) - at(a.answered_at));
   const newest = (kind: Decided["decision"]) => rows.find((r) => r.decision === kind);
   const changes = newest("changes");
   const candidates = [
     ...(unlock ? [{ kind: "unlocked" as const, text: unlock.reason, at: unlock.created_at.getTime() }] : []),
-    ...(changes ? [{ kind: "changes" as const, text: changes.answer ?? "", at: at(changes.answered_at) }] : []),
+    ...(changes ? [{ kind: "changes" as const, text: note(changes), at: at(changes.answered_at) }] : []),
   ];
   // The newer of the two; an unlock wins a tie, as it did over the decision it came with.
   const request = candidates.sort((a, b) => b.at - a.at)[0];
@@ -294,7 +301,7 @@ export function decisionOf(decided: Decided[], unlock?: { reason: string; create
     return { kind: request.kind, text: request.text, ...(answer ? { answer: answer.answer ?? "" } : {}) };
   }
   const last = rows[0];
-  return last ? { kind: last.decision, text: last.answer ?? "", ...(last.base_failure ? { baseFailure: true as const } : {}) } : null;
+  return last ? { kind: last.decision, text: note(last), ...(last.base_failure ? { baseFailure: true as const } : {}) } : null;
 }
 
 function same(a: string, b: string): boolean {

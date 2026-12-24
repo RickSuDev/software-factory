@@ -1,14 +1,18 @@
 @pbi-819
 Feature: The BFF event-stream unit test passes on a slow runner, so a stream that closes early doesn't fail CI
-  The unit test "an event stream to the API closes when the browser leaves", at `src/bff/app.test.ts:495`,
-  opens an event stream through a BFF that gives an ordinary call 150 milliseconds to answer. The stand-in API
-  holds the stream open until its caller leaves. The test checks the stream is still open 300 milliseconds
-  later, has the browser leave, and then checks the stream was closed by its caller.
-  On a slow runner the stand-in API can start its answer after those 150 milliseconds have passed. The BFF then
+  The unit test "an event stream to the API closes when the browser leaves", in `src/bff/app.test.ts`,
+  opens an event stream through the BFF. The stand-in API holds the stream open until its caller leaves.
+  The test checks the stream is still open 300 milliseconds later, has the browser leave, and then checks
+  the stream was closed by its caller.
+  Before this item the test gives its BFF 150 milliseconds for an ordinary call to start its answer. On a
+  slow runner the stand-in API can start its answer after those 150 milliseconds have passed. The BFF then
   gives up on the call as an ordinary call that took too long, and the stream closes before the browser leaves.
   The test fails, and CI goes red, though the BFF holds a stream open as it should once the answer has begun.
   The failure only says a time was found where none was expected, so whoever reads it can't tell who closed
   the stream.
+  The first acceptance criterion's "later than the BFF's limit for an ordinary call" means later than the
+  150 milliseconds the test gives its BFF today. The limit the test gives its BFF is the test's own choice,
+  so a stand-in API that waits 300 or 1000 milliseconds fails today's test and passes the corrected one.
   With this item the test passes on such a runner, and it still checks that the stream stays open while the
   browser is there and closes, by its caller, only once the browser leaves. When the stream closes before the
   test has the browser leave, the test's failure message says who closed it: the API or its caller.
@@ -16,12 +20,11 @@ Feature: The BFF event-stream unit test passes on a slow runner, so a stream tha
   sees it. The scenarios run that one unit test, with the stand-in API told how long to wait before it starts
   its answer, and read the test's result and its failure message.
 
-  Rule: The test passes when the stand-in API starts its answer later than the BFF's limit for an ordinary call
+  Rule: The test passes when the stand-in API takes longer to start its answer than the 150 milliseconds the test allowed before
 
     @ac-1
     Scenario Outline: The test passes when the stand-in API starts its answer <delay> milliseconds after the call
-      Given the BFF in the test gives an ordinary call 150 milliseconds to answer
-      And the stand-in API starts its answer to the event stream <delay> milliseconds after the call comes
+      Given the stand-in API starts its answer to the event stream <delay> milliseconds after the call comes
       When the test "an event stream to the API closes when the browser leaves" runs
       Then the test passes
       And the stand-in API recorded the stream as closed by its caller
@@ -34,8 +37,7 @@ Feature: The BFF event-stream unit test passes on a slow runner, so a stream tha
 
     @ac-1
     Scenario: The stream the test opens on a slow runner is still open the whole time the browser is there
-      Given the BFF in the test gives an ordinary call 150 milliseconds to answer
-      And the stand-in API starts its answer to the event stream 300 milliseconds after the call comes
+      Given the stand-in API starts its answer to the event stream 300 milliseconds after the call comes
       When the test "an event stream to the API closes when the browser leaves" runs
       Then the test passes
       And the stand-in API recorded no close of the stream before the browser left

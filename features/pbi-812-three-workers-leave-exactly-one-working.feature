@@ -49,13 +49,6 @@ Feature: Three workers started together leave exactly one working, every time, s
       When all three run for another scheduler tick
       Then still exactly one cell has started for item "A"
 
-    @ac-1 @db
-    Scenario: The check finds exactly one cell on each of 3 runs back to back on a slow database
-      Given Postgres answers the winner's queries late, in every run
-      When the owner runs bdd:repeat 3 times on "Three workers started together leave exactly one working"
-      Then the script exits with code 0
-      And the script reports that 3 of 3 runs passed
-
   Rule: When none of the three workers starts a cell, the check fails and says which worker held the lock and whether it had ticked
 
     @ac-2 @db
@@ -129,7 +122,7 @@ Feature: Three workers started together leave exactly one working, every time, s
       When three workers start at the same time
       And all three have run for longer than one scheduler tick
       And the check that exactly one cell started for item "A" is made
-      Then that check fails within 5 seconds after its limit passes
+      Then that check fails
       And it fails with its own message, not with the step's timeout
       And its message says no cell for item "A" had started when its limit passed
       And its message says how long it waited

@@ -2913,6 +2913,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     keyed `break-cleared:<break id>`,
     and clears the flag, so a comment that fails is retried next tick (#1058).
     The bug item stays where it is.
+    A withdrawn bug item, one in Abandoned, gets no comment, and its flag stays set, so it gets the comment if it's re-queued.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
     or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.

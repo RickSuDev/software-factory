@@ -119,13 +119,14 @@ describe("a repo's package cache (PBI 1076)", () => {
     assert.deepEqual(calls[0]!.env, { GH_TOKEN: "ghs_TOKEN" });
   });
 
-  test("a fill gives setup the job's limit, or 120 minutes, and its clone a limit of its own", async () => {
+  test("a fill gives setup the larger of the job's limit and 120 minutes, and its clone a limit of its own", async () => {
     const seconds = async (j: typeof job) => {
       let args: string[] = [];
       await dockerCacheFill({ image: "i", run: async (_f, a) => { args = a; return { stdout: "" }; } })(j);
       return { env: args.find((a) => a.startsWith("FILL_SECONDS=")), script: args.at(-1)! };
     };
-    assert.equal((await seconds({ ...job, minutes: 90 })).env, "FILL_SECONDS=5400");
+    assert.equal((await seconds({ ...job, minutes: 15 })).env, "FILL_SECONDS=7200");
+    assert.equal((await seconds({ ...job, minutes: 180 })).env, "FILL_SECONDS=10800");
     const { env, script } = await seconds(job);
     assert.equal(env, "FILL_SECONDS=7200");
     assert.match(script, /timeout "\$FILL_SECONDS" sh -c "\$FILL_SETUP"/);

@@ -96,7 +96,7 @@ export type CacheFillJob = { repo: string; sha: string; setup: string; folder: s
 export type CacheFill = (job: CacheFillJob) => Promise<void>;
 
 /**
- * PBI 1076: the most minutes a fill's `commands.setup` may run before the container stops it, when the job gives none.
+ * PBI 1076: the fewest minutes a fill's `commands.setup` may run before the container stops it, whatever limit the job gives.
  * It's well above the 41 minutes #1076 measured `npm ci` taking on a slow connection: a fill stopped short starts from
  * an empty cache again at the next poll, so it would never finish while the connection stays slow.
  */
@@ -139,7 +139,9 @@ export function dockerCacheFill(cfg: {
   const run = cfg.run ?? ((file, args, env) => execFileAsync(file, args, { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } }));
   return async (job) => {
     const token = cfg.token ? await cfg.token(job.repo) : null;
-    const minutes = job.minutes && job.minutes > 0 ? job.minutes : CACHE_FILL_MINUTES;
+    // The larger of the repo's limit and CACHE_FILL_MINUTES: a fill holds no cell, and every repo's config gives a
+    // limit (15 minutes when it leaves command_timeout_minutes out), often one shorter than a slow npm ci.
+    const minutes = Math.max(job.minutes ?? 0, CACHE_FILL_MINUTES);
     const vars = { ...egressEnv, FILL_REPO: job.repo, FILL_SHA: job.sha, FILL_SETUP: job.setup, FILL_FOLDER: job.folder, FILL_SECONDS: String(Math.round(minutes * 60)) };
     try {
       await run("docker", [

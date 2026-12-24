@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { CacheFillJob } from "../scheduler/launcher.ts";
-import { memoryCacheStore, repoHostCacheSource, setupCacheKeeper, setupCacheLine, type SetupCacheDeps } from "./setup-cache.ts";
+import { dockerCacheFill } from "../scheduler/launcher.ts";
+import { memoryCacheStore, repoHostCacheSource, setupCacheKeeper, setupCacheLine, type CacheStore, type SetupCacheDeps } from "./setup-cache.ts";
 
 const repo = { repo: "acme/app", folder: ".npm-cache", setup: "npm ci" };
 
@@ -127,6 +128,51 @@ describe("setupCacheKeeper (PBI 1076)", () => {
     assert.equal(w.jobs[0]!.minutes, 90);
   });
 
+  describe("after a restart", () => {
+    const volume = "factory-cache-acme-app-aaa111";
+    async function restarted(over: Partial<CacheStore> = {}, repos = [{ repo: "acme/app", folder: ".npm", setup: "npm ci" }], unread: string[] = []) {
+      const store = memoryCacheStore();
+      await store.set("acme/app", { sha: "aaa111", volume });
+      const removed: string[] = [];
+      const keeper = setupCacheKeeper({
+        repos: async () => repos, unread: () => unread, mainHead: async () => "aaa111", changedFiles: async () => [], store: { ...store, ...over },
+        fill: async () => {}, remove: async (v) => void removed.push(v), listVolumes: async () => [volume], log: () => {},
+      });
+      return { keeper, removed, store };
+    }
+    test("a poll that can't read the store removes no volume", async () => {
+      const down = async () => { throw new Error("Connection terminated unexpectedly"); };
+      const { keeper, removed } = await restarted({ get: down, all: down });
+      await keeper.poll();
+      assert.deepEqual(removed, []);
+    });
+    test("a restarted worker gives the recorded volume before its first poll", async () => {
+      assert.equal(await (await restarted()).keeper.volumeFor("acme/app"), volume);
+    });
+    test("a repo that dropped the key while the worker was down loses its volume", async () => {
+      const { keeper, removed, store } = await restarted({}, []);
+      await keeper.poll();
+      assert.deepEqual(removed, [volume]);
+      assert.equal(await store.get("acme/app"), null);
+    });
+    test("a repo whose config couldn't be read keeps its volume", async () => {
+      const { keeper, removed, store } = await restarted({}, [], ["acme/app"]);
+      await keeper.poll();
+      assert.deepEqual(removed, []);
+      assert.deepEqual(await store.get("acme/app"), { sha: "aaa111", volume });
+    });
+  });
+
+  test("a repo that leaves command_timeout_minutes out gets a fill limit above 41 minutes", async () => {
+    const yaml = "bdd:\n  parse: x\n  run: x\n  report: x\ncommands:\n  test: t\n  lint: l\n  setup: npm ci\n  setup_cache: .npm\n";
+    const src = repoHostCacheSource({ repoNames: async () => ["acme/app"], repoHost: { defaultBranchSha: async () => "a1", readFile: async () => yaml } });
+    let args: string[] = [];
+    const fill = dockerCacheFill({ image: "i", run: async (_f, a) => { args = a; return { stdout: "" }; } });
+    await setupCacheKeeper({ ...src, store: memoryCacheStore(), fill, log: () => {} }).poll();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(args.find((a) => a.startsWith("FILL_SECONDS=")), "FILL_SECONDS=7200");
+  });
+
   test("a main that can't be read is logged and the poll still resolves", async () => {
     const w = world({ mainHead: async () => { throw new Error("502 Bad Gateway"); } });
     await w.keeper.poll();
@@ -170,6 +216,7 @@ describe("repoHostCacheSource (PBI 1076)", () => {
     gone = true;
     assert.deepEqual((await source.repos()).map((r) => r.repo), ["acme/gone", "acme/app"]);
     assert.ok(lines.some((l) => l.includes("acme/gone") && l.includes("404 Not Found")), lines.join("\n"));
+    assert.deepEqual(source.unread!(), [], "a repo with an earlier entry isn't unread");
     const jobs: string[] = [];
     const fresh = repoHostCacheSource({
       repoNames: async () => ["acme/gone", "acme/app"],
@@ -178,6 +225,7 @@ describe("repoHostCacheSource (PBI 1076)", () => {
     });
     await setupCacheKeeper({ ...fresh, store: memoryCacheStore(), fill: async (j) => void jobs.push(j.repo), log: () => {} }).poll();
     assert.deepEqual(jobs, ["acme/app"]);
+    assert.deepEqual(fresh.unread!(), ["acme/gone"]);
   });
 
   test("the changed files are those the host's compare lists, in any folder, and a list cut short changes every lockfile", async () => {

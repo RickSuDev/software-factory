@@ -36,8 +36,11 @@ export type CacheStore = {
   get(repo: string): Promise<FilledCache | null>;
   set(repo: string, filled: FilledCache): Promise<void>;
   delete(repo: string): Promise<void>;
-  /** The volume of every repo the store holds, so a volume isn't removed while the store still names it. */
-  volumes?(): Promise<string[]>;
+  /**
+   * Every repo the store holds with its fill, so a volume isn't removed while the store still names it, and a repo that
+   * dropped `setup_cache` while the worker was down is still found.
+   */
+  all?(): Promise<(FilledCache & { repo: string })[]>;
 };
 
 /**
@@ -48,13 +51,18 @@ export function memoryCacheStore(): CacheStore {
   const m = new Map<string, FilledCache>();
   return {
     get: async (repo) => m.get(repo) ?? null, set: async (repo, filled) => void m.set(repo, filled), delete: async (repo) => void m.delete(repo),
-    volumes: async () => [...m.values()].map((f) => f.volume),
+    all: async () => [...m].map(([repo, f]) => ({ repo, ...f })),
   };
 }
 
 export type SetupCacheDeps = {
   /** The repos that set `commands.setup_cache`. */
   repos(): Promise<CacheRepo[]>;
+  /**
+   * The repos the last `repos()` call couldn't read and has no earlier entry for. Neither listed nor known to have
+   * dropped `setup_cache`, they keep the cache the store names.
+   */
+  unread?(): string[];
   /** The newest commit on the repo's main. */
   mainHead(repo: string): Promise<string>;
   /** The paths that differ between two commits of the repo. */
@@ -95,8 +103,12 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
   const retired = new Set<string>();
   /** The volumes fills under way are writing to. */
   const writing = new Set<string>();
-  /** The repos the latest poll listed. Only their cells mount a cache, so a repo that drops setup_cache gets none. */
-  let listed = new Set<string>();
+  /**
+   * The repos the latest poll listed. Only their cells mount a cache, so a repo that drops setup_cache gets none. Null
+   * until the first poll has listed them: till then a cell gets the cache the store names, so the cells a restart
+   * claims again don't start without one.
+   */
+  let listed: Set<string> | null = null;
 
   const startFill = (r: CacheRepo, sha: string, old: FilledCache | null) => {
     const volume = name(r.repo, sha);
@@ -140,11 +152,34 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
         return;
       }
       const now = new Set(repos.map((r) => r.repo));
-      for (const gone of listed) {
-        if (now.has(gone)) continue;
+      const unread = new Set(d.unread?.() ?? []);
+      // A store that can't be read this poll doesn't say which volumes are in use, so no volume is removed till it can.
+      let storeRead = true;
+      const storeFailed = (e: unknown) => {
+        if (storeRead) d.log(`setup cache: the recorded caches couldn't be read, so no cache volume is removed at this poll: ${reasonOf(e)}`);
+        storeRead = false;
+      };
+      // The store's repos as well as the last poll's, so a repo that dropped the key while the worker was down is found.
+      const known = new Set(listed ?? []);
+      if (d.store.all) {
+        try {
+          for (const f of await d.store.all()) known.add(f.repo);
+        } catch (e) {
+          storeFailed(e);
+        }
+      }
+      for (const gone of known) {
+        if (now.has(gone) || unread.has(gone)) continue;
         // The repo no longer sets commands.setup_cache: its cells stop mounting the cache, and its volume goes.
-        const old = await d.store.get(gone).catch(() => null);
-        await d.store.delete(gone).catch(() => {});
+        let old: FilledCache | null;
+        try {
+          old = await d.store.get(gone);
+          await d.store.delete(gone);
+        } catch (e) {
+          // Kept in the store, it's found again at the next poll.
+          storeFailed(e);
+          continue;
+        }
         if (old) retired.add(old.volume);
         d.log(`setup cache: ${gone} no longer sets commands.setup_cache, so its cells start without a cache`);
       }
@@ -168,11 +203,22 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
         const busy = new Set(writing);
         const inUse = new Set<string>();
         for (const r of repos) {
-          const v = (await d.store.get(r.repo).catch(() => null))?.volume;
-          if (v) inUse.add(v);
+          try {
+            const v = (await d.store.get(r.repo))?.volume;
+            if (v) inUse.add(v);
+          } catch (e) {
+            storeFailed(e);
+          }
         }
         // A repo whose config couldn't be read this poll isn't listed, but the store still names its volume.
-        for (const v of (await d.store.volumes?.().catch(() => [] as string[])) ?? []) inUse.add(v);
+        if (d.store.all) {
+          try {
+            for (const f of await d.store.all()) inUse.add(f.volume);
+          } catch (e) {
+            storeFailed(e);
+          }
+        }
+        if (!storeRead) return;
         for (const v of all) if (v.startsWith(CACHE_VOLUME_PREFIX) && !inUse.has(v) && !busy.has(v)) retired.add(v);
         for (const v of [...retired]) {
           if (inUse.has(v)) { retired.delete(v); continue; }
@@ -182,7 +228,7 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
       }
     },
     async volumeFor(repo) {
-      if (!listed.has(repo)) return null;
+      if (listed && !listed.has(repo)) return null;
       return (await d.store.get(repo))?.volume ?? null;
     },
   };
@@ -200,8 +246,9 @@ export function repoHostCacheSource(d: {
   repoNames(): Promise<string[]>;
   repoHost: Pick<RepoHost, "defaultBranchSha" | "readFile" | "changedPaths">;
   log?: (line: string) => void;
-}): Pick<SetupCacheDeps, "repos" | "mainHead" | "changedFiles"> {
+}): Pick<SetupCacheDeps, "repos" | "unread" | "mainHead" | "changedFiles"> {
   const configs = new Map<string, CacheRepo | null>();
+  let unread: string[] = [];
   const lastOf = (repo: string) => {
     for (const [k, v] of configs) if (k.startsWith(`${repo}@`)) return v;
     return null;
@@ -229,18 +276,22 @@ export function repoHostCacheSource(d: {
   return {
     async repos() {
       const out: CacheRepo[] = [];
+      const missed: string[] = [];
       for (const repo of await d.repoNames()) {
         let found: CacheRepo | null;
         try {
           found = await read(repo);
         } catch (e) {
           found = lastOf(repo);
+          if (!found) missed.push(repo);
           (d.log ?? console.log)(`setup cache: ${repo}'s config on main couldn't be read, so its cache is kept as it was and checked again at the next poll: ${reasonOf(e)}`);
         }
         if (found) out.push(found);
       }
+      unread = missed;
       return out;
     },
+    unread: () => unread,
     mainHead: (repo) => d.repoHost.defaultBranchSha(repo),
     async changedFiles(repo, from, to) {
       if (d.repoHost.changedPaths) {

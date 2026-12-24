@@ -1130,7 +1130,7 @@ A task that touches one of them follows this section and does not restate it.
       The container clones the repo at the commit, under a 15-minute limit, with a token from `readToken` that can only read contents.
       The token reaches `docker` through its environment rather than its arguments,
       and the clone reads it through a credential helper given with `git -c`, so it never lands in `.git/config`.
-      The script unsets `GH_TOKEN`, then runs `commands.setup` under the repo's `command_timeout_minutes` (120 when unset),
+      The script unsets `GH_TOKEN`, then runs `commands.setup` under the larger of the repo's `command_timeout_minutes` and 120 minutes,
       and copies `$HOME/<setup_cache>` onto the fresh volume `cacheVolume(repo, sha)`,
       mounted writable at `/factory-cache`.
       The keeper records the new volume in its store only once the fill exits 0,

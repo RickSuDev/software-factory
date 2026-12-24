@@ -19,8 +19,8 @@ export function pgCacheStore(pool: pg.Pool | pg.PoolClient): CacheStore {
     async delete(repo) {
       await pool.query("delete from setup_cache where repo = $1", [repo]);
     },
-    async volumes() {
-      return (await pool.query<{ volume: string }>("select volume from setup_cache")).rows.map((r) => r.volume);
+    async all() {
+      return (await pool.query<{ repo: string; sha: string; volume: string }>("select repo, sha, volume from setup_cache")).rows;
     },
   };
 }

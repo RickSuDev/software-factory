@@ -942,6 +942,47 @@ describe("runCell", () => {
     assert.ok(review.bodyFindings?.some((f: string) => f.includes("Live evidence")), "PR review stores the body's finding for a later claim");
   });
 
+  test("a claim that starts at pr-review with a stale body's findings held starts at Open PR, which rewrites the body (#1075)", async () => {
+    const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    const dod = `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`;
+    const summary = "## Problem\n\nx\n\n## Live evidence\n\nThe worker prints `old line`.";
+    const script: Script = (a, s) => {
+      const judge = a.prompt.startsWith("# Definition of Done");
+      if (judge && a.prompt.includes("prints `old line`")) return { text: JSON.stringify({ index: 2, status: "failed", reason: "The named line is no longer printed." }) };
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) return { text: summary };
+    };
+    const one = harness({ nextStage: "pr-review", script });
+    one.deps.ctx.ciWait = { stageId: "pr-review", sha: git(one.dir, "rev-parse", "HEAD"), since: new Date().toISOString(),
+      pr: { summary, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } as CellContext["ciWait"];
+    one.deps.policies.dod = policy("dod", dod);
+    assert.equal(await one.run(), "waiting");
+    const held = one.calls.filter((c) => c.route === "/stage" && c.body.status === "failed").at(-1)!.body.bodyFindings;
+    const two = harness({ nextStage: "pr-review", ctx: { heldBodyFindings: held }, script });
+    two.deps.policies.dod = policy("dod", dod);
+    await two.run();
+    assert.ok(two.started().includes("open-pr"), `the claim ran ${two.started().join(",")}`);
+    assert.ok(!two.transitions().some((t) => t.event === "pr_opened"), "the PR isn't handed over with the body that failed");
+  });
+
+  test("stale bodies don't get past PR review's round cap (#1075)", async () => {
+    const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    let n = 0, reviews = 0;
+    const h = harness({ nextStage: "open-pr", script: (a, s) => {
+      const judge = a.prompt.startsWith("# Definition of Done");
+      if (a.agent === "factory-pr-addresser") { n++; writeFileSync(join(a.cwd, "app.txt"), `prints line ${n}\n`); return; }
+      if (a.agent === "factory-pr-reviewer") {
+        const settled = [...a.prompt.matchAll(/"threadId": "([^"]+)"/g)].map((m) => JSON.stringify({ thread: m[1], settled: true, reason: "ok" }));
+        return { text: [...settled, ...(++reviews > 15 ? ["APPROVED"] : ['{"finding":"Rename the log line again.","path":"app.txt","line":1}', "OPEN: 1"])].join("\n") };
+      }
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) return { text: `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`line ${n}\`.` };
+      if (judge && !a.prompt.includes(`prints \`line ${n}\``)) return { text: JSON.stringify({ index: 2, status: "failed", reason: "The named line is no longer printed." }) };
+    } });
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+    assert.equal(await h.run(), "waiting");
+    assert.ok(reviews <= 5, `${reviews} reviews in one claim`);
+    assert.match(h.transitions().at(-1).question.body, /no clean review in 5 rounds/);
+  });
+
   test("an Open PR body that still fails once its retry is spent asks the person with the body it wrote last (#1075)", async () => {
     const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
     const h = harness({ nextStage: "open-pr", script: (a, s) => {

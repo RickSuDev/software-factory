@@ -1937,6 +1937,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the log line the body's "Live evidence" section names. Green can't fix a PR body, so the run goes back to Open PR,
   // whose agent writes the body again on its own retry, and Green and Self-review don't run.
   let bodyBack = false;
+  // #1075: the PR review rounds a pass spent before it went back to Open PR on a stale body. The next pass goes on from
+  // them, so `max_rounds` covers the passes on both sides of each rewrite and a fix that keeps making the body stale
+  // still ends in Needs input, as Green's spent tries ended the cycle when the run went back through Green.
+  let reviewRoundsSpent = 0;
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
@@ -3039,6 +3043,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const maxRounds = Number(stage.max_rounds ?? 5);
     const maxReplies = Number(stage.max_replies ?? 2);
     const attempt = await begin("pr-review");
+    const spent = reviewRoundsSpent;
+    reviewRoundsSpent = 0;
+    // A pass that goes back to Open PR before its first round keeps the rounds the passes before it spent.
+    const keepSpent = <T>(back: T): T => { if (bodyBack) reviewRoundsSpent = spent; return back; };
     // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
     const carriedNote = retryNote(carriedOver("pr-review").findings);
     const tookUp = await takeUpEarlierClaims(pr.number);
@@ -3048,7 +3056,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (waited) {
       const { sha, ci } = await ciAfterWait(waited);
       const back = await afterFixCi(sha, ci, attempt);
-      if (back) return back;
+      if (back) return keepSpent(back);
     }
     // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
     // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
@@ -3058,7 +3066,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (merged !== pushedTip) {
       await push();
       const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
-      if (back) return back;
+      if (back) return keepSpent(back);
     }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
@@ -3067,9 +3075,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       else await d.repoHost.replyToThread(ctx.repo, t.threadId, body);
     };
     let rewroteNote = "";
-    for (let round = 1; ; round++) {
+    const first = spent + 1;
+    for (let round = first; ; round++) {
       prRounds++;
-      if (round > 1 || !tookUp) await readPersonReplies(pr.number);
+      if (round > first || !tookUp) await readPersonReplies(pr.number);
       const head = await git.head();
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
@@ -3171,7 +3180,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       if (fixed !== head) {
         const back = await afterFixCi(fixed, await readCi(fixed), attempt);
-        if (back) return back;
+        if (back) {
+          if (bodyBack) reviewRoundsSpent = round;
+          return back;
+        }
       }
     }
   };
@@ -3555,7 +3567,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
     // The PR is open already. One the run has addressed before was handed to people then, so a clean review only hands
     // it back to them, as after address. Otherwise it's handed over as after open-pr, which asks people to look.
-    if (start === "pr-review") {
+    // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
+    // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
+    // cut the rewrite short. The run's next stage is still pr-review, since only a passed attempt moves it. A clean review
+    // would hand the PR over with the body that failed, and only Open PR reads the held findings, so the claim starts at
+    // Open PR. Open PR checks every line, so a line about the branch that fails there still goes to Green. A pr-review
+    // CI wait is taken by PR review first, since that fix's CI decides where the run goes.
+    const staleBody = start === "pr-review" && heldBodyFindings.length > 0 && ctx.ciWait?.stageId !== "pr-review";
+    if (staleBody) {
+      if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
+      bodyBack = true;
+    } else if (start === "pr-review") {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
       const handBack = async () => { await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };

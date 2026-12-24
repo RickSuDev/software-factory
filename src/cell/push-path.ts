@@ -19,8 +19,8 @@ export type PushSite = { file: string; line: number; how: "git push" | "git help
 const PATTERNS: { how: PushSite["how"]; re: RegExp }[] = [
   // git run with `push` as its command: the argument on its own, as in ["push", ...], or a command line "git push ...".
   { how: "git push", re: /(["'`])push\1|["'`][^"'`\n]*\bgit\s+push\b/ },
-  // The git helper's push, as git.push(...) or cellGit.push(...).
-  { how: "git helper push", re: /\b(git|\w*Git)\s*\??\.\s*push\s*\(/ },
+  // The git helper's push, as git.push(...) or cellGit.push(...), or its push to a side ref, git.pushRef(...).
+  { how: "git helper push", re: /\b(git|\w*Git)\s*\??\.\s*push(Ref)?\s*\(/ },
   // GitHub's REST API creating or moving a ref, or a client's call by that name.
   { how: "ref update API", re: /\b(PATCH|POST)\s+\/repos\/[^"'`\n]*\/git\/refs\b|\.(updateRef|createRef)\s*\(/ },
 ];

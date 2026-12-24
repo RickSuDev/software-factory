@@ -33,8 +33,9 @@
 //   the run's branch, its command runner recording each command. "Before the second push" lands the commit just before
 //   the second `git push` runs. "The repo host declines every push to the branch by a repository rule" installs a
 //   pre-receive hook on the repo host that refuses the branch as GitHub's rulesets do.
-// - A retry of self-review is the run's next claim, from self-review, run in the checkout attempt 1 left, so the commit
-//   attempt 1 reviewed is still there. Its context carries, as the cell API's would, the run's highest attempts and
+// - A retry of self-review is the run's next claim, from self-review, run in a fresh clone of the run's branch on the
+//   repo host, as src/cell/main.ts clones it for every claim, so the commit attempt 1 reviewed is only where attempt 1
+//   kept it on the repo host. Its context carries, as the cell API's would, the run's highest attempts and
 //   `passedReview` from the last self-review report attempt 1 sent with one. Attempt 1's claim's calls are kept as the
 //   run's `earlierCalls`. "At local commit L" is the fix pass's commit in attempt 1, labelled L, after one round with
 //   a finding; attempt 1 "failed on its push" when the repo host declined it. Attempt 1 "failed before the self-reviewer
@@ -501,7 +502,16 @@ When("the shared push step pushes the local branch", LONG, async function () {
   m.pushed = true;
 });
 
-/** The run's next claim of self-review, attempt 2, in the checkout attempt 1 left. */
+/** A fresh clone of the run's branch on the repo host, as the cell clones it for each claim. */
+function freshClone(c: CellCtx, m: Mine): string {
+  const dir = mkdtempSync(join(c.root, "claim-"));
+  git(c.root, "clone", "-q", "-b", m.branch, c.origin, dir);
+  git(dir, "config", "user.email", "cell@example.com");
+  git(dir, "config", "user.name", "cell");
+  return dir;
+}
+
+/** The run's next claim of self-review, attempt 2, in a fresh clone of the branch on the repo host. */
 async function retry(world: object): Promise<void> {
   const c = cell(world);
   const m = mine(world);
@@ -518,6 +528,10 @@ async function retry(world: object): Promise<void> {
   m.note = null;
   m.fix = null;
   m.fixFails = false;
+  // A real retry is a new claim, cloned afresh: nothing attempt 1's checkout held but didn't push reaches it.
+  c.dir = freshClone(c, m);
+  c.startHead = git(c.dir, "rev-parse", "HEAD");
+  assert.ok(!m.fixCommits.includes(c.startHead), "the retry's fresh clone already holds attempt 1's reviewed commit");
   const recorded = selfReviewReports(m.firstClaim.calls).filter((r) => r.passedReview).at(-1)?.passedReview;
   await claimSelfReview(world, { red: 1, green: 1, "self-review": 1 }, recorded ? { passedReview: recorded } : {});
 }

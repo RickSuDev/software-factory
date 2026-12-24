@@ -2,7 +2,7 @@
 // configures a credential helper that asks the cell API for a fresh token on demand.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { pushArgs } from "./push.ts";
+import { pushArgs, pushRefArgs } from "./push.ts";
 import { realSleep, type RetryFence, withRetries } from "./retry.ts";
 
 const run = promisify(execFile);
@@ -31,6 +31,16 @@ export type Git = {
    * flight. `fence.beforeRetry` runs before each retry, so a lease check there keeps a fenced-off cell from pushing.
    */
   push(fence?: RetryFence): Promise<void>;
+  /**
+   * #713: pushes `sha` to `ref`, a side ref outside refs/heads, without force, retrying a network fault as push does.
+   * Only the shared push step's file, src/cell/push.ts, calls it, to keep a self-review's reviewed commit for its retry.
+   */
+  pushRef(sha: string, ref: string, fence?: RetryFence): Promise<void>;
+  /**
+   * #713: fetches `ref` from origin, retrying a network fault, and returns the commit it points at. It moves no branch
+   * and no remote-tracking ref, so the engine's record of the branch on GitHub stays as it was.
+   */
+  fetchRef(ref: string, fence?: RetryFence): Promise<string>;
   head(): Promise<string>;
   /**
    * PBI 423: the commit the run's branch points at on origin now, read without fetching, or null when origin has no
@@ -153,6 +163,13 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
     async push(fence = {}) {
       // #713: the command line comes from the shared push step's file, the one place in cell code that names a push.
       await remote(fence, ...pushArgs(branch));
+    },
+    async pushRef(sha, ref, fence = {}) {
+      await remote(fence, ...pushRefArgs(sha, ref));
+    },
+    async fetchRef(ref, fence = {}) {
+      await remote(fence, "fetch", "-q", "origin", ref);
+      return git("rev-parse", "FETCH_HEAD^{commit}");
     },
     head: () => git("rev-parse", "HEAD"),
     async branchHead(fence = {}) {

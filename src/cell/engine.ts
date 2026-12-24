@@ -31,7 +31,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
-import { pushBranch, type PushEvent } from "./push.ts";
+import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
 import type { RetryFence } from "./retry.ts";
 
 /** The body of GET /context (Run contract 5). */
@@ -117,8 +117,12 @@ export type CellContext = {
   fixesBreak?: boolean;
 };
 
-/** #713: a self-review whose reviewer answered APPROVED: the attempt it was in, the commit reviewed, its scenario notes. */
-export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[] };
+/**
+ * #713: a self-review whose reviewer answered APPROVED: the attempt it was in, the commit reviewed, its scenario notes,
+ * and `ref`, the side ref on GitHub that attempt kept the commit on once its push failed. Each claim clones the run's
+ * branch afresh, so the retry fetches the commit from there.
+ */
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
 export type RetryCarry = { stageId: string; tried: number; findings: string[] };
@@ -2547,6 +2551,49 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.",
   );
 
+  /**
+   * #713: after self-review's push failed, keeps the commit its reviewer approved on a side ref on GitHub, through the
+   * shared push step's file, since the retry is a new claim in a fresh clone of the branch. A push the cell refused for
+   * rewriting the branch's history (PBI 741) keeps nothing, nor does a fenced-off cell: no retry may push that work. When
+   * the side ref can't be pushed, the review isn't handed on, and the retry reviews again.
+   */
+  const keepForRetry = async (e: unknown, review: PassedReview) => {
+    // Nor is a commit that clashes with the branch on GitHub kept: the retry couldn't take it in without a new review.
+    const clash = e instanceof PushFailed && e.error instanceof PushFailure && e.error.remote !== null
+      && !await git.mergesCleanly(e.error.remote).catch(() => false);
+    const keep = e instanceof PushFailed && !(e.error instanceof HistoryRewritten) && !clash && !fence.signal.aborted;
+    if (keep) {
+      review.ref = await guard()
+        .then(() => keepReviewed({ git, branch: ctx.branch, attempt: review.attempt, sha: review.sha, fence: { signal: fence.signal, beforeRetry: guard } }))
+        .catch((again: unknown) => { console.error("keeping self-review's reviewed commit for its retry failed, so the retry reviews again:", again); return undefined; });
+    }
+    if (!review.ref && current) delete current.passedReview;
+  };
+  /**
+   * #713: brings the commit an earlier attempt's reviewer approved into this claim's checkout, a fresh clone of the
+   * branch on GitHub. True when HEAD is then that commit, or that commit merged with the branch's commits on GitHub
+   * since, as the shared push step's integration would merge them. False, so the stage reviews again, when the attempt
+   * kept no side ref, the ref is gone or moved, the checkout holds work of its own, or the merge would clash.
+   */
+  const takeReviewed = async (r: PassedReview): Promise<boolean> => {
+    if (r.sha === await git.head()) return true;
+    if (!r.ref) return false;
+    if ((await git.uncommitted()).length) return false;
+    const at = await git.fetchRef(r.ref, { signal: fence.signal }).catch((e: unknown) => {
+      if (fence.signal.aborted) throw e;
+      console.error(`fetching attempt ${r.attempt}'s reviewed commit from ${r.ref} failed, so self-review reviews again:`, e);
+      return null;
+    });
+    if (at === null) return false;
+    if (at !== r.sha || !await git.mergesCleanly(at)) {
+      console.log(`self-review's side ref ${r.ref} is at ${at.slice(0, 7)}, not attempt ${r.attempt}'s reviewed ${r.sha.slice(0, 7)}, or clashes with the branch, so self-review reviews again`);
+      return false;
+    }
+    // A fast-forward when the branch on GitHub didn't move since, else a merge of its new commits.
+    const left = await git.mergeAt(r.ref, at);
+    if (left.length) throw new Error(`Taking in attempt ${r.attempt}'s reviewed commit from ${r.ref} left paths in conflict: ${left.join(", ")}`);
+    return true;
+  };
   const selfReview = async () => {
     const pr = policies.prReview;
     const rubric = rubricOf(true);
@@ -2559,7 +2606,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #713: an earlier attempt of the run whose reviewer answered APPROVED at this very commit, and which failed after,
     // as on its push, stands. Its review is reused, the self-reviewer is asked nothing, and only the push runs again.
     const reused = ctx.passedReview;
-    if (reused && reused.sha === await git.head()) {
+    if (reused && await takeReviewed(reused)) {
       console.log(`self-review attempt ${attempt} reuses attempt ${reused.attempt}'s passed review at ${reused.sha.slice(0, 7)}, so it asks the self-reviewer nothing and pushes again`);
       scenarioNotes = reused.scenarioNotes;
       if (current) Object.assign(current, { scenarioNotes, passedReview: reused });
@@ -2604,9 +2651,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
         scenarioNotes = [...r.text.matchAll(/^\s*SCENARIO NOTE:\s*(.+)$/gm)].map((m) => m[1]!.trim());
         await keepLock("self-review", `self-review(${tag}): fixes`, r.text);
-        // #713: the review is recorded before the push, so a failed push's report hands it to the retry.
-        if (current) Object.assign(current, { scenarioNotes, passedReview: { attempt, sha: await git.head(), scenarioNotes } });
-        await push();
+        // #713: the review is recorded before the push, so a failed push's report hands it to the retry, with the side
+        // ref that keeps the reviewed commit on GitHub.
+        const review: PassedReview = { attempt, sha: await git.head(), scenarioNotes };
+        if (current) Object.assign(current, { scenarioNotes, passedReview: review });
+        await push().catch(async (e: unknown) => {
+          await keepForRetry(e, review);
+          throw e;
+        });
         await end("passed");
         return;
       }

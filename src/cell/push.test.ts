@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Git } from "./git.ts";
-import { PushFailure, pushBranch, rejection, type PushEvent } from "./push.ts";
+import { keepReviewed, PushFailure, pushBranch, rejection, reviewedRef, type PushEvent } from "./push.ts";
 
 const L = "1".repeat(40);
 const R = "2".repeat(40);
@@ -75,4 +75,14 @@ test("rejection tells a non-fast-forward from another rejection and from no answ
   assert.equal(rejection(nff()), "non-fast-forward");
   assert.equal(rejection(rule()), "rejected");
   assert.equal(rejection(new Error("Connection reset")), null);
+});
+
+test("keepReviewed pushes the reviewed commit to the attempt's side ref, not to the branch (#713)", async () => {
+  const pushed: string[] = [];
+  const git = {
+    push: async () => { pushed.push("branch"); },
+    pushRef: async (sha: string, ref: string) => { pushed.push(`${sha} ${ref}`); },
+  } as unknown as Git;
+  assert.equal(await keepReviewed({ git, branch: "factory/pbi-7-r1", attempt: 2, sha: L }), "refs/factory/factory/pbi-7-r1/self-review-2");
+  assert.deepEqual(pushed, [`${L} ${reviewedRef("factory/pbi-7-r1", 2)}`]);
 });

@@ -23,6 +23,7 @@ test("the guard reads past comments and finds each way to push", async () => {
     "await git.push(fence);",
     'await gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", {});',
     "calls.push({ route: '/x' });",
+    "await cellGit.pushRef(sha, ref);",
   ].join("\n");
-  assert.deepEqual(pushSitesIn("x.ts", text).map((s) => `${s.line} ${s.how}`), ["2 git push", "3 git helper push", "4 ref update API"]);
+  assert.deepEqual(pushSitesIn("x.ts", text).map((s) => `${s.line} ${s.how}`), ["2 git push", "3 git helper push", "4 ref update API", "6 git helper push"]);
 });

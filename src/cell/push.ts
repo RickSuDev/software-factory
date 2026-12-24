@@ -113,3 +113,27 @@ export async function pushBranch(step: PushStep): Promise<string> {
   throw new PushFailure(branch, second.sha, await remoteNow(),
     `GitHub rejected the push again after the factory took in the branch's commits from GitHub once, so it pushed no more: ${rejectedLine(second.error)}`);
 }
+
+/**
+ * #713: the side ref a self-review attempt keeps its reviewed commit on when its push failed. Each claim clones the
+ * run's branch from GitHub into a new checkout, so a commit only the failed claim's checkout held would be gone for
+ * the retry. On this ref the retry fetches it, and pushes it without reviewing it again.
+ */
+export function reviewedRef(branch: string, attempt: number): string {
+  return `refs/factory/${branch}/self-review-${attempt}`;
+}
+
+/** The git command line that pushes `sha` to the side ref `ref` without force. The git helper runs it. */
+export function pushRefArgs(sha: string, ref: string): string[] {
+  return ["push", "-q", "origin", `${sha}:${ref}`];
+}
+
+/**
+ * #713: pushes `sha`, the commit a self-review attempt's reviewer approved, to that attempt's side ref, without force,
+ * after the push of the run's branch failed. Returns the ref. The run's branch on GitHub is left as it is.
+ */
+export async function keepReviewed(step: { git: Git; branch: string; attempt: number; sha: string; fence?: RetryFence }): Promise<string> {
+  const ref = reviewedRef(step.branch, step.attempt);
+  await step.git.pushRef(step.sha, ref, step.fence ?? {});
+  return ref;
+}

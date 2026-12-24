@@ -2415,7 +2415,9 @@ stateDiagram-v2
 
       and its attempt fails naming both commits.
 
-      A retry after a failed push reuses an approval given at the same commit (#713).</td>
+      A retry after a failed push reuses an approval given at the same commit (#713),
+
+      which the failed attempt keeps on a side ref under <code>refs/factory/</code> for the retry's fresh clone.</td>
       
       <td>A finding still held after 2 rebuttals,
 

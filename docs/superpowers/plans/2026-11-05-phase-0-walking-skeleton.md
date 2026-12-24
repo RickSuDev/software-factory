@@ -1639,17 +1639,36 @@ A task that touches one of them follows this section and does not restate it.
       and `CellDeps.pushIntegration: false` turns the integration off, as the replay of #680 and #634's and #259's scenarios do.
       The push-path guard, `src/cell/push-path.test.ts`, reads every file under `src/cell` but the tests and its own reader `src/cell/push-path.ts`.
       Comments blanked, it fails on any line outside `src/cell/push.ts` that runs `git push`,
-      calls a git helper's `push`,
+      calls a git helper's `push` or `pushRef`,
       or calls GitHub's API to create or move a ref.
     - **A self-review retry reuses a passed review (#713).**
       Once the self-reviewer answers APPROVED,
-      the attempt records `passedReview` `{ attempt, sha, scenarioNotes }` on its reports,
+      the attempt records `passedReview` `{ attempt, sha, scenarioNotes, ref? }` on its reports,
       `sha` being HEAD before the push.
+      Each claim clones the branch from GitHub into a new checkout,
+      so when the push fails the attempt keeps `sha` on GitHub first,
+      through `keepReviewed` in `src/cell/push.ts`:
+      it pushes `sha`, without force, to the side ref `refs/factory/<branch>/self-review-<attempt>`,
+      and `ref` names it.
+      It keeps nothing when the cell refused the push for rewriting the branch's history (PBI 741),
+      when `sha` clashes with the branch on GitHub,
+      or when the cell was fenced off.
+      A side ref it can't push drops `passedReview` from the report, so the retry reviews again.
       The cell API keeps it in `stage_run.passed_review`,
       added by `db/migrations/035_stage_run_passed_review.sql`,
-      on a failed self-review report only.
+      on a failed self-review report only,
+      and drops a `ref` outside `refs/factory/`.
       The next claim's context carries it as `passedReview` while that failed attempt is the run's last self-review attempt.
-      A self-review attempt whose HEAD is that `sha` asks the self-reviewer nothing:
+      A later attempt that was stopped before it reported anything leaves none on purpose:
+      it may have pushed work in progress that the review never saw.
+      The retry's self-review fetches `ref` into its fresh clone.
+      When the ref still points at `sha`, the checkout holds no work of its own,
+      and `sha` merges cleanly into HEAD,
+      it merges `sha` in.
+      That is a fast-forward when the branch on GitHub didn't move,
+      else a merge with the branch's new commits, as the shared push step's integration makes.
+      Otherwise it reviews again.
+      A self-review attempt that so holds the reviewed work asks the self-reviewer nothing:
       it takes the recorded scenario notes,
       pushes through the shared push step,
       and passes with the reused `passedReview` on its report.

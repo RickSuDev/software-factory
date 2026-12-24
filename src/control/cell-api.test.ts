@@ -9,8 +9,17 @@ import { withTx } from "../store/db.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { cellApi, PUSH_FAILURES_TO_FAIL, runToken } from "./cell-api.ts";
+import { cellApi, passedReviewOf, PUSH_FAILURES_TO_FAIL, runToken } from "./cell-api.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
+
+test("a passed review keeps a side ref under refs/factory/ and drops one of another shape (#713)", () => {
+  const base = { attempt: 1, sha: "a".repeat(40), scenarioNotes: [] };
+  const ref = "refs/factory/factory/pbi-713-r1/self-review-1";
+  assert.deepEqual(passedReviewOf({ ...base, ref }), { ...base, ref });
+  for (const bad of ["refs/heads/main", "refs/factory/../heads/main", "refs/factory/a b", 7]) {
+    assert.deepEqual(passedReviewOf({ ...base, ref: bad }), base, `kept ${String(bad)}`);
+  }
+});
 
 const secret = "cell-secret";
 const repo = "ricksu978/software-factory";
@@ -380,7 +389,7 @@ describe("cell API", dbTest, () => {
 
   test("a failed self-review's passed review goes to the retry's context, and a later attempt leaves none (#713)", async () => {
     const cell = await claimed("self-review");
-    const review = { attempt: 1, sha: "b".repeat(40), scenarioNotes: ["the export scenario covers the empty list"] };
+    const review = { attempt: 1, sha: "b".repeat(40), scenarioNotes: ["the export scenario covers the empty list"], ref: "refs/factory/factory/pbi-1-r1/self-review-1" };
     assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 1, status: "failed", message: "The push of b failed", passedReview: review })).status, 200);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, review);
     assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 2, status: "failed", message: "the fix pass failed" })).status, 200);

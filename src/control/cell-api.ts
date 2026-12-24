@@ -84,13 +84,17 @@ export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
   return gateRun === undefined || status !== "passed" ? null : gateRunOf(gateRun);
 }
 
-/** #713: a self-review attempt's passed review, as its `/stage` report gives it, or null when it isn't one. */
-export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[] };
+/**
+ * #713: a self-review attempt's passed review, as its `/stage` report gives it, or null when it isn't one. `ref` is the
+ * side ref under refs/factory/ the attempt kept the reviewed commit on; one of another shape is dropped.
+ */
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string };
 export function passedReviewOf(v: unknown): PassedReview | null {
   const r = v as Partial<PassedReview> | null;
   if (!r || typeof r !== "object" || !Number.isInteger(r.attempt) || typeof r.sha !== "string" || !/^[0-9a-f]{40}$/.test(r.sha)) return null;
   const notes = Array.isArray(r.scenarioNotes) ? r.scenarioNotes.filter((n): n is string => typeof n === "string") : [];
-  return { attempt: r.attempt!, sha: r.sha, scenarioNotes: notes };
+  const ref = typeof r.ref === "string" && /^refs\/factory\/[\w./-]+$/.test(r.ref) && !r.ref.includes("..") ? r.ref : null;
+  return { attempt: r.attempt!, sha: r.sha, scenarioNotes: notes, ...(ref ? { ref } : {}) };
 }
 
 /**
@@ -699,7 +703,9 @@ const routes: Record<string, Route> = {
       [run.run_id],
     )).rows.map((r) => r.gate_run);
     // #713: the run's last self-review attempt, when it failed after its reviewer answered APPROVED, hands that review
-    // to the retry. A later attempt, passed or not, leaves none standing.
+    // to the retry. A later attempt, passed or not, leaves none standing. So does a later attempt that was stopped, by
+    // a lease that ran out or a restart's drain, before it reported anything: on purpose, since a stopped attempt may
+    // have pushed work in progress to the branch that the earlier review never saw, and its resume reviews afresh.
     const lastSelfReview = await c.query<{ passed_review: PassedReview | null }>(
       "select passed_review from stage_run where run_id = $1 and stage_id = 'self-review' and status <> 'started' order by attempt desc limit 1",
       [run.run_id],

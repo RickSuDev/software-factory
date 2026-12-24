@@ -2,8 +2,10 @@
 // exits 0 when no file's line or branch coverage dropped, and otherwise exits 1, naming each file that dropped with its
 // figure in the baseline and its figure now. A summary it can't read fails it, naming the path, as do wrong arguments.
 //
-// A file is compared only when both summaries list it: a file that's gone, or new, has no figure to drop from. The
-// totals aren't compared, since a new file with little coverage lowers them though no file dropped.
+// A file is compared only when both summaries list it: a file that's gone, or new, has no figure to drop from. A file
+// the baseline lists and the new summary doesn't is named as no longer in the summary, so a source file that left the
+// measurement shows, but it doesn't change the exit code. The totals aren't compared, since a new file with little
+// coverage lowers them though no file dropped.
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 
@@ -51,6 +53,12 @@ export function drops(baseline: Summary, current: Summary, root = process.cwd())
   return out;
 }
 
+/** Each file `baseline` lists that `current` doesn't. */
+export function gone(baseline: Summary, current: Summary, root = process.cwd()): string[] {
+  const now = byFile(current, root);
+  return [...byFile(baseline, root).keys()].filter((file) => !now.has(file));
+}
+
 /** Compares the two summaries `argv` names and gives back the exit code. */
 export async function main(argv: string[]): Promise<number> {
   if (argv.length !== 2) {
@@ -66,6 +74,7 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(`npm run coverage:compare: ${(e as Error).message}\n`);
     return 2;
   }
+  for (const file of gone(baseline, current)) process.stdout.write(`${file}: no longer in the summary\n`);
   const found = drops(baseline, current);
   if (found.length === 0) {
     process.stdout.write("npm run coverage:compare: no file's line or branch coverage dropped.\n");

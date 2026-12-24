@@ -12,6 +12,12 @@
 // no step loads is never loaded in the suite's processes. Code a child process runs, such as the practice server,
 // lives in src/ too, and the launcher that starts a grandchild lives in tools/, outside src/.
 //
+// A coverage run takes seconds, so the scenarios whose practice suite passes share one run per cucumber-js worker: one
+// practice project holding every module, support file and passing scenario the Givens can name, run once, its result
+// kept in a module-level promise. Every assertion reads one file's figures, or the totals as sums over the files, so
+// the files the other scenarios add don't change what a scenario checks. The Givens still name what their scenario
+// needs, and the When checks the shared project holds it. The scenario whose practice suite fails has a run of its own.
+//
 // The compare scenarios write the two summaries into a temp directory, each file's figures out of 100 lines and 100
 // branches, so a file's `pct` is its figure; a figure the scenario doesn't give is 90% for lines and 80% for branches.
 // The totals are the sums over the files.
@@ -22,7 +28,7 @@
 // "the run exits 0" and "the run exits 0, with no scenario failed, ambiguous, undefined or pending" are #1072's steps
 // too, so #1072's step file defines them and hands them to coverageExits0 and coverageSuiteClean here when the
 // scenario ran `npm run coverage`.
-import { After, Given, Then, When } from "@cucumber/cucumber";
+import { After, AfterAll, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -261,6 +267,39 @@ const SCENARIOS: Record<string, string> = {
   fails: "Scenario: A failing scenario\n    When the practice scenario calls the used module\n    Then the practice scenario fails\n",
 };
 
+/** Every file and passing scenario a Given can add, the project the shared run runs. */
+const SHARED_FILES: Record<string, string> = {
+  "src/full.ts": FULL,
+  "src/half.ts": HALF,
+  "src/used.ts": USED,
+  "src/unloaded.ts": UNLOADED,
+  "src/child-only.ts": CHILD_ONLY,
+  "src/server.ts": SERVER,
+  "src/routes/called.ts": CALLED,
+  "src/routes/uncalled.ts": UNCALLED,
+  "features/support/extra.ts": EXTRA_SUPPORT,
+  "tools/launch.mjs": LAUNCH,
+};
+const SHARED_SCENARIOS = ["full", "half", "used", "child", "grandchild", "server"];
+
+let shared: Promise<{ dir: string; run: Output }> | undefined;
+
+/** The one coverage run of the shared practice project, started on first use. */
+function sharedRun(): Promise<{ dir: string; run: Output }> {
+  shared ??= (async () => {
+    const p = { dir: mkdtempSync(join(tmpdir(), "pbi726-shared-")), files: SHARED_FILES, scenarios: SHARED_SCENARIOS };
+    writePractice(p);
+    return { dir: p.dir, run: await run("npm", ["run", "coverage"], p.dir, env(), RUN_TIMEOUT_MS) };
+  })();
+  return shared;
+}
+
+AfterAll(async function () {
+  const s = shared;
+  shared = undefined;
+  if (s) rmSync((await s).dir, { recursive: true, force: true });
+});
+
 function practice(world: object): NonNullable<Ctx["practice"]> {
   const c = ctx(world);
   if (!c.practice) {
@@ -350,6 +389,13 @@ Given(
 When("the owner runs `npm run coverage` on the practice suite", practiceStep, async function () {
   const c = ctx(this);
   const p = practice(this);
+  if (p.scenarios.every((s) => SHARED_SCENARIOS.includes(s))) {
+    for (const [path, text] of Object.entries(p.files)) assert.equal(SHARED_FILES[path], text, `the shared practice project doesn't hold ${path} as the Givens wrote it`);
+    const r = await sharedRun();
+    c.ranIn = r.dir;
+    c.run = r.run;
+    return;
+  }
   writePractice(p);
   c.ranIn = p.dir;
   c.run = await run("npm", ["run", "coverage"], p.dir, env(), RUN_TIMEOUT_MS);

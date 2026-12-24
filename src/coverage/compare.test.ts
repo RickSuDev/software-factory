@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { drops, main, readSummary, type Summary } from "./compare.ts";
+import { drops, gone, main, readSummary, type Summary } from "./compare.ts";
 
 const fig = (pct: number) => ({ total: 100, covered: pct, skipped: 0, pct });
 const entry = (lines: number, branches: number) => ({ lines: fig(lines), branches: fig(branches) });
@@ -28,6 +28,28 @@ test("each figure that fell is a drop, naming the file and both figures, and the
 
 test("a file the new summary no longer lists, or a new file, is no drop", () => {
   assert.deepEqual(drops({ "src/gone.ts": entry(80, 80) }, { "src/new.ts": entry(0, 0) }), []);
+});
+
+test("a file the new summary no longer lists is gone, and a new file isn't", () => {
+  assert.deepEqual(gone({ total: entry(80, 80), "src/gone.ts": entry(80, 80), "src/a.ts": entry(80, 80) }, { "src/a.ts": entry(80, 80), "src/new.ts": entry(0, 0) }), ["src/gone.ts"]);
+});
+
+test("main names a file the new summary no longer lists, and still exits 0 when nothing dropped", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "compare-test-"));
+  const write = process.stdout.write.bind(process.stdout);
+  let out = "";
+  process.stdout.write = ((s: string) => ((out += s), true)) as typeof process.stdout.write;
+  try {
+    const base = join(dir, "base.json");
+    const now = join(dir, "now.json");
+    writeFileSync(base, JSON.stringify({ "src/a.ts": entry(80, 75), "src/gone.ts": entry(50, 50) }));
+    writeFileSync(now, JSON.stringify({ "src/a.ts": entry(80, 75) }));
+    assert.equal(await main([base, now]), 0);
+    assert.match(out, /^src\/gone\.ts: no longer in the summary$/m);
+  } finally {
+    process.stdout.write = write;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("an absolute path and the same path from the project root are one file", () => {

@@ -500,9 +500,18 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   }
 }
 
+// A signal stops the API and exits, as the BFF does, so a coverage run (#726) gets what it ran: a process the signal
+// kills outright writes no coverage.
 if (import.meta.main) {
-  main(process.env).catch((e) => {
-    console.error(e instanceof Error ? e.message : e);
-    process.exit(1);
-  });
+  main(process.env).then(
+    (api) => {
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        process.once(signal, () => void api.stop().finally(() => process.exit(0)));
+      }
+    },
+    (e) => {
+      console.error(e instanceof Error ? e.message : e);
+      process.exit(1);
+    },
+  );
 }

@@ -4094,7 +4094,7 @@ Feature: Export invoices to CSV
 
     Node's own coverage, which every process under the run writes when it exits, does the measuring, so the run needs no coverage library.
 
-    A process killed outright writes none, so a scenario stops what it started with SIGTERM first, as the BFF scenarios do.
+    A process killed outright writes none, and so does one a signal ends with no handler for it, so a server a scenario starts handles SIGTERM by exiting, as the BFF, the API and the egress proxy do, and the scenario stops it with SIGTERM.
 
     <span class="tag call">My call</span></li>
 

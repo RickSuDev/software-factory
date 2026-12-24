@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addProcess, executableLines, fileFigures, newFileCounts, percent, totals, type V8Function } from "./summarize.ts";
+import { addProcess, executableLines, fileFigures, newFileCounts, percent, sourceBranches, totals, type V8Function } from "./summarize.ts";
 
 const at = (source: string, text: string) => source.indexOf(text);
 
@@ -67,13 +67,81 @@ function halfRanges(called: number, elseCount: number): V8Function[] {
   ];
 }
 
-test("a function's ranges are its branches, the module's own range is not, and an untaken else is uncovered", () => {
+test("an if/else is two branches, and an untaken else is uncovered", () => {
   const counts = newFileCounts(HALF, "src/half.ts");
   addProcess(counts, halfRanges(1, 0));
   const f = fileFigures(counts);
   assert.deepEqual(f.branches, { total: 2, covered: 1, skipped: 0, pct: 50 });
   assert.ok(f.lines.covered < f.lines.total);
   assert.ok(f.lines.covered > 0);
+});
+
+test("the branches are each side of an if, implicit else too, of a ternary and of a logical operator, and each case", () => {
+  const source = `export function f(a: boolean, k: number): number {
+  if (a) k++;
+  const x = a ? 1 : 2;
+  const y = a && k;
+  switch (k) {
+    case 1:
+      return x;
+    default:
+      return y ? 1 : 0;
+  }
+}
+function g(n: number[]) { for (const i of n) i; }
+`;
+  const offsets = sourceBranches(source, "src/f.ts").map((b) => source.slice(b.offset, b.offset + 6));
+  assert.deepEqual(offsets, ["k++;\n ", "k++;\n ", "1 : 2;", "2;\n  c", "a && k", "k;\n  s", "case 1", "defaul", "1 : 0;", "0;\n  }"]);
+  assert.equal(sourceBranches(source, "src/f.ts")[1].implicitElseOf, source.indexOf("if (a)"));
+});
+
+test("a file has the same branch total however much of it ran, so a run that covers more never drops", () => {
+  // The case from #726's review: calling a function with three ternaries for the first time.
+  const source = `export function always(a: boolean): number {
+  return a ? 1 : 2;
+}
+export function extra(a: boolean, b: boolean): string {
+  const x = a ? "a" : "-";
+  const y = b ? "b" : "-";
+  return x + y;
+}
+`;
+  const fn = (name: string, count: number, extra: { s: string; count: number }[] = []) => {
+    const start = source.indexOf(`function ${name}`);
+    const end = source.indexOf("\n}", start) + 2;
+    return {
+      functionName: name,
+      isBlockCoverage: true,
+      ranges: [{ startOffset: start, endOffset: end, count }, ...extra.map((e) => ({ startOffset: source.indexOf(e.s), endOffset: source.indexOf(e.s) + 4, count: e.count }))],
+    };
+  };
+  const top = { functionName: "", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: source.length, count: 1 }] };
+  const less = newFileCounts(source, "src/opts.ts");
+  addProcess(less, [top, fn("always", 2, [{ s: "? 1", count: 1 }, { s: ": 2", count: 1 }]), fn("extra", 0)]);
+  const more = newFileCounts(source, "src/opts.ts");
+  addProcess(more, [top, fn("always", 2, [{ s: "? 1", count: 1 }, { s: ": 2", count: 1 }]), fn("extra", 1, [{ s: ': "-"', count: 0 }, { s: ': "-";\n  return', count: 0 }])]);
+  const a = fileFigures(less).branches;
+  const b = fileFigures(more).branches;
+  assert.equal(a.total, 6);
+  assert.equal(b.total, 6);
+  assert.ok(b.pct > a.pct, `${a.pct} then ${b.pct}`);
+});
+
+test("an implicit else is covered when the if ran more often than its then side", () => {
+  const source = "export function f(a: boolean): void {\n  if (a) g();\n}\nfunction g() {}\n";
+  const fnStart = source.indexOf("function f");
+  const fnEnd = source.indexOf("\n}") + 2;
+  const then = source.indexOf("g();");
+  const ran = (calls: number, thenCount: number) => {
+    const counts = newFileCounts(source, "src/f.ts");
+    addProcess(counts, [
+      { functionName: "f", isBlockCoverage: true, ranges: [{ startOffset: fnStart, endOffset: fnEnd, count: calls }, ...(thenCount === calls ? [] : [{ startOffset: then, endOffset: then + 4, count: thenCount }])] },
+    ]);
+    return fileFigures(counts).branches;
+  };
+  assert.equal(ran(1, 1).covered, 1);
+  assert.equal(ran(2, 1).covered, 2);
+  assert.equal(ran(1, 0).covered, 1);
 });
 
 test("counts from separate processes add up, so a branch one process took and another didn't is covered", () => {
@@ -85,11 +153,11 @@ test("counts from separate processes add up, so a branch one process took and an
   assert.equal(f.lines.pct, 100);
 });
 
-test("a file no process loaded has every line uncovered and one uncovered branch", () => {
+test("a file no process loaded has every line and every branch uncovered", () => {
   const f = fileFigures(newFileCounts(HALF, "src/half.ts"));
   assert.equal(f.lines.covered, 0);
   assert.ok(f.lines.total > 0);
-  assert.deepEqual(f.branches, { total: 1, covered: 0, skipped: 0, pct: 0 });
+  assert.deepEqual(f.branches, { total: 2, covered: 0, skipped: 0, pct: 0 });
 });
 
 test("a file of types alone has nothing to count, loaded or not", () => {

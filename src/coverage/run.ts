@@ -1,11 +1,13 @@
 // `npm run coverage` (#726) runs the scenario suite the way `npm run bdd` does and measures the line and branch coverage
 // of the code under src/, counting code run in any child process a scenario starts, and writes
-// reports/coverage-summary.json. Arguments after `--` go on to `npm run bdd`.
+// reports/coverage-summary.json. It runs the suite as CI does, with `--tags "not @local"`, since a @local scenario needs
+// the owner's machine and one of them runs `npm run coverage` itself. Arguments after `--` go on to `npm run bdd`, and
+// cucumber-js joins a caller's own `--tags` to that one with `and`.
 //
 // The suite runs with NODE_V8_COVERAGE naming a directory of the run's own. Node passes the setting on to every
 // process under it, a scenario's BFF or worker and their own children too, and each writes the coverage of every
 // script it ran there when it exits, by process.exit, a signal it handles, or running out of work. A process killed
-// outright writes none. Once the suite ends, the run reads what each process wrote of the files under src/, sums it up
+// outright, or ended by a signal it has no handler for, writes none. Once the suite ends, the run reads what each process wrote of the files under src/, sums it up
 // with src/coverage/summarize.ts, and writes the summary in istanbul's json-summary shape: an entry per source file
 // under src/, keyed by its path from the project root, unit tests left out, and the totals as "total". A file no
 // process loaded is listed with nothing covered.
@@ -82,7 +84,7 @@ export function summarize(cwd: string, coverageDir: string): Record<string, Figu
 /** Runs `npm run bdd`'s suite from `cwd` under `env` with coverage written to `coverageDir`, and gives its exit code. */
 function runSuite(argv: string[], cwd: string, env: NodeJS.ProcessEnv, coverageDir: string): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [BDD, ...argv], { cwd, env: { ...env, NODE_V8_COVERAGE: coverageDir }, stdio: "inherit" });
+    const child = spawn(process.execPath, [BDD, "--tags", "not @local", ...argv], { cwd, env: { ...env, NODE_V8_COVERAGE: coverageDir }, stdio: "inherit" });
     const forward = (signal: NodeJS.Signals) => () => child.kill(signal);
     const handlers = (["SIGINT", "SIGTERM"] as const).map((s) => [s, forward(s)] as const);
     for (const [s, h] of handlers) process.on(s, h);

@@ -9,13 +9,16 @@
 // punctuation alone, such as `}` or `});`. It's covered when, in some process, the innermost range around its first
 // character past any closing punctuation ran, so `} else {` is read at its else.
 //
-// Branches. Each range V8 gives a file is a branch, but the module's own top-level range: a function, by its first
-// range, and each block inside one that ran a different number of times. A branch is covered when some process ran
-// it, whether that process gave the branch's own range or ran its start as part of a wider one. An if/else whose two
-// sides both ran merges into the function's range or one range, and one that took a single side leaves the other side
-// as a range with no count, so a function that took one side of its one if is at 50%. A file no process loaded has one
-// branch, the file itself, uncovered.
+// Branches. A file's branches come from its source, parsed once, so a file has the same branches in every summary
+// whatever its scenarios ran, and two summaries' percentages are out of the same total. They're istanbul's: each side
+// of an if, the else it has or the one it leaves implicit, each side of a ternary, each operand of &&, || and ??, and
+// each case of a switch. A side is covered when, in some process, the innermost range around its start ran: V8 gives
+// a block its own range only when it ran a different number of times from the code around it, so a side with no range
+// of its own ran as often as its surroundings. An implicit else is covered when some process ran the if more often
+// than its then side. Loops and functions aren't branches, so a function that took one side of its one if is at 50%.
+// A file no process loaded has every branch uncovered, and a file with no branches is at 100%.
 import { stripTypeScriptTypes } from "node:module";
+import { parseAst } from "rolldown/parseAst";
 
 export type Figure = { total: number; covered: number; skipped: number; pct: number };
 export type Figures = { lines: Figure; branches: Figure };
@@ -25,15 +28,19 @@ export type V8Function = { functionName: string; isBlockCoverage: boolean; range
 /** A line of code, and the offset its count is read at. */
 export type CodeLine = { line: number; offset: number };
 
+/**
+ * One branch: the offset its count is read at, and, for an implicit else, the offset of its if, which has to have run
+ * more often than the then side read at `offset`.
+ */
+export type Branch = { offset: number; implicitElseOf?: number };
+
 /** What every process that loaded one file ran of it, so far. */
 export type FileCounts = {
   lines: CodeLine[];
+  branches: Branch[];
   /** Each distinct process's ranges, by their JSON, so a thousand processes that ran the file alike count once. */
-  runs: Map<string, Run>;
+  runs: Map<string, V8Range[]>;
 };
-
-/** One process's ranges of a file: all of them, and those that are branches. */
-type Run = { ranges: V8Range[]; branches: V8Range[] };
 
 /** Covered out of total as a percentage floored to two places, istanbul's way; 100 when there is nothing to count. */
 export function percent(covered: number, total: number): number {
@@ -89,9 +96,52 @@ export function executableLines(source: string, path: string): CodeLine[] {
   return out;
 }
 
+type Node = { type: string; start: number; end: number; [key: string]: unknown };
+
+const isNode = (v: unknown): v is Node => typeof v === "object" && v !== null && typeof (v as Node).type === "string";
+
+/** The branches of `source`, in the order they appear; none when it doesn't parse. */
+export function sourceBranches(source: string, path: string): Branch[] {
+  const lang = /\.(tsx)$/.test(path) ? "tsx" : /\.(ts|mts|cts)$/.test(path) ? "ts" : /\.jsx$/.test(path) ? "jsx" : "js";
+  let program: unknown;
+  try {
+    program = parseAst(source, { lang });
+  } catch {
+    return [];
+  }
+  const out: Branch[] = [];
+  const visit = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      for (const x of v) visit(x);
+      return;
+    }
+    if (!isNode(v)) return;
+    switch (v.type) {
+      case "IfStatement": {
+        const then = v.consequent as Node;
+        out.push({ offset: then.start });
+        out.push(isNode(v.alternate) ? { offset: v.alternate.start } : { offset: then.start, implicitElseOf: v.start });
+        break;
+      }
+      case "ConditionalExpression":
+        out.push({ offset: (v.consequent as Node).start }, { offset: (v.alternate as Node).start });
+        break;
+      case "LogicalExpression":
+        out.push({ offset: (v.left as Node).start }, { offset: (v.right as Node).start });
+        break;
+      case "SwitchCase":
+        out.push({ offset: v.start });
+        break;
+    }
+    for (const [key, x] of Object.entries(v)) if (key !== "type" && typeof x === "object") visit(x);
+  };
+  visit(program);
+  return out.sort((a, b) => a.offset - b.offset);
+}
+
 /** The counts for `source` before any process has run it. */
 export function newFileCounts(source: string, path: string): FileCounts {
-  return { lines: executableLines(source, path), runs: new Map() };
+  return { lines: executableLines(source, path), branches: sourceBranches(runtimeText(source, path), path), runs: new Map() };
 }
 
 /** The count of the innermost of `ranges` around `offset`, or 0 when none is. */
@@ -106,28 +156,22 @@ function countAt(ranges: V8Range[], offset: number): number {
 /** Adds one process's coverage of the file, its V8 functions, to `counts`. */
 export function addProcess(counts: FileCounts, functions: V8Function[]): void {
   const ranges = functions.flatMap((f) => f.ranges);
-  const branches = functions.flatMap((f) => f.ranges.filter((r, i) => !(i === 0 && f.functionName === "" && r.startOffset === 0)));
   const key = JSON.stringify(ranges);
-  if (!counts.runs.has(key)) counts.runs.set(key, { ranges, branches });
+  if (!counts.runs.has(key)) counts.runs.set(key, ranges);
 }
 
-const rangeKey = (r: V8Range) => `${r.startOffset}:${r.endOffset}`;
+/** Whether the process that gave `ranges` took `b`. */
+function took(ranges: V8Range[], b: Branch): boolean {
+  const n = countAt(ranges, b.offset);
+  return b.implicitElseOf === undefined ? n > 0 : countAt(ranges, b.implicitElseOf) > n;
+}
 
 /** The file's line and branch figures, from what every process ran of it. */
 export function fileFigures(counts: FileCounts): Figures {
   const runs = [...counts.runs.values()];
-  const covered = counts.lines.filter((l) => runs.some((r) => countAt(r.ranges, l.offset) > 0)).length;
-  const lines = figure(counts.lines.length, covered);
-  if (runs.length === 0) return { lines, branches: counts.lines.length === 0 ? figure(0, 0) : figure(1, 0) };
-  const branches = new Map<string, V8Range>();
-  for (const r of runs) for (const b of r.branches) branches.set(rangeKey(b), b);
-  // A process that ran a block alike to the code around it gave no range for it, so it's read at the block's start.
-  const ran = (b: V8Range) =>
-    runs.some((r) => {
-      const own = r.branches.find((x) => rangeKey(x) === rangeKey(b));
-      return own ? own.count > 0 : countAt(r.ranges, b.startOffset) > 0;
-    });
-  return { lines, branches: figure(branches.size, [...branches.values()].filter(ran).length) };
+  const covered = counts.lines.filter((l) => runs.some((r) => countAt(r, l.offset) > 0)).length;
+  const branches = counts.branches.filter((b) => runs.some((r) => took(r, b))).length;
+  return { lines: figure(counts.lines.length, covered), branches: figure(counts.branches.length, branches) };
 }
 
 /** The sum of each figure over `files`. */

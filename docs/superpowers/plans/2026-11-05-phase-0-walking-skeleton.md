@@ -1879,14 +1879,16 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
   So every script started ahead takes the environment as it was when the first of them started.
   #726 adds `npm run coverage` (`scripts/coverage.ts`, with its logic in `src/coverage/run.ts`).
-  It runs `scripts/bdd.ts` with any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
+  It runs `scripts/bdd.ts` with `--tags "not @local"`, as CI does, and any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
   Once the suite ends it reads the coverage each process wrote of the files under `src/`, and writes `reports/coverage-summary.json` in istanbul's json-summary shape: an entry per source file under `src/`, keyed `src/a.ts`, unit tests left out, and the totals as `total`.
   `src/coverage/summarize.ts` turns V8's block ranges into figures with no coverage library.
   A line is covered when some process ran the innermost range around its first character, and a blank line, a comment, a line of types or closing punctuation alone isn't counted.
-  Each function's range and each block range inside one is a branch, but the module's top-level range, so a function that took one side of its one if is at 50%.
-  A file no process loaded has its lines uncovered and one branch, uncovered.
+  A file's branches come from its parsed source (rolldown's `parseAst`, which vite already brings), so a file has the same branch total in every summary and a run that covers more never shows as a drop: each side of an if, its implicit else too, each side of a ternary, each operand of `&&`, `||` and `??`, and each `case`.
+  A side is covered when some process ran the innermost range around its start, and an implicit else when some process ran the if more often than its then side, so a function that took one side of its one if is at 50%.
+  A file no process loaded has its lines and branches uncovered.
   `npm run coverage:compare -- <baseline> <new>` (`src/coverage/compare.ts`) exits 1 naming each file whose line or branch percentage fell, with both figures, and 2 when a summary can't be read, naming its path.
   It compares only files both summaries list, and not the totals, since a new file with little coverage lowers those though no file dropped.
+  It names each file the baseline lists and the new summary doesn't as no longer in the summary, without changing the exit code.
 
 - [ ] **Step 1:
   Write `package.json`** with `"type": "module"`,

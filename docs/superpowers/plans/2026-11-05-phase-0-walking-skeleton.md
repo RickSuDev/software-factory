@@ -1756,9 +1756,10 @@ aspire-apphost/apphost.mts         Aspire app host for Phase 0a, with aspire.con
 config/sources.yml                 the repos and boards migrate upserts
 .factory/config.yml, dod.md, dor.md   this repo's own policy as a target
 features/*.feature, features/steps/*.ts   Gherkin scenarios and step definitions
-.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push, each run titled "CI - #<run number>"
+.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push except those to merge-check/ branches, each run titled "CI - #<run number>"
+.github/workflows/merge-check.yml  the merge check on merge-check/ branches (#1073), each run titled "Merge check - #<run number>"
 .github/workflows/deploy.yml       amd64 images to ACR, bicep deploy, each run titled "Deploy - #<run number>"
-.github/workflows/prose.yml        the prose lint on every push, each run titled "Prose - #<run number>"
+.github/workflows/prose.yml        the prose lint on every push except those to merge-check/ branches, each run titled "Prose - #<run number>"
 infra/main.bicep, infra/main.bicepparam
 db/migrations/001_init.sql
 src/core/states.ts                 state machine, pure
@@ -2020,7 +2021,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
-  Keep `reports/bdd.ndjson` as the run's `bdd-report` artifact, whether the scenarios passed or failed,
+  Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
+  and join them as the run's `bdd-report` when a machine failed,
   so the factory can later judge a commit's scenarios from CI's run.
   Add `reports/` to `.gitignore`.
   Once `ci.yml` is on `main`,
@@ -4316,7 +4318,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `mergeIntoBranch` has GitHub make that merge there through its API,
     never pushing the branch at the base's tip or the head.
     Its scratch commit and GitHub's merge carry `[skip ci]`, so only the last commit, the one with the pair as parents, runs CI,
-    and a run that `ci.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
+    and a run that `merge-check.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
     When GitHub can't merge the pair, as on a conflict, `mergeIntoBranch` deletes the branch before it rethrows, and the next poll reads the PR again.
     Once the merge is made, the poller logs
     `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.
@@ -7760,6 +7762,23 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   which adds a "Commit messages" section quoting each paragraph or list item of the repo's root `CLAUDE.md` that mentions commit messages, read as the brief is written (`src/cell/commit-rules.ts`, PBI 741).
   Its fix pass runs `keepPushed` after the addresser's session ends and before `keepLock`,
   and when that put rewritten work back, the next round's reviewer brief carries the note naming the rewritten commits as `rewroteNote`, under "Edits the factory undid".
+  Before address or pr-review pushes the PR addresser's commit, `holdFailingPush` runs `prePushFindings` at it (#1074).
+  `prePushFailures` runs each `dod.md` line with a `run:` command and no `ci:` check in the checkout, and gives each failed line with its reason and the failing tests its output names.
+  `prePushFindings` words one `dodFindings` finding per failed line, with what its command printed.
+  On a standing break's bug item (`ctx.fixesBreak`), a failed line that names failing tests fails the attempt at once, running nothing on the base, as PBI 564 has it.
+  Otherwise, when every failed line names failing tests and `onBase` fails each line's tests too, it throws `BaseFails` marked `held`, as PBI 215 has it, but pushing nothing: `finish` skips `pushWorkInProgress` for a held `BaseFails`, and `baseQuestion(…, "held")` says the latest commit wasn't pushed, so the branch holds only what was pushed before.
+  A head that equals `pushedTip` runs nothing, as when the addresser only replied.
+  A failed line holds the push, and the addresser runs again in the same attempt, on a fresh brief carrying `failedLinesNote(failed)`, and its commit goes through `keepLock` again.
+  It gets a failed line at most `PRE_PUSH_RETURNS` (2) times in one attempt.
+  A commit that still fails after that isn't pushed, and the attempt fails on the failed lines.
+  At address that is a finding for `attempts()`, so address retries.
+  At pr-review it goes to `failOn`, so the run goes back to Green, and the PR reviewer never reviews that commit.
+  The claim's base merge goes through `holdFailingPush` too, before pr-review pushes it and before address pushes it when no trusted comment is left to brief.
+  With no addresser to hand a line to, its `again` returns the failed lines: pr-review sends them to `failOn`, and address sets `ciBack`, so the run goes back to Green.
+  A hand-back reuses the round's reply file, so `lastPerThread` keeps the last line for each thread, and one round posts and counts one reply per thread.
+  At pr-review the `rewroteNote` gathers every call's undone rewrite in the round, so a clean hand-back keeps the earlier call's note.
+  A line naming a CI check is left to CI on the pushed commit.
+  The check acts only when an addresser commits, so the worker's `main` prints `PRE_PUSH_DOD_LINE` from `src/core/pre-push.ts` once as it starts, as #1074's live evidence.
   Understand and specify skip the lock restore,
   since no lock exists until sign-off and `restoreLock` throws on an empty file list.
   Every brief from red on,

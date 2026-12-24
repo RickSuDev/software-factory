@@ -3873,6 +3873,18 @@ Feature: Export invoices to CSV
 
     one line each, <code>FEATURE CHANGE: &lt;path&gt;: &lt;reason&gt;</code>.
 
+    A line in any result of the stage's session asks (#843),
+
+    not only one in its last result:
+
+    a session ends more than once when the cell hands it a background test run's result,
+
+    or when a background task's notification starts another turn in the same call.
+
+    A path named in more than one result is asked for once, with the later result's reason,
+
+    and the session's last result is still the stage's message.
+
     The factory still restores the locked files to the lock commit,
 
     pushes the rest of the stage's work,

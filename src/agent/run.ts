@@ -24,6 +24,12 @@ export type AgentResult = {
   lastMessage?: string;
   /** #756: the exit code of a Claude Code process that exited non-zero before the call got any message. */
   exitCode?: number;
+  /**
+   * #843: the text of each result the session gave before its last one, in order, whose text is `text`. A call ends
+   * with more than one result when a background task's notification starts another turn in it, and the cell's `ask`
+   * adds the result of each call it resumed the session after. Left out when the session gave one result.
+   */
+  earlierResults?: string[];
 };
 
 /** PBI 545: one tool call the agent was denied, by its tool and the input it gave. */
@@ -306,6 +312,8 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         if (i.status === "rejected") r.limit = { resetsAt: i.resetsAt ?? Math.floor(Date.now() / 1000) + FALLBACK_WAIT_S };
         if (i.utilization !== undefined) r.usage = { utilization: i.utilization, resetsAt: i.resetsAt ?? null };
       } else if (m.type === "result") {
+        // #843: a result after another, as a turn a task notification started, keeps the one before it.
+        if (gotResult) (r.earlierResults ??= []).push(r.text);
         // The session a later call resumes, as the PR review does to ask for a restate (PBI 190).
         r.sessionId = m.session_id;
         // A success with is_error carries an API error, such as the one that follows a rejected usage limit.

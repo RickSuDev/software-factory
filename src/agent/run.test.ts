@@ -530,3 +530,14 @@ test("a call that said nothing has no last message", async () => {
   const r = await fold(result("success", false, {}));
   assert.equal(r.lastMessage, undefined);
 });
+
+test("#843: a call with more than one result keeps the earlier results' text, its last result as its text", async () => {
+  const r = await fold(result("success", false, {}, { result: "first" }), result("success", false, {}, { result: "second" }), result("success", false, {}, { result: "last" }));
+  assert.equal(r.text, "last");
+  assert.deepEqual(r.earlierResults, ["first", "second"]);
+});
+
+test("#843: a call with one result has no earlier results", async () => {
+  const r = await fold(result("success", false, {}));
+  assert.equal(r.earlierResults, undefined);
+});

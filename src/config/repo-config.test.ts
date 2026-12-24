@@ -124,8 +124,15 @@ describe("commandTimeoutLine (#1031)", () => {
       "worker: the factory's own .factory/config.yml gives each command a cell runs 90 minutes (#1031)");
   });
 
-  test("names the default 15 when the key is missing, wrong or there's no config", () => {
-    for (const text of [valid, `${valid}command_timeout_minutes: -3\n`, null]) assert.match(commandTimeoutLine(text), / 15 minutes /);
+  test("names the default 15 when the key is missing or there's no config", () => {
+    for (const text of [valid, null]) assert.match(commandTimeoutLine(text), / 15 minutes /);
+  });
+
+  test("names the error, not a limit, when the value is wrong, since a cell blocks its run on that config", () => {
+    for (const bad of ["-3", "90m"]) {
+      assert.equal(commandTimeoutLine(`${valid}command_timeout_minutes: ${bad}\n`),
+        "worker: .factory/config.yml: missing or invalid command_timeout_minutes, so a cell blocks its run (#1031)");
+    }
   });
 
   test("this repo's own config gives 90 minutes", () => {

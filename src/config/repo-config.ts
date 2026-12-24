@@ -159,14 +159,16 @@ export function ciPendingCapMs(yamlText: string | null): number {
 /**
  * #1031: the line the worker prints as it starts, naming the minutes its own repo's config.yml gives each command a cell
  * runs. The limit acts only when a command runs past it, so this line is the live evidence of the limit the factory
- * runs with. A missing or wrong value names the default, as a cell would use.
+ * runs with. A missing key or file names the default 15, as a cell would use. A wrong value, or YAML that won't parse,
+ * names the ConfigError instead, since a cell blocks its run on that config rather than run any command.
  */
 export function commandTimeoutLine(yamlText: string | null): string {
-  let minutes = DEFAULT_COMMAND_TIMEOUT_MINUTES;
+  let minutes: number;
   try {
     minutes = commandTimeout(parseYaml(yamlText));
-  } catch {
-    // an invalid config keeps the default limit
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    return `worker: ${e.message}, so a cell blocks its run (#1031)`;
   }
   return `worker: the factory's own .factory/config.yml gives each command a cell runs ${minutes} minutes (#1031)`;
 }

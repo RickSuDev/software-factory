@@ -118,7 +118,7 @@ export type StageReport = {
   deniedTools?: DeniedCall[];
   /**
    * #820: set on a Red attempt, the red evidence it keeps: the report path the real run of bdd.run wrote during the
-   * attempt, and each expected scenario's verdict from it, `not run` for one with none. Nothing sets it yet.
+   * attempt, and each expected scenario's verdict from it, `not run` for one with none.
    */
   redEvidence?: RedEvidence;
 };

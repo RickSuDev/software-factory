@@ -3980,6 +3980,48 @@ Feature: Export invoices to CSV
 
     Red's stage on Run detail names the command it ran.
 
+    Red reads only the report that run writes during the attempt (#820).
+
+    The report file is removed just before the run,
+
+    so neither a report left from before the attempt nor the one Red's dry run wrote stands in for it.
+
+    A run that writes no report fails Red,
+
+    and every scenario Red expects is reported as not run,
+
+    whatever the agent says.
+
+    Red passes only on the factory's own red verdict for every scenario it expects,
+
+    and a scenario with no verdict is reported as not run.
+
+    Red also reads how its agent ended.
+
+    An agent whose last message says it couldn't read the run's results,
+
+    or asks anything, on any line of it,
+
+    never passes Red,
+
+    even when the report holds a red verdict for every expected scenario.
+
+    Either ending by itself moves the item to Needs input,
+
+    with the agent's last message whole in the question,
+
+    and pushes the attempt's work first.
+
+    A <code>?</code> inside code asks nothing.
+
+    Each Red attempt keeps red evidence on its record:
+
+    the report's path and each expected scenario's verdict from it,
+
+    red, green, crash or not run.
+
+    The worker prints a line saying so as it starts.
+
     Traceability still counts every scenario,
 
     filtered or not.
@@ -10647,7 +10689,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       finished,
 
-      denied_tools.
+      denied_tools,
+
+      red_evidence.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
@@ -10657,7 +10701,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL or unpaired surrogate replaced by U+FFFD.
 
-      Both are null for any other stage's attempt (#545).</td></tr>
+      Both are null for any other stage's attempt (#545).
+
+      A Red attempt's <code>red_evidence</code> names the report its real run of <code>bdd.run</code> wrote during the attempt and gives each scenario Red expects with its verdict from it, red, green, crash or not run,
+
+      as <code>{ report, scenarios: [{ name, verdict }] }</code>.
+
+      It is null for any other stage's attempt (#820).</td></tr>
 
       <tr><td>readiness_check</td>
 

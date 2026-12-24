@@ -18,6 +18,8 @@ export function rerunNotes(sha: string, rerun: string[], status: "success" | "fa
     const head = `The check "${name}" failed on ${short(sha)}, so the factory re-ran it once, and`;
     if (!after) return status === "success" ? `${head} it passed on the re-run.` : `${head} CI was still red after the re-run.`;
     const mine = after.filter((c) => c.name === name);
+    // #1053: a re-run check the repo host doesn't list yet hasn't finished either, and hasn't passed.
+    if (!mine.length) return `${head} its re-run hadn't finished when CI was read.`;
     if (mine.some((c) => c.conclusion === "failure")) return `${head} it failed again on the re-run.`;
     // A check whose re-run hasn't finished hasn't passed.
     if (mine.some((c) => c.conclusion === "pending")) return `${head} its re-run hadn't finished when CI was read.`;

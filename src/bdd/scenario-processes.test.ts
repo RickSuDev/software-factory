@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { endRunProcesses, endScenarioProcesses, keepProcess, keptCount, RUN_PROCESSES, running } from "./scenario-processes.ts";
+import { endRunProcesses, endScenarioProcesses, keepProcess, keptCount, RUN_PROCESSES, running, waitUntilGone } from "./scenario-processes.ts";
 
 const PLAIN = "setInterval(() => {}, 60000); console.log('up');";
 const STUBBORN = "for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => {}); setInterval(() => {}, 60000); console.log('up');";
@@ -94,4 +94,37 @@ test("a listed process id now held by another process is left alone", async () =
 
 test("a run that never listed anything ends with nothing to do", async () => {
   assert.deepEqual(await endRunProcesses(join(tmpdir(), "scenario-processes-test-never-made"), { waitMs: 50 }), []);
+});
+
+// #993: the #649 liveness checks wait for a killed process to be gone, rather than ask once straight after the kill.
+test("waitUntilGone settles once a process that ends a moment later is gone", { skip: process.platform !== "linux" }, async () => {
+  const child = await start("setTimeout(() => {}, 500); console.log('up');");
+  const began = Date.now();
+  await waitUntilGone(child.pid!, 5_000);
+  assert.ok(!running(child.pid!));
+  assert.ok(Date.now() - began < 3_000, `it took ${Date.now() - began} ms`);
+});
+
+test("waitUntilGone settles at once for a process that's already gone", async () => {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await new Promise((resolve) => child.once("exit", resolve));
+  const began = Date.now();
+  await waitUntilGone(child.pid!, 5_000);
+  assert.ok(Date.now() - began < 500, `it took ${Date.now() - began} ms`);
+});
+
+test("waitUntilGone fails, naming the process as still running, once the deadline passes and not before", async () => {
+  const child = await start(PLAIN);
+  try {
+    const began = Date.now();
+    await assert.rejects(waitUntilGone(child.pid!, 600), (e: unknown) => {
+      assert.ok(e instanceof assert.AssertionError);
+      assert.match(e.message, new RegExp(`\\b${child.pid}\\b.*still running`));
+      return true;
+    });
+    assert.ok(Date.now() - began >= 600, `it failed after ${Date.now() - began} ms`);
+    assert.ok(running(child.pid!), "the check killed the process");
+  } finally {
+    child.kill("SIGKILL");
+  }
 });

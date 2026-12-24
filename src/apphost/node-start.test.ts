@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { dockerBuild, dockerBuildArgs, dockerDesktopPaths, nodeStartDeps } from "./node-start.ts";
-import { APPHOST_CHANGED, startAppHost } from "./start.ts";
+import { appHostChanged, StartStopped, startAppHost } from "./start.ts";
 
 test("it looks for Docker Desktop where Windows installs it, per user and machine-wide", () => {
   assert.deepEqual(dockerDesktopPaths({ LOCALAPPDATA: "L", ProgramFiles: "P" }), [
@@ -56,24 +56,45 @@ function realCheckout(t: { after(fn: () => void): void }) {
   return { checkout, commit };
 }
 
-/** Runs a start in the checkout with the real git and a Docker that answers, and returns what it warned. */
-async function startIn(checkout: string): Promise<string[]> {
+/** Runs a start in the checkout with the real git and a Docker that answers, and returns what it warned, or the message it stopped with. */
+async function startIn(checkout: string): Promise<{ warned: string[]; stopped: string | null; started: boolean }> {
   const warned: string[] = [];
+  let started = false;
   const real = nodeStartDeps(checkout);
-  await startAppHost({ ...real, dockerAnswers: async () => true, say() {}, warn: (l) => warned.push(l), startResources: async () => {} });
-  return warned;
+  try {
+    await startAppHost({ ...real, dockerAnswers: async () => true, say() {}, warn: (l) => warned.push(l), startResources: async () => void (started = true) });
+  } catch (e) {
+    if (!(e instanceof StartStopped)) throw e;
+    return { warned, stopped: e.message, started };
+  }
+  return { warned, stopped: null, started };
 }
 
-test("with the real git, a pull that changes aspire-apphost/ asks for aspire run again", async (t) => {
+test("with the real git, a pull that changes aspire-apphost/ stops the start and asks for aspire run again", async (t) => {
   const r = realCheckout(t);
   r.commit("aspire-apphost/apphost.mts");
-  assert.deepEqual(await startIn(r.checkout), [APPHOST_CHANGED]);
+  assert.deepEqual(await startIn(r.checkout), { warned: [], stopped: appHostChanged(["aspire-apphost/apphost.mts"]), started: false });
 });
 
-test("with the real git, a pull that changes only src/ asks for no restart", async (t) => {
+test("with the real git, a pull that changes src/apphost/ stops the start and names the file", async (t) => {
+  const r = realCheckout(t);
+  r.commit("src/apphost/start.ts");
+  r.commit("src/worker/poller.ts");
+  assert.deepEqual(await startIn(r.checkout), { warned: [], stopped: appHostChanged(["src/apphost/start.ts"]), started: false });
+});
+
+test("with the real git, the start after a stopped one finds nothing new and starts", async (t) => {
+  const r = realCheckout(t);
+  r.commit("aspire-apphost/apphost.mts");
+  assert.ok((await startIn(r.checkout)).stopped);
+  assert.deepEqual(await startIn(r.checkout), { warned: [], stopped: null, started: true });
+});
+
+test("with the real git, a pull that changes only src/ outside src/apphost/ starts", async (t) => {
   const r = realCheckout(t);
   r.commit("src/bff/main.ts");
-  assert.deepEqual(await startIn(r.checkout), []);
+  r.commit("docs/apphost.md");
+  assert.deepEqual(await startIn(r.checkout), { warned: [], stopped: null, started: true });
 });
 
 test("docker build gets the Dockerfile, the tag, each label and the context, in that order", () => {

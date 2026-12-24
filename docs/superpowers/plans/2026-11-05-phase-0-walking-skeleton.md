@@ -527,6 +527,9 @@ A task that touches one of them follows this section and does not restate it.
      or a half-finished commit,
      so the next cell starts that stage fresh,
      as it did when such an attempt stayed `started`.
+     An attempt a withdrawal closed,
+     whose message is `ITEM_WITHDRAWN`,
+     gets no `resume` either (PBI 574).
      The exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
@@ -729,8 +732,9 @@ A task that touches one of them follows this section and does not restate it.
    `backToGreen` adds the re-run sentences that name a failed check to Green's findings,
    and the pending-CI question adds every sentence the factory said about re-running the commit.
    With `holdClaimOnPendingCi` a re-run's CI is still waited on inside the claim.
+   A re-run check `/ci-checks` doesn't list yet counts as still running (#1053).
    A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
-   as #974's live evidence (PBI 960).
+   as #974's live evidence (PBI 960), and `CI_RERUN_UNLISTED_LINE` from the same file as #1053's.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -1394,6 +1398,17 @@ A task that touches one of them follows this section and does not restate it.
       A check with neither a URL nor a `completedAt`,
       or a `/ci-checks` that can't be read,
       is taken as it reads.
+      A re-run check `/ci-checks` doesn't list at all counts as still running too (#1053):
+      right after the ask, GitHub may list neither its old run nor its new one,
+      and `GET /checks` then answers `none`, or `success` on the other checks.
+      A `/ci-checks` that answers `null`, as the GitHub repo host does when the commit lists no check run,
+      lists no re-run check either, so it counts as still running, apart from one that can't be read.
+      So the wait on a re-run asks whether it still runs whatever `/checks` answered, not only on `failure`,
+      the claim ends through `ci_pending`,
+      Green's gate doesn't run in the cell on that read,
+      and `rerunNotes` says such a check's re-run hadn't finished, never that it passed.
+      A Green attempt that goes on from that wait, runs no agent and finds the re-run failed again
+      takes the CI failure's findings as its message.
       A pass on the re-run counts as green,
       so the stage goes on as if CI had passed the first time.
       A re-run that fails again is charged as before,
@@ -2133,10 +2148,13 @@ Azure comes in Task 19.
     which runs `startAppHost` from `src/apphost/start.ts` first,
     so the checks finish before any resource starts.
     On `main` it runs `git pull --ff-only` in the repo root and stops on a failed pull with git's stderr.
-    The AppHost has built its resource graph before it pulls,
+    The AppHost has loaded `aspire-apphost/apphost.mts` and `src/apphost/` before it pulls,
     so it reads `git rev-parse HEAD` before the pull and,
     after one that succeeds,
-    warns asking for `aspire run` again when `git diff --name-only <before> HEAD -- aspire-apphost/` lists anything.
+    stops the start before any resource starts when `git diff --name-only <before> HEAD -- aspire-apphost/ src/apphost/` lists anything (PBI 957).
+    Its message names each listed file and says to run `aspire run` again.
+    The checkout stays at the pulled commit, so the next start's pull finds nothing new and the resources start.
+    When git can't run that diff, it warns and carries on.
     On any other branch,
     or none,
     it warns and pulls nothing.
@@ -2156,7 +2174,7 @@ Azure comes in Task 19.
     so `tsconfig.apphost.json`,
     rooted in `aspire-apphost/`,
     never compiles `src/`.
-    `src/apphost/start.test.ts` and `features/pbi-205-apphost-pull-and-docker.feature` cover the checks against fake git,
+    `src/apphost/start.test.ts`, `features/pbi-205-apphost-pull-and-docker.feature` and `features/pbi-957-apphost-change-pulled-stops-the-start.feature` cover the checks against fake git,
     Docker and clock,
     and `src/apphost/node-start.test.ts` covers the real deps.
     Cell image at start (PBI 206).
@@ -3000,6 +3018,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `backlog_source.board_count`,
     added by `029_board_count.sql`,
     holds how many items Task 8's last board read held (PBI 520).
+    `backlog_source.full_count` and `backlog_source.short_cursor`,
+    added by `033_short_read_cursor.sql`,
+    hold the count of the last read in full and the cursor from before the first short read since it (PBI 578).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -3129,6 +3150,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Cell API checks that read the lease message use `saysLeaseRanOut`, which matches either.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
+  - **Withdrawal (PBI 574).**
+    `transitionItem` moving an InProgress item to Abandoned through `withdrawn`
+    calls `closeStartedAttempts` in the same transaction with the message `ITEM_WITHDRAWN`,
+    "The item was withdrawn while this attempt ran, so the factory stopped it."
+    The attempts end at the transition's `at`, or the database's clock when it has none.
+    A lease expiry still writes `LEASE_RAN_OUT`.
   - **A cell that keeps dying (PBI 549).**
     Each expiry also counts a death on the item's open run,
     in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
@@ -3287,9 +3314,9 @@ export type FactoryWebhookEvent =
   | { kind: "ignored" };
 export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>; // board: every item the read found (PBI 470)
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[]; since?: (cursor: string | null) => FactoryItem[] }>; // board: every item the read found (PBI 470); since: that read's opted-in items changed since an earlier cursor (PBI 578)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate" }>; // the issue itself, read directly (PBI 520), and how it was closed (PBI 426)
+  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), and whether it was deleted (PBI 579)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
   comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
@@ -3440,7 +3467,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       and answers whether it's closed and which labels it carries (PBI 520).
       A closed issue also says how it was closed, from its `state_reason`: completed, not planned or a duplicate (PBI 426).
       One closed before GitHub kept a reason says nothing.
-      Any failed read throws, a 404 too, since GitHub answers 404 for a repo the App can no longer see.
+      A deleted issue answers as closed, with no labels and `deleted: true` (PBI 579):
+      one GitHub answers 410 Gone or 404 for while `GET /repos/{owner}/{repo}` reads with `has_issues: true`.
+      Any other failed read throws: a 404 in a repo that answers 404 too,
+      since GitHub answers 404 for a repo the App can no longer see,
+      or a 410 or 404 in a repo with Issues turned off,
+      since GitHub answers 410 for every issue in such a repo.
       With no repo given or known from the last read, it throws rather than read the board again.
       `claim`,
       `comment`,
@@ -3724,6 +3756,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 reads its issue through `readIssue`,
     with the repo the item stores,
     and withdraws it only if the issue is closed or has lost the opt-in label.
+    A deleted issue counts as closed,
+    so its item is withdrawn, its PR closed and its WIP slot freed (PBI 579).
     A read that fails or finds no issue leaves the item put, and the poll logs it.
     A read that holds fewer than 90% of the items in `backlog_source.board_count`,
     the count the last read held,
@@ -3732,6 +3766,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Every read's count is kept in `board_count`,
     a short one's included,
     so a board that really shrank is held to its new count by the next poll.
+    A short read, and each read after it that holds fewer than 90% of `full_count`,
+    the count of the last read in full,
+    keeps the cursor from before the first of them in `short_cursor`,
+    since a later read as short as the last moves the cursor past the changes on the pages they left out.
+    The first read that holds 90% or more of `full_count` again also lists the opted-in items the read's `since` finds changed since `short_cursor`,
+    older than the cursor though they are,
+    and once the poll has listed them it clears `short_cursor` and sets `full_count` to that read's count (PBI 578).
+    A board that really shrank stays under 90% of `full_count`,
+    so a read that holds more than 110% of the last read's count also lists what changed since `short_cursor`,
+    and keeps `short_cursor` until a read reaches 90% of `full_count`.
+    A board that shrank and holds its new size lists from each poll's cursor alone,
+    as does a read within 10% of the last read's count.
     A change made on the board while the poll runs is newer than the cursor the read saves,
     so the next poll lists it (PBI 470);
   - reads `prState` for every InReview item,
@@ -5702,6 +5748,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the attempt's findings,
     the agent's last reply,
     and then the fallback.
+    An attempt that sends the run back to Green, from open-pr, pr-review or address,
+    ends through the engine's `failOn`,
+    which makes the findings it hands Green the attempt's findings,
+    as `attempts()` does for a stage's own retry (#1005).
+    So open-pr's reason names the failed check and its URL, or the failed Definition of Done line,
+    and never holds the PR body.
+    Such a failure is rare, so the worker's `main` prints `FINDINGS_REASON_LINE` from `src/core/failure-reason.ts` once as it starts,
+    as #1005's live evidence (#960).
     When `usage.utilization` is at or above `wip_policy.usage_reserve_at`,
     it sets `wip_policy.usage_paused_until` to `usage.resetsAt`,
     or to now plus 5 hours when the event gave no reset time.
@@ -6868,7 +6922,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
     Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
     The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
-    For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
+    For each Accepted item whose run has `live_evidence`, the check first reads the run's merged PR body (`mergeView` on `pr_number`) with the current `parseLiveEvidence` (#1034).
+    A reading that differs replaces `run.live_evidence` and is what the check looks for; one that names no evidence moves the item to Done through `dod_verified`.
+    A matching reading, a run without a PR, or a body that can't be read leaves the kept evidence as it is.
+    The memo's `reread` keeps the runs this worker has read, so each body is read once per worker, and a parser fix reaches waiting items when the worker that has it starts.
+    The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
+    Then nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
@@ -8951,6 +9010,32 @@ from spec §6 rows 1 to 7:
       as when a retried row runs after the item was asked again,
       the command is ignored,
       since its author never saw that question (PBI 219).
+    - **As built in PBI 525.**
+      `decide` takes an optional `answer`,
+      which `question.answer` records in place of `d.text`,
+      and an optional `answeredAt`,
+      which `question.answered_at` records in place of the time it's applied.
+      For `/approve` and `/changes`, `applyComment` passes the comment's whole body as `answer`,
+      word for word,
+      and its `postedAt`,
+      which the GitHub adapter reads from the comment's `created_at`,
+      as `answeredAt`.
+      An `/answer` still records its text alone.
+      The decision event and its announcement keep the note alone,
+      and `decisionOf` strips the command from a sign-off answer,
+      so `/context` hands the cell the note as before.
+      A comment whose body is empty or only whitespace,
+      on an item with an open question,
+      is `ignored` and logged through `console.error`,
+      naming the item by id and issue number and the question,
+      and the question stays open.
+      `workOutbox` takes an optional `schedulePass`.
+      When a comment's `/approve` applied in its rows,
+      it runs that pass once,
+      after every row is done and committed,
+      and logs a pass that fails.
+      The worker hands it a scheduler tick that runs one at a time with the periodic tick,
+      so a free cell claims the item for Red at once.
     - While the item waits in FeatureChangeRequest,
       `/approve` and `/changes` go through `decideFeatureChange(deps, d)` instead of `decide` (PBI 365).
       Only a product owner's applies,
@@ -9097,8 +9182,9 @@ from spec §6 rows 1 to 7:
     and a held item or active override shows a badge.
     The last agent message is the newest non-empty `stage_run.message` on the item's open run that an agent sent.
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
-    so Floor skips it,
-    and Run detail still shows it on that attempt (PBI 239).
+    nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
+    so Floor skips them,
+    and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,
     to the cent,
     with `<$0.01` for a cost above zero that rounds to nothing and `$0.00` for no cost.

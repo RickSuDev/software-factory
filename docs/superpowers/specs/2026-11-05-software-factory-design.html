@@ -576,7 +576,13 @@ flowchart LR
 
       and is withdrawn only if that issue is closed or has lost the opt-in label.
 
-      If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
+      An issue that was deleted counts as closed, so its item is withdrawn as a closed issue's is, its PR closed and its WIP slot freed (PBI 579).
+
+      An issue read that answers 410 Gone means the issue was deleted, when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 410 for every issue in a repo with Issues turned off.
+
+      An issue read that answers 404 means the issue was deleted only when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 404 for an issue in a repo the App can't see.
+
+      If the issue can't be read, its repo answering 404 too or the read failing any other way, the item stays put, the poll logs the failed read and the next poll looks again.
 
       A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
 
@@ -587,6 +593,20 @@ flowchart LR
       The source keeps each read's count, a short one's included,
 
       so a board that really shrank is read in full by the next poll and held to that count.
+
+      A short read can leave out a page whose changes the cursor then moves past, on a later read just as short,
+
+      so the source keeps the cursor from before the first short read and the count of the last read in full.
+
+      Once a read holds 90% or more of that count, the board reads in full again, and the poll also lists each opted-in item changed since the cursor kept from before the short reads, even one whose change is older than the cursor it reads from (PBI 578).
+
+      A board that really shrank stays under 90% of that count, so a read that holds more than 110% of the last read's count also lists what changed since the kept cursor, and keeps it until a read reaches 90% of the count again.
+
+      That read's count is saved with its cursor, so a poll that fails to list one of the missed items leaves the next read growing again, and that read lists it again.
+
+      A board that shrank and holds its new size lists only the items changed since each poll's cursor and never the whole board again.
+
+      A read within 10% of the last read's count lists from its cursor.
 
       Each backlog system gets its own adapter,
 
@@ -891,6 +911,8 @@ stateDiagram-v2
 
     PBI 379).
 
+    So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -1055,6 +1077,26 @@ stateDiagram-v2
     a product owner comments <code>/approve</code>,
 
     or <code>/changes</code> followed by a note.
+
+    The sign-off question records the owner's whole reply word for word,
+
+    the command included,
+
+    with the time the comment was posted as when it was answered.
+
+    A reply with empty text isn't taken as the answer:
+
+    the factory logs an error,
+
+    and the question stays open.
+
+    An <code>/approve</code>, or the dashboard's Approve, starts a scheduling pass of its own,
+
+    so a free cell claims the item for Red within seconds instead of waiting for the next periodic pass.
+
+    With no cell free the item waits in SignOff,
+
+    and the first pass after a cell frees up claims it.
 
     The sign-off view lists each acceptance criterion beside the scenarios tagged with it and flags any criterion with none.
 
@@ -2206,6 +2248,12 @@ stateDiagram-v2
 
       <td>Approves the scenarios on the PBI or in the dashboard.
 
+      For a reply on the item's issue, the factory records the reply exactly as written, such as <code>/approve</code> or <code>/changes &lt;note&gt;</code>, with the time it was answered.
+
+      A reply on the item's issue with empty text isn't recorded as the answer.
+
+      The factory logs an error, and the question stays open.
+
       The factory then locks the feature files at that commit.
 
       <span class="tag yours">Yours</span></td>
@@ -2954,6 +3002,11 @@ stateDiagram-v2
       charging nothing,
 
       and the repo's <code>ci_pending_minutes</code> run from when the re-run was asked for.
+
+      A re-run check the repo host doesn't list yet counts as still running too, since its old run is gone and its new one isn't there (#1053).
+      CI then answers <code>none</code>, or a pass on the other checks, and neither is a pass of the re-run.
+      So the attempt's message says the re-run hadn't finished, never that it passed, and Green's gate doesn't run in the cell on that read.
+      A Green attempt that goes on from that wait runs no agent, so when it finds the re-run failed again, its message is the CI failure it's charged for.
 
       The stopped attempt's wait names the checks re-run, their old runs and what the factory said about the re-run,
 
@@ -6515,6 +6568,16 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
 
   or the agent's last reply.
 
+  An attempt that hands findings to its retry, at any stage, gives those findings as its reason (#1005).
+
+  So an open-pr attempt whose head fails CI, or fails a Definition of Done line, names the failed check and its URL, or the line,
+
+  and never the PR body its agent drafted.
+
+  The same holds for a PR review or an address attempt that sends a CI failure back to Green.
+
+  Such a failure is rare, so the worker prints one line naming this rule as it starts, as the change's live evidence.
+
   With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
 
   An address attempt whose addresser ends by saying it failed now fails,
@@ -6873,7 +6936,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The factory's own note on an attempt whose cell's lease ran out isn't an agent message,
 
-      so Floor skips it and Run detail shows it.
+      nor is its note on an attempt a withdrawal stopped (PBI 574),
+
+      so Floor skips them and Run detail shows them.
 
       An item In progress whose newest attempt is a Green attempt fixing a CI failure shows as fixing CI in place of its stage,
 
@@ -8339,7 +8404,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).</li>
+    unless the claim it ended was a restart's (PBI 239).
+
+    Nor is one a withdrawal closed (PBI 574).</li>
 
     <li><b>Stale branches.</b>
 
@@ -8424,6 +8491,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     as when a later push cancelled it,
 
     so a check cancelled on the first parent counts as one that never ran there.
+    The jobs of one matrix,
+    such as <code>tests (1)</code> and <code>tests (2)</code>,
+    count as one check,
+    which failed when any of them did.
 
     A merge whose own runs were cancelled and none failed broke nothing,
 
@@ -8624,6 +8695,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The trailer the factory adds after the cell's summary, a line <code>Refs #N</code> followed by "Reviewed against" the review policy, ends the section, so the policy file it names is never read as the log line.
 
     When CI passes on <code>main</code> for an item whose merged PR names such evidence, the item stays Accepted, and the run records the evidence.
+
+    Each worker reads a waiting item's merged PR body again with its own parser the first time it checks the item, so a parser fix reaches items already waiting (#1034).
+
+    When that reading differs from what the run recorded, the run records the new reading and the factory looks for it; when it names no evidence, the item is Done, as CI passed on <code>main</code>.
+
+    When it matches, or the body can't be read, the check is as before.
 
     On each tick the factory then reads the commit it runs.
 
@@ -9360,6 +9437,24 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     stops the start with git's own message,
 
     and no resource starts.
+
+    By the time it pulls,
+
+    <code>aspire run</code> has loaded <code>aspire-apphost/apphost.mts</code> and the start code under <code>src/apphost/</code>,
+
+    so a pull that changes any file under <code>aspire-apphost/</code> or <code>src/apphost/</code> stops the start too,
+
+    before any resource starts (PBI 957).
+
+    The console names each changed AppHost file and says to run <code>aspire run</code> again.
+
+    The checkout stays at the pulled commit,
+
+    so the next <code>aspire run</code> loads the pulled AppHost,
+
+    its pull finds nothing new,
+
+    and the resources start.
 
     On any other branch,
 

@@ -308,7 +308,8 @@ function contextNow(world: object): Record<string, unknown> {
   if (end?.route === "/stage" && end.body.ciPending) {
     const p = end.body.ciPending;
     ciWait = { stageId: String(end.body.stageId), sha: String(p.sha), since: String(p.since),
-      ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}), ...(p.rerun !== undefined ? { rerun: p.rerun } : {}) };
+      ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}), ...(p.rerun !== undefined ? { rerun: p.rerun } : {}),
+      ...(typeof end.body.answeredAt === "string" ? { answeredAt: end.body.answeredAt } : {}) };
   } else if (end?.route === "/transition" && end.body.event === "blocked") {
     const q = m.questions.find((x) => x.transition === end);
     if (q?.pendingCi && q.answeredAt) {

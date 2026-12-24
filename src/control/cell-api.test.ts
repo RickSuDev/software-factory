@@ -1246,6 +1246,7 @@ describe("cell API", dbTest, () => {
     const send2 = (method: string, route: string, body?: unknown) => send(next.runId, runToken(secret, next.runId, next.generation), method, route, body);
     const ctx = (await send2("GET", "/context")).body;
     assert.deepEqual(ctx.answered, want, "the claim that only waits on CI still carries the answer");
+    assert.equal(ctx.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "the wait names the answer its commit's attempt was briefed with");
     assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" })).status, 200);
     assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "passed" })).status, 200);
     assert.equal((await send2("GET", "/context")).body.answered, undefined, "the pass that took over the briefed attempt's wait used the answer");

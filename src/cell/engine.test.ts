@@ -1514,6 +1514,32 @@ describe("runCell", () => {
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId).sort(), ["t2", "t4"]);
   });
 
+  // #1102: the claim that takes over Green's CI wait passes Green with no agent. When the waited commit came from an
+  // attempt briefed with the answer, that pass uses it, so the PR addresser later in the claim isn't briefed with it.
+  // When it came from a push before the answer, the answer is still unused and reaches the addresser.
+  for (const briefed of [true, false]) {
+    test(`the PR addresser after a pass on Green's wait ${briefed ? "isn't" : "is"} briefed with the answer when the waited commit's attempt ${briefed ? "was" : "wasn't"} (#1102)`, async () => {
+      const at = "2026-12-20T12:30:00.000Z";
+      let fixed = false;
+      const h = harness({ nextStage: "green", ctx: { answered: { question: "Which total?", answer: "ANSWER-MARKER", at } }, script: (a) => {
+        if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "prints new line\n"); fixed = true; return; }
+        if (a.agent === "factory-pr-reviewer") return { text: fixed ? "APPROVED" : '{"finding":"Rename the log line.","path":"app.txt","line":1}\nOPEN: 1' };
+      } });
+      h.deps.ctx.ciWait = { stageId: "green", sha: "", since: new Date().toISOString(), ...(briefed ? { answeredAt: at } : {}) };
+      waitOnHead(h);
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "success", url: "https://github.com/acme/app/actions/runs/7001", failingTests: [] }];
+      await h.run();
+      assert.deepEqual(h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")), [], "Green's agent didn't run");
+      const addresser = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+      assert.ok(addresser.length >= 1);
+      assert.equal(addresser[0]!.prompt.includes("ANSWER-MARKER"), !briefed, "the first addresser's brief");
+      if (briefed) assert.ok(!addresser.some((a) => a.prompt.includes("ANSWER-MARKER")), "no addresser in the claim is briefed with a used answer");
+      const carried = h.calls.filter((c) => c.route === "/stage" && c.body.answeredAt).map((c) => c.body.stageId);
+      assert.deepEqual([...new Set(carried)], briefed ? [] : [addresser[0]!.stage]);
+    });
+  }
+
   test("address's next claim answers a person's reply in a thread the earlier claim answered (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const since = new Date().toISOString();

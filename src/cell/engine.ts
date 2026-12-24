@@ -87,9 +87,11 @@ export type CellContext = {
    * the thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
    * the claim that opened the PR wrote its body from, so this claim writes the body again and hands the PR over with
    * the tier the body shows, without classifying. `rerun` is the re-run of failed checks the stage asked for just
-   * before it ended its claim (#974), which this claim waits on and asks for again nowhere.
+   * before it ended its claim (#974), which this claim waits on and asks for again nowhere. `answeredAt` (#1102) is when
+   * the owner answered the question the attempt that pushed the waited commit was briefed with, so the attempt that
+   * takes the wait up and passes uses that answer, as the cell API counts it.
    */
-  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; answeredAt?: string };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -1524,6 +1526,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Each attempt whose agent runs gets them until one passes, so a failed attempt's retry gets them again, and no agent
   // after that one is briefed with them.
   let answered: AnsweredQuestion | null = ctx.answered ?? null;
+  // #1102: the stage that took up a wait on a commit an attempt briefed with an answer pushed, and that answer's time.
+  // An attempt of that stage that passes uses the answer, though its own agent didn't run, as the cell API counts it.
+  let waitBriefed: { stageId: string; at: string } | null = null;
+  const sameTime = (a: string | undefined, b: string) => a !== undefined && Date.parse(a) === Date.parse(b);
   // PBI 515: the threads address's addresser marked fixed, with each one's comment count then, when its claim ends
   // while CI on the fix still runs. The stopped report hands them to the next claim, which resolves them once CI passes.
   let pendingFixed: Record<string, number> | null = null;
@@ -1647,7 +1653,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #1102: an attempt whose agent's brief carried the owner's answer says so, with the answer's time, and its report
     // names that time, so the cell API counts the answer used once such an attempt passes.
     const notes = c.answeredAt ? [answeredNote(c.answeredAt), ...(c.notes ?? [])] : c.notes;
-    if (status === "passed" && c.answeredAt && answered?.at === c.answeredAt) answered = null;
+    if (status === "passed" && answered && (sameTime(c.answeredAt, answered.at) || (waitBriefed?.stageId === c.stageId && sameTime(waitBriefed.at, answered.at)))) answered = null;
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
       costUsd: m.costUsd, ...(c.message === undefined && !notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(notes ?? [])] : [...(notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
       ...(c.answeredAt ? { answeredAt: c.answeredAt } : {}),
@@ -2876,6 +2882,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const takeWait = (stageId: StageId) => {
     const w = ciWait?.stageId === stageId ? ciWait : null;
     if (w) ciWait = null;
+    if (w?.answeredAt) waitBriefed = { stageId, at: w.answeredAt };
     return w;
   };
   // The CI read a stage that took up a wait goes on from. CI on the waited commit is read first, so a failure there

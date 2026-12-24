@@ -13,11 +13,13 @@ Feature: Scenarios that start a test run inside themselves load only what they r
   "The scenarios CI runs" are those `npm run bdd -- --tags "not @local"` selects.
   "A practice feature" and "practice step files" are files the test writes for itself in a scratch copy of the repo,
   beside the suite's own step files, so the scenario sets which steps pass and which fail.
-  The check on repeats recognises one this way: a scenario CI runs has a step, read with its outline examples filled
-  in, that names a number of runs and the name of a scenario the suite holds, whichever words it uses around them,
-  such as `bdd:repeat -- --times 20 --name "<scenario>"` or "runs bdd:repeat 20 times on "<scenario>"". A step that
-  names a scenario only its own practice feature holds is not a repeat of the suite's scenarios. The check reads text
-  only and starts no nested run.
+  The check on repeats recognises one this way: a scenario CI runs has a When step, read with its outline examples
+  filled in, that names a number of runs and the name of a scenario the suite holds, whichever words it uses around
+  them, such as `bdd:repeat -- --times 20 --name "<scenario>"` or "runs bdd:repeat 20 times on "<scenario>"". The
+  check reads a scenario's When steps only, with the And and But steps that follow a When counted as When. A Given or
+  a Then that quotes such a step isn't a repeat, since it runs nothing. Every repeat in the suite today is in a When
+  step. A step that names a scenario only its own practice feature holds is not a repeat of the suite's scenarios.
+  The check reads text only and starts no nested run.
   Before the build there is no shared helper and no check on repeats. A step that starts a nested run through the
   helper finds none and records that, and a step that asks the check to read a practice feature finds none and
   records that, so the scenarios for every criterion fail on their Then. The suite's own scenario that repeats the
@@ -135,6 +137,14 @@ Feature: Scenarios that start a test run inside themselves load only what they r
       Given a practice feature CI would run, with the scenario "Practice counts its own"
       And that scenario has the step "When the owner runs `npm run bdd:repeat -- --times 20 --name \"The practice kettle counts to three\"`"
       And "The practice kettle counts to three" is a scenario of the practice feature only, not one the suite holds
+      When the check on repeats reads it
+      Then the check passes
+      And it names no scenario
+
+    @ac-4
+    Scenario: The check passes a scenario that only quotes a repeat in a Given step
+      Given a practice feature CI would run, with the scenario "Practice quotes the takeover repeat"
+      And that scenario has a Given step that quotes the step "When the owner runs bdd:repeat 20 times on \"When the working worker loses its lock connection, the standby takes over within 30 seconds\""
       When the check on repeats reads it
       Then the check passes
       And it names no scenario

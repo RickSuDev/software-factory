@@ -1597,6 +1597,26 @@ describe("runCell", () => {
     assert.deepEqual(h.transitions(), []);
   });
 
+  // #1053: right after the re-run is asked for, the repo host may list no run of the re-run check: the old one is gone
+  // and the new one isn't there. `/checks` then answers none, or success on the other checks, and neither is a pass.
+  for (const others of [[], [{ name: "lint", conclusion: "success" as const, url: "https://ci/lint" }]]) {
+    test(`a re-run check the repo host doesn't list yet ends the claim through ci_pending, with ${others.length ? "another check passed" : "no check listed"} (#1053)`, async () => {
+      let rerun = false;
+      const h = harness({});
+      h.deps.api.checks = async () => (rerun ? { status: others.length ? "success" : "none", failedChecks: [] } : { status: "failure", failedChecks: [] });
+      // The GitHub repo host answers null, not [], when the commit lists no check run.
+      h.deps.api.ciChecks = async () => rerun ? (others.length ? others : null) : [...others, { name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+      h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+      assert.equal(await h.run(), "stopped");
+      assert.ok(rerun);
+      const stop = stopReport(h, "open-pr");
+      assert.deepEqual(stop.ciPending.rerun.checks, ["unit"]);
+      assert.match(stop.message, /the re-run is still running/);
+      assert.doesNotMatch(stop.message, /passed on the re-run/);
+      assert.deepEqual(h.transitions(), []);
+    });
+  }
+
   test("a re-run that still shows its old failed run once CI is read again ends the claim too (#974)", async () => {
     let rerun = false;
     const h = harness({});
@@ -5188,6 +5208,35 @@ describe("a failed attempt's reason (#756)", () => {
     const h = harness({ nextStage: "red", script: (_a, stage) => { if (stage === "red") throw new Error("feature file could not be parsed"); } });
     await assert.rejects(h.run(), /feature file could not be parsed/);
     assert.deepEqual(closing(h, "red").map((r) => [r.status, r.failureReason]), [["failed", "feature file could not be parsed"]]);
+  });
+
+  // #1005: a pass back to Green records the findings it hands Green as the reason, not the PR body or the agent's reply.
+  test("open-pr that finds CI failed on its head gives the failed check as the reason, not the PR body", async () => {
+    let checks = 0;
+    let greens = 0;
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
+    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: null }] } : { status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+    assert.equal(await h.run(), "done");
+    const r = closing(h, "open-pr").find((x) => x.status === "failed")!;
+    assert.match(r.failureReason, /the check "unit" failed, https:\/\/ci\/unit/);
+    assert.doesNotMatch(r.failureReason, /## Problem/);
+  });
+
+  test("address that goes back to Green on a head CI failed on gives the CI failure as the reason, not the addresser's reply", async () => {
+    let checks = 0;
+    let greens = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "why?" }] },
+      script: (a, stage) => {
+        if (a.agent === "factory-pr-addresser") return { ok: true, text: "Kept it and said why" };
+        if (stage === "green" && ++greens === 1) commitWork(a.cwd, "app.txt", "fixed for CI\n");
+      } });
+    h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });
+    await h.run();
+    const r = closing(h, "address")[0];
+    assert.equal(r.status, "failed");
+    assert.match(r.failureReason, /CI failed on/);
+    assert.doesNotMatch(r.failureReason, /Kept it and said why/);
   });
 
   test("a passed attempt carries no reason", async () => {

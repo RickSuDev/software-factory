@@ -332,11 +332,10 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
 
     async listEligible(cursor) {
       const all = await scan();
-      const since = cursor ?? "";
       // >= rather than >: timestamps have one-second precision, and the poller's upsert makes a repeat harmless.
-      const items = all.map((l) => l.item).filter((i) => !i.closed && i.labels.includes(cfg.fieldMap.optInLabel) && i.updatedAt >= since);
+      const changed = (c: string | null) => all.map((l) => l.item).filter((i) => !i.closed && i.labels.includes(cfg.fieldMap.optInLabel) && i.updatedAt >= (c ?? ""));
       const newest = all.map((l) => l.item.updatedAt).sort().at(-1);
-      return { items, cursor: newest ?? since, board: all.map((l) => l.item) };
+      return { items: changed(cursor), cursor: newest ?? cursor ?? "", board: all.map((l) => l.item), since: changed };
     },
 
     async getItem(externalId) {

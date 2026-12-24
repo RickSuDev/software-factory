@@ -2009,7 +2009,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
-  Keep `reports/bdd.ndjson` as the run's `bdd-report` artifact, whether the scenarios passed or failed,
+  Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
+  and join them as the run's `bdd-report` when a machine failed,
   so the factory can later judge a commit's scenarios from CI's run.
   Add `reports/` to `.gitignore`.
   Once `ci.yml` is on `main`,

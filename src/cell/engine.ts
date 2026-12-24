@@ -1949,6 +1949,22 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return head === dodSha ? [] : [`the Definition of Done check committed to the branch: ${dodSha} became ${head}`];
   };
 
+  // One read of CI on `sha`. A refusal while the run's PR has merged or closed under the stage ends it saying so (PBI 212).
+  const readChecks = (sha: string): Promise<CheckAnswer> => api.checks(sha).catch(async (e: unknown) => {
+    // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
+    if (e instanceof LeaseLost) throw e;
+    const n = opened?.number ?? ctx.prNumber;
+    if (n === null) throw e;
+    // A PR state that can't be read leaves the refusal itself as the attempt's message.
+    const state = await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, n, [])).catch(() => null);
+    if (!state) throw e;
+    if (state.merged) {
+      throw new AlreadyMerged(`PR #${n} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""} while the factory waited for CI on ${sha}, so the stage stops here.`);
+    }
+    if (!state.open) throw new ClosedUnmerged(`PR #${n} for \`${ctx.branch}\` was closed without a merge while the factory waited for CI on ${sha}, so the stage stops here.`);
+    throw e;
+  });
+
   // A person may merge or close the PR while a stage waits for CI on its push. `GET checks` then refuses the commit,
   // since it's gone from the run's branch or is on main too. Only a PR that is no longer open turns that refusal into
   // a calm stop. While it's open the refusal fails the attempt as before (PBI 212).
@@ -1968,22 +1984,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const began = (first?.since ?? d.now()).getTime();
     let lastRead = false;
     for (;;) {
-      // #701: open-pr's read before its session answers the first read of the same commit, so CI isn't read on it twice.
-      const pre = takePreRead(sha);
-      const s = pre ?? await api.checks(sha).catch(async (e: unknown) => {
-        // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
-        if (e instanceof LeaseLost) throw e;
-        const n = opened?.number ?? ctx.prNumber;
-        if (n === null) throw e;
-        // A PR state that can't be read leaves the refusal itself as the attempt's message.
-        const state = await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, n, [])).catch(() => null);
-        if (!state) throw e;
-        if (state.merged) {
-          throw new AlreadyMerged(`PR #${n} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""} while the factory waited for CI on ${sha}, so the stage stops here.`);
-        }
-        if (!state.open) throw new ClosedUnmerged(`PR #${n} for \`${ctx.branch}\` was closed without a merge while the factory waited for CI on ${sha}, so the stage stops here.`);
-        throw e;
-      });
+      const s = await readChecks(sha);
       let running = s.status === "pending";
       if (s.status === "cancelled") {
         const now = await git.branchHead({ signal: fence.signal });
@@ -2656,25 +2657,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (current && spent > 0) current.retryCarry = { tried: spent, findings };
     return new CiRunning(sha, since, ciCapMinutes);
   };
-  let preRead: { sha: string; answer: CheckAnswer } | null = null;
-  const takePreRead = (sha: string) => {
-    const r = preRead?.sha === sha ? preRead.answer : null;
-    preRead = null;
-    return r;
-  };
   const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]) => {
     if (d.holdClaimOnPendingCi) return;
     const head = await git.head();
     if (!pushedTip || head !== pushedTip || failedHeads.has(head)) return;
     const since = waited?.sha === head ? new Date(waited.since) : d.now();
     if (d.now().getTime() - since.getTime() >= ciCapMs) return;
-    const s = await api.checks(head).catch((e: unknown) => {
-      if (e instanceof LeaseLost) throw e;
+    const s = await readChecks(head).catch((e: unknown) => {
+      if (e instanceof LeaseLost || e instanceof AlreadyMerged || e instanceof ClosedUnmerged) throw e;
       console.error(`reading CI on ${head} before open-pr's session failed, so the session starts:`, e);
       return null;
     });
     if (!s) return;
     if (s.status === "pending") {
+      // PBI 809: a resumed wait that left a clean base unmerged says so, naming the commit CI was read on.
+      keptNote(head);
       console.log(`open-pr: CI on ${head} is pending, so no agent session starts and the claim ends with the reason "${CI_PENDING_REASON}"`);
       throw pendingStop(head, since, spent, findings);
     }
@@ -2683,7 +2680,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const now = await git.branchHead({ signal: fence.signal });
       if (now && now !== head) throw new Superseded(head, now);
     }
-    preRead = { sha: head, answer: s };
   };
   // #701: the CI status tool an open-pr session gets. It reads CI on the commit once and answers at once: it never
   // waits, sleeps or polls. A pending answer is kept, so the session's end releases the claim through CI pending.

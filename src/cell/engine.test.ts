@@ -854,10 +854,8 @@ describe("runCell", () => {
     const h = harness();
     await h.run();
     const r = h.routes();
-    // #701: open-pr reads CI once before its session, and the PR goes on from that read, so no read follows the PR.
-    const session = h.calls.findIndex((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "started");
-    assert.ok(session < r.indexOf("/checks") && r.indexOf("/checks") < r.indexOf("/pr"));
-    assert.equal(r.slice(r.indexOf("/pr")).indexOf("/checks"), -1);
+    // #701: open-pr reads CI once before its session too, so the read after the PR is the last one.
+    assert.ok(r.indexOf("/pr") < r.lastIndexOf("/checks"));
     assert.deepEqual(h.calls.find((c) => c.route === "/repo/requestReviewers")!.body.fallback, ["owner"]);
     assert.match(h.prs[0].body, /Refs #482/);
     assert.doesNotMatch(h.prs[0].body, /Closes/);
@@ -2749,11 +2747,13 @@ describe("runCell", () => {
   });
 
   test("a second pass after back to green writes new self-review and open-pr attempts", async () => {
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     // Green's second pass changes the commit CI failed on, so CI has something new to judge (PBI 292).
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] }));
+    h.deps.api.checks = async (sha) => (h.calls.push({ route: "/checks", body: { sha } }), ({ status: onFirst(sha) ? "failure" : "success", failedChecks: [] }));
     assert.equal(await h.run(), "done");
     const of = (id: string) => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === id && c.body.status === "started").map((c) => c.body.attempt);
     assert.deepEqual(of("self-review"), [1, 2]);
@@ -2762,13 +2762,15 @@ describe("runCell", () => {
   });
 
   test("CI failing at open-pr hands green each failed check's name, URL and log (PBI 232)", async () => {
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     // Green's second pass changes the commit CI failed on, so CI has something new to judge (PBI 292).
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
     const unit = { name: "unit", url: "https://ci/unit", log: "line 1\nAssertionError: expected 3 to equal 4" };
     const lint = { name: "lint", url: "https://ci/lint", log: null };
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [unit, lint] } : { status: "success", failedChecks: [] });
+    h.deps.api.checks = async (sha) => (onFirst(sha) ? { status: "failure", failedChecks: [unit, lint] } : { status: "success", failedChecks: [] });
     // In production `/ci-checks` names the same failed checks, so Green gets both findings.
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }, { name: "lint", conclusion: "failure", url: "https://ci/lint" }];
     assert.equal(await h.run(), "done");
@@ -2903,11 +2905,13 @@ describe("runCell", () => {
 
   test("CI failing at open-pr whose re-run is refused is charged to the attempt, saying the check couldn't be re-run", async (t) => {
     t.mock.method(console, "error", () => {});
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
-    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: checks === 1 ? "failure" : "success", url: "https://ci/unit" }];
+    h.deps.api.checks = async (sha) => (onFirst(sha) ? { status: "failure", failedChecks: [] } : { status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async (sha) => [{ name: "unit", conclusion: onFirst(sha) ? "failure" : "success", url: "https://ci/unit" }];
     let asked = 0;
     h.deps.api.rerunFailedChecks = async () => { asked++; throw new Error("403 Forbidden"); };
     assert.equal(await h.run(), "done");
@@ -2942,10 +2946,12 @@ describe("runCell", () => {
   });
 
   test("CI failing at open-pr with `/ci-checks` unreadable doesn't say no check was named while `/checks` named some (PBI 232)", async () => {
-    let checks = 0;
     let greens = 0;
+    // #701: open-pr reads CI before its session and after its push, so CI fails on the first commit read, not the first read.
+    let first: string | null = null;
+    const onFirst = (sha: string) => (first ??= sha) === sha;
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: "boom" }] } : { status: "success", failedChecks: [] });
+    h.deps.api.checks = async (sha) => (onFirst(sha) ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: "boom" }] } : { status: "success", failedChecks: [] });
     h.deps.api.ciChecks = async () => { throw new Error("ci-checks down"); };
     assert.equal(await h.run(), "done");
     const retry = h.agentCalls.find((a) => a.stage === "green" && a.prompt.includes("## Your last attempt failed"))?.prompt ?? "";
@@ -3022,7 +3028,8 @@ describe("runCell", () => {
     h.deps.api.checks = async (sha) => (reads.push(sha), h.calls.push({ route: "/checks", body: { sha } }), ({ status: "failure", failedChecks: [] }));
     h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
     assert.equal(await h.run(), "waiting");
-    assert.equal(new Set(reads).size, reads.length);
+    // #701: open-pr read the commit before its session and after its push, the read CI failed on, and never again.
+    assert.deepEqual(reads, [reads[0], reads[0]]);
     const q = h.transitions().at(-1).question.body;
     assert.match(q, /left \w{7} unchanged/);
     assert.ok(q.includes("https://ci.example/1") && q.includes("totals"));

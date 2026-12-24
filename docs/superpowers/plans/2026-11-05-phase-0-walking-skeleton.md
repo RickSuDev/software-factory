@@ -620,7 +620,7 @@ A task that touches one of them follows this section and does not restate it.
    `pending` there ends the claim with no session,
    through the same `stopped` report with `ciPending` and `reason: "CI pending"`,
    carrying a retry's spent tries as `retryCarry`.
-   A finished answer is reused by open-pr's read of the same commit after its push.
+   CI is read again after the session, since a check may be re-run while it runs.
    The session gets `ciStatus` in its `AgentArgs`, served as the `ci_status` tool of an in-process MCP server,
    which reads `/checks` once and answers at once.
    A session told `pending` ends the claim the same way, whatever it replied.

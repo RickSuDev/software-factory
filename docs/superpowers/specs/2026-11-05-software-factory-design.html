@@ -3278,6 +3278,18 @@ stateDiagram-v2
 
       and this stage hands the PR back once its review passes (PBI 258).
 
+      An address run whose agent runs passes only when the agent ends with the stage's completion result.
+
+      When the agent ends any other way,
+
+      such as by stopping to ask for instructions, stopping after a tool call was denied, running out of turns or ending with no completion result,
+
+      the attempt fails.
+
+      The failed attempt keeps the agent's last message as its reason.
+
+      Each tool call denied during an address attempt goes on that attempt's record (#545).
+
       The webhook can't see a review's line comments,
 
       so it leaves a review with no summary to the poller.
@@ -5372,29 +5384,31 @@ Feature: Export invoices to CSV
 
     So a cell run that names one of the factory's agents passes the factory's own definition in the run's options.
 
+    In the address stage, the addresser may read the output of the test command it runs:
+
+    its stdout and stderr, and the test result and log files that command writes in the work tree.
+
+    That is the only access the stage gains, so writes outside the work tree and network access stay as they are (#545).
+
     The Agent SDK ranks a definition passed that way above any <code>.claude/agents/</code> file of the same name (<a href="https://code.claude.com/docs/en/agent-sdk/subagents" target="_blank" rel="noopener">Agent SDK subagents</a>,
 
     "Filesystem-based definition"),
 
     so the self-review and address stages run the factory's reviewer and addresser whatever the checkout holds (PBI 96).</li>
 
-    <li><b>An address attempt passes only when its addresser finishes.</b>
+    <li><b>How an address attempt's addresser says it finished.</b>
 
-    The addresser ends its last message with the line <code>ADDRESS DONE</code> once it has worked every comment and committed.
+    The stage's completion result is the line <code>ADDRESS DONE</code>, last in the addresser's last message, once it has worked every comment and committed.
 
-    An attempt whose addresser ends any other way fails and retries:
-
-    one that stops after a tool was denied, runs out of turns, ends with no completion result, or stops to wait for instructions.
-
-    Its commits stay in the checkout unpushed, so the next attempt carries on from them.
+    An unfinished attempt's commits stay in the checkout unpushed, so the next attempt carries on from them.
 
     They count as the addresser's fix: whether the addresser changed what CI runs on is judged against the tip address last pushed, not the attempt's start, so CI failing on commits an unfinished attempt left is retried in address, not sent back to Green.
 
-    Every address attempt's report says whether the addresser finished and lists each tool call it was denied, from the result message's <code>permission_denials</code>.
+    The denied tool calls on the attempt's record come from the result message's <code>permission_denials</code>,
 
-    A background test run the cell took over for the agent isn't one of them, so an agent that reads its test run's output, printed, in a result file or in a log file in the work tree, or handed back by the cell, has none listed.
+    or, for a call stopped before its result, as at the stage's time limit, from the <code>permission_denied</code> messages it streamed.
 
-    A failed attempt's report gives the addresser's last message as its failure reason (#545).</li>
+    A background test run the cell took over for the agent isn't one of them; one the cell refused is (#545).</li>
 
     <li><b>The PR reviewer only comments.</b>
 
@@ -10561,11 +10575,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       message,
 
-      failure_reason.
+      failure_reason,
+
+      finished,
+
+      denied_tools.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
-      Any other attempt's is null.</td></tr>
+      Any other attempt's is null.
+
+      An address attempt's <code>finished</code> says whether its addresser ended with the stage's completion result,
+
+      and its <code>denied_tools</code> lists each tool call its addresser was denied, each input cut to a few thousand characters.
+
+      Both are null for any other stage's attempt (#545).</td></tr>
 
       <tr><td>readiness_check</td>
 

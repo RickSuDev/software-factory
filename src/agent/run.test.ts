@@ -502,6 +502,15 @@ test("a result's permission denials come back as the call's denied tool calls", 
   assert.deepEqual(r.deniedTools, [{ tool: "Read", input: { file_path: "/tmp/x" } }, { tool: "Bash", input: { command: "curl https://example.com" } }]);
 });
 
+test("a call stopped before its result lists the denials it streamed, each with its call's input (#545)", async () => {
+  const use = { type: "assistant", parent_tool_use_id: null, ...ids,
+    message: { id: "m1", type: "message", role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/tmp/x" } }], usage: { input_tokens: 0, output_tokens: 0 } } };
+  const denial = { type: "system", subtype: "permission_denied", tool_name: "Read", tool_use_id: "t1", message: "denied", ...ids };
+  const r = await fold(use, denial);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.deniedTools, [{ tool: "Read", input: { file_path: "/tmp/x" } }]);
+});
+
 test("a call with no denials has an empty list of denied tool calls", async () => {
   const r = await fold(result("success", false, {}));
   assert.deepEqual(r.deniedTools, []);

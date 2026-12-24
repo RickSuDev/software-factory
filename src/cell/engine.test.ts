@@ -5207,6 +5207,55 @@ describe("a failed attempt's reason (#756)", () => {
     }
   });
 
+  test("CI failing on commits an unfinished address attempt left is retried in address (#545)", async () => {
+    let n = 0;
+    let checks = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "why?" }] },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser") return;
+        n++;
+        if (n === 1) { commitWork(a.cwd, "app.txt", "half fix\n"); return { text: "Waiting for instructions." }; }
+        if (n === 3) commitWork(a.cwd, "app.txt", "whole fix\n");
+      } });
+    h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });
+    await h.run();
+    assert.equal(h.started().includes("green"), false);
+  });
+
+  test("a background test run the cell refused stays on the address attempt's record (#545)", async () => {
+    // The command sends itself to the background too, so the hook refuses it and nothing runs.
+    const refused = { tool: "Bash", input: { command: ["npm test > t.log 2>&1", "&"].join(" "), run_in_background: true } };
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { text: "Waiting for instructions.", deniedTools: [refused] } : undefined) });
+    await h.run();
+    const r = closing(h, "address")[0];
+    assert.equal(r.status, "failed");
+    assert.deepEqual(r.deniedTools, [refused]);
+  });
+
+  test("an address attempt stopped at its time limit says it didn't finish and lists what it was denied (#545)", async () => {
+    let clock = Date.parse("2026-12-18T09:00:00Z");
+    const sop = structuredClone(SOP);
+    sop.stages.find((s) => s.id === "address")!.timeout = "2m";
+    const denied = { tool: "Read", input: { file_path: "/tmp/outside/t.log" } };
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] }, deps: { sop, now: () => new Date(clock) },
+      script: async (a) => {
+        if (a.agent !== "factory-pr-addresser") return;
+        clock += 2 * 60_000 + 1;
+        await new Promise<void>((done) => {
+          const t = setTimeout(done, 2_000);
+          a.signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true });
+        });
+        return { ok: false, text: "Reading the code", deniedTools: [denied] };
+      } });
+    await h.run();
+    const r = closing(h, "address")[0];
+    assert.equal(r.status, "failed");
+    assert.equal(r.failureReason, "timed out: the attempt was still running at its time limit of 2 minutes");
+    assert.equal(r.finished, false);
+    assert.deepEqual(r.deniedTools, [denied]);
+  });
+
   test("an error the engine didn't expect gives its text as the reason", async () => {
     const h = harness({ nextStage: "red", script: (_a, stage) => { if (stage === "red") throw new Error("feature file could not be parsed"); } });
     await assert.rejects(h.run(), /feature file could not be parsed/);

@@ -287,6 +287,10 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   const lines: string[] = [];
   const seen = new Set<string>();
   let gotResult = false;
+  // PBI 545: each tool call's input by its id, and the calls denied as the call streams, so a call stopped before its
+  // result, as at a time limit, still lists what it was denied. The result's `permission_denials`, when it comes, rules.
+  const inputs = new Map<string, Record<string, unknown>>();
+  const streamed: DeniedCall[] = [];
   try {
     for await (const m of msgs) {
       const line = JSON.stringify(m);
@@ -295,7 +299,9 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
       // PBI 437: a call aborted before its result still names its session, from its first message, so the next call can
       // resume it. The result's session_id, set below, is the same one.
       if (r.sessionId === undefined && "session_id" in m && typeof m.session_id === "string") r.sessionId = m.session_id;
-      if (m.type === "rate_limit_event") {
+      if (m.type === "system" && m.subtype === "permission_denied") {
+        streamed.push({ tool: m.tool_name, input: inputs.get(m.tool_use_id) ?? {} });
+      } else if (m.type === "rate_limit_event") {
         const i = m.rate_limit_info;
         if (i.status === "rejected") r.limit = { resetsAt: i.resetsAt ?? Math.floor(Date.now() / 1000) + FALLBACK_WAIT_S };
         if (i.utilization !== undefined) r.usage = { utilization: i.utilization, resetsAt: i.resetsAt ?? null };
@@ -314,6 +320,7 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
         gotResult = true;
       } else if (m.type === "assistant" && !gotResult) {
         // PBI 545: the agent's last text, so an attempt that didn't finish can give it as its reason.
+        for (const b of m.message?.content ?? []) if (b.type === "tool_use") inputs.set(b.id, b.input as Record<string, unknown>);
         const text = (m.message?.content ?? []).flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n");
         if (text) r.lastMessage = text;
         // PBI 437: a call aborted before its result still counts the tokens its messages report. One response comes as
@@ -335,6 +342,7 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
     const exitCode = !gotResult && seen.size === 0 && e instanceof Error ? exitCodeOf(e.message) : undefined;
     if (exitCode !== undefined) r.exitCode = exitCode;
   }
+  if (!gotResult && streamed.length) r.deniedTools = streamed;
   // A clean success means the run got past any rejection, such as on overage, so it isn't parked until the reset.
   if (r.ok) r.limit = null;
   r.transcript = lines.map((l) => l + "\n").join("");

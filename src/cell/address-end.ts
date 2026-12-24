@@ -7,6 +7,9 @@ import type { AgentResult, DeniedCall } from "../agent/run.ts";
 
 export type { DeniedCall };
 
+/** #545's live evidence, printed once as the worker starts: the change acts only when an address attempt's agent runs. */
+export const ADDRESS_END_LINE = "worker: an address attempt passes only when its addresser ends with ADDRESS DONE, and its record keeps whether it finished and each tool call it was denied (#545)";
+
 /** The address stage's completion result: the last line of the PR addresser's last message once it has finished. */
 export const ADDRESS_DONE = "ADDRESS DONE";
 

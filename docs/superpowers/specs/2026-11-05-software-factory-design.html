@@ -4744,6 +4744,7 @@ Feature: Export invoices to CSV
     The harness reads the test process's resident memory just before and just after each scenario,
 
     and a scenario that started a nested run and grew it by more than 384 MiB fails, naming the threshold, the increase and the scenario.
+    On GitHub Actions, as with the budget below, the run reports that growth without failing the scenario, unless the run is given a budget of its own.
 
     The increase leaves out what the other worker threads' own isolates grew by over the scenario, since their scenarios grow the same process at the same time,
     and over a scenario that ran for minutes on a CI runner their growth alone went past the threshold.

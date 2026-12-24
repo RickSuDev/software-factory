@@ -38,7 +38,7 @@
 // The memory record is read from the cell's copy of this checkout.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,7 +47,7 @@ import { pathToFileURL } from "node:url";
 import * as harness from "../../src/bdd/memory.ts";
 import { MEMORY_BUDGET_ENV, MEMORY_RECORD, type MemoryRecord, type ScenarioMemory } from "../../src/bdd/memory.ts";
 import { exactName } from "../../src/bdd/repeat.ts";
-import { heartbeat } from "../../src/bdd/nested-runs.ts";
+import { startNestedRun } from "../../src/bdd/nested-runs.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { REGISTRY_ENV } from "../../src/store/test-db-registry.ts";
 import { RUN_PROCESSES } from "../../src/bdd/scenario-processes.ts";
@@ -395,32 +395,46 @@ function recordedPids(dir: string): number[] {
 }
 
 /**
- * Runs `node scripts/bdd.ts <args>` from `dir`, killing it with everything under it after `ms`. It takes one nested-run
+ * Runs `node scripts/bdd.ts <args>` from `dir` as a nested run of this scenario, killing it with everything under it
+ * after `ms`. A practice run is a nested suite run, so it starts through startNestedRun like any other: with the
+ * harness's heap cap, or the cap the scenario's own NODE_OPTIONS asks for, as the scenario that starts the practice run
+ * as a test process with an 8 GiB cap does, and the harness records it under this scenario. It takes one nested-run
  * slot, or, with `allSlots`, every one, for a run of the suite's own scenarios, which start nested runs of their own.
  */
 async function bddIn(world: object, dir: string, args: string[], env: NodeJS.ProcessEnv, ms: number, allSlots = false): Promise<Run> {
   const c = ctx(world);
   return (allSlots ? inAllNestedSlots : inNestedSlot)(async () => {
-    const child = spawn(process.execPath, [join(repo, "scripts", "bdd.ts"), ...args], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+    const asked = /--max[-_]old[-_]space[-_]size=(\d+)/.exec(env.NODE_OPTIONS ?? "")?.[1];
+    // startNestedRun beats while the run runs, so a practice run of many scenarios keeps the outer run's watchdog quiet.
+    const nested = startNestedRun({
+      command: process.execPath, args: [join(repo, "scripts", "bdd.ts"), ...args], cwd: dir, env,
+      ...(asked ? { heapCapMiB: Number(asked) } : {}),
+    });
+    const child = nested.child;
     c.children.push(child);
-    // A practice run of many scenarios runs longer than the outer run's watchdog lets it go quiet, so it beats.
-    const stopBeat = heartbeat({ pid: child.pid, command: `npm run bdd, a practice run in ${dir}`, scenario: c.self ?? null });
-    const out: string[] = [];
-    for (const s of [child.stdout!, child.stderr!]) s.on("data", (b: Buffer) => out.push(b.toString()));
     let forced = false;
     const timer = setTimeout(() => {
       forced = true;
+      // Through the run's own kill too, in the same turn, so the harness reads its end as the step's and not the
+      // out-of-memory killer's.
       if (child.pid !== undefined) killTree(child.pid);
+      nested.kill("SIGKILL");
     }, ms);
-    const { status, signal } = await new Promise<{ status: number | null; signal: string | null }>((resolve) => {
-      child.on("error", (e) => {
-        out.push(String(e));
-        resolve({ status: null, signal: null });
-      });
-      child.on("close", (s, sig) => resolve({ status: s, signal: sig }));
-    });
+    let status: number | null;
+    let signal: string | null;
+    let out: string;
+    try {
+      const ended = await nested.ended;
+      ({ code: status, signal, out } = ended);
+    } catch (e) {
+      // The practice run's output can hold an out-of-heap line of a nested run of its own, which `ended` reads as the
+      // practice run's. The step judges the run by its exit and its report, so it takes them as they were.
+      out = (e as { out?: string }).out ?? nested.output();
+      if (!(e as { out?: string }).out) out += String(e);
+      status = child.exitCode;
+      signal = child.signalCode;
+    }
     clearTimeout(timer);
-    stopBeat();
     const reportFile = join(dir, "reports", "bdd.ndjson");
     const recordFile = join(dir, MEMORY_RECORD);
     let record: MemoryRecord | null = null;
@@ -437,7 +451,7 @@ async function bddIn(world: object, dir: string, args: string[], env: NodeJS.Pro
       pid: child.pid,
       status,
       signal,
-      out: out.join(""),
+      out,
       report: existsSync(reportFile) ? readFileSync(reportFile, "utf8") : "",
       record,
       recordError,
@@ -732,6 +746,10 @@ Given("a practice scenario whose nested run keeps taking heap memory until it hi
 Given("a practice scenario that starts a nested run and keeps {int} MiB more in the test process after it ends", function (n: number) {
   assert.equal(n, 512, "the practice scenario keeps 512 MiB");
   addPractice(this, "nested-keeps-512", "Starts a nested run and keeps 512 MiB more in the test process after it ends");
+  // A run holds a nested-run scenario to the growth threshold where it's held to its budget (enforcesBudget in
+  // src/bdd/memory.ts). GitHub Actions only reports both, unless the run is given a budget of its own, so the practice run
+  // gets the suite's own budget and the threshold fails its scenario there too.
+  ctx(this).env[MEMORY_BUDGET_ENV] ??= String(harness.MEMORY_BUDGET_BYTES / MIB);
 });
 
 // A precondition on the harness: until it sets a threshold there is nothing to hold it to, and the Thens that read the

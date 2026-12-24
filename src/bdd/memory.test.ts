@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  budgetFrom, enforcesBudget, grewTooMuch, othersGrowth, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
+  budgetFrom, enforcesBudget, grewTooMuch, growthVerdict, othersGrowth, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
   NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, pssOf, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
   type ScenarioLine,
 } from "./memory.ts";
@@ -148,6 +148,18 @@ test("a nested-run scenario that grows the test process by more than the thresho
   assert.match(why, new RegExp(`\\b${NESTED_GROWTH_THRESHOLD_MIB} MiB\\b`));
   assert.match(why, /\b512 MiB\b/);
   assert.match(why, /"Keeps 512"/);
+});
+
+test("a nested-run scenario's growth past the threshold fails it where the budget is enforced, and is only reported on GitHub Actions", () => {
+  const why = grewTooMuch("Keeps 512", 100 * MIB, 612 * MIB);
+  assert.ok(why);
+  assert.deepEqual(growthVerdict({}, why), { failure: why });
+  assert.deepEqual(growthVerdict({ GITHUB_ACTIONS: "true", [MEMORY_BUDGET_ENV]: "3584" }, undefined), {});
+  assert.deepEqual(growthVerdict({ GITHUB_ACTIONS: "true", [MEMORY_BUDGET_ENV]: "3584" }, why), { failure: why });
+  const ci = growthVerdict({ GITHUB_ACTIONS: "true" }, why);
+  assert.equal(ci.failure, undefined);
+  assert.ok(ci.report?.includes(why));
+  assert.deepEqual(growthVerdict({ GITHUB_ACTIONS: "true" }, undefined), {});
 });
 
 test("the other worker threads' growth over the scenario is left out of its increase, and named", () => {

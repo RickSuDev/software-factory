@@ -37,7 +37,9 @@ export const MEMORY_BUDGET_ENV = "BDD_MEMORY_BUDGET_MIB";
  * The threshold for a nested-run scenario: 384 MiB. A nested-run scenario is one that started a nested run through
  * src/bdd/nested-runs.ts. The threshold measures how far that scenario grows the test process's resident memory, from
  * just before the scenario to just after it. A nested-run scenario that grows it by more fails, naming the threshold,
- * the increase it measured and the scenario. A nested run's memory belongs in its own child process, so the test
+ * the increase it measured and the scenario, wherever the run is held to its budget. On GitHub Actions, which reports
+ * the budget without enforcing it, the harness reports the growth the same way and the scenario keeps its result
+ * (growthVerdict below). A nested run's memory belongs in its own child process, so the test
  * process should grow by little more than its own bookkeeping. cucumber-js's worker threads run other scenarios in the
  * same process at the same time, and their growth lands in the same measure: over a scenario that runs for minutes on a
  * CI runner, the other threads' warm-up alone took the test process past the threshold (#661). So the increase leaves
@@ -395,6 +397,18 @@ export function grewTooMuch(
   if (grew <= thresholdMiB * MIB) return undefined;
   const others = othersBytes > 0 ? `, ${size(afterBytes - beforeBytes)} less the ${size(othersBytes)} the other worker threads' own isolates grew by in that time` : "";
   return `the nested-run scenario "${name}" grew the test process's resident memory by ${size(grew)}, from ${size(beforeBytes)} to ${size(afterBytes)}${others}, more than the harness's threshold of ${thresholdMiB} MiB (NESTED_GROWTH_THRESHOLD_MIB in src/bdd/memory.ts)`;
+}
+
+/**
+ * What the harness does with a nested-run scenario's growth past the threshold, `why` from grewTooMuch: fails the
+ * scenario where the run is held to its budget, and only reports it on GitHub Actions, where the budget is reported
+ * without failing the run (enforcesBudget). On a CI runner the other worker threads' growth outside their isolates, as
+ * native memory and the allocator's pages, lands in the same measure, and a long nested-run scenario could fail for a
+ * merge that did nothing wrong. A run given a budget of its own in MEMORY_BUDGET_ENV holds to the threshold anywhere.
+ */
+export function growthVerdict(env: NodeJS.ProcessEnv, why: string | undefined): { failure?: string; report?: string } {
+  if (!why) return {};
+  return enforcesBudget(env) ? { failure: why } : { report: `npm run bdd: ${why}. On GitHub Actions this is reported and doesn't fail the scenario. A cell enforces it.` };
 }
 
 /** The memory the calling thread's own V8 isolate holds: its heap, and what its objects own outside it, such as Buffers. */

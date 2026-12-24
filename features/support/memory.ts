@@ -7,8 +7,9 @@
 // The After hook:
 // - ends the scenario's nested runs, killing any still running, which fails the scenario, naming each;
 // - fails a scenario that started a nested run and grew the test process's resident memory by more than the harness's
-//   threshold, naming the threshold, the increase and the scenario. The other worker threads' scenarios grow the same
-//   process at the same time, so the increase leaves out what their own isolates grew by over the scenario: each
+//   threshold, naming the threshold, the increase and the scenario, where the run is held to its budget. On GitHub
+//   Actions, unless the run is given a budget of its own, it writes the same to stderr and the scenario keeps its result
+//   (growthVerdict in src/bdd/memory.ts). The other worker threads' scenarios grow the same process at the same time, so the increase leaves out what their own isolates grew by over the scenario: each
 //   thread tells the others its isolate's size every second, on a BroadcastChannel, and this hook reads what it last
 //   heard from each just before the scenario and just after it (othersGrowth in src/bdd/memory.ts);
 // - writes what it recorded of the scenario to the run's directory, which `npm run bdd` names in RUN_MEMORY, for the
@@ -17,7 +18,7 @@ import { After, Before } from "@cucumber/cucumber";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { BroadcastChannel, threadId } from "node:worker_threads";
-import { grewTooMuch, isolateBytes, othersGrowth, runMemoryDir, SCENARIO_LINES, type ScenarioLine } from "../../src/bdd/memory.ts";
+import { grewTooMuch, growthVerdict, isolateBytes, othersGrowth, runMemoryDir, SCENARIO_LINES, type ScenarioLine } from "../../src/bdd/memory.ts";
 import { beginScenario, endScenario } from "../../src/bdd/nested-runs.ts";
 
 type Open = { id: string; name: string; startedAt: number; rssBeforeBytes: number; othersBefore: Map<number, number> };
@@ -69,6 +70,8 @@ After({ timeout: 30_000 }, async function () {
     oomKills: ended.oomKills,
   });
   const grew = ended.nestedRuns.length ? grewTooMuch(o.name, o.rssBeforeBytes, rssAfterBytes, undefined, othersGrowthBytes) : undefined;
-  const failures = [ended.failure, grew].filter(Boolean);
+  const verdict = growthVerdict(process.env, grew);
+  if (verdict.report) process.stderr.write(`${verdict.report}\n`);
+  const failures = [ended.failure, verdict.failure].filter(Boolean);
   if (failures.length) throw new Error(failures.join("\n"));
 });

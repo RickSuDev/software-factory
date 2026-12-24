@@ -1899,7 +1899,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
   #661 runs every nested suite or factory run through `startNestedRun` in `src/bdd/nested-runs.ts`:
   PBI 376's `bdd:repeat`, PBI 390's, PBI 396's, PBI 419's, PBI 468's and PBI 486's nested runs of cucumber-js or `npm run bdd`, PBI 571's dry run,
-  and PBI 157's workers.
+  PBI 157's workers, and #661's own practice runs of `npm run bdd`, which take the cap their scenario's `NODE_OPTIONS` asks for when it asks for one.
   The child process starts with `--max-old-space-size` in its `NODE_OPTIONS`, `NESTED_HEAP_CAP_MIB` (1536) or the cap a step asks for,
   in place of any cap the test process's own `NODE_OPTIONS` set.
   A nested run that exits, with any code, resolves with its code and output.
@@ -1907,7 +1907,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   One that ends on a signal the step didn't send through the nested run's `kill` rejects, saying it was killed,
   and a SIGKILL counts as an out-of-memory kill in the run's memory record.
   While a nested run runs, every 2 minutes (`HEARTBEAT_MS`) it writes a line to stderr saying it is still running,
-  with its process id, its command, its scenario and how long it has run, and so do #661's practice runs.
+  with its process id, its command, its scenario and how long it has run.
   A step that waits on a nested run prints nothing of its own, and `npm run bdd`'s watchdog stops a run that prints nothing and finishes no scenario for 10 minutes.
   #661's @ac-1 practice run, which runs alone as a `@serial` scenario, ran longer than that on a CI runner, and the watchdog stopped the whole suite.
   A nested run that hangs still ends, by its step's time limit and the kill its scenario's end gives it.
@@ -1916,7 +1916,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The After hook kills, with every process under it, each of the scenario's nested runs still running,
   and fails the scenario, saying the nested run was still running when the scenario finished and naming its process id.
   It then reads the resident memory again, and fails a scenario that started a nested run and grew it by more than `NESTED_GROWTH_THRESHOLD_MIB` (384),
-  naming the threshold, the increase and the scenario.
+  naming the threshold, the increase and the scenario, wherever the run is held to its budget (`growthVerdict`).
+  On GitHub Actions, unless `BDD_MEMORY_BUDGET_MIB` is set, it writes the same to stderr and the scenario keeps its result,
+  so #661's practice run of a scenario that keeps 512 MiB sets the suite's budget to stay held to the threshold there.
   cucumber-js's worker threads share the test process, so each thread tells the others the size of its own isolate, its heap and its external memory, every second on a `BroadcastChannel`.
   The increase leaves out what the other threads' isolates grew by between the two reads, as `othersGrowth` in `src/bdd/memory.ts` counts it,
   and the memory record keeps that amount as the scenario's `othersGrowthBytes`.

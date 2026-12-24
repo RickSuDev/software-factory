@@ -3075,8 +3075,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       } finally {
         await rm(replyDir, { recursive: true, force: true });
       }
+      // #1132: CI runs on the commit the push sent, which differs from `fixed` when the addresser's message held a marker.
       const fixed = await git.head();
-      if (fixed !== head) await push();
+      const pushed = fixed !== head ? await push() : fixed;
       await guard();
       for (const x of replies) {
         const t = threads.find((y) => y.threadId === x.threadId)!;
@@ -3085,7 +3086,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         t.conversation.push({ from: "author", body: x.body });
       }
       if (fixed !== head) {
-        const back = await afterFixCi(fixed, await readCi(fixed), attempt);
+        const back = await afterFixCi(pushed, await readCi(pushed), attempt);
         if (back) return back;
       }
     }

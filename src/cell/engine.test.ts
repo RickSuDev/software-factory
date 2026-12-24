@@ -4217,6 +4217,30 @@ describe("the PR review stage", () => {
     assert.equal(h.transitions()[0].tier, "Low");
   });
 
+  // #1132: the push takes the marker out of the addresser's commit, so CI is read on the rewritten commit GitHub got.
+  test("the addresser's fix committed with [skip ci] has CI read on the commit the push sent, not the local one", async () => {
+    const answers = [() => '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1',
+      (p: string) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`];
+    let local = "";
+    const h = harness({ nextStage: "open-pr", script: async (a, stage) => {
+      if (a.agent === "factory-pr-addresser") {
+        writeFileSync(join(a.cwd, "app.txt"), "fixed\n");
+        git(a.cwd, "commit", "-q", "-am", "Add the VAT [skip ci]");
+        local = git(a.cwd, "rev-parse", "HEAD");
+        return;
+      }
+      return reviewer(answers)(a, stage);
+    } });
+    assert.equal(await h.run(), "done");
+    const pushed = git(h.origin, "rev-parse", BRANCH);
+    assert.notEqual(pushed, local, "the push rewrote the commit");
+    assert.doesNotMatch(git(h.origin, "log", "-1", "--format=%B", BRANCH), /\[skip ci\]/);
+    const read = h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha);
+    assert.ok(read.includes(pushed), "CI is read on the pushed commit");
+    assert.ok(!read.includes(local), "CI is never read on the commit GitHub didn't get");
+    assert.equal(h.calls.filter((c) => c.route === "/repo/postReview").at(-1)!.body.commitSha, pushed);
+  });
+
   test("a claim carrying pr-review's turned-down feature change briefs pr-review's addresser with the note, past open-pr (PBI 365)", async () => {
     const answers = [() => '{"finding":"Misses the VAT.","path":"app.txt","line":1}\nOPEN: 1',
       (p: string) => `{"thread":"${threadIn(p)}","settled":true,"reason":"fixed"}\nAPPROVED`];

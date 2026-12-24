@@ -17,6 +17,7 @@ import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
+import { RATE_LIMIT_LINE } from "../adapters/github/rate-limit.ts";
 import { LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE } from "../scheduler/live-evidence.ts";
 import { commandTimeoutLine } from "../config/repo-config.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
@@ -887,11 +888,11 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
-  test("prints #985's merge-hold line, #974's CI re-run line, #1053's unlisted re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line, #1034's re-reading line, #1031's command limit line and #1005's failure-reason line as main() starts, before it reads its settings", async (t) => {
+  test("prints #985's merge-hold line, #974's CI re-run line, #1053's unlisted re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line, #1034's re-reading line, #1031's command limit line, #1005's failure-reason line and #826's rate-limit line as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
     assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE,
-      commandTimeoutLine(readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8")), FINDINGS_REASON_LINE]);
+      commandTimeoutLine(readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8")), FINDINGS_REASON_LINE, RATE_LIMIT_LINE]);
   });
 });

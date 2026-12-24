@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { githubFailed } from "./errors.ts";
+import { GitHubRateLimits, githubOctokit, RATE_LIMIT_LINE, RateLimited } from "./rate-limit.ts";
+
+const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
+const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
+
+function tracker(start = at("14:00")) {
+  const t = { now: start, logs: [] as string[] };
+  const limits = new GitHubRateLimits({ now: () => t.now, log: (l) => t.logs.push(l) });
+  return { t, limits };
+}
+
+const budget = (limit: number, remaining: number, reset: Date) => ({
+  status: 200,
+  headers: { "x-ratelimit-limit": String(limit), "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": epoch(reset) },
+});
+
+test("an installation with more than 10% of its budget left isn't held", () => {
+  const { limits } = tracker();
+  limits.record("acme", budget(5000, 501, at("14:30")));
+  assert.equal(limits.backgroundHold("acme"), null);
+  assert.equal(limits.limitReached("acme"), null);
+});
+
+test("at or below 10% left, background reads hold until the reset, logged once, and the cell API isn't held", () => {
+  const { t, limits } = tracker();
+  limits.record("acme", budget(5000, 500, at("14:30")));
+  const hold = limits.backgroundHold("acme");
+  assert.deepEqual(hold, { installation: "acme", until: at("14:30"), remaining: 500, limit: 5000 });
+  limits.backgroundHold("acme");
+  t.now = at("14:20");
+  limits.backgroundHold("acme");
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /acme/);
+  assert.match(t.logs[0], /\b500\b/);
+  assert.match(t.logs[0], /2026-12-24T14:30:00\.000Z/);
+  assert.equal(limits.limitReached("acme"), null);
+  t.now = at("14:30", 1);
+  assert.equal(limits.backgroundHold("acme"), null);
+});
+
+test("one installation's hold doesn't hold another", () => {
+  const { limits } = tracker();
+  limits.record("acme", budget(5000, 10, at("14:30")));
+  limits.record("globex", budget(5000, 4000, at("14:30")));
+  assert.ok(limits.backgroundHold("acme"));
+  assert.equal(limits.backgroundHold("globex"), null);
+  assert.equal(limits.backgroundHold("initech"), null);
+});
+
+test("a refusal with nothing left holds every request until the reset", () => {
+  const { t, limits } = tracker(at("14:20"));
+  limits.record("acme", { status: 403, headers: new Headers({ "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": epoch(at("14:30")) }), message: "API rate limit exceeded" });
+  assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:30").toISOString());
+  assert.ok(limits.backgroundHold("acme"));
+  t.now = at("14:31");
+  assert.equal(limits.limitReached("acme"), null);
+  assert.equal(limits.backgroundHold("acme"), null);
+});
+
+test("a 429's retry-after holds every request until it has passed", () => {
+  const { t, limits } = tracker();
+  limits.record("acme", { status: 429, headers: { "retry-after": "60" } });
+  t.now = at("14:00", 59);
+  assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:01").toISOString());
+  assert.ok(limits.backgroundHold("acme"));
+  t.now = at("14:01", 1);
+  assert.equal(limits.limitReached("acme"), null);
+  assert.equal(limits.backgroundHold("acme"), null);
+});
+
+test("the secondary rate limit's message without a retry-after waits a minute", () => {
+  const { t, limits } = tracker();
+  limits.record("acme", { status: 403, headers: { "x-ratelimit-remaining": "4000", "x-ratelimit-limit": "5000" }, message: "You have exceeded a secondary rate limit." });
+  assert.equal(limits.backgroundHold("acme")?.until.toISOString(), at("14:01").toISOString());
+  t.now = at("14:01", 1);
+  assert.equal(limits.backgroundHold("acme"), null);
+});
+
+test("a 403 for anything else, with budget left, holds nothing", () => {
+  const { limits } = tracker();
+  limits.record("acme", { status: 403, headers: budget(5000, 4000, at("14:30")).headers, message: "Resource not accessible by integration" });
+  assert.equal(limits.backgroundHold("acme"), null);
+  assert.equal(limits.limitReached("acme"), null);
+});
+
+test("an answer with budget again after a low one lifts the hold", () => {
+  const { limits } = tracker();
+  limits.record("acme", budget(5000, 100, at("14:30")));
+  limits.record("acme", budget(5000, 4999, at("15:00")));
+  assert.equal(limits.backgroundHold("acme"), null);
+});
+
+test("hold waits out a short retry-after, and lets a long one go to GitHub", async () => {
+  const slept: number[] = [];
+  const t = { now: at("14:00") };
+  const limits = new GitHubRateLimits({ now: () => t.now, log: () => {}, sleep: async (ms) => void slept.push(ms) });
+  await limits.hold("acme");
+  limits.record("acme", { status: 429, headers: { "retry-after": "20" } });
+  await limits.hold("acme");
+  limits.record("acme", { status: 429, headers: { "retry-after": "600" } });
+  await limits.hold("acme");
+  assert.deepEqual(slept, [20_000]);
+});
+
+test("RateLimited names GitHub's rate limit and the reset time", () => {
+  const e = new RateLimited({ installation: "acme", until: at("14:30"), remaining: 0, limit: 5000 });
+  assert.match(e.message, /GitHub's rate limit was reached/);
+  assert.match(e.message, /2026-12-24T14:30:00\.000Z/);
+});
+
+test("the worker's line names the pacing", () => {
+  assert.match(RATE_LIMIT_LINE, /rate limit/i);
+});
+
+test("githubOctokit holds before the time limit starts and records GitHub's answer", async () => {
+  const t = { ms: 0, now: at("14:00") };
+  const limits = new GitHubRateLimits({ now: () => t.now, log: () => {} });
+  limits.hold = async () => {
+    t.ms += 45_000;
+  };
+  const deadlines: number[] = [];
+  const fake = (async () => {
+    t.ms += 2_000;
+    return new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), {
+      status: 403, headers: { "content-type": "application/json", "retry-after": "90", "x-ratelimit-remaining": "4000", "x-ratelimit-limit": "5000" },
+    });
+  }) as unknown as typeof fetch;
+  const Kit = githubOctokit({ limits, installation: "acme", fetch: fake, timeout: (ms) => (deadlines.push(t.ms + ms), new AbortController().signal) });
+  const error = await new Kit({ auth: "ghs_test" }).request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" }).then(() => null, (e: unknown) => e);
+  assert.deepEqual(deadlines, [75_000]);
+  assert.equal((error as { status?: number }).status, 403);
+  assert.ok(!githubFailed(error));
+  assert.equal(limits.backgroundHold("acme")?.until.toISOString(), at("14:01", 30).toISOString());
+});

@@ -17,11 +17,12 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
+import { GitHubRateLimits, RATE_LIMIT_LINE } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
-import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
+import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
 import { dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
@@ -53,6 +54,12 @@ export type WorkerDeps = {
   /** The boards it polls. An item's board is the source it came from. */
   sources: Source[];
   repoHost: RepoHost;
+  /**
+   * #826: the rate-limit tracker the App's requests feed, and the installation `repoHost` goes to. Each board's poll is
+   * held back by its source's installation, and the scheduler's CI reads by `installation`. Unset, nothing holds them.
+   */
+  rateLimits?: GitHubRateLimits;
+  installation?: string;
   launcher: Launcher;
   /** Sets up the egress proxy, once, before the first tick. */
   egress: Egress;
@@ -578,6 +585,7 @@ function jobs(
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
+        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation } } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -633,6 +641,7 @@ function jobs(
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
       ...(factoryRepo ? { factoryRepo } : {}),
+      ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation } } : {}),
     })));
     polls.set(s.id, poll);
     loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
@@ -715,6 +724,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(commandTimeoutLine(ownConfig()));
   // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
   console.log(FINDINGS_REASON_LINE);
+  // #826: the live evidence for rate-limit pacing, which holds anything back only when an installation runs low.
+  console.log(RATE_LIMIT_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {
@@ -727,9 +738,12 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     ["FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID", "GITHUB_APP_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CELL_IMAGE", "CELL_CONTROL_URL"].map(need);
 
   const pool = createPool(dbUri);
-  const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-  const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
+  // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
+  const rateLimits = new GitHubRateLimits();
+  const appFor = pacedApps(rateLimits, appId, appKey);
+  const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
+  const app = installationId === null ? new App({ appId, privateKey: appKey, Octokit: TimedOctokit }) : appFor(installationId);
   const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
   const effort = () => currentEffort(pool);
   const checkout = join(import.meta.dirname, "..", "..");
@@ -750,7 +764,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     }
     : undefined;
   return startWorker({
-    pool, sources, repoHost, launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.

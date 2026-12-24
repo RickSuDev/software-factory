@@ -13,7 +13,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
-import { waitingOnCi } from "../store/ci-wait.ts";
+import { ciWaits, waitingOnCi } from "../store/ci-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -89,6 +89,20 @@ async function isolated(what: string, fn: () => Promise<void>): Promise<void> {
 }
 
 /** One tick. One that runs for 5 minutes warns, and again every 5 minutes, naming the step it is in (PBI 134). */
+/** #826: true while the rate-limit tracker holds the tick's installation's background reads back. */
+function held(d: TickDeps): boolean {
+  return d.rateLimits?.limits.backgroundHold(d.rateLimits.installation) != null;
+}
+
+/**
+ * PBI 515's items waiting on CI, which the tick passes over. #826: while the tracker holds the installation's background
+ * reads back, CI isn't read, and every item waiting on it is passed over, as it is while CI still runs.
+ */
+async function ciSkip(d: TickDeps): Promise<Set<string>> {
+  if (held(d)) return new Set((await ciWaits(d.pool)).map((w) => w.itemId));
+  return waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
+}
+
 export async function tick(d: TickDeps): Promise<TickResult> {
   const w = watch(SLOW_TICK_MS, SLOW_TICK_MS, (ms, step) => `slow: the scheduler tick has run for ${minutes(ms)}, in step "${step}"`, d.slow);
   return watched(w, () => tickSteps(d, w));
@@ -140,8 +154,9 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   await chaseQuestions(d);
   w.step("reminding feature change requests");
   await chaseFeatureChanges(d);
+  // #826: while the installation's background reads are held back, the tick reads no CI on merged or Failed items.
   w.step("polling merged CI");
-  await pollMergedCi(d);
+  if (!held(d)) await pollMergedCi(d);
   if (d.factory) {
     w.step("checking live evidence");
     await checkLiveEvidence({
@@ -150,7 +165,7 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
     });
   }
   w.step("re-checking Failed items");
-  await recheckFailed(d);
+  if (!held(d)) await recheckFailed(d);
   // Prepare restart (PBI 140): cells are told to stop at their next renewal and wrap up in their own time. The scheduler
   // never stops one itself, however long it runs (PBI 300). Nothing starts until the control plane or the worker
   // restarts, or an operator resumes.
@@ -855,7 +870,7 @@ async function startNext(d: TickDeps, result: TickResult) {
   // its cell counts as running, so once main passes, items are claimed only under the limit again.
   // PBI 515 holds here too: a bug item whose stage waits on CI is passed over like any other.
   if (await mainIsRed(d.pool)) {
-    const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
+    const skip = await ciSkip(d);
     while ((await startOne(d, { bugOnly: true, skip }, result)) === "started");
     return;
   }
@@ -879,7 +894,7 @@ async function claimFree(
   if (free <= 0 && returned.length === 0 && (!counts.start_now || counts.broken)) return;
   // PBI 515: a Queued item whose stage ended its claim while CI on its commit still ran is passed over until that CI
   // finishes or the repo's `ci_pending_minutes` is up. Read once per tick. PBI 735: a PR item's kept slot is lent meanwhile.
-  const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
+  const skip = await ciSkip(d);
   ci.skip = skip;
   // PBI 255: the bug item of a break that still stands comes first, ahead of the slots kept for PR work and ahead of
   // Start now too. With no such bug item, no claim is tried for one. A bug item this tick tried is never tried again in
@@ -983,7 +998,7 @@ async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefin
   if (loans.length === 0) return;
   const running = (await d.pool.query<{ n: number }>("select count(*)::int as n from item where state = 'InProgress'")).rows[0].n;
   if (running < wip) return;
-  const waiting = skip ?? (await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost));
+  const waiting = skip ?? (await ciSkip(d));
   const claimable = new Set((await prWork(d.pool)).filter((w) => w.pr && w.keeps && w.ready && !waiting.has(w.id)).map((w) => w.id));
   for (const { borrower, lender } of loans) if (claimable.has(lender)) await recallLoan(d.pool, borrower);
 }

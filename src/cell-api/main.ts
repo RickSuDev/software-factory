@@ -3,7 +3,7 @@
 // PBI 2's probes. Today's control plane, src/main.ts, no longer serves the cell routes or the gateway. A cell reaches
 // this service through the egress proxy, and nothing else of the factory's (step 4b). The worker mirrors the
 // transitions its routes commit from their outbox rows (PBI 219).
-import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { GitHubRateLimits, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { App } from "@octokit/app";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
@@ -16,7 +16,7 @@ import { stageAfter } from "../config/sop.ts";
 import { blobUploadUrl, cellApi } from "../control/cell-api.ts";
 import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
-import { githubSources, missing, sop, type Source } from "../sources.ts";
+import { githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { createPool } from "../store/db.ts";
 
 /** The cell API's port when PORT doesn't set one (design §10). */
@@ -48,6 +48,7 @@ export function cellApiHandler(d: CellApiDeps): Handler {
     uploadUrl: d.uploadUrl,
     gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken },
     webToolsOf: (text) => parseRepoConfig(text).webTools,
+    ...(d.rateLimits ? { rateLimits: d.rateLimits } : {}),
   });
 }
 
@@ -81,11 +82,15 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
 
   const pool = createPool(dbUri);
   try {
-    const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
-    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
+    // #826: the installation's requests go through an App paced by the cell API's own rate-limit tracker, so once
+    // GitHub says the limit is reached, a cell's call gets 503 naming the reset rather than reaching GitHub.
+    const limits = new GitHubRateLimits();
+    const appFor = pacedApps(limits, appId, appKey);
+    const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor);
+    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     const served = await serveCellApi({
       pool, sources, repoHost, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
+      ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);

@@ -1,7 +1,7 @@
 // The cell API (plan Task 12). A cell reaches the control plane only here, with a run token tied to its lease
 // generation. Each call checks the token under the item's row lock, in the same transaction as its writes, so a
 // re-claim or the cell's own transition can't slip in between the check and the write (Review Focus 2).
-import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { RateLimited, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
@@ -1156,7 +1156,8 @@ const routes: Record<string, Route> = {
  * user's sign-in token or none, gets 401 before anything else. A wrong or stale run token gets 409 next, a bad request
  * from the current generation gets 400, and either way nothing is written.
  */
-export function cellApi(deps: CellApiDeps): Handler {
+export function cellApi(given: CellApiDeps): Handler {
+  const deps = paced(given);
   const now = deps.now ?? (() => new Date());
   // A run's config_sha never changes, so each (repo, config_sha) is read once. Only successful reads are kept.
   const grants = new Map<string, Grant>();
@@ -1230,7 +1231,12 @@ export function cellApi(deps: CellApiDeps): Handler {
         if (e instanceof Fenced) json(res, 409, { error: "this run's lease generation has moved on" });
         // GitHub failing or out of reach behind the cell API is 503, so the cell retries it, and 500 stays for the
         // cell API's own faults (PBI 259).
-        else if (githubFailed(e)) {
+        // #826: GitHub said the installation's limit is reached, so nothing went to it. 503 too, naming the reset, so the
+        // cell waits and retries as it does for any GitHub outage.
+        else if (e instanceof RateLimited) {
+          console.error(`the cell API request ${name} for run ${m[1]}: ${e.message}`);
+          json(res, 503, { error: e.message, resetAt: e.hold.until.toISOString() });
+        } else if (githubFailed(e)) {
           console.error(`the cell API request ${name} for run ${m[1]}: GitHub failed:`, e);
           json(res, 503, { error: `GitHub failed: ${e instanceof Error ? e.message : String(e)}` });
         } else throw e;
@@ -1238,6 +1244,28 @@ export function cellApi(deps: CellApiDeps): Handler {
       return true;
     });
   };
+}
+
+/**
+ * #826: `deps` whose repo host and backlogs send GitHub nothing once it has said the installation's limit is reached,
+ * throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
+ * running cell's work isn't starved by the background reads. Without a tracker, `deps` as they are.
+ */
+function paced(deps: CellApiDeps): CellApiDeps {
+  const scope = deps.rateLimits;
+  if (!scope) return deps;
+  const guard = <T extends object>(target: T): T => new Proxy(target, {
+    get(t, k) {
+      const v = Reflect.get(t, k);
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        const hold = scope.limits.limitReached(scope.installation);
+        if (hold) throw new RateLimited(hold);
+        return (v as (...a: unknown[]) => unknown).apply(t, args);
+      };
+    },
+  });
+  return { ...deps, repoHost: guard(deps.repoHost), backlogFor: (id) => guard(deps.backlogFor(id)) };
 }
 
 /**

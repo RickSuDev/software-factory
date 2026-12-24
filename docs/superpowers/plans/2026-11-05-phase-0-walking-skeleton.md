@@ -1669,6 +1669,20 @@ A task that touches one of them follows this section and does not restate it.
       and the cell retries.
       Without the limit a hung GitHub fails only after undici's 300 seconds,
       so the cell gives up on the call first and the hung handler holds the run's row lock.
+    - **GitHub rate-limit pacing (#826).**
+      `GitHubRateLimits` in `src/adapters/github/rate-limit.ts` keeps each installation's budget from the `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset` headers on GitHub's answers,
+      and a refusal's `retry-after`, a minute when a 429 or the secondary rate limit's message names none.
+      The worker and the cell API build one App per installation with `pacedApps` in `src/sources.ts`,
+      whose Octokit, `githubOctokit`, waits out a hold of a minute or less before a request goes,
+      starts the 30-second limit only then,
+      and records GitHub's answer.
+      `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
+      The tracker logs one line per hold, naming the installation, what is left and the reset time.
+      A held poll returns before it lists the board, so no item moves.
+      A held tick reads no CI on merged or Failed items, and passes over every item waiting on CI, as `waitingOnCi` does while CI runs.
+      `limitReached` holds the cell API only once GitHub says the limit is reached:
+      `cellApi` then calls neither the repo host nor a board, and answers 503 with `{ error, resetAt }`, the error saying GitHub's rate limit was reached and naming the reset time.
+      The worker prints `RATE_LIMIT_LINE` as it starts.
 
 ---
 

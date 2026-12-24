@@ -9103,7 +9103,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     as the first try does,
 
-    so a cell that lost its lease while it waited pushes nothing.</li>
+    so a cell that lost its lease while it waited pushes nothing.
+    The factory paces its GitHub calls by the rate limit of each installation of its GitHub App, which it tracks from the <code>x-ratelimit-limit</code>, <code>x-ratelimit-remaining</code> and <code>x-ratelimit-reset</code> headers on GitHub's answers (#826).
+    It also keeps a refusal's <code>retry-after</code>, and a 429 or the secondary rate limit's message with no <code>retry-after</code> waits a minute.
+    Background reads, the board poll and the CI reads of the poller and the scheduler, are deferred while an installation is near its limit, with 10% or less of it left, until the reset, and while a refusal's wait stands.
+    A deferred read sends GitHub nothing and changes no item: the board poll moves, withdraws and charges nothing, an In review item stays In review, and the scheduler passes over the items waiting on CI as it does while CI still runs.
+    The worker logs one line per hold, naming the installation, what is left and the reset time.
+    A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
+    Once GitHub says the installation's rate limit is reached, by a refusal with nothing left or a <code>retry-after</code>, the cell API sends GitHub nothing until the reset and answers 503 with an error that says GitHub's rate limit was reached and names the reset time.
+    The cell waits and tries again, as it does for any 5xx.
+    A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.</li>
 
     <li><b>Lost database connection.</b>
 

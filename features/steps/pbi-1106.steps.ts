@@ -508,7 +508,8 @@ const nthUrl = (first: string, i: number) => first.replace("a0001", `a${String(i
 Given(re(`the factory has remembered answers for (\\d+) URLs, read one after another, the first being "([^"]+)"`), async function (n: string, first: string) {
   const c = ctx(this);
   c.urls = Array.from({ length: Number(n) }, (_, i) => nthUrl(first, i + 1));
-  for (const url of c.urls) await factoryRead(c, url);
+  for (const url of c.urls) assertEtagged(c, url, await factoryRead(c, url));
+  assert.equal(c.cache.size(), Number(n), `the factory remembers ${c.cache.size()} answers after reading ${n} URLs`);
 });
 
 When(re(`the factory reads a new URL "([^"]+)"`), async function (url: string) {
@@ -560,6 +561,15 @@ Then(re("GitHub answered (200|304) to it"), function (status: string) {
   assert.equal(r.status, Number(status), `GitHub answered ${r.status} to the read of ${r.url}`);
 });
 
+/** Asserts the factory's read of `url` succeeded and GitHub answered it 200 with an ETag. */
+function assertEtagged(c: Ctx, url: string, r: Req | null): void {
+  const o = c.outcomes.at(-1);
+  assert.equal(o?.error, undefined, `the factory's read of ${url} failed: ${String(o?.error)}`);
+  assert.ok(r, `the factory sent GitHub no read of ${url}`);
+  assert.equal(r.status, 200, `GitHub answered ${r.status} to the read of ${url}, not 200`);
+  assert.ok(r.etag, `GitHub gave the read of ${url} no ETag`);
+}
+
 // ---- Installations and tokens ----
 
 async function hostRead(c: Ctx, who: string, sha: string): Promise<void> {
@@ -586,8 +596,15 @@ function readReq(c: Ctx, o: Outcome): Req {
   return r;
 }
 
-Given("the installation {string} has read the check runs on {string} and GitHub answered with the check {string} still running", async function (who: string, sha: string, _check: string) {
-  await hostRead(ctx(this), who, sha);
+Given("the installation {string} has read the check runs on {string} and GitHub answered with the check {string} still running", async function (who: string, sha: string, check: string) {
+  const c = ctx(this);
+  await hostRead(c, who, sha);
+  const o = lastOutcome(c, who);
+  assert.equal(o.error, undefined, `the read by ${who} failed: ${String(o.error)}`);
+  const r = readReq(c, o);
+  assert.equal(r.status, 200, `GitHub answered ${r.status} to the read by ${who}, not 200`);
+  const found = o.checks?.find((x) => x.name === check);
+  assert.equal(found?.conclusion, "pending", `${who} read the checks as ${JSON.stringify(o.checks)}, not with ${check} still running`);
 });
 
 Given("GitHub shows the installation {string} the check runs on {string} with the check {string} passed", function (who: string, sha: string, check: string) {
@@ -678,7 +695,8 @@ Then("the installation {string} reading the check runs on {string} again carries
 // ---- Requests that aren't plain reads ----
 
 Given(re(`the factory has read "([^"]+)" and GitHub gave it an ETag`), async function (url: string) {
-  await factoryRead(ctx(this), url);
+  const c = ctx(this);
+  assertEtagged(c, url, await factoryRead(c, url));
 });
 
 When(re(`the factory sends a (POST|PUT|PATCH|DELETE) request to "([^"]+)"`), async function (method: string, url: string) {
@@ -727,10 +745,22 @@ Given("the factory has sent the board query for {string} project {int} to GitHub
   const c = ctx(this);
   (c as Ctx & { board?: [string, number] }).board = [login, number];
   await boardQuery(c, login, number);
+  const o = lastOutcome(c, "factory graphql");
+  assert.equal(o.error, undefined, `the board query failed: ${String(o.error)}`);
+  const r = requestsOf(c, o).find((x) => x.method === "POST" && x.url === "/graphql");
+  assert.ok(r, "the factory sent GitHub no GraphQL request");
+  assert.equal(r.status, 200, `GitHub answered ${r.status} to the board query, not 200`);
+  assert.ok(r.etag, "GitHub gave the board query's answer no ETag");
 });
 
 Given("the factory has read the check runs on {string} and GitHub gave it an ETag", async function (sha: string) {
-  await hostRead(ctx(this), "acme-install", sha);
+  const c = ctx(this);
+  await hostRead(c, "acme-install", sha);
+  const o = lastOutcome(c, "acme-install");
+  assert.equal(o.error, undefined, `the factory's read of the check runs on ${sha} failed: ${String(o.error)}`);
+  const r = readReq(c, o);
+  assert.equal(r.status, 200, `GitHub answered ${r.status} to the read of the check runs on ${sha}, not 200`);
+  assert.ok(r.etag, `GitHub gave the read of the check runs on ${sha} no ETag`);
 });
 
 When("the factory sends the same board query again", async function () {

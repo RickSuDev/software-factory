@@ -2,7 +2,8 @@
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
-import { parseRepoConfig } from "../config/repo-config.ts";
+import { mergeCheckName, parseRepoConfig } from "../config/repo-config.ts";
+import { githubFailed } from "../adapters/github/errors.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
 import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion } from "../core/questions.ts";
@@ -19,6 +20,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
+import { MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
@@ -486,7 +488,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       // An item withdrawn from the board, or whose criteria or rules section changed, is left for step 3 to close its
       // PR (PBI 181, PBI 395). A
       // NeedsInput item's PR merges under the same rules as an InReview one's (PBI 262).
-      await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted);
+      await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted, deps.clock);
       return;
     }
     // Any other way, the poller didn't weigh the PR for a merge, so it isn't passing it over for a failed Definition of
@@ -838,7 +840,7 @@ async function requeueForGreen(pool: pg.Pool, row: Row): Promise<boolean> {
  * unanswered with a note naming the merge, and `factory_merged` says the item waited in NeedsInput and names the
  * question (PBI 262).
  */
-async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, trusted: string[]): Promise<void> {
+async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, trusted: string[], clock?: Clock): Promise<void> {
   // Only an allowlisted user's approval counts, as with requested changes (Run contract 10): a stranger's never merges.
   const keys = new Set(trusted.map(loginKey));
   const read = await host.mergeView(repo, prNumber);
@@ -847,7 +849,13 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   // and the approvals say. A head no check ran at doesn't lift a hold: the run's newest check decides until one does. The run records it for Floor's Waiting on you row, and the item stays where it is.
   if (row.run_id && !view.headSha) await clearMergeWithheld(pool, row.run_id);
   if (row.run_id && view.headSha && !(await withholdForFailedDod(pool, row.run_id, prNumber, view.headSha))) return;
-  if (mergeBlocker(view) !== null) return;
+  // #1073: GitHub works out a PR's merge state lazily after a push, so a PR that meets every other condition while its
+  // state is still `unknown` has its merge check started, and merges on a later poll that reads it clean.
+  const blocker = mergeBlocker(view);
+  const settling = view.mergeState === "unknown" && mergeBlocker({ ...view, mergeState: "clean" }) === null;
+  if (blocker !== null && !settling) return;
+  if (!(await mergeChecked(pool, host, repo, prNumber, row, view.headSha, blocker === null, clock))) return;
+  if (blocker !== null) return;
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
     return !!cur && cur.state === row.state && !cur.held;
@@ -884,6 +892,33 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
     const waiting = row.state === "NeedsInput" ? { waitingIn: row.state, question: question?.body ?? null } : {};
     await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merged", payload: { repo, prNumber, mergeSha: res.sha, approvers: view.approvedBy, ...waiting } });
   });
+}
+
+/**
+ * #1073: whether the merge check lets the PR merge now. With no `merge_check` in the repo's config at the base's tip,
+ * or a head that holds that tip, it does, as before. Otherwise the check runs on GitHub's merge of the head into the
+ * tip (src/watcher/merge-check.ts), and the PR merges once it passes there. A check that failed twice sends an InReview
+ * item back to Queued at green with the failure as Green's finding. A NeedsInput item stays where it is.
+ */
+async function mergeChecked(
+  pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, headSha: string | null, ready: boolean, clock?: Clock,
+): Promise<boolean> {
+  if (!headSha) return true;
+  // GitHub failing to answer throws, and the next poll asks again. A base the host can't name has no config to read.
+  const baseSha = await host.defaultBranchSha(repo).catch((e: unknown) => {
+    if (githubFailed(e)) throw e;
+    return null;
+  });
+  if (!baseSha) return true;
+  const check = mergeCheckName(await host.readFile(repo, baseSha, ".factory/config.yml"));
+  if (!check) return true;
+  const ledger = row.run_id ? rerunLedger(pool, row.run_id) : undefined;
+  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready }, ledger, clock);
+  if (v.kind === "merge") return true;
+  if (v.kind === "failed" && row.state === "InReview" && row.run_id) {
+    await sendBackForMergeCheck(pool, { itemId: row.id, runId: row.run_id, externalId: row.external_id, prNumber }, v.failure, system);
+  }
+  return false;
 }
 
 /**

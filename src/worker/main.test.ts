@@ -14,6 +14,7 @@ import { fakeClock, realClock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
 import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
+import { MERGE_CHECK_LINE } from "../watcher/merge-check.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
 import { LIVE_EVIDENCE_READING_LINE } from "../scheduler/live-evidence.ts";
@@ -850,10 +851,10 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
-  test("prints #985's merge-hold line, #974's CI re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line and #1005's failure-reason line as main() starts, before it reads its settings", async (t) => {
+  test("prints #985's merge-hold line, #974's CI re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line, #1005's failure-reason line and #1073's merge check line as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
-    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, FINDINGS_REASON_LINE]);
+    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, FINDINGS_REASON_LINE, MERGE_CHECK_LINE]);
   });
 });

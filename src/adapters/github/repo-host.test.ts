@@ -879,3 +879,65 @@ describe("logTail", () => {
     assert.ok(lines.length < 100 && lines.length > 1);
   });
 });
+
+describe("githubRepoHost's merge check calls (#1073)", () => {
+  const fail = (status: number) => () => { throw Object.assign(new Error(`${status}`), { status }); };
+
+  test("holdsCommit reads whether the commit is ahead of or the same as the ancestor, and a commit GitHub doesn't know holds nothing", async () => {
+    for (const [status, holds] of [["ahead", true], ["identical", true], ["behind", false], ["diverged", false]] as const) {
+      const { calls, host } = stubGitHub({ "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ status }) });
+      assert.equal(await host.holdsCommit!("o/r", "c0ffee1", "b4se002"), holds, status);
+      assert.equal(calls[0].params.basehead, "b4se002...c0ffee1");
+    }
+    const { host } = stubGitHub({});
+    assert.equal(await host.holdsCommit!("o/r", "c0ffee1", "b4se002"), false);
+  });
+
+  test("mergeIntoBranch points an existing branch at the base by force, merges the head into it and answers the merge", async () => {
+    const { calls, host } = stubGitHub({
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+      "POST /repos/{owner}/{repo}/merges": () => ({ sha: "m3rg002" }),
+    });
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "m3rg002");
+    assert.deepEqual(calls.map((c) => c.route), ["PATCH /repos/{owner}/{repo}/git/refs/{ref}", "POST /repos/{owner}/{repo}/merges"]);
+    assert.deepEqual([calls[0].params.ref, calls[0].params.sha, calls[0].params.force], ["heads/merge-check/pr-57", "b4se002", true]);
+    assert.deepEqual([calls[1].params.base, calls[1].params.head], ["merge-check/pr-57", "c0ffee1"]);
+  });
+
+  test("mergeIntoBranch creates the branch at the base when it doesn't exist", async () => {
+    const { calls, host } = stubGitHub({
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": fail(422),
+      "POST /repos/{owner}/{repo}/git/refs": () => ({}),
+      "POST /repos/{owner}/{repo}/merges": () => ({ sha: "m3rg002" }),
+    });
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "m3rg002");
+    const created = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/git/refs")!;
+    assert.deepEqual([created.params.ref, created.params.sha], ["refs/heads/merge-check/pr-57", "b4se002"]);
+  });
+
+  test("branchMerge answers the tip and the pair a merge tip merged, nulls for a tip that is no merge, and null for no branch", async () => {
+    const tip = (parents: string[]) => stubGitHub({
+      "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "m3rg002" } }),
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": () => ({ parents: parents.map((sha) => ({ sha })) }),
+    }).host;
+    assert.deepEqual(await tip(["b4se002", "c0ffee1"]).branchMerge!("o/r", "merge-check/pr-57"), { sha: "m3rg002", baseSha: "b4se002", headSha: "c0ffee1" });
+    assert.deepEqual(await tip(["b4se002"]).branchMerge!("o/r", "merge-check/pr-57"), { sha: "m3rg002", baseSha: null, headSha: null });
+    assert.equal(await stubGitHub({}).host.branchMerge!("o/r", "merge-check/pr-57"), null);
+  });
+
+  test("deleteBranch deletes the ref, and one that is already gone changes nothing", async () => {
+    const { calls, host } = stubGitHub({ "DELETE /repos/{owner}/{repo}/git/refs/{ref}": () => ({}) });
+    await host.deleteBranch!("o/r", "merge-check/pr-57");
+    assert.equal(calls[0].params.ref, "heads/merge-check/pr-57");
+    await stubGitHub({ "DELETE /repos/{owner}/{repo}/git/refs/{ref}": fail(422) }).host.deleteBranch!("o/r", "merge-check/pr-57");
+    await stubGitHub({}).host.deleteBranch!("o/r", "merge-check/pr-57");
+  });
+
+  test("checkAttempts counts every run of the named check on the commit, its re-runs included", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ name: "merge-check" }, { name: "merge-check" }, { name: "merge-check-x" }] }),
+    });
+    assert.equal(await host.checkAttempts!("o/r", "m3rg002", "merge-check"), 2);
+    assert.deepEqual([calls[0].params.check_name, calls[0].params.filter], ["merge-check", "all"]);
+  });
+});

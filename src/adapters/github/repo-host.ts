@@ -191,7 +191,7 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       const open = unresolved.flatMap((t) => t.comments.nodes.map((c) => ({ t, c })))
         .filter(({ c }) => c.pullRequestReview?.submittedAt && Date.parse(c.pullRequestReview.submittedAt) <= settled && trusted.has(authorLogin(c.author).toLowerCase()))
         .map(({ t, c }) => ({ kind: "thread_comment" as const, threadId: t.id, author: authorLogin(c.author), body: c.body, submittedAt: c.pullRequestReview!.submittedAt! }));
-      const cause = newestCause<Exclude<ChangeCause, { kind: "not_mergeable" | "ci_failed" }>>([...requested, ...open]);
+      const cause = newestCause<Exclude<ChangeCause, { kind: "not_mergeable" | "ci_failed" | "merge_check_failed" }>>([...requested, ...open]);
       return {
         merged: Boolean(pr.merged), mergeSha: pr.merged ? pr.merge_commit_sha : null, open: pr.state === "open",
         mergeable: pr.mergeable ?? null, headSha: pr.head?.sha ?? null, lastChangesRequestedAt: cause?.submittedAt ?? null, lastChangesRequested: cause,
@@ -674,6 +674,68 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     async firstParent(repo, sha) {
       const commit = (await (await client()).request("GET /repos/{owner}/{repo}/commits/{ref}", { ...split(repo), ref: sha })).data as { parents: { sha: string }[] };
       return commit.parents[0]?.sha ?? null;
+    },
+
+    // #1073: "ahead" means `sha` holds `ancestor` and more, "identical" that it is `ancestor`.
+    async holdsCommit(repo, sha, ancestor) {
+      try {
+        const { status } = (await (await client()).request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...split(repo), basehead: `${ancestor}...${sha}` })).data;
+        return status === "ahead" || status === "identical";
+      } catch (e) {
+        if (notFound(e)) return false;
+        throw e;
+      }
+    },
+
+    // #1073: the branch is the factory's own scratch branch, so it's moved to the base by force, or created there, and
+    // GitHub merges the head into it. The PR's own branch isn't touched, and nothing is checked out anywhere.
+    async mergeIntoBranch({ repo, branch, baseSha, headSha }) {
+      const gh = await client();
+      const r = split(repo);
+      try {
+        await gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", { ...r, ref: `heads/${branch}`, sha: baseSha, force: true });
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        if (status !== 404 && status !== 422) throw e;
+        await gh.request("POST /repos/{owner}/{repo}/git/refs", { ...r, ref: `refs/heads/${branch}`, sha: baseSha });
+      }
+      const merged = (await gh.request("POST /repos/{owner}/{repo}/merges", {
+        ...r, base: branch, head: headSha, commit_message: `merge-check: merge ${headSha} into ${baseSha}`,
+      })).data as { sha?: string } | undefined;
+      // GitHub answers 204 with no body when the base already holds the head, so the branch stays at the base.
+      return merged?.sha ?? baseSha;
+    },
+
+    async branchMerge(repo, branch) {
+      const gh = await client();
+      const r = split(repo);
+      let sha: string;
+      try {
+        sha = (await gh.request("GET /repos/{owner}/{repo}/git/ref/{ref}", { ...r, ref: `heads/${branch}` })).data.object.sha;
+      } catch (e) {
+        if (notFound(e)) return null;
+        throw e;
+      }
+      const parents = ((await gh.request("GET /repos/{owner}/{repo}/git/commits/{commit_sha}", { ...r, commit_sha: sha })).data.parents ?? []) as { sha: string }[];
+      return parents.length === 2 ? { sha, baseSha: parents[0].sha, headSha: parents[1].sha } : { sha, baseSha: null, headSha: null };
+    },
+
+    async deleteBranch(repo, branch) {
+      try {
+        await (await client()).request("DELETE /repos/{owner}/{repo}/git/refs/{ref}", { ...split(repo), ref: `heads/${branch}` });
+      } catch (e) {
+        // GitHub answers 422 "Reference does not exist" for a branch already gone.
+        const status = (e as { status?: number }).status;
+        if (status !== 404 && status !== 422) throw e;
+      }
+    },
+
+    // #1073: GitHub keeps each run of a re-run check as its own check run, which `filter: all` lists.
+    async checkAttempts(repo, sha, check) {
+      const runs = (await (await client()).request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", {
+        ...split(repo), ref: sha, check_name: check, filter: "all", per_page: 100,
+      })).data.check_runs as { name: string }[];
+      return runs.filter((c) => c.name === check).length;
     },
   };
 }

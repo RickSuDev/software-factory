@@ -2,13 +2,15 @@
 Feature: Specify writes no scenario that holds only on the item's own branch, since it turns main red once it merges
   A locked scenario stays in the suite for good. Once the item merges, CI runs it on the default branch and on
   every later item's branch. Today nothing stops Specify from writing a scenario that asks about the item's own
-  branch, its diff, its PR or its merge base, such as "no file under `.github/workflows` changes". That scenario
-  passes while the item is open. Once it merges, the branch, diff, PR and merge base it asks about are gone or
-  mean something else, so the scenario fails on the default branch and main turns red.
+  branch: where it started (its merge base), what its diff holds, what its PR says, or whether a branch holds the
+  default branch's newest commit, such as "no file under `.github/workflows` changes". That scenario passes while
+  the item is open. Once it merges, the branch, diff, PR and merge base it asks about are gone or mean something
+  else, and the default branch moves on, so the scenario fails on the default branch and main turns red, as in
+  #997 and #1072.
   With this item:
   - Specify's brief says a scenario must pass on the default branch after the merge and on later branches. It
-    names the four things a scenario may not ask about: the item's own branch, its diff, its PR and its merge
-    base.
+    names the four things a scenario may not ask about: the item's merge base, what its diff holds, what its PR
+    says, and whether a branch holds the default branch's newest commit.
   - When a criterion can only be shown by one of those four, Specify asks the Product Owner to change that
     criterion, naming it, and puts no scenarios up for sign-off.
   - Self-review's brief and PR review's brief make such a feature file a finding.
@@ -29,6 +31,7 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       And Specify's brief says a scenario may not ask about the item's diff
       And Specify's brief says a scenario may not ask about the item's PR
       And Specify's brief says a scenario may not ask about the item's merge base
+      And Specify's brief says a scenario may not ask about whether a branch holds the default branch's newest commit
 
     @ac-1
     Scenario: The rule sits among the factory's rules, ahead of the item and the team's guide
@@ -52,14 +55,14 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       And the owner replied "/changes Cover partial refunds" to the sign-off
       When a cell next claims item 482 and runs the "specify" stage
       Then Specify's brief says a scenario must pass on the default branch after the item merges
-      And Specify's brief says a scenario may not ask about the item's own branch, its diff, its PR or its merge base
+      And Specify's brief says a scenario may not ask about the item's own branch, its merge base, its diff, its PR or whether a branch holds the default branch's newest commit
 
     @ac-1
     Scenario: The Specify brief after an operator unlocks the scenarios still holds the rule
       Given item 482 was unlocked from InReview by "octo" with the reason "the refund rule changed"
       When a cell next claims item 482 and runs the "specify" stage
       Then Specify's brief says a scenario must pass on the default branch after the item merges
-      And Specify's brief says a scenario may not ask about the item's own branch, its diff, its PR or its merge base
+      And Specify's brief says a scenario may not ask about the item's own branch, its merge base, its diff, its PR or whether a branch holds the default branch's newest commit
 
     @ac-1
     Scenario: The Specify brief in a repo with its own scenario guide still holds the rule
@@ -67,7 +70,7 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       And the repo has its own ".factory/scenarios.md" that says nothing about branches
       When the cell runs the "specify" stage
       Then Specify's brief says a scenario must pass on the default branch after the item merges
-      And Specify's brief says a scenario may not ask about the item's own branch, its diff, its PR or its merge base
+      And Specify's brief says a scenario may not ask about the item's own branch, its merge base, its diff, its PR or whether a branch holds the default branch's newest commit
 
   Rule: A criterion that only the item's own branch, diff or PR can show is sent back to the Product Owner to change, and no scenario is locked for it
 
@@ -131,7 +134,7 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       Then item 482 waits on a question that asks for "@ac-2" to change
       And no sign-off was asked for item 482
 
-  Rule: Self-review and PR review make a feature file that asks about its own branch, diff, PR or merge base a finding
+  Rule: Self-review and PR review make a feature file that asks about its own branch, diff, PR or merge base, or whether a branch holds the default branch's newest commit, a finding
 
     @ac-3
     Scenario: Self-review's brief makes such a feature file a finding
@@ -139,6 +142,7 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       When the cell runs the "self-review" stage
       Then the self-reviewer's brief says a feature file whose scenario asks about the item's own merge base is a finding
       And the self-reviewer's brief says the same of a scenario that asks about the item's own branch, its diff or its PR
+      And the self-reviewer's brief says the same of a scenario that asks whether a branch holds the default branch's newest commit
       And the self-reviewer's brief says such a scenario fails on the default branch once the item merges
 
     @ac-3
@@ -154,6 +158,7 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       When a cell runs the "pr-review" stage for item 482
       Then the PR reviewer's brief says a feature file whose scenario asks about the item's own merge base is a finding
       And the PR reviewer's brief says the same of a scenario that asks about the item's own branch, its diff or its PR
+      And the PR reviewer's brief says the same of a scenario that asks whether a branch holds the default branch's newest commit
       And the PR reviewer's brief says such a scenario fails on the default branch once the item merges
 
     @ac-3
@@ -163,20 +168,18 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       When a cell runs the "pr-review" stage for item 482 at head "d00d2e3"
       Then the PR reviewer's brief says a feature file whose scenario asks about the item's own merge base is a finding
 
-  Rule: This repo's Definition of Ready fails an item whose criterion only the item's own branch, diff, PR or merge base can show, on its first line
+  Rule: This repo's Definition of Ready fails, on its first line, an item whose criterion would not still hold on `main` and on later branches after the item merges
 
     @ac-4
-    Scenario: Line 1 of this repo's Definition of Ready rules out a criterion only the item's own change can show
+    Scenario: Line 1 of this repo's Definition of Ready holds the approved wording
       Given this repo's ".factory/dor.md"
-      Then its line 1 says an acceptance criterion must be able to become a scenario that passes on the default branch after the item merges
-      And its line 1 says a criterion that only the item's own branch, diff, PR or merge base can show fails it
-      And its line 1 still says every acceptance criterion can become a Given/When/Then scenario that a test can check
+      Then its line 1 reads "Every acceptance criterion can become a Given/When/Then scenario that a test can check, and that still holds on `main` and on later branches after the item merges."
 
     @ac-4
     Scenario: The readiness judge's prompt holds that rule as the first line it judges
       Given an item in this repo whose criterion 2 reads "No file under `.github/workflows` changes"
       When the factory writes the readiness judge's prompt for the item, from this repo's ".factory/dor.md"
-      Then the first criterion the prompt asks the judge to judge says a criterion that only the item's own branch, diff, PR or merge base can show fails it
+      Then the first criterion the prompt asks the judge to judge reads "Every acceptance criterion can become a Given/When/Then scenario that a test can check, and that still holds on `main` and on later branches after the item merges."
       And the item's text appears only inside the fenced item data
 
     @ac-4
@@ -185,5 +188,5 @@ Feature: Specify writes no scenario that holds only on the item's own branch, si
       And the readiness judge fails the item on line 1, giving the reason "criterion 2 asks about the item's own diff"
       When the readiness check judges the item, against this repo's ".factory/dor.md"
       Then the item is NotReady
-      And the item's failed line is line 1, whose text says a criterion that only the item's own branch, diff, PR or merge base can show fails it
+      And the item's failed line is line 1, which reads "Every acceptance criterion can become a Given/When/Then scenario that a test can check, and that still holds on `main` and on later branches after the item merges."
       And the failed line's reason names criterion 2

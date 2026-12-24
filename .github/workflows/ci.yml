@@ -165,7 +165,8 @@ jobs:
         run: |
           mkdir -p logs
           for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.conclusion == "failure") | .id'); do
-            gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "logs/$id.txt"
+            # Not gh, which refuses to print a log that holds colour codes.
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "logs/$id.txt" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs"
           done
           node scripts/ci-failures.ts logs/*.txt
       - run: test "${{ needs.tests.result }}" = success

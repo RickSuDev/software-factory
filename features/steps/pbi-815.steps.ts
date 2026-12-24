@@ -94,7 +94,8 @@ async function hold(c: Ctx, port: number): Promise<void> {
   else c.held.push(h);
 }
 
-const heldPorts = (c: Ctx) => c.held.map((h) => h.port);
+// Only ports our own servers listen on: an EADDRINUSE port may have been a passing check (another worker's freePort) that let it go again.
+const heldPorts = (c: Ctx) => c.held.filter((h) => h.server.listening).map((h) => h.port);
 
 /** Whether another process takes this pick: every one, or a stand-in's first. */
 function takes(c: Ctx, e: Extract<ProbeEvent, { kind: "pick" }>): boolean {

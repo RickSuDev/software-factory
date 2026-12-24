@@ -9,7 +9,8 @@ Feature: Start now reaches the items an item depends on, so marking a blocked it
   then the next once it is Done, up to the item the owner marked. The item counts as Start now only while the marked
   item keeps its Start now and still depends on it. Once the Start now is cleared, or the marked item merges, the item
   goes back to its own place. Counting as Start now gets an item past nothing else: a hold or the readiness gate
-  still keeps it out, and the marked item waits with it.
+  still keeps it out, and the marked item waits with it. A hold keeps out only the item it is on. A held item is still
+  an open dependency, so an item beyond it in the chain still counts as Start now and is claimed.
   When the owner marks an item Start now that has open dependencies, the dashboard names each one and says whether it
   starts now or what it waits for. Floor's row for an item that counts as Start now because of another names that item.
   The same reach applies to the "bug" label. An item that an unfinished bug item depends on is ordered among the bug
@@ -229,7 +230,7 @@ Feature: Start now reaches the items an item depends on, so marking a blocked it
       And the operator opens Floor before the scheduler ticks
       Then Floor's "Production Line" lists "A", "X", "B", "Y" to claim, in that order
 
-  Rule: Counting as Start now gets an item past no hold and no readiness gate, and the marked item waits with it
+  Rule: Counting as Start now gets an item past no hold and no readiness gate, and the marked item waits with it, but a hold keeps out only the item it is on
 
     @ac-4
     Scenario: A held item that a Start now item depends on isn't claimed until its hold is released, then goes first
@@ -288,7 +289,7 @@ Feature: Start now reaches the items an item depends on, so marking a blocked it
       And 2 items are in flight
 
     @ac-4
-    Scenario: A hold in the middle of a chain keeps the far end from being claimed as Start now
+    Scenario: A hold in the middle of a chain keeps out only the held item, and the far end is still claimed as Start now
       Given item "X" is Queued and has priority 1
       And items "A", "B" and "C" are Queued
       And item "B" is on Hold
@@ -297,13 +298,15 @@ Feature: Start now reaches the items an item depends on, so marking a blocked it
       And the poller has read the board
       When the operator presses "Start now" on item "A" with the reason "customer demo on Friday"
       And the scheduler ticks once
-      Then items "A", "B" and "C" are "Queued"
-      And item "X" is "InProgress"
-      When the operator releases the hold on item "B"
-      And a WIP slot frees up
-      And the scheduler ticks once
       Then item "C" is "InProgress"
-      And items "A" and "B" are "Queued"
+      And item "B" is "Queued" and still on Hold
+      And items "A" and "X" are "Queued"
+      When item "C" reaches Done
+      And the poller reads the board
+      And the operator releases the hold on item "B"
+      And the scheduler ticks once
+      Then item "B" is "InProgress"
+      And items "A" and "X" are "Queued"
 
   Rule: An item that an unfinished bug item depends on is ordered among the bug items, but isn't shown as a bug
 
@@ -394,9 +397,23 @@ Feature: Start now reaches the items an item depends on, so marking a blocked it
       And the page doesn't say item "B" starts now
 
       Examples:
-        | state                     | wait                       |
-        | Queued and on Hold        | its hold to be released    |
-        | NotReady                  | the readiness gate         |
+        | state                                | wait                        |
+        | Queued and on Hold                   | its hold to be released     |
+        | NotReady                             | the readiness gate          |
+        | Failed                               | a person to re-queue it     |
+        | in Needs input with an open question | its question to be answered |
+
+    @ac-6
+    Scenario: The dashboard names a dependency that is already InProgress and says it is running now
+      Given item "A" is Queued
+      And item "B" is running in cell "cell-b" with a live lease, without Start now
+      And item "A" depends on item "B" on the board
+      And the poller has read the board
+      When the operator presses "Start now" on item "A" with the reason "customer demo on Friday"
+      And the operator opens item "A"'s page
+      Then the page names item "B" as an open dependency of item "A"
+      And the page says item "B" is running now
+      And the page doesn't say item "B" starts now
 
     @ac-6
     Scenario: The dashboard names a dependency that waits on another item, and names that item as starting now

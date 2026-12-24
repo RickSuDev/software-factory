@@ -17,7 +17,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, DRAINING_BREAK, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
+import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -594,16 +594,16 @@ async function handBackFor(c: pg.PoolClient, itemId: string): Promise<"loan_reca
 /**
  * PBI 711: the open factory PRs are at or over review_capacity, and the item is neither PR work (prWork: it has an
  * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
- * brake (PBI 562), nor an item marked Start now, which is claimed past review_capacity (PBI 712).
+ * brake (PBI 562), nor an item that counts as Start now, which is claimed past review_capacity (PBI 712), one that an
+ * item marked Start now depends on included (PBI 1080).
  */
 async function reviewCappedFor(c: pg.PoolClient, itemId: string, work?: Awaited<ReturnType<typeof prWork>>): Promise<boolean> {
   work ??= await prWork(c);
   if (work.some((w) => w.id === itemId)) return false;
   return (await c.query<{ capped: boolean }>(
-    `select $2::int >= (select review_capacity from wip_policy limit 1)
+    `${CLAIM_KEYS} select $2::int >= (select review_capacity from wip_policy limit 1)
        and not exists (select from main_break where cleared_at is null and bug_item_id = $1)
-       and not exists (select from override where scope = 'item' and kind = 'start_now' and target_id = $1
-         and cleared_at is null and (expires_at is null or expires_at > now())) as capped`,
+       and not exists (select from claim_key k where k.id = $1 and k.sn) as capped`,
     [itemId, work.filter((w) => w.pr).length],
   )).rows[0].capped;
 }

@@ -1032,6 +1032,19 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
   });
 
+  // PBI 1080: an item that an item marked Start now depends on counts as Start now, so its cell carries on too.
+  test("at review capacity, lease tells the cell of an item a Start now item depends on to carry on, and once Start now is cleared to hand back", async () => {
+    const cell = await claimed("green");
+    const lease = async () => (await send(cell.runId, cell.token, "POST", "/lease", { generation: cell.generation })).body;
+    await db.pool.query("update wip_policy set review_capacity = 0");
+    const marked = (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state, blocked_by) values ($1, '8', 'Marked', 'Queued', '{7}') returning id", [sourceId])).rows[0].id;
+    await db.pool.query("insert into override (scope, kind, target_id, reason) values ('item', 'start_now', $1, 'customer demo')", [marked]);
+    assert.deepEqual(await lease(), { ok: true, stop: false });
+    await db.pool.query("update override set cleared_at = now() where kind = 'start_now'");
+    assert.deepEqual(await lease(), { ok: true, stop: false, restarting: true });
+  });
+
   // PBI 735: a cell in the slot lent by a PR item waiting on CI.
   async function onLoan(cell: { itemId: string }) {
     const lender = (await db.pool.query<{ id: string }>(

@@ -19,11 +19,13 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
-import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
+import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
 import { CACHE_VOLUME_PREFIX, dockerCacheFill, dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
 import { repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
@@ -55,6 +57,12 @@ export type WorkerDeps = {
   /** The boards it polls. An item's board is the source it came from. */
   sources: Source[];
   repoHost: RepoHost;
+  /**
+   * #826: the rate-limit tracker the App's requests feed, and the installation `repoHost` goes to. Each board's poll is
+   * held back by its source's installation, and the scheduler's CI reads by `installation`. Unset, nothing holds them.
+   */
+  rateLimits?: GitHubRateLimits;
+  installation?: string;
   launcher: Launcher;
   /** Sets up the egress proxy, once, before the first tick. */
   egress: Egress;
@@ -586,6 +594,7 @@ function jobs(
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
         ...(d.setupCache ? { cacheVolumeFor: (repo: string) => d.setupCache!.volumeFor(repo) } : {}),
+        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation } } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -607,10 +616,26 @@ function jobs(
   /** The jobs run by every(), which abandon() stops without waiting for a run under way. */
   const timed: { abandon(): void; busy(): boolean }[] = [schedulerTick];
   let abandoned = false;
-  const timedLoop = (...a: Parameters<typeof every>) => {
-    const loop = every(...a);
-    timed.push(loop);
-    return loop;
+  // #775: every other timed loop starts once the first scheduler tick has ended, passed or failed, so that tick never
+  // races the worker's own poll or outbox for a queued item's row lock and leaves the item to the next tick. A loop
+  // stopped or abandoned before then never starts.
+  const timedLoop = (...a: Parameters<typeof every>): Stop => {
+    let loop: ReturnType<typeof every> | undefined;
+    let cancelled = false;
+    void schedulerTick.first.then(() => {
+      if (!cancelled && !abandoned) loop = every(...a);
+    });
+    timed.push({
+      abandon() {
+        cancelled = true;
+        loop?.abandon();
+      },
+      busy: () => loop?.busy() ?? false,
+    });
+    return async () => {
+      cancelled = true;
+      if (loop) await loop();
+    };
   };
   // PBI 451: the Retros queued as items closed run here, apart from the tick, so a slow Retro call never holds it up.
   if (d.retro) {
@@ -641,6 +666,7 @@ function jobs(
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
       ...(factoryRepo ? { factoryRepo } : {}),
+      ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation, ...(s.board ? { board: s.board } : {}) } } : {}),
     })));
     polls.set(s.id, poll);
     loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, `polling source ${s.id}`, poll, runs, log));
@@ -654,7 +680,12 @@ function jobs(
   loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, RECHECK, recheck, runs, log));
   const listening = onRewriteAccepted(d.pool, () => {
     if (abandoned) return;
-    void attempt(RECHECK, recheck, log).then(() => runs.set(RECHECK, (runs.get(RECHECK) ?? 0) + 1));
+    // #775: as the timed loops, a recheck waits for the first scheduler tick to end.
+    void schedulerTick.first.then(async () => {
+      if (abandoned) return;
+      await attempt(RECHECK, recheck, log);
+      runs.set(RECHECK, (runs.get(RECHECK) ?? 0) + 1);
+    });
   }, log).catch((e: Error) => {
     log.error("The worker couldn't listen for accepted rewrites, so they're rechecked on its tick:", e.message);
     return async () => {};
@@ -716,9 +747,15 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     ["FACTORY_DB_URI", "FACTORY_BLOB", "CELL_SECRET", "GITHUB_APP_ID", "GITHUB_APP_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CELL_IMAGE", "CELL_CONTROL_URL"].map(need);
 
   const pool = createPool(dbUri);
-  const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-  const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
+  // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
+  // The holds GitHub announces are shared with the API and the cell API through the database.
+  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
+  rateLimits.share();
+  const appFor = pacedApps(rateLimits, appId, appKey);
+  const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
+  const app = installationId === null ? new App({ appId, privateKey: appKey, Octokit: TimedOctokit }) : appFor(installationId);
   const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
   const effort = () => currentEffort(pool);
   const checkout = join(import.meta.dirname, "..", "..");
@@ -750,7 +787,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     log: (line) => console.log(line),
   });
   return startWorker({
-    pool, sources, repoHost, launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.

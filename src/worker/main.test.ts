@@ -178,6 +178,25 @@ describe("the worker lock", dbTest, () => {
     assert.equal(w.runs.get("working through the outbox"), 1, "the move ended before the worker's first outbox run did");
   });
 
+  test("the outbox starts only once the first scheduler tick has ended (#775)", async () => {
+    const one = deps("first-tick-alone");
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => void (release = resolve));
+    // The first tick records its heartbeat, so holding that query keeps the tick under way.
+    const query = one.d.pool.query.bind(one.d.pool) as (...a: unknown[]) => Promise<unknown>;
+    (one.d.pool as unknown as { query: unknown }).query = (...a: unknown[]) =>
+      typeof a[0] === "string" && a[0].includes("worker_heartbeat") ? released.then(() => query(...a)) : query(...a);
+    const w = await start(one.d);
+    try {
+      await sleep(300);
+      assert.equal(ticks(w), 0);
+      assert.equal(w.runs.get("working through the outbox"), undefined, "the outbox ran beside the first tick");
+    } finally {
+      release();
+    }
+    await until("the outbox runs", () => (w.runs.get("working through the outbox") ?? 0) > 0);
+  });
+
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
     await db.pool.query("delete from worker_heartbeat");
     const one = deps("fake-ticks");

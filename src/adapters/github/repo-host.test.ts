@@ -4,6 +4,7 @@ import { fakeRepoHost } from "../fake.ts";
 import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
 import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
+import { RateLimited } from "./rate-limit.ts";
 
 type Call = { route: string; params: Record<string, any> };
 
@@ -545,10 +546,10 @@ describe("githubRepoHost", () => {
     });
     assert.deepEqual(await host.ciChecksOnSha("o/r", "abc"), [
       { name: "ci", conclusion: "success", url: "https://github.com/o/r/runs/ci" },
-      { name: "lint", conclusion: "failure", url: "https://github.com/o/r/runs/lint" },
+      { name: "lint", conclusion: "failure", url: "https://github.com/o/r/runs/lint", logUnread: true },
       { name: "docs", conclusion: "pending", url: "https://github.com/o/r/runs/docs" },
       { name: "skip", conclusion: "success", url: "https://github.com/o/r/runs/skip" },
-      { name: "slow", conclusion: "failure", url: "https://github.com/o/r/runs/slow" },
+      { name: "slow", conclusion: "failure", url: "https://github.com/o/r/runs/slow", logUnread: true },
       // PBI 423: a cancelled run neither failed nor passed.
       { name: "e2e", conclusion: "cancelled", url: "https://github.com/o/r/runs/e2e" },
     ]);
@@ -557,7 +558,7 @@ describe("githubRepoHost", () => {
     assert.equal(await none.host.ciChecksOnSha("o/r", "abc"), null);
   });
 
-  test("ciChecksOnSha names the tests a failed Actions job's log says failed, and none when the log can't be read (PBI 292)", async () => {
+  test("ciChecksOnSha names the tests a failed Actions job's log says failed, and marks a log it can't read (PBI 292, #1065)", async () => {
     const run = (id: number, name: string, conclusion: string, slug = "github-actions") =>
       ({ id, name, status: "completed", conclusion, html_url: `https://github.com/o/r/runs/${id}`, app: { slug } });
     const { host, calls } = stubGitHub({
@@ -572,10 +573,21 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.ciChecksOnSha("o/r", "abc"), [
       { name: "lint", conclusion: "success", url: "https://github.com/o/r/runs/1" },
       { name: "ci", conclusion: "failure", url: "https://github.com/o/r/runs/2", failingTests: ["parses the config"] },
-      { name: "e2e", conclusion: "failure", url: "https://github.com/o/r/runs/3" },
-      { name: "other", conclusion: "failure", url: "https://github.com/o/r/runs/4" },
+      { name: "e2e", conclusion: "failure", url: "https://github.com/o/r/runs/3", logUnread: true },
+      { name: "other", conclusion: "failure", url: "https://github.com/o/r/runs/4", logUnread: true },
     ]);
     assert.deepEqual(calls.filter((c) => c.route.endsWith("/logs")).map((c) => c.params.job_id), [2, 3]);
+  });
+
+  test("ciChecksOnSha throws a rate-limited log read as it is, so a missing log never skips the comparison with main (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 2, name: "ci", status: "completed", conclusion: "failure", html_url: "https://github.com/o/r/runs/2", app: { slug: "github-actions" } },
+      ] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => { throw limited; },
+    });
+    assert.equal(await host.ciChecksOnSha("o/r", "abc").then(() => null, (e: unknown) => e), limited);
   });
 
   test("rerunChecksOnSha re-runs the failed jobs of each workflow run once, re-requests another app's check, and leaves the rest (PBI 233)", async () => {
@@ -622,6 +634,33 @@ describe("githubRepoHost", () => {
       { check: "other", reason: "Not Found" },
       { check: "e2e", reason: "GitHub answered 403 to POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs: This workflow run is not retryable" },
     ]);
+  });
+
+  test("rerunChecksOnSha throws GitHub's rate-limit refusal as it is, not as the host turning the re-run down (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const run = (id: number, name: string) => ({ id, name, status: "completed", conclusion: "failure", app: { slug: "github-actions" } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(2, "ci")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": () => ({ run_id: 77 }),
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": () => { throw limited; },
+    });
+    assert.equal(await host.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (e: unknown) => e), limited);
+    const { host: unread } = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => { throw limited; } });
+    assert.equal(await unread.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (e: unknown) => e), limited);
+  });
+
+  test("rerunChecksOnSha keeps the re-runs it started when the rate limit refuses a later one, counting that check refused (#826)", async () => {
+    const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+    const run = (id: number, name: string, slug = "github-actions") => ({ id, name, status: "completed", conclusion: "failure", app: { slug } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(4, "other", "circleci"), run(2, "ci"), run(3, "e2e")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": (p) => { if (p.job_id === 3) throw limited; return { run_id: 77 }; },
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": () => { throw limited; },
+      "POST /repos/{owner}/{repo}/check-runs/{check_run_id}/rerequest": () => ({}),
+    });
+    const answer = await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e", "other"]);
+    assert.deepEqual(answer.rerun, ["other"]);
+    assert.deepEqual(answer.refused.map((x) => x.check).sort(), ["ci", "e2e"]);
   });
 
   test("rerunChecksOnSha refuses a check that didn't fail on the sha, and re-runs nothing (PBI 233)", async () => {
@@ -892,5 +931,103 @@ describe("logTail", () => {
     const lines = tail.split("\n");
     assert.ok(lines.at(-1)!.startsWith("100 "));
     assert.ok(lines.length < 100 && lines.length > 1);
+  });
+});
+
+describe("githubRepoHost's merge check calls (#1073)", () => {
+  const fail = (status: number) => () => { throw Object.assign(new Error(`${status}`), { status }); };
+
+  test("holdsCommit reads whether the commit is ahead of or the same as the ancestor, and a commit GitHub doesn't know holds nothing", async () => {
+    for (const [status, holds] of [["ahead", true], ["identical", true], ["behind", false], ["diverged", false]] as const) {
+      const { calls, host } = stubGitHub({ "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ status }) });
+      assert.equal(await host.holdsCommit!("o/r", "c0ffee1", "b4se002"), holds, status);
+      assert.equal(calls[0].params.basehead, "b4se002...c0ffee1");
+    }
+    const { host } = stubGitHub({});
+    assert.equal(await host.holdsCommit!("o/r", "c0ffee1", "b4se002"), false);
+  });
+
+  // The routes a merge check's branch move needs: each commit read answers a tree, and each new commit a sha in turn.
+  const mergeRoutes = (refs: Record<string, (p: Record<string, any>) => unknown>, merged: unknown = { sha: "m3rg002" }) => {
+    const made = ["scr4tch", "f1nal02"];
+    return {
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": (p: Record<string, any>) => ({ tree: { sha: `tree-of-${p.commit_sha}` } }),
+      "POST /repos/{owner}/{repo}/git/commits": () => ({ sha: made.shift() }),
+      "POST /repos/{owner}/{repo}/merges": () => merged,
+      ...refs,
+    };
+  };
+
+  test("mergeIntoBranch never pushes the branch at the base's tip or the head, and ends it on a merge of the two", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({ "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}) }));
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "f1nal02");
+    const pushed = calls.filter((c) => c.route.includes("/git/refs")).map((c) => [c.params.ref, c.params.sha, c.params.force]);
+    // Each push lands on a commit made here, so a run the next push cancels never sits on the base's tip or the head.
+    assert.deepEqual(pushed, [["heads/merge-check/pr-57", "scr4tch", true], ["heads/merge-check/pr-57", "f1nal02", true]]);
+    const made = calls.filter((c) => c.route === "POST /repos/{owner}/{repo}/git/commits").map((c) => [c.params.tree, c.params.parents]);
+    assert.deepEqual(made, [["tree-of-b4se002", ["b4se002"]], ["tree-of-m3rg002", ["b4se002", "c0ffee1"]]]);
+    const merge = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/merges")!;
+    assert.deepEqual([merge.params.base, merge.params.head], ["merge-check/pr-57", "c0ffee1"]);
+  });
+
+  test("mergeIntoBranch creates the branch at the scratch commit when it doesn't exist", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": (p) => { if (p.sha === "scr4tch") throw Object.assign(new Error("Reference does not exist"), { status: 422 }); return {}; },
+      "POST /repos/{owner}/{repo}/git/refs": () => ({}),
+    }));
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "f1nal02");
+    const created = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/git/refs")!;
+    assert.deepEqual([created.params.ref, created.params.sha], ["refs/heads/merge-check/pr-57", "scr4tch"]);
+  });
+
+  test("mergeIntoBranch ends the branch on a merge of the pair with the base's tree when the base already holds the head", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({ "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}) }, null));
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "f1nal02");
+    const made = calls.filter((c) => c.route === "POST /repos/{owner}/{repo}/git/commits").map((c) => [c.params.tree, c.params.parents]);
+    // The last commit's parents are the pair, so branchMerge reads it as their merge and the next poll doesn't merge again.
+    assert.deepEqual(made, [["tree-of-b4se002", ["b4se002"]], ["tree-of-b4se002", ["b4se002", "c0ffee1"]]]);
+    const pushed = calls.filter((c) => c.route.includes("/git/refs")).map((c) => c.params.sha);
+    assert.deepEqual(pushed, ["scr4tch", "f1nal02"]);
+  });
+
+  test("mergeIntoBranch deletes the branch and rethrows when GitHub can't merge the pair, and its scratch pushes skip CI", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+      "POST /repos/{owner}/{repo}/merges": () => { throw Object.assign(new Error("Merge conflict"), { status: 409 }); },
+      "DELETE /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+    }));
+    await assert.rejects(host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), { status: 409 });
+    const deleted = calls.find((c) => c.route === "DELETE /repos/{owner}/{repo}/git/refs/{ref}")!;
+    assert.equal(deleted.params.ref, "heads/merge-check/pr-57");
+    const scratch = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/git/commits")!;
+    assert.match(scratch.params.message, /\[skip ci\]/);
+    const merge = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/merges")!;
+    assert.match(merge.params.commit_message, /\[skip ci\]/);
+  });
+
+  test("branchMerge answers the tip and the pair a merge tip merged, nulls for a tip that is no merge, and null for no branch", async () => {
+    const tip = (parents: string[]) => stubGitHub({
+      "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "m3rg002" } }),
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": () => ({ parents: parents.map((sha) => ({ sha })) }),
+    }).host;
+    assert.deepEqual(await tip(["b4se002", "c0ffee1"]).branchMerge!("o/r", "merge-check/pr-57"), { sha: "m3rg002", baseSha: "b4se002", headSha: "c0ffee1" });
+    assert.deepEqual(await tip(["b4se002"]).branchMerge!("o/r", "merge-check/pr-57"), { sha: "m3rg002", baseSha: null, headSha: null });
+    assert.equal(await stubGitHub({}).host.branchMerge!("o/r", "merge-check/pr-57"), null);
+  });
+
+  test("deleteBranch deletes the ref, and one that is already gone changes nothing", async () => {
+    const { calls, host } = stubGitHub({ "DELETE /repos/{owner}/{repo}/git/refs/{ref}": () => ({}) });
+    await host.deleteBranch!("o/r", "merge-check/pr-57");
+    assert.equal(calls[0].params.ref, "heads/merge-check/pr-57");
+    await stubGitHub({ "DELETE /repos/{owner}/{repo}/git/refs/{ref}": fail(422) }).host.deleteBranch!("o/r", "merge-check/pr-57");
+    await stubGitHub({}).host.deleteBranch!("o/r", "merge-check/pr-57");
+  });
+
+  test("checkAttempts counts every run of the named check on the commit, its re-runs included", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ name: "merge-check" }, { name: "merge-check" }, { name: "merge-check-x" }] }),
+    });
+    assert.equal(await host.checkAttempts!("o/r", "m3rg002", "merge-check"), 2);
+    assert.deepEqual([calls[0].params.check_name, calls[0].params.filter], ["merge-check", "all"]);
   });
 });

@@ -634,15 +634,20 @@ function failGitHub(world: object): void {
 }
 
 Given("item {string}'s run has open PR {int} and a commit on its branch", long, async function (_name: string, pr: number) {
-  const d = db(this);
-  const first = p16ctx(this).first;
+  await prWithCommit(this, pr);
+});
+
+/** The claimed run's open PR `pr`, with a commit on its branch whose CI passed. #826 reuses it. */
+export async function prWithCommit(world: object, pr: number): Promise<void> {
+  const d = db(world);
+  const first = p16ctx(world).first;
   assert.ok(first, "no run was claimed");
   // At address, so GET /context reads the PR's review comments from GitHub.
   await need().pool.query("update run set pr_number = $2, next_stage = 'address' where id = $1", [first.runId, pr]);
   const row = (await need().pool.query<{ branch: string | null; run_number: number; external_id: string }>(
     "select r.branch, r.run_number, i.external_id from run r join item i on i.id = r.item_id where r.id = $1", [first.runId])).rows[0];
   const branch = row.branch ?? `factory/pbi-${row.external_id}-r${row.run_number}`;
-  const host = p222ctx(this).repoHost ??= p222deps(this).repoHost;
+  const host = p222ctx(world).repoHost ??= p222deps(world).repoHost;
   d.sha = "5c3a1f0e9d8b7a6c5d4e3f2a1b0c9d8e7f6a5b4c";
   host.branches.set(`${REPO}@${branch}`, [d.sha]);
   host.checks.set(`${REPO}@${d.sha}`, "success");
@@ -651,7 +656,7 @@ Given("item {string}'s run has open PR {int} and a commit on its branch", long, 
     number: pr, repo: REPO, branch, base: "main", title: "Cell API", body: "", headSha: d.sha, open: true, merged: false,
     mergeSha: null, mergeable: true, reviewers: [], comments: [], reviews: [],
   });
-});
+}
 
 Given("GitHub answers {int} to every question the cell API asks it", function (status: number) {
   db(this).every = githubAnswers(status);
@@ -680,8 +685,13 @@ async function serving(world: object): Promise<string> {
 }
 
 When("the cell makes the call {string} with its token", long, async function (call: string) {
-  const d = db(this);
-  const first = p16ctx(this).first;
+  await cellCall(this, call);
+});
+
+/** The cell's call `call` to the cell API with its run token, its answer recorded. #826 reuses it. */
+export async function cellCall(world: object, call: string): Promise<void> {
+  const d = db(world);
+  const first = p16ctx(world).first;
   assert.ok(first, "no run was claimed");
   const paths: Record<string, [string, string, unknown?]> = {
     "GET /checks": ["GET", `/checks?sha=${d.sha}`],
@@ -692,7 +702,7 @@ When("the cell makes the call {string} with its token", long, async function (ca
   const found = paths[call];
   assert.ok(found, `unknown call ${call}`);
   const [method, path, body] = found;
-  const base = await serving(this);
+  const base = await serving(world);
   const r = await fetch(`${base}/internal/cells/${first.runId}${path}`, {
     method,
     headers: { authorization: `Bearer ${first.token}`, "content-type": "application/json" },
@@ -700,8 +710,8 @@ When("the cell makes the call {string} with its token", long, async function (ca
   });
   d.bodies.push(await r.text());
   d.statuses.push(r.status);
-  p16ctx(this).statuses.push(r.status);
-});
+  p16ctx(world).statuses.push(r.status);
+}
 
 When("the cell asks the cell API for checks on that commit", long, async function () {
   const c = ctx(this);

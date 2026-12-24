@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, parseRepoConfig } from "./repo-config.ts";
+import { parse } from "yaml";
+import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, mergeCheckName, parseRepoConfig } from "./repo-config.ts";
+import { mergeCheckBranch } from "../watcher/merge-check.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -74,6 +76,26 @@ describe("parseRepoConfig", () => {
     }
   });
 
+  test("merge_check names a GitHub check, and is unset when it's missing (#1073)", () => {
+    assert.equal(parseRepoConfig(valid).mergeCheck, undefined);
+    assert.equal(parseRepoConfig(`${valid}merge_check: merge-check\n`).mergeCheck, "merge-check");
+  });
+
+  test("a merge_check that isn't a check's name makes the config invalid, naming it (#1073)", () => {
+    for (const bad of ["''", "'  '", "3", "[merge-check]", "null"]) {
+      assert.throws(() => parseRepoConfig(`${valid}merge_check: ${bad}\n`), (e: unknown) => e instanceof ConfigError && e.key === "merge_check", bad);
+    }
+  });
+
+  test("mergeCheckName reads merge_check alone, null when it's missing or wrong or there's no config (#1073)", () => {
+    assert.equal(mergeCheckName(null), null);
+    assert.equal(mergeCheckName("merge_check: merge-check\n"), "merge-check");
+    assert.equal(mergeCheckName("merge_check:  ci \n"), "ci");
+    assert.equal(mergeCheckName("merge_check: ''\n"), null);
+    assert.equal(mergeCheckName("merge_check: [\n"), null);
+    assert.equal(mergeCheckName("commands:\n  test: npm test\n"), null);
+  });
+
   test("ci_pending_minutes is 60 when it's missing, and reads through when set (PBI 853)", () => {
     assert.equal(parseRepoConfig(valid).ciPendingMinutes, 60);
     assert.equal(parseRepoConfig(`${valid}ci_pending_minutes: 90\n`).ciPendingMinutes, 90);
@@ -105,6 +127,14 @@ describe("parseRepoConfig", () => {
     assert.equal(c.bdd.report, "reports/bdd.ndjson");
     // PBI 1031: the full BDD suite runs past 40 minutes in a cell.
     assert.equal(c.commandTimeoutMinutes, 90);
+  });
+
+  test("the merge check this repo's config names is a job that runs on the merge-check/ branches (#1073)", () => {
+    // The poller waits for a check by that name, so with none every PR behind main would wait for good.
+    const read = (...p: string[]) => readFileSync(join(import.meta.dirname, "..", "..", ...p), "utf8");
+    const wf = parse(read(".github", "workflows", "merge-check.yml")) as { on: { push: { branches: string[] } }; jobs: Record<string, { name?: string }> };
+    assert.deepEqual(Object.entries(wf.jobs).map(([id, job]) => job.name ?? id), [parseRepoConfig(read(".factory", "config.yml")).mergeCheck]);
+    assert.ok(wf.on.push.branches.some((b) => mergeCheckBranch(1).startsWith(b.replace("**", ""))), String(wf.on.push.branches));
   });
 });
 

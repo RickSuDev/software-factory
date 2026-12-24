@@ -17,11 +17,12 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, DRAINING_BREAK, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
+import { closeStartedAttempts, DRAINING_BREAK, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
+import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
@@ -279,12 +280,18 @@ export type ClaimDecision = { kind: "approve" | "changes" | "answer" | "unlocked
  */
 export function decisionOf(decided: Decided[], unlock?: { reason: string; created_at: Date }): ClaimDecision {
   const at = (d: Date | null) => d?.getTime() ?? -Infinity;
+  // PBI 525: a sign-off by comment records the owner's whole reply, its command included. The claim carries the note.
+  const note = (r: Decided) => {
+    const said = r.answer ?? "";
+    const command = r.decision === "answer" ? null : parseCommand(said);
+    return command?.kind === r.decision ? command.text : said;
+  };
   const rows = [...decided].sort((a, b) => at(b.answered_at) - at(a.answered_at));
   const newest = (kind: Decided["decision"]) => rows.find((r) => r.decision === kind);
   const changes = newest("changes");
   const candidates = [
     ...(unlock ? [{ kind: "unlocked" as const, text: unlock.reason, at: unlock.created_at.getTime() }] : []),
-    ...(changes ? [{ kind: "changes" as const, text: changes.answer ?? "", at: at(changes.answered_at) }] : []),
+    ...(changes ? [{ kind: "changes" as const, text: note(changes), at: at(changes.answered_at) }] : []),
   ];
   // The newer of the two; an unlock wins a tie, as it did over the decision it came with.
   const request = candidates.sort((a, b) => b.at - a.at)[0];
@@ -294,7 +301,7 @@ export function decisionOf(decided: Decided[], unlock?: { reason: string; create
     return { kind: request.kind, text: request.text, ...(answer ? { answer: answer.answer ?? "" } : {}) };
   }
   const last = rows[0];
-  return last ? { kind: last.decision, text: last.answer ?? "", ...(last.base_failure ? { baseFailure: true as const } : {}) } : null;
+  return last ? { kind: last.decision, text: note(last), ...(last.base_failure ? { baseFailure: true as const } : {}) } : null;
 }
 
 function same(a: string, b: string): boolean {
@@ -692,6 +699,8 @@ const routes: Record<string, Route> = {
     // away).
     // A later claim's lease_expired says nothing about this attempt: that cell may have opened no attempt at this stage.
     // event.at and stage_run.started_at both come from the database's clock, so they compare.
+    // PBI 574: an attempt a withdrawal stopped, with ITEM_WITHDRAWN, is started fresh for the same reason: its cell was
+    // fenced mid-attempt, not stopped at a boundary.
     // PBI 423: an attempt a later push superseded, cancelling CI on its commit, was stopped with nothing left in
     // progress: the commit it waited on is pushed and the branch moved on. The next claim starts the stage afresh.
     // PBI 358: an attempt an unlock stopped worked against the scenarios the unlock threw away. Specify rewrote them and
@@ -715,7 +724,7 @@ const routes: Record<string, Route> = {
       [run.run_id, stageId, run.item_id],
     );
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && (!saysLeaseRanOut(x.message) || x.restarted);
+      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).

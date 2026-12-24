@@ -1,5 +1,8 @@
 // #756: why a failed stage attempt failed, as its failed /stage report and stage_run.failure_reason hold it. Never empty.
 
+/** #1005's live evidence, printed once as the worker starts: the change acts only when an attempt fails back to Green. */
+export const FINDINGS_REASON_LINE = "worker: a failed attempt that hands findings to its retry gives those findings as its failure reason, not its message (#1005)";
+
 /** The reason a failed attempt gets when nothing says why it failed. */
 export const FALLBACK_REASON = "unknown: no message captured";
 

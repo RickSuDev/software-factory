@@ -11,7 +11,7 @@ import type { ItemEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
-import { claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { CLAIM_KEYS, claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
@@ -848,7 +848,8 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * while the open factory PRs are below review_capacity. Each item is tried at most once a tick, so one a pin failure or
  * a failed start sent back to Queued is never claimed twice in one tick, and either ends the starts of other work.
  * A Start now item is the exception to the limit and to review_capacity: it's claimed on the tick, in a cell over the
- * limit if every slot is taken, and counts as running (PBI 712).
+ * limit if every slot is taken, and counts as running (PBI 712). PBI 1080: so is an item that an item marked Start now
+ * depends on, directly or down a chain (CLAIM_KEYS), while that item keeps its Start now and still depends on it.
  * PBI 735: the slot kept for a PR item waiting on CI is lent to the next item in claim order, at or over review_capacity
  * too, though there never to an item whose run resumes at open-pr. Once CI on the lender's PR finishes and no slot is
  * free, the tick recalls the loan. PBI 897: so is the slot kept for an InReview PR item waiting on a reviewer, recalled
@@ -861,14 +862,11 @@ async function startNext(d: TickDeps, result: TickResult) {
   )).rows[0];
   if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
   const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: boolean; broken: boolean }>(
-    `select
+    `${CLAIM_KEYS} select
        exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
-       (select count(*)::int from item i where i.state = 'InProgress' and exists (select from override o where o.scope = 'item'
-         and o.kind = 'start_now' and o.target_id = i.id and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())))
-         as running_start_now,
-       exists (select from override o join item i on i.id = o.target_id where o.scope = 'item' and o.kind = 'start_now'
-         and o.cleared_at is null and (o.expires_at is null or o.expires_at > now()) and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
+       (select count(*)::int from item i join claim_key k on k.id = i.id where i.state = 'InProgress' and k.sn) as running_start_now,
+       exists (select from item i join claim_key k on k.id = i.id where k.sn and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
     [d.now],
   )).rows[0];
@@ -933,6 +931,23 @@ async function claimFree(
   }
   const work = free > 0 ? await lendingWork(d.pool, skip) : [];
   const share = shareSlots(free, work, policy.review_capacity);
+  // PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead
+  // of the slots kept for PR work and the rest, as it comes first in the claim order. One that keeps a slot itself takes
+  // its own; any other takes first a slot the rest would take, then the last kept one. A slot lent while its PR item
+  // waits is never one (PBI 735). An item with only its own Start now takes none of them: as under PBI 712 it's claimed
+  // over the limit below, so a PR item still takes its kept slot. One that finds no free slot is claimed there too.
+  if (counts.start_now && !counts.broken) {
+    while (share.others + share.kept.length > 0) {
+      const claimed: { id?: string } = {};
+      const outcome = await startOne(d, { startNowOnly: true, startNowFromOnly: true, skip: tried }, result, claimed);
+      if (outcome === "halt") return;
+      if (outcome === "none") break;
+      const own = claimed.id === undefined ? -1 : share.kept.indexOf(claimed.id);
+      if (own >= 0) share.kept.splice(own, 1);
+      else if (share.others > 0) share.others--;
+      else share.kept.pop();
+    }
+  }
   // A kept slot whose item can't be claimed now, one held by a running dependency say, stays empty. Each item is tried once.
   for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
   const others = new Set([...tried, ...work.map((w) => w.id)]);
@@ -1016,16 +1031,16 @@ async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefin
 /** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
  * the one PR item a kept slot may take (PBI 711), Start now claims over the limit (PBI 712), and a claim into a lent
  * slot (PBI 735). */
-type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
- * more should start this tick.
+ * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started.
  */
-async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<"started" | "none" | "halt"> {
+async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
   let started: string | null | false;
   try {
-    started = await claimAndStart(d, opts);
+    started = await claimAndStart(d, opts, claimed);
   } catch (e) {
     if (!(e instanceof PinError)) throw e;
     // The claim rolled back. Held, the item can't come first in line again, so it never blocks the items behind it.
@@ -1060,10 +1075,11 @@ class PinError extends Error {
  * fails moves the item out of InProgress, which raises the generation past anything the launcher might have begun.
  * Null when nothing is claimable, and false when the start failed.
  */
-async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | null | false> {
+async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } = {}): Promise<string | null | false> {
   const claimed = await claimAndPin(d, opts);
   if (!claimed) return null;
   const { claim, env } = claimed;
+  out.id = claim.itemId;
   let name: string;
   try {
     name = await d.launcher.start(env);

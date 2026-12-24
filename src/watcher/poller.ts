@@ -153,9 +153,9 @@ export async function closeSplitParent(pool: pg.Pool, adapter: BacklogAdapter, p
 
 /**
  * How a Split parent's child's issue was closed, read from the issue in the repo its URL names, or else the parent's
- * (PBI 426). Null when it's open, when the backlog can't say, or when GitHub answers 404 or 410 Gone, as it does for a
- * deleted issue: the child then counts as the factory holds it, so an issue GitHub no longer shows doesn't hold back a
- * parent whose children the factory closed.
+ * (PBI 426). Null when it's open, when the backlog can't say, or when the issue was deleted, which readIssue answers as
+ * closed with no reason (PBI 579), or GitHub answers 404 or 410 Gone: the child then counts as the factory holds it, so
+ * an issue GitHub no longer shows doesn't hold back a parent whose children the factory closed.
  * Any other failed read throws, so the parent stays Split and the next poll reads again, rather than one 502 closing it
  * for good as though a child finished by hand were Not Done. Without readIssue, nothing is read.
  */
@@ -306,8 +306,8 @@ export async function pollOnce(deps: PollDeps): Promise<{ seen: number; cursor: 
 async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Promise<{ seen: number; cursor: string }> {
   const { pool, adapter, repoHost, judge, sourceId, split } = deps;
   w.step("reading the board");
-  const src = (await pool.query<{ url: string; cursor: string | null; paused: boolean; label: string | null; board_count: number | null }>(
-    "select url, cursor, paused, field_map->>'optInLabel' as label, board_count from backlog_source where id = $1", [sourceId],
+  const src = (await pool.query<{ url: string; cursor: string | null; paused: boolean; label: string | null; board_count: number | null; full_count: number | null; short_cursor: string | null }>(
+    "select url, cursor, paused, field_map->>'optInLabel' as label, board_count, full_count, short_cursor from backlog_source where id = $1", [sourceId],
   )).rows[0];
   if (!src) throw new Error(`no backlog source ${sourceId}`);
   board.name = src.url;
@@ -321,14 +321,46 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   const listed = await adapter.listEligible(src.cursor);
   // An issue number on the board twice, from two repos, resolves to its first copy, as the adapter's writes do.
   let onBoard: Map<string, FactoryItem> | undefined;
+  // The opted-in items changed since the cursor saved before short reads began, once the board reads in full again.
+  let missed: FactoryItem[] = [];
+  // The count of a read in full after short ones, saved with the cursor once this poll has listed what they missed.
+  let caughtUp: number | undefined;
+  // The count of a read that grew by more than 10% but stays short of the full count, saved with the cursor.
+  let grewTo: number | undefined;
   if (listed.board) {
     // A read holding fewer than 90% of the items the last one held is short, a page GitHub never served for example,
     // so the poll ends here, before anything is withdrawn or closed, and the next poll reads the board again (PBI 520).
     // Its count is kept all the same, so a board that really shrank is read in full by that next poll and held to it.
     const held = listed.board.length;
     const last = src.board_count;
-    await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
-    if (last !== null && held * 10 < last * 9) {
+    const full = src.full_count ?? last;
+    const short = last !== null && held * 10 < last * 9;
+    // A read short of the last full one, whether short of the last read or not, may have missed a page, and the poll
+    // after it moves the cursor past that page's changes. So the cursor before the first such read is kept, with the
+    // full read's count, and a read that holds 90% or more of that count again also lists what changed since that
+    // cursor (PBI 578). A board that really shrank stays under 90% of that count, so a read that holds more than 110%
+    // of the last read's count also lists what changed since that cursor, while keeping it, since the board may not
+    // have climbed back in full yet. A board that shrank and holds its new size lists from each poll's cursor.
+    const grew = last !== null && held * 10 > last * 11;
+    const below = src.short_cursor !== null && full !== null && held * 10 < full * 9;
+    if (short || (below && !grew)) {
+      await pool.query(
+        "update backlog_source set board_count = $2, full_count = coalesce(full_count, $3), short_cursor = coalesce(short_cursor, $4) where id = $1",
+        [sourceId, held, full, src.cursor],
+      );
+    } else if (src.short_cursor !== null) {
+      missed = listed.since?.(src.short_cursor) ?? [];
+      // A read that grew but stays under 90% of the full count keeps the old count until the poll saves its cursor, so
+      // a poll that fails to list a missed item leaves the next read growing again, and that read lists it again.
+      if (below) grewTo = held;
+      else {
+        await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, held]);
+        caughtUp = held;
+      }
+    } else {
+      await pool.query("update backlog_source set board_count = $2, full_count = $2 where id = $1", [sourceId, held]);
+    }
+    if (short) {
       throw new Error(`${board.name}: the board read held ${held} items where the last read held ${last}, under 90% of them, so the poll withdrew and closed nothing and the next poll reads the board again`);
     }
     onBoard = new Map();
@@ -354,7 +386,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
 
   // An item the factory holds that the board read left out may only be missing from that read, so its own issue is read
   // to tell whether it's withdrawn: closed, or without the opt-in label, the two grounds spec §5 names (PBI 520). A
-  // failed read throws, so the item stays put and the next poll looks again.
+  // deleted issue reads as closed (PBI 579). A failed read throws, so the item stays put and the next poll looks again.
   const leftOut = (ext: string): boolean => onBoard !== undefined && !onBoard.has(ext);
   const withdrawnIssue = async (row: Row): Promise<boolean> => {
     const repo = row.repo ?? repoFromUrl(row.run_repo_url);
@@ -389,8 +421,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    so the next poll lists it again.
   //    An item withdrawn before it was Queued that's listed again, its label back, returns to Eligible (PBI 168).
   //    An issue number listed twice, from two repos, goes in as its first copy, as the board map above keeps it.
+  //    A read in full after short ones lists the changes they missed too, older than the cursor though they are (PBI 578).
   const firsts = new Map<string, FactoryItem>();
-  for (const fi of listed.items) if (!firsts.has(fi.externalId)) firsts.set(fi.externalId, onBoard?.get(fi.externalId) ?? fi);
+  for (const fi of [...listed.items, ...missed]) if (!firsts.has(fi.externalId)) firsts.set(fi.externalId, onBoard?.get(fi.externalId) ?? fi);
   const unlisted = await each([...firsts.values()], (fi) => `listing item ${fi.externalId}`, async (fi) => {
     fetched.set(fi.externalId, fi);
     const id = await upsertItem(pool, { sourceId, externalId: fi.externalId, title: fi.title, rank: fi.rank, repo: fi.repo, issueCreatedAt: fi.createdAt });
@@ -639,7 +672,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
 
   w.step("saving the cursor");
   if (unlisted > 0) return { seen: listed.items.length, cursor: src.cursor ?? "" };
+  if (grewTo !== undefined) await pool.query("update backlog_source set board_count = $2 where id = $1", [sourceId, grewTo]);
   await pool.query("update backlog_source set cursor = $2 where id = $1", [sourceId, listed.cursor]);
+  // What short reads missed is listed, so the next poll lists from its cursor alone again.
+  if (caughtUp !== undefined) await pool.query("update backlog_source set short_cursor = null, full_count = $2 where id = $1", [sourceId, caughtUp]);
   return { seen: listed.items.length, cursor: listed.cursor };
 }
 

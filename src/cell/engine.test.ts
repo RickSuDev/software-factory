@@ -5193,6 +5193,35 @@ describe("a failed attempt's reason (#756)", () => {
     assert.deepEqual(closing(h, "red").map((r) => [r.status, r.failureReason]), [["failed", "feature file could not be parsed"]]);
   });
 
+  // #1005: a pass back to Green records the findings it hands Green as the reason, not the PR body or the agent's reply.
+  test("open-pr that finds CI failed on its head gives the failed check as the reason, not the PR body", async () => {
+    let checks = 0;
+    let greens = 0;
+    const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
+    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: null }] } : { status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+    assert.equal(await h.run(), "done");
+    const r = closing(h, "open-pr").find((x) => x.status === "failed")!;
+    assert.match(r.failureReason, /the check "unit" failed, https:\/\/ci\/unit/);
+    assert.doesNotMatch(r.failureReason, /## Problem/);
+  });
+
+  test("address that goes back to Green on a head CI failed on gives the CI failure as the reason, not the addresser's reply", async () => {
+    let checks = 0;
+    let greens = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "why?" }] },
+      script: (a, stage) => {
+        if (a.agent === "factory-pr-addresser") return { ok: true, text: "Kept it and said why" };
+        if (stage === "green" && ++greens === 1) commitWork(a.cwd, "app.txt", "fixed for CI\n");
+      } });
+    h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });
+    await h.run();
+    const r = closing(h, "address")[0];
+    assert.equal(r.status, "failed");
+    assert.match(r.failureReason, /CI failed on/);
+    assert.doesNotMatch(r.failureReason, /Kept it and said why/);
+  });
+
   test("a passed attempt carries no reason", async () => {
     const h = harness({ nextStage: "green", ctx: { prNumber: null } });
     await h.run();

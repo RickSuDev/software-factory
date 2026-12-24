@@ -19,6 +19,7 @@ import { githubBacklog, type FieldMap } from "../../src/adapters/github/backlog.
 import type { BacklogAdapter } from "../../src/adapters/types.ts";
 import { boardPriority, carriesBug } from "../../src/watcher/poller.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { pbi578, runOnceMore } from "./pbi-578.steps.ts";
 import { baseFiles, ctx as pollCtx, poll, polled, setup, type Ctx as PollCtx } from "./pbi-12.steps.ts";
 
 export const PAGE = 100;
@@ -40,6 +41,8 @@ export type Issue = {
   ext: string; repo: string; title: string; body: string; labels: string[]; priority: number | null; closed: boolean;
   updatedAt: string; blockers: Blocker[];
 };
+/** PBI 579: an answer GitHub gives in place of what was asked for: an HTTP status and its message, or a timeout. */
+export type Answer = { status: number; message: string; headers?: Record<string, string> } | { timeout: true };
 type NoProject = { page: number; how: "null" | "missing"; once: boolean };
 
 export type Board = {
@@ -69,6 +72,17 @@ export type Board = {
   closedIssues: string[];
   /** PBI 520: the comments on each issue, by number. */
   comments: Map<string, string[]>;
+  /**
+   * PBI 579: how GitHub answers the next direct reads of each issue, by number, in place of the issue: an HTTP failure
+   * such as 410 Gone, or no answer before the read times out. `times` counts down; unset, every read is answered so.
+   */
+  issueAnswers: Map<string, { answer: Answer; times?: number }>;
+  /** PBI 579: how GitHub answers a read of each repo, as `owner/name`. Unset, a repo the factory serves reads. */
+  repoAnswers: Map<string, Answer | "repo">;
+  /** PBI 579: each repo read since the poll started, as `owner/name`. */
+  repoReads: string[];
+  /** PBI 579: the repo every issue the board holds is in. Unset, odd issues are in acme/widgets and even in acme/gadgets. */
+  onlyRepo?: string;
   /** PBI 520: the error of the poll before "the poller runs once more", if it failed. */
   earlierError?: unknown;
   /** A person's change on the board, made once a poll has been served its first page. */
@@ -100,7 +114,7 @@ Before({ tags: "@pbi-470 and @db", ...long }, async function () {
   if (d) await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-BeforeStep({ tags: "@pbi-470 or @pbi-520" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-470 or @pbi-520 or @pbi-579" }, function ({ pickleStep }) {
   const b = standIn(this);
   if (b) b.stepType = pickleStep.type;
   (this as { pbi470StepType?: string }).pbi470StepType = pickleStep.type;
@@ -190,8 +204,22 @@ function client(b: Board) {
           b.failReads.set(String(params.issue_number), fails - 1);
           throw Object.assign(new Error(`GitHub fails this read of issue ${params.issue_number}: 502 Bad Gateway`), { status: 502 });
         }
+        const scripted = b.issueAnswers.get(String(params.issue_number));
+        if (scripted) {
+          if (scripted.times !== undefined && --scripted.times <= 0) b.issueAnswers.delete(String(params.issue_number));
+          throw refusal(scripted.answer, route, name);
+        }
         if (!found) throw Object.assign(new Error(`Not Found: ${name}`), { status: 404 });
         return { data: restIssue(found, repo) };
+      }
+      // PBI 579: a read of a repo, which the stand-in answers with the repo unless a step says otherwise.
+      if (route === "GET /repos/{owner}/{repo}") {
+        const repo = `${params.owner}/${params.repo}`;
+        b.repoReads.push(repo);
+        const scripted = b.repoAnswers.get(repo);
+        if (scripted !== undefined && scripted !== "repo") throw refusal(scripted, route, repo);
+        if (scripted === undefined && !b.repos.has(repo)) throw refusal({ status: 404, message: "Not Found" }, route, repo);
+        return { data: { id: 1, name: params.repo, full_name: repo, private: true, has_issues: true, owner: { login: params.owner } } };
       }
       if (route === "PATCH /repos/{owner}/{repo}/issues/{issue_number}") {
         const { found, name } = known();
@@ -215,6 +243,25 @@ function client(b: Board) {
       return { data: {} };
     },
   };
+}
+
+/**
+ * The error Octokit throws for `answer`: its HttpError, with the status and GitHub's message. A request that times out
+ * is aborted, and Octokit turns that into an HttpError with status 500 and no response (PBI 259's TimedOctokit).
+ */
+function refusal(answer: Answer, route: string, name: string): Error {
+  if ("timeout" in answer) {
+    return Object.assign(new Error("This operation was aborted"), {
+      name: "HttpError", status: 500, request: { method: route.split(" ")[0], url: `https://api.github.com/${name}` },
+      cause: Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" }),
+    });
+  }
+  const { status, message, headers = {} } = answer;
+  return Object.assign(new Error(`${message} - https://docs.github.com/rest`), {
+    name: "HttpError", status,
+    request: { method: route.split(" ")[0], url: `https://api.github.com/${name}` },
+    response: { status, url: `https://api.github.com/${name}`, headers, data: { message, documentation_url: "https://docs.github.com/rest" } },
+  });
 }
 
 /** GitHub's REST answer for one issue. */
@@ -247,7 +294,7 @@ export async function standUp(world: object, login: string, number: number, coun
   const c = pollCtx(world);
   assert.ok(await setup(c), "the poller's fakes or the test database aren't there");
   const b: Board = {
-    login, number, issues: [], asks: new Map(), depsAsked: [], reads: [], offBoard: [], issueReads: [], failReads: new Map(), closedIssues: [], comments: new Map(), repos: new Map(), held: new Map(), clock: START, c,
+    login, number, issues: [], asks: new Map(), depsAsked: [], reads: [], offBoard: [], issueReads: [], failReads: new Map(), issueAnswers: new Map(), repoAnswers: new Map(), repoReads: [], closedIssues: [], comments: new Map(), repos: new Map(), held: new Map(), clock: START, c,
     stepType: (world as { pbi470StepType?: string }).pbi470StepType,
     adapter: undefined as unknown as BacklogAdapter,
   };
@@ -271,6 +318,7 @@ export async function standUp(world: object, login: string, number: number, coun
     b.asks.clear();
     b.depsAsked.length = 0;
     b.issueReads.length = 0;
+    b.repoReads.length = 0;
     b.closedIssues.length = 0;
   };
   return b;
@@ -278,7 +326,7 @@ export async function standUp(world: object, login: string, number: number, coun
 
 function issueFor(b: Board, ext: string): Issue {
   return {
-    ext, repo: defaultRepo(Number(ext)), title: `Issue ${ext}`, body: `Lead.\n\n## Acceptance criteria\n\n- Issue ${ext} works\n`,
+    ext, repo: b.onlyRepo ?? defaultRepo(Number(ext)), title: `Issue ${ext}`, body: `Lead.\n\n## Acceptance criteria\n\n- Issue ${ext} works\n`,
     labels: [LABEL], priority: null, closed: false, updatedAt: new Date(b.clock).toISOString(), blockers: [],
   };
 }
@@ -507,6 +555,8 @@ When("a person removes the {string} label from issue {string} on the board while
 });
 
 When("the poller runs once more", long, async function () {
+  // PBI 578's polls over first-page-only reads, which may fail.
+  if (pbi578(this)) return runOnceMore(this);
   const b = await board(this);
   b.earlierError = b.c.error;
   b.c.error = undefined;

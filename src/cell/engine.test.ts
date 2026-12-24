@@ -1600,6 +1600,26 @@ describe("runCell", () => {
     assert.deepEqual(h.transitions(), []);
   });
 
+  // #1053: right after the re-run is asked for, the repo host may list no run of the re-run check: the old one is gone
+  // and the new one isn't there. `/checks` then answers none, or success on the other checks, and neither is a pass.
+  for (const others of [[], [{ name: "lint", conclusion: "success" as const, url: "https://ci/lint" }]]) {
+    test(`a re-run check the repo host doesn't list yet ends the claim through ci_pending, with ${others.length ? "another check passed" : "no check listed"} (#1053)`, async () => {
+      let rerun = false;
+      const h = harness({});
+      h.deps.api.checks = async () => (rerun ? { status: others.length ? "success" : "none", failedChecks: [] } : { status: "failure", failedChecks: [] });
+      // The GitHub repo host answers null, not [], when the commit lists no check run.
+      h.deps.api.ciChecks = async () => rerun ? (others.length ? others : null) : [...others, { name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+      h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+      assert.equal(await h.run(), "stopped");
+      assert.ok(rerun);
+      const stop = stopReport(h, "open-pr");
+      assert.deepEqual(stop.ciPending.rerun.checks, ["unit"]);
+      assert.match(stop.message, /the re-run is still running/);
+      assert.doesNotMatch(stop.message, /passed on the re-run/);
+      assert.deepEqual(h.transitions(), []);
+    });
+  }
+
   test("a re-run that still shows its old failed run once CI is read again ends the claim too (#974)", async () => {
     let rerun = false;
     const h = harness({});

@@ -15,7 +15,7 @@ import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
 import { issueRepos } from "../store/issues.ts";
-import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, mainIsRed, nextUp, prWork } from "../store/items.ts";
+import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, ITEM_WITHDRAWN, LEASE_RAN_OUT, mainIsRed, nextUp, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -137,18 +137,19 @@ export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "ch
   // PBI 292: an item In progress whose run's newest attempt is a Green attempt sent back to fix a CI failure is fixing
   // CI, with the commit CI failed on and the failed checks.
   // The last agent message is the newest non-empty one the open run's stages sent (the cell API cuts it to 500). The
-  // factory's own note on an attempt it closed (PBI 239) isn't an agent message, so Floor skips it; Run detail shows it.
+  // factory's own note on an attempt it closed (PBI 239), or one a withdrawal stopped (PBI 574), isn't an agent message, so
+  // Floor skips it; Run detail shows it.
   // A dead cell's exit code and last lines (PBI 719) stay on Run detail too: Floor cuts them off the stall check's note.
   const active = (await pool.query(
     `select i.id, i.external_id, i.title, i.state, i.held, r.next_stage as stage, r.pr_number, r.pr_url,
        (select max(started_at) from stage_run s where s.run_id = r.id) as since,
        coalesce((select sum(cost_usd) from stage_run s where s.run_id = r.id), 0)::text as cost,
-       (select split_part(message, $2, 1) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 order by ended_at desc nulls last, started_at desc limit 1) as message,
+       (select split_part(message, $2, 1) from stage_run s where s.run_id = r.id and message <> '' and left(message, length($1)) <> $1 and message <> $3 order by ended_at desc nulls last, started_at desc limit 1) as message,
        (select case when s.stage_id = 'green' then s.ci_failure end from stage_run s
          where s.run_id = r.id order by s.started_at desc, s.attempt desc limit 1) as ci_failure
      from item i left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      where i.state = 'InProgress' order by i.title`,
-    [LEASE_RAN_OUT, CELL_EXIT_DETAIL],
+    [LEASE_RAN_OUT, CELL_EXIT_DETAIL, ITEM_WITHDRAWN],
   )).rows.map(({ held, ...a }) => ({ ...a, badges: badges({ id: a.id, held }), waitsOn: [] as string[] }));
   const factory = overrides.filter((o) => o.scope === "factory").map((o) => ({ kind: o.kind, reason: o.reason }));
   // A restart being prepared (PBI 140) and a drain (PBI 316) both show how many cells still hold a live lease, counted

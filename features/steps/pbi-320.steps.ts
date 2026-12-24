@@ -293,12 +293,18 @@ When(re(`someone removes item "([^"]+)"'s dependency on item "([^"]+)" on the bo
 /** The open issue outside the scenario that a dependent whose dependency was removed still waits on. */
 const OUTSIDE = "999";
 
-/** Puts every dependency the scenario named on the board, by external id, so the next poll reads them. */
+/**
+ * Puts every dependency the scenario named on the board, by external id, so the next poll reads them. A feature that
+ * names the items whose issues are closed, in the world's `closedOnBoard`, has the board leave those out, as GitHub
+ * leaves a closed issue out of an item's open dependencies (PBI 1080).
+ */
 function syncDependencies(world: object): void {
   const fake = p89(world).fake!;
   const c = ctx(world);
+  const closed = (world as { closedOnBoard?: Set<string> }).closedOnBoard ?? new Set<string>();
   for (const [dependent, on] of c.deps) {
-    fake.setDependencies(itemOf(world, dependent).ext, [...on.map((n) => itemOf(world, n).ext), ...(c.outside.has(dependent) ? [OUTSIDE] : [])]);
+    const open = on.filter((n) => !closed.has(n));
+    fake.setDependencies(itemOf(world, dependent).ext, [...open.map((n) => itemOf(world, n).ext), ...(c.outside.has(dependent) ? [OUTSIDE] : [])]);
   }
 }
 

@@ -861,7 +861,7 @@ stateDiagram-v2
   FeatureChangeRequest --> Queued: acceptance criteria changed
   FeatureChangeRequest --> Queued: the Product Owner approves or turns down the request, and the run resumes at the stage that asked
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
-  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures
+  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed
   InProgress --> InReview: PR open, CI green
   InReview --> Queued: changes requested, or a conflict
   InReview --> Accepted: approvals met, or merged by the factory or a person
@@ -869,6 +869,7 @@ stateDiagram-v2
   NeedsInput --> Accepted: merged by the factory or a person while waiting
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
+  NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
@@ -1483,6 +1484,12 @@ stateDiagram-v2
     An item that failed its Definition of Done on <code>main</code> also returns to Accepted on its own when a re-check finds the merge no longer broke <code>main</code>,
 
     as Red main in §10 describes (PBI 369).
+
+    An item waiting in Needs input on its pending-CI question comes back on its own too, once CI on the commit the question names has passed or failed:
+
+    the factory answers the question, naming the commit and how CI ended and nobody as the one who answered, the item goes to Queued as a system event,
+
+    and its next claim goes on at the stage that asked, as after a pass or back to Green with the failed checks as findings (#964).
 
     An item withdrawn from Eligible or NotReady never passed the readiness gate,
 
@@ -2860,6 +2867,8 @@ stateDiagram-v2
 
       with a question naming each check still pending, once a last read of CI on the commit finds it still running.
 
+      Once CI on that commit has passed or failed while the question is still open, the factory answers the question itself, naming the commit and nobody as the one who answered, and the item is claimed again at the stage that asked: CI that passed goes on as after a pass, and CI that failed goes back to Green with its failed checks as findings.
+
       While a break on main stands, as Red main in §10 describes,
 
       a cell in Open PR, address or PR review doesn't wait for CI:
@@ -3010,6 +3019,26 @@ stateDiagram-v2
       a pass goes on as after a pass on that commit,
 
       and when GitHub reports that the PR merges cleanly the claim leaves the branch as it is on GitHub and pushes nothing.
+
+      The factory needn't wait for a person to answer it (#964).
+
+      The poller reads CI on the commit each unanswered pending-CI question names,
+
+      and once every check there passed, or one failed with none still running,
+
+      it answers the question itself, naming the commit and how CI ended, with nobody named as the one who answered.
+
+      The item goes back to Queued as a system event, leaves "Waiting on you", and its next claim resumes the wait as after a person's answer.
+
+      CI still running, only cancelled checks unpassed, or CI that can't be read leaves the question open,
+
+      as does a re-run of failed checks the stage waited on that hasn't shown its new run yet.
+
+      A person's answer stands, and a held item's question stays open until the first poll after its release.
+
+      A question asked before #941 names its commit in its body alone, under whatever cap it was asked, and is answered the same way.
+
+      The factory answers no other question this way.
 
       At address the threads the addresser already fixed are resolved once CI passes, without the PR addresser running again.
 
@@ -4143,6 +4172,32 @@ Feature: Export invoices to CSV
     each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
 
     So a run that passes under that fault shows which way the news got past it.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>A coverage baseline for the suite.</b>
+
+    <code>npm run coverage</code> runs the scenarios as <code>npm run bdd</code> runs them, arguments after <code>--</code> included,
+
+    and writes <code>reports/coverage-summary.json</code>: each file under <code>src/</code> with its line coverage and its branch coverage, and the totals (#726).
+
+    Code counts as covered whether a step ran it in the suite's own processes or a child process ran it, such as a BFF a scenario starts, calls and stops, or a child of that child.
+
+    A file no scenario loads is listed with nothing covered, unit tests are left out, and code outside <code>src/</code> isn't counted.
+
+    The run exits with the suite's exit code, so a run whose scenarios fail exits non-zero.
+
+    <code>npm run coverage:compare -- &lt;baseline&gt; &lt;new&gt;</code> holds a change to the suite to a baseline.
+
+    It exits 0 when no file's line or branch coverage dropped.
+
+    When one did, it exits non-zero and names each such file, with its figure in the baseline and its figure now.
+
+    A summary it can't read fails it, naming the path.
+
+    Node's own coverage, which every process under the run writes when it exits, does the measuring, so the run needs no coverage library.
+
+    A process killed outright writes none, and so does one a signal ends with no handler for it, so a server a scenario starts handles SIGTERM by exiting, as the BFF, the API and the egress proxy do, and the scenario stops it with SIGTERM.
 
     <span class="tag call">My call</span></li>
 
@@ -6161,6 +6216,13 @@ Feature: Export invoices to CSV
 
     whatever verdict the judge gave it.
 
+    This repo's own <code>.factory/dor.md</code> lists what a stage in the §6 stage table does among those rules,
+
+    and says that what a stage does is what its row in the stage table says, so a change leaving every row's words true,
+    such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604),
+
+    so the judge doesn't name §6 for an item that changes only how a stage does its work.
+
     An item whose section covers every rule the judge finds,
 
     and that passes everything else,
@@ -6515,6 +6577,10 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     The claim made once the cap has passed reads CI once more first,
 
     and asks only when CI is still running then.
+
+    The question needn't wait for a person: once CI on its commit has passed or failed, the factory answers it itself and the item is claimed again at the stage that asked,
+
+    whatever cap it was asked under, including one from a factory running code from before PBI 853 (#964).
 
     It's 60 when the key is missing.
 

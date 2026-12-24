@@ -73,6 +73,20 @@ describe("mergeCheck (#1073)", () => {
     assert.deepEqual(t.asked, []);
   });
 
+  test("a head that holds the base's tip deletes the branch an earlier check left before it merges", async () => {
+    const t = host({ c0ffee1: ["b4se002"] });
+    t.pushed("m3rg001", "c0ffee0", "b4se001");
+    assert.deepEqual(await mergeCheck(t.h, input), { kind: "merge" });
+    assert.deepEqual(t.asked, []);
+    assert.deepEqual(t.deleted, ["merge-check/pr-57"]);
+  });
+
+  test("a head that holds the base's tip with no merge check branch deletes nothing", async () => {
+    const t = host({ c0ffee1: ["b4se002"] });
+    assert.deepEqual(await mergeCheck(t.h, input), { kind: "merge" });
+    assert.deepEqual(t.deleted, []);
+  });
+
   test("a host without the merge check's calls merges a PR behind its base as before", async () => {
     assert.deepEqual(await mergeCheck(fakeRepoHost(), input), { kind: "merge" });
   });

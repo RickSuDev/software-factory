@@ -6,7 +6,8 @@
 // Only a pass on the merge of the PR's current head and the base's current tip lets the PR merge: a pass for an older
 // head or an older base doesn't count, and the pair as it is now is merged and checked instead. A failed check is
 // re-run once on GitHub, and a check that fails again is the PR's, as a finding for Green. Once the poller has read the
-// check's final result, passed or failed, it deletes the temporary branch.
+// check's final result, passed or failed, it deletes the temporary branch, and a PR whose head came to hold the base's
+// tip by another path, such as a claim that merged the base, has a branch an earlier check left deleted before it merges.
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
 import type { ChangeCause, RepoHost } from "../adapters/types.ts";
@@ -67,8 +68,12 @@ const hasCalls = (host: RepoHost): host is RepoHost & Calls =>
 export async function mergeCheck(host: RepoHost, p: MergeCheckInput, reruns?: RerunLedger, clock: Clock = realClock): Promise<MergeCheckVerdict> {
   if (!hasCalls(host)) return { kind: "merge" };
   const { repo, prNumber, headSha, base, check } = p;
-  if (await host.holdsCommit(repo, headSha, base.sha)) return { kind: "merge" };
   const branch = mergeCheckBranch(prNumber);
+  if (await host.holdsCommit(repo, headSha, base.sha)) {
+    // A branch an earlier check left, whose result was never read or was kept on failure, goes before the PR merges.
+    if (await host.branchMerge(repo, branch)) await host.deleteBranch(repo, branch);
+    return { kind: "merge" };
+  }
   const tip = await host.branchMerge(repo, branch);
   if (!tip || tip.headSha !== headSha || tip.baseSha !== base.sha) {
     const sha = await host.mergeIntoBranch({ repo, branch, baseSha: base.sha, headSha });

@@ -9,6 +9,12 @@ Feature: An item waits in the queue for the address stage until every check on i
   unfinished. That covers a check run that is queued or in progress, a commit status that is pending, and a required
   check that hasn't reported yet. Only the PR's head commit counts. Once every check run and commit status on the head
   has reached a final state, passed, failed or otherwise, the item is dispatched on the next scheduler cycle.
+  The wait keeps the limit it has today. The repo's pending-CI limit, `ci_pending_minutes` in `.factory/config.yml`
+  or 60 minutes when that is unset, still applies, counted from when the item began waiting on that head commit. Once
+  the limit has passed with a check on the head commit still unfinished, or a required check that never reported, the
+  next tick dispatches the address attempt, and its claim asks the owner about the pending CI as it does now. So
+  holding an address attempt never leaves an item stuck with nobody told. A repo host that can't be read for the
+  checks on the head commit doesn't hold the item either, as the CI wait does today.
   The board, GitHub, CI and the cells are fakes. Every scenario needs Postgres, which each test starts for itself.
 
   Background:
@@ -63,6 +69,46 @@ Feature: An item waits in the queue for the address stage until every check on i
       Then item "N" is "InProgress"
       And exactly one cell has started, for item "N"
       And item "A" is "Queued"
+
+  Rule: The hold keeps the repo's pending-CI limit, and a repo host that can't be read doesn't hold the item
+
+    @ac-1
+    Scenario Outline: Address is held just before the pending-CI limit and dispatched just after it, when <unfinished>
+      Given the repo's ".factory/config.yml" <setting>
+      And the PR's branch rules require the checks "ci" and "scenarios"
+      And item "A" has an open factory PR whose head is "c0ffee1"
+      And item "A" is Queued to address requested changes, waiting on "c0ffee1" since "2026-12-06 09:00" UTC
+      And the check run "ci" has passed on "c0ffee1"
+      And <unfinished>
+      When the clock reads "<just before>" UTC
+      And the scheduler ticks once
+      Then no cell has started for item "A"
+      And item "A" is "Queued"
+      When the clock reads "<just after>" UTC
+      And the scheduler ticks once
+      Then item "A" is "InProgress"
+      And exactly one cell has started, for item "A"
+      And that cell resumes item "A" at address
+      And that claim moves item "A" to NeedsInput with the pending-CI question about "c0ffee1"
+
+      Examples:
+        | unfinished                                                           | setting                             | just before      | just after       |
+        | the check run "scenarios" on "c0ffee1" is in progress                | has no `ci_pending_minutes` key     | 2026-12-06 09:59 | 2026-12-06 10:01 |
+        | nothing named "scenarios" ever reports on "c0ffee1"                  | sets `ci_pending_minutes` to 90     | 2026-12-06 10:29 | 2026-12-06 10:31 |
+
+    @ac-1
+    Scenario: A repo host that can't be read for the checks on the head commit doesn't hold address
+      Given item "A" has an open factory PR whose head is "c0ffee1"
+      And item "A" is Queued to address requested changes
+      And the check run "ci" on "c0ffee1" is in progress
+      When the scheduler ticks once
+      Then no cell has started for item "A"
+      And item "A" is "Queued"
+      When the repo host can't be read for the checks on "c0ffee1"
+      And the scheduler ticks once
+      Then item "A" is "InProgress"
+      And exactly one cell has started, for item "A"
+      And that cell resumes item "A" at address
 
   Rule: A pending commit status on the head commit holds the address attempt, even when every check run has finished
 

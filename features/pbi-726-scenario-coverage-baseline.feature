@@ -14,6 +14,10 @@ Feature: npm run coverage measures src/ line and branch coverage under the scena
   Scenarios tagged @db need Postgres, which each test starts for itself, so CI and cells run them. The scenario
   that measures the whole suite on `main` is tagged @local, since it runs every scenario a second time; the owner
   runs it once and the PR records the totals.
+  The baseline the PR body gives is also recorded on the branch, in
+  `docs/superpowers/spikes/2026-12-pbi-726-coverage-baseline.md`, where platform test results land. The record names
+  the commit it was measured on and gives main's totals, so a cell can check it before any PR exists, and the PR body
+  quotes it.
 
   Rule: npm run coverage writes a summary of src/ line and branch coverage under the scenarios
 
@@ -128,6 +132,14 @@ Feature: npm run coverage measures src/ line and branch coverage under the scena
 
   Rule: The PR gives main's coverage as the baseline
 
+    @ac-4
+    Scenario: The branch records main's total line and branch coverage, measured on the branch's base
+      Given this item's branch
+      When `docs/superpowers/spikes/2026-12-pbi-726-coverage-baseline.md` is read
+      Then it gives `main`'s total line coverage and total branch coverage for `src/`, as percentages from 0 to 100
+      And it says they come from `npm run coverage`
+      And the commit it says they were measured on is the branch's merge base with main
+
     @ac-4 @local
     Scenario: The PR body gives main's total line and branch coverage measured on the PR's base
       Given this item's pull request
@@ -135,6 +147,7 @@ Feature: npm run coverage measures src/ line and branch coverage under the scena
       Then it gives `main`'s total line coverage and total branch coverage for `src/`, as percentages
       And it says they come from `npm run coverage` on the PR's base commit
       And both figures match the totals `npm run coverage` writes on that base commit
+      And both figures match the ones `docs/superpowers/spikes/2026-12-pbi-726-coverage-baseline.md` records
 
   Rule: This item changes no CI workflow
 

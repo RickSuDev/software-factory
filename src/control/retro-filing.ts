@@ -35,6 +35,7 @@ import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { CloseReason } from "../adapters/types.ts";
+import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
@@ -363,6 +364,7 @@ export function writerPrompt(p: { source: RetroSource; imp: RetroImprovement; re
     "",
     'Reply with one JSON object and nothing else, in this shape: {"title": "...", "body": "...", "acceptanceCriteria": ["...", "..."]}.',
     "The title says the change to make. The body says why, and what to change, in Markdown without an acceptance criteria section. Each acceptance criterion is one testable statement, and there is at least one.",
+    ISSUE_REFERENCE_RULE,
   ].join("\n");
 }
 

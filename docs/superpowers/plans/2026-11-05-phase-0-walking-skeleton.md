@@ -527,6 +527,9 @@ A task that touches one of them follows this section and does not restate it.
      or a half-finished commit,
      so the next cell starts that stage fresh,
      as it did when such an attempt stayed `started`.
+     An attempt a withdrawal closed,
+     whose message is `ITEM_WITHDRAWN`,
+     gets no `resume` either (PBI 574).
      The exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
@@ -1076,7 +1079,7 @@ A task that touches one of them follows this section and does not restate it.
       as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, BDD_WORKERS, ...proxy }`,
       where `proxy` is the four proxy variables and `NO_PROXY` in both cases when the cell has them (Run contract 5),
       in a process group of its own,
-      stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399),
+      stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399) and 90 in this repo's own config (PBI 1031), which the worker names as it starts in `worker: the factory's own .factory/config.yml gives each command a cell runs <n> minutes (#1031)`,
       and ended once its shell exits (PBI 503):
       `sh` reads its output for 500 ms more,
       then lets the output go,
@@ -3154,6 +3157,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Cell API checks that read the lease message use `saysLeaseRanOut`, which matches either.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
+  - **Withdrawal (PBI 574).**
+    `transitionItem` moving an InProgress item to Abandoned through `withdrawn`
+    calls `closeStartedAttempts` in the same transaction with the message `ITEM_WITHDRAWN`,
+    "The item was withdrawn while this attempt ran, so the factory stopped it."
+    The attempts end at the transition's `at`, or the database's clock when it has none.
+    A lease expiry still writes `LEASE_RAN_OUT`.
   - **A cell that keeps dying (PBI 549).**
     Each expiry also counts a death on the item's open run,
     in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
@@ -9011,6 +9020,32 @@ from spec §6 rows 1 to 7:
       as when a retried row runs after the item was asked again,
       the command is ignored,
       since its author never saw that question (PBI 219).
+    - **As built in PBI 525.**
+      `decide` takes an optional `answer`,
+      which `question.answer` records in place of `d.text`,
+      and an optional `answeredAt`,
+      which `question.answered_at` records in place of the time it's applied.
+      For `/approve` and `/changes`, `applyComment` passes the comment's whole body as `answer`,
+      word for word,
+      and its `postedAt`,
+      which the GitHub adapter reads from the comment's `created_at`,
+      as `answeredAt`.
+      An `/answer` still records its text alone.
+      The decision event and its announcement keep the note alone,
+      and `decisionOf` strips the command from a sign-off answer,
+      so `/context` hands the cell the note as before.
+      A comment whose body is empty or only whitespace,
+      on an item with an open question,
+      is `ignored` and logged through `console.error`,
+      naming the item by id and issue number and the question,
+      and the question stays open.
+      `workOutbox` takes an optional `schedulePass`.
+      When a comment's `/approve` applied in its rows,
+      it runs that pass once,
+      after every row is done and committed,
+      and logs a pass that fails.
+      The worker hands it a scheduler tick that runs one at a time with the periodic tick,
+      so a free cell claims the item for Red at once.
     - While the item waits in FeatureChangeRequest,
       `/approve` and `/changes` go through `decideFeatureChange(deps, d)` instead of `decide` (PBI 365).
       Only a product owner's applies,
@@ -9157,8 +9192,9 @@ from spec §6 rows 1 to 7:
     and a held item or active override shows a badge.
     The last agent message is the newest non-empty `stage_run.message` on the item's open run that an agent sent.
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
-    so Floor skips it,
-    and Run detail still shows it on that attempt (PBI 239).
+    nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
+    so Floor skips them,
+    and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,
     to the cent,
     with `<$0.01` for a cost above zero that rounds to nothing and `$0.00` for no cost.

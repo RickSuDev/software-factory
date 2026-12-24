@@ -608,10 +608,14 @@ async function verdictOn(d: MergedCiDeps, status: Status, row: MergeRow): Promis
   // PBI 423: no check failed and none still runs, and one was cancelled, as when a later merge's push cancelled it.
   if (state === "cancelled") return { kind: "wait", why: "cancelled" };
   if (state !== "failure") return { kind: "not yet" };
+  // CI runs the scenarios on several machines, and the first to fail ends before the others. Charging it then would
+  // leave their failing tests out of the bug item, so the verdict waits for every check, for up to an hour.
+  const mergeRuns = await d.repoHost.checkRuns(repo, row.merge_sha);
+  if (mergeRuns.some((r) => r.status === "pending") && !late) return { kind: "not yet" };
 
   const parent = await d.repoHost.firstParent(repo, row.merge_sha);
   const parentRuns = parent ? await d.repoHost.checkRuns(repo, parent) : [];
-  const cmp = compareWithParent(await d.repoHost.checkRuns(repo, row.merge_sha), parentRuns);
+  const cmp = compareWithParent(mergeRuns, parentRuns);
   // A failed check still running on the first parent can't be compared yet. After an hour it counts as passed there.
   if (cmp.verdict === "undecided" && !late) return { kind: "not yet" };
   // No check failed on the merge: its only unpassed runs were cancelled, as when a later merge's push cancelled them

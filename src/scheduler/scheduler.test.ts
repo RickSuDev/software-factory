@@ -702,6 +702,18 @@ describe("scheduler", dbTest, () => {
     assert.equal(backlog.filed.length, 1);
   });
 
+  test("a red merge waits for its other checks, so its bug item names every machine's failing tests", async () => {
+    const id = await redMerge("1", "m1", "p1", [check("tests (1)", "failure"), check("tests (2)", "pending")], [check("tests (1)", "success"), check("tests (2)", "success")]);
+    await run();
+    assert.equal((await state(id)).state, "Accepted");
+    assert.equal(backlog.filed.length, 0);
+    repoHost.runs.set(`${REPO}@m1`, [check("tests (1)", "failure"), check("tests (2)", "failure"), check("ci", "failure")]);
+    await run();
+    assert.equal((await state(id)).state, "Failed");
+    const { rows } = await db.pool.query<{ failed_checks: { name: string }[] }>("select failed_checks from main_break");
+    assert.deepEqual(rows[0].failed_checks.map((c) => c.name), ["tests (1)", "tests (2)", "ci"]);
+  });
+
   test("a red merge with no failed check run, as with CI that reports statuses, is charged and files no bug item (PBI 255)", async () => {
     const id = await redMerge("1", "m1", "p1", [], []);
     await run();

@@ -911,6 +911,8 @@ stateDiagram-v2
 
     PBI 379).
 
+    So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -1075,6 +1077,26 @@ stateDiagram-v2
     a product owner comments <code>/approve</code>,
 
     or <code>/changes</code> followed by a note.
+
+    The sign-off question records the owner's whole reply word for word,
+
+    the command included,
+
+    with the time the comment was posted as when it was answered.
+
+    A reply with empty text isn't taken as the answer:
+
+    the factory logs an error,
+
+    and the question stays open.
+
+    An <code>/approve</code>, or the dashboard's Approve, starts a scheduling pass of its own,
+
+    so a free cell claims the item for Red within seconds instead of waiting for the next periodic pass.
+
+    With no cell free the item waits in SignOff,
+
+    and the first pass after a cell frees up claims it.
 
     The sign-off view lists each acceptance criterion beside the scenarios tagged with it and flags any criterion with none.
 
@@ -2203,6 +2225,12 @@ stateDiagram-v2
       <td>Product Owner</td>
 
       <td>Approves the scenarios on the PBI or in the dashboard.
+
+      For a reply on the item's issue, the factory records the reply exactly as written, such as <code>/approve</code> or <code>/changes &lt;note&gt;</code>, with the time it was answered.
+
+      A reply on the item's issue with empty text isn't recorded as the answer.
+
+      The factory logs an error, and the question stays open.
 
       The factory then locks the feature files at that commit.
 
@@ -6247,6 +6275,12 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
 
     It's 15 when the key is missing.
 
+    This repo sets it to 90, since its full BDD suite runs past 40 minutes in a cell (PBI 1031).
+
+    As it starts, the worker prints the limit its own checkout's config gives each command a cell runs, as
+    <code>worker: the factory's own .factory/config.yml gives each command a cell runs 90 minutes (#1031)</code>,
+    since the limit acts only when a command runs past it.
+
     Unlike <code>failed_recheck_hours</code>,
 
     a value that isn't a whole number above zero makes the config invalid,
@@ -6335,8 +6369,6 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     so no run outlives its call in the checkout.
 
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
-
-    This repo sets 40.
 
     <span class="tag call">My call</span></li>
 
@@ -6886,7 +6918,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The factory's own note on an attempt whose cell's lease ran out isn't an agent message,
 
-      so Floor skips it and Run detail shows it.
+      nor is its note on an attempt a withdrawal stopped (PBI 574),
+
+      so Floor skips them and Run detail shows them.
 
       An item In progress whose newest attempt is a Green attempt fixing a CI failure shows as fixing CI in place of its stage,
 
@@ -8352,7 +8386,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).</li>
+    unless the claim it ended was a restart's (PBI 239).
+
+    Nor is one a withdrawal closed (PBI 574).</li>
 
     <li><b>Stale branches.</b>
 
@@ -8437,6 +8473,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     as when a later push cancelled it,
 
     so a check cancelled on the first parent counts as one that never ran there.
+    The jobs of one matrix,
+    such as <code>tests (1)</code> and <code>tests (2)</code>,
+    count as one check,
+    which failed when any of them did.
 
     A merge whose own runs were cancelled and none failed broke nothing,
 

@@ -18,8 +18,8 @@ Feature: #712's feature file names review capacity on the factory's open PRs, no
   building, but it isn't on main, so no scenario reads it: the scenarios check the file's wording instead.
   These scenarios run on main and on every later branch, so none of them starts a nested test run. The suite that
   runs them also runs #712's own scenarios, so whether those pass is checked in the same run. Today every step of
-  #712's scenarios already matches exactly one step definition, so the scenario that checks only that is tagged
-  @regression and passes before the build.
+  #712's scenarios already matches exactly one step definition, so the scenario that checks only that carries the
+  regression tag and passes before the build.
 
   Rule: Review capacity on the factory's open PRs replaces the waiting-count brake in the file's description, rule names, scenario names and setup steps
 

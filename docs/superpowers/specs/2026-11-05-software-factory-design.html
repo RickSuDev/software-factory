@@ -911,6 +911,8 @@ stateDiagram-v2
 
     PBI 379).
 
+    So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
+
     Like any stopped attempt,
 
     such an attempt uses up none of the stage's retries (PBI 239).
@@ -1075,6 +1077,26 @@ stateDiagram-v2
     a product owner comments <code>/approve</code>,
 
     or <code>/changes</code> followed by a note.
+
+    The sign-off question records the owner's whole reply word for word,
+
+    the command included,
+
+    with the time the comment was posted as when it was answered.
+
+    A reply with empty text isn't taken as the answer:
+
+    the factory logs an error,
+
+    and the question stays open.
+
+    An <code>/approve</code>, or the dashboard's Approve, starts a scheduling pass of its own,
+
+    so a free cell claims the item for Red within seconds instead of waiting for the next periodic pass.
+
+    With no cell free the item waits in SignOff,
+
+    and the first pass after a cell frees up claims it.
 
     The sign-off view lists each acceptance criterion beside the scenarios tagged with it and flags any criterion with none.
 
@@ -2203,6 +2225,12 @@ stateDiagram-v2
       <td>Product Owner</td>
 
       <td>Approves the scenarios on the PBI or in the dashboard.
+
+      For a reply on the item's issue, the factory records the reply exactly as written, such as <code>/approve</code> or <code>/changes &lt;note&gt;</code>, with the time it was answered.
+
+      A reply on the item's issue with empty text isn't recorded as the answer.
+
+      The factory logs an error, and the question stays open.
 
       The factory then locks the feature files at that commit.
 
@@ -6886,7 +6914,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       The factory's own note on an attempt whose cell's lease ran out isn't an agent message,
 
-      so Floor skips it and Run detail shows it.
+      nor is its note on an attempt a withdrawal stopped (PBI 574),
+
+      so Floor skips them and Run detail shows them.
 
       An item In progress whose newest attempt is a Green attempt fixing a CI failure shows as fixing CI in place of its stage,
 
@@ -8352,7 +8382,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).</li>
+    unless the claim it ended was a restart's (PBI 239).
+
+    Nor is one a withdrawal closed (PBI 574).</li>
 
     <li><b>Stale branches.</b>
 

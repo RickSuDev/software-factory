@@ -682,8 +682,11 @@ Given("the newest commit on {string} is {string}", function (branch: string, sha
   ctx(this).heads.set(branch, sha);
 });
 
-Given("no lockfile has changed on {string} since the worker last polled", function (_branch: string) {
-  // No change is set between any two commits.
+Given("no lockfile has changed on {string} since the worker last polled", function (branch: string) {
+  // No change is set between any two commits, so the fill this scenario expects comes from the empty cache alone.
+  const c = ctx(this);
+  assert.ok(c.heads.has(branch), `${branch} has no newest commit`);
+  assert.deepEqual([...c.changes.values()].flat(), [], "a change on main is set, so a fill could come from it");
 });
 
 Given("the registry can't be reached", function () {

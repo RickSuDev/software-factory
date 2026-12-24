@@ -6926,14 +6926,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and an item whose stage waits on CI is still passed over (PBI 515).
     `tick` reads CI on those waiting items only when it has something to claim,
     so a full factory with no Start now item asks the repo host nothing.
-    #596: so it is with the PRs of Queued items whose run resumes at address or pr-review.
+    #596: so it is with the PRs of the items a claim could take,
+    Queued or answered and neither held nor blocked,
+    whose run resumes at address or pr-review.
     `prGone` in `src/store/pr-gone.ts` reads each such PR once, all at once,
     and the tick passes over each item whose PR answers `open: false`, merged or closed without a merge,
     whether main is red or not.
+    It logs one line for each, naming the item, the PR and its state.
     Such an item starts no cell and records no attempt,
     and is left out of the PR work, so it keeps no slot and lends none,
     and a free slot goes to the next item in claim order.
-    The poller then moves it to Accepted through `merged_while_queued`, or withdraws it.
+    The poller then moves it to Accepted, a Queued item through `merged_while_queued` and an answered one through `merged`, or withdraws it.
     A read that fails passes over nothing, so the item is claimed as before.
     A pin failure or a start that throws ends that tick's starts,
     so an item sent back to Queued isn't claimed again in the same tick.

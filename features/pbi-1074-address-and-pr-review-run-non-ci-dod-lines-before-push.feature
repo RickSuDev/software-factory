@@ -8,7 +8,10 @@ Feature: Address and PR review run the Definition of Done lines that name no CI 
   every Definition of Done line that has a `run:` command and names no CI check. When one of those lines fails,
   the stage doesn't push the commit. The failed line, with what its command printed, goes back to the PR
   addresser as a finding in the same attempt, and the addresser commits again. When its next commit passes
-  every such line, the stage pushes that commit and waits on CI as it does today. A line that names a CI check,
+  every such line, the stage pushes that commit and waits on CI as it does today. The PR addresser gets a failed
+  line at most 2 times in one attempt. When its commit after that still fails, nothing is pushed and the attempt
+  ends as failed, with the failed line and what its command printed as the reason. The stage's own retries and
+  its question to the owner then apply as they do today. A line that names a CI check,
   such as `ci: ci`, isn't run in the cell before the push: CI judges it on the pushed commit, as today.
   A commit "pushed" is one the item's branch on GitHub holds. A line "fails" when its command exits non-zero.
   These scenarios run the cell engine against a fake control plane, a fake agent, a fake repo host and a fake
@@ -81,6 +84,22 @@ Feature: Address and PR review run the Definition of Done lines that name no CI 
       Then the PR addresser's second brief names Definition of Done line 2 as a finding
       And the PR addresser's second brief doesn't name Definition of Done line 3 as a finding
 
+    @ac-1
+    Scenario: A third fix that still fails the line isn't pushed, and address's attempt ends as failed with the failed line as its reason
+      Given the PR addresser fixes the person's thread with the commit "f1x0001"
+      And line 2's command fails at "f1x0001" with exit code 1
+      And given the failed line, the PR addresser commits "f1x0002" on top of "f1x0001"
+      And line 2's command fails at "f1x0002" with exit code 1
+      And given the failed line again, the PR addresser commits "f1x0003" on top of "f1x0002"
+      And line 2's command fails at "f1x0003" with exit code 1, printing "docs/notes.md:9 uses a closing word before an issue number"
+      When the next claim's cell runs from address
+      Then the item's branch on GitHub never had "f1x0001", "f1x0002" or "f1x0003" as its head
+      And the PR addresser ran 3 times in address's first attempt
+      And address attempt 1 ended as failed
+      And the failure reason of address attempt 1 contains "Prose rules hold"
+      And the failure reason of address attempt 1 contains "docs/notes.md:9 uses a closing word before an issue number"
+      And address attempt 1 counts against the address stage's retries
+
   Rule: During PR review, the PR addresser's fix that fails a Definition of Done line naming no CI check isn't pushed, and the failed line goes back to the PR addresser as a finding
 
     Background:
@@ -124,6 +143,23 @@ Feature: Address and PR review run the Definition of Done lines that name no CI 
       And no pr-review attempt ended as failed
       And the owner is asked no question
       And the item doesn't move to NeedsInput
+
+    @ac-2
+    Scenario: A third fix that still fails the line isn't pushed, and pr-review's attempt ends as failed with the failed line as its reason
+      Given the PR addresser fixes "Rename this variable." with the commit "f1x0001"
+      And line 2's command fails at "f1x0001" with exit code 1
+      And given the failed line, the PR addresser commits "f1x0002" on top of "f1x0001"
+      And line 2's command fails at "f1x0002" with exit code 1
+      And given the failed line again, the PR addresser commits "f1x0003" on top of "f1x0002"
+      And line 2's command fails at "f1x0003" with exit code 1, printing "docs/notes.md:9 uses a closing word before an issue number"
+      When the next claim's cell runs from pr-review
+      Then the item's branch on GitHub never had "f1x0001", "f1x0002" or "f1x0003" as its head
+      And the PR addresser ran 3 times in pr-review's first attempt
+      And the PR reviewer ran 1 time in pr-review's first attempt
+      And pr-review attempt 1 ended as failed
+      And the failure reason of pr-review attempt 1 contains "Prose rules hold"
+      And the failure reason of pr-review attempt 1 contains "docs/notes.md:9 uses a closing word before an issue number"
+      And pr-review attempt 1 counts against the pr-review stage's retries
 
   Rule: A commit that passes every Definition of Done line naming no CI check is pushed, and the stage waits on CI as today
 

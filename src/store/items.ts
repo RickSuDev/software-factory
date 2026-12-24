@@ -537,7 +537,8 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
  * CLAIM_KEYS), then answered SignOff and NeedsInput items before Queued ones, then the lowest queue key: the latest
  * Move up or Move down's, or else the oldest issue, then the backlog rank for items with no issue time (PBI 265, PBI
  * 514). Held items and
- * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item, and a claim never waits.
+ * items with an open dependency are skipped. SKIP LOCKED means two concurrent claims never get the same item. When every claimable item is row locked, the claim
+ * waits up to CLAIM_LOCK_WAIT_MS for the first one's lock, then picks again (#775).
  * The claim raises the generation by 1 (Run contract 2) and reuses the item's open run, or starts one at understand.
  * With `only`, only those items can be claimed (PBI 711). With `bugOnly`, only the bug item of a standing break is
  * claimed (PBI 562). With `startNowOnly`, only an item marked Start now is claimed (PBI 712). With `noOpenPr`, no item
@@ -548,8 +549,18 @@ export async function factoryQueue(c: pg.Pool | pg.PoolClient): Promise<{ id: st
 export async function claimNext(
   c: pg.PoolClient, owner: string, now: Date, opts: ClaimFilter = {},
 ): Promise<{ itemId: string; runId: string; generation: number } | null> {
-  const pick = await c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, claimParams(opts));
-  if (pick.rowCount === 0) return null;
+  const pickNext = () => c.query<{ id: string }>(`${CLAIM_KEYS} select i.id ${CLAIMABLE} limit 1 for update of i skip locked`, claimParams(opts));
+  let pick = await pickNext();
+  if (pick.rowCount === 0) {
+    // #775: every claimable item, if any, is row locked by another session, as one that holds it for a moment or a
+    // terminated worker's backend that is still exiting. The claim waits for the first in claim order, on Postgres's
+    // lock_timeout and not on a timer, then picks again, so a lock let go within CLAIM_LOCK_WAIT_MS skips no item.
+    const first = (await nextUp(c, 1, opts))[0];
+    if (!first) return null;
+    if (!(await waitForRow(c, first.id))) return null;
+    pick = await pickNext();
+    if (pick.rowCount === 0) return null;
+  }
   const itemId = pick.rows[0].id;
   // The wait the item's last claim ended on, while CI on the commit its stage pushed was still running (PBI 515), read
   // before this claim's own transition becomes the last. #941: a pending-CI question the item was answered on names the
@@ -592,6 +603,38 @@ export async function claimNext(
     if (seen) await c.query("update run set reviews_seen_at = $2 where id = $1", [runId, seen]);
   }
   return { itemId, runId, generation: lease.rows[0].lease_generation };
+}
+
+/** How long a claim waits for the row lock of the first claimable item, when another session holds every one's (#775). */
+export const CLAIM_LOCK_WAIT_MS = 2_000;
+
+/** The worker prints this as it starts, the live evidence for #775's wait, which acts only when a claimable row is locked. */
+export const CLAIM_LOCK_WAIT_LINE =
+  `worker: a claim that finds every claimable item row locked waits up to ${CLAIM_LOCK_WAIT_MS} ms for the first one's lock, then picks again (#775)`;
+
+/**
+ * Waits up to CLAIM_LOCK_WAIT_MS for item `id`'s row lock, under a savepoint, so a wait that times out leaves the
+ * claim's transaction as it was. False when the lock wasn't free in time, and the item is left to the next tick. The
+ * lock, once taken, stays with the claim's transaction until it ends.
+ */
+async function waitForRow(c: pg.PoolClient, id: string): Promise<boolean> {
+  const was = (await c.query<{ t: string }>("select current_setting('lock_timeout') as t")).rows[0].t;
+  await c.query("savepoint claim_lock_wait");
+  try {
+    await c.query(`set local lock_timeout = ${CLAIM_LOCK_WAIT_MS}`);
+    await c.query("select id from item where id = $1 for update", [id]);
+    await c.query("release savepoint claim_lock_wait");
+    await c.query("select set_config('lock_timeout', $1, true)", [was]);
+    return true;
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    // 55P03: lock_timeout ran out. 40P01: a deadlock, which Postgres broke by failing this wait.
+    if (code !== "55P03" && code !== "40P01") throw e;
+    await c.query("rollback to savepoint claim_lock_wait");
+    await c.query("release savepoint claim_lock_wait");
+    console.warn(`claim: item ${id} was row locked by another session for over ${CLAIM_LOCK_WAIT_MS} ms, so this claim left it to the next tick`);
+    return false;
+  }
 }
 
 /**

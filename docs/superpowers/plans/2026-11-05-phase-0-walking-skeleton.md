@@ -6233,6 +6233,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   So while a claim runs, `holds()` alone stands for the lock check,
   with the connection's `error` and `end` events.
   Once the query has its turn, the connection's `query_timeout` of twice `LOCK_CHECK_MS` bounds it.
+  #775: when the pick finds no free claimable item, `claimNext` takes the first claimable one from `nextUp`,
+  and, under a savepoint, waits for its row lock with `lock_timeout` set to `CLAIM_LOCK_WAIT_MS`, 2 seconds.
+  It then picks again.
+  A wait that times out rolls back to the savepoint, logs that the item was row locked too long, and claims nothing.
+  The wait runs in Postgres, not on a timer, so the worker's clock still sets every timer it has.
+  `src/store/leases.test.ts` covers it.
   `withTxOn` in `src/store/db.ts` runs a transaction on a client the caller holds,
   and a tick without `claimTx` claims through `withTx` on its pool as before.
   `src/worker/takeover.ts` holds the takeover log.

@@ -35,6 +35,7 @@ import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { commandTimeoutLine } from "../config/repo-config.ts";
 import { readFileSync } from "node:fs";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
+import { CLAIM_LOCK_WAIT_LINE } from "../store/items.ts";
 import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
@@ -715,6 +716,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(commandTimeoutLine(ownConfig()));
   // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
   console.log(FINDINGS_REASON_LINE);
+  // #775: the live evidence for the claim's wait on a locked row, which acts only when every claimable item is locked.
+  console.log(CLAIM_LOCK_WAIT_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

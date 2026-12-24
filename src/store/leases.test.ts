@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { withTx } from "./db.ts";
-import { claimNext, closeStartedAttempts, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease, reviewsSeenAtClaim, transitionItem } from "./items.ts";
+import { CLAIM_LOCK_WAIT_MS, claimNext, closeStartedAttempts, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_EXPIRY_MS, LEASE_RAN_OUT, releaseLease, renewLease, reviewsSeenAtClaim, transitionItem } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const t0 = new Date("2026-11-06T10:00:00Z");
@@ -253,5 +253,65 @@ describe("leases", dbTest, () => {
     ]);
     assert.notEqual(ITEM_WITHDRAWN, LEASE_RAN_OUT);
     assert.match(ITEM_WITHDRAWN, /\bwithdrawn\b/i);
+  });
+  /** A session apart from the claim's that holds `id`'s row lock until the returned function lets it go. */
+  async function holdRow(id: string): Promise<() => Promise<void>> {
+    const c = await db.pool.connect();
+    await c.query("begin");
+    await c.query("select id from item where id = $1 for update", [id]);
+    let done = false;
+    return async () => {
+      if (done) return;
+      done = true;
+      await c.query("rollback");
+      c.release();
+    };
+  }
+
+  test("#775: a claim waits for a claimable item another session holds the row lock of for a moment, and claims it", async () => {
+    const id = await item("Queued");
+    const release = await holdRow(id);
+    const letGo = setTimeout(() => void release(), 200);
+    try {
+      const started = Date.now();
+      assert.equal((await claim())?.itemId, id);
+      assert.ok(Date.now() - started >= 150, "the claim didn't wait for the row lock");
+      assert.equal((await row(id)).state, "InProgress");
+    } finally {
+      clearTimeout(letGo);
+      await release();
+    }
+  });
+
+  test("#775: a claim gives up on a row lock held longer than CLAIM_LOCK_WAIT_MS, claims nothing and leaves its transaction usable", async () => {
+    const id = await item("Queued");
+    const release = await holdRow(id);
+    try {
+      const started = Date.now();
+      const got = await withTx(db.pool, async (c) => {
+        const claimed = await claimNext(c, "cell-a", t0);
+        // The transaction goes on after the wait timed out.
+        await c.query("select 1");
+        return claimed;
+      });
+      assert.equal(got, null);
+      assert.ok(Date.now() - started >= CLAIM_LOCK_WAIT_MS - 50, "the claim gave up before CLAIM_LOCK_WAIT_MS");
+      assert.equal((await row(id)).state, "Queued");
+    } finally {
+      await release();
+    }
+  });
+
+  test("#775: a claim doesn't wait on a locked item while a free claimable one is there", async () => {
+    const locked = await item("Queued", "priority = 1");
+    const free = await item("Queued", "priority = 2");
+    const release = await holdRow(locked);
+    try {
+      const started = Date.now();
+      assert.equal((await claim())?.itemId, free);
+      assert.ok(Date.now() - started < CLAIM_LOCK_WAIT_MS, "the claim waited on the locked item");
+    } finally {
+      await release();
+    }
   });
 });

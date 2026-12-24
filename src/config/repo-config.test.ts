@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { ciPendingCapMs, ConfigError, failedRecheckHours, liveEvidenceHours, mergeCheckName, parseRepoConfig } from "./repo-config.ts";
+import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, mergeCheckName, parseRepoConfig } from "./repo-config.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -113,6 +113,8 @@ describe("parseRepoConfig", () => {
   test("this repo's own .factory/config.yml parses", () => {
     const c = parseRepoConfig(readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8"));
     assert.equal(c.bdd.report, "reports/bdd.ndjson");
+    // PBI 1031: the full BDD suite runs past 40 minutes in a cell.
+    assert.equal(c.commandTimeoutMinutes, 90);
   });
 });
 
@@ -134,4 +136,27 @@ describe("live_evidence_hours (PBI 960)", () => {
       assert.equal(liveEvidenceHours(`${valid}live_evidence_hours: ${bad}\n`), 24);
     });
   }
+});
+
+describe("commandTimeoutLine (#1031)", () => {
+  test("names the minutes the config gives each command a cell runs", () => {
+    assert.equal(commandTimeoutLine(`${valid}command_timeout_minutes: 90\n`),
+      "worker: the factory's own .factory/config.yml gives each command a cell runs 90 minutes (#1031)");
+  });
+
+  test("names the default 15 when the key is missing or there's no config", () => {
+    for (const text of [valid, null]) assert.match(commandTimeoutLine(text), / 15 minutes /);
+  });
+
+  test("names the error, not a limit, when the value is wrong, since a cell blocks its run on that config", () => {
+    for (const bad of ["-3", "90m"]) {
+      assert.equal(commandTimeoutLine(`${valid}command_timeout_minutes: ${bad}\n`),
+        "worker: .factory/config.yml: missing or invalid command_timeout_minutes, so a cell blocks its run (#1031)");
+    }
+  });
+
+  test("this repo's own config gives 90 minutes", () => {
+    const own = readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8");
+    assert.match(commandTimeoutLine(own), / 90 minutes /);
+  });
 });

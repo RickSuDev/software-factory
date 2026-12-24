@@ -5761,7 +5761,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It keeps at most 50 calls, cuts each tool name to 200 characters,
     and each string in an input, keys included, to 1,000, keeping at most 50 items of any list,
     so a denied `Write` never stores its whole file.
-    Each NUL becomes U+FFFD, since Postgres refuses NUL in `jsonb` and one denied call would otherwise fail the whole report.
+    Each NUL and each unpaired surrogate becomes U+FFFD, since Postgres refuses both in `jsonb` and one denied call would otherwise fail the whole report.
     Another stage's report sends neither, and stores null in both.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.

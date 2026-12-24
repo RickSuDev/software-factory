@@ -177,7 +177,8 @@ function ciTags(): string {
  * files of the scenario named `name`, and gives back its Cucumber Messages report.
  */
 async function dryRun(tags: string, name: string): Promise<string> {
-  const r = await nestedRun({ cwd: repo, paths: [], args: ["--dry-run", "--tags", tags, "--name", exactName(name)] });
+  // It runs no scenario and loads a handful of step files, so it doesn't wait for a nested-run slot.
+  const r = await nestedRun({ cwd: repo, paths: [], args: ["--dry-run", "--tags", tags, "--name", exactName(name)], slot: false });
   if (r.status !== 0) throw new Error(`cucumber-js couldn't list CI's scenarios (code ${r.status}):\n${r.out}`);
   return r.report;
 }

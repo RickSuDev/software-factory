@@ -438,6 +438,11 @@ const NAMED_WAYS: { way: string; re: RegExp }[] = [
   { way: "cucumber-js's bin", re: /["'`]@cucumber["'`]\s*,\s*["'`]cucumber["'`]\s*,\s*["'`]bin["'`]/ },
   { way: "npm run bdd", re: /["'`]run["'`]\s*,\s*(?:["'`]-[\w-]+["'`]\s*,\s*)*["'`]bdd(?::repeat)?["'`]/ },
   { way: "npm run bdd", re: /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](?:npx\s+cucumber-js|npm\s+run\s+bdd)/ },
+  // Inside a shell string: at the start of a string a call takes, at a line's start in a script, or after `;`, `&&`,
+  // `||`, `|` or `$(`, and followed by its arguments, a redirect or the string's end. Config strings such as
+  // `run: npm run bdd` or a setting's value, step texts that quote the command mid-sentence, and messages that name it
+  // start nothing, so they don't match.
+  { way: "npm run bdd", re: /(?:[(,]\s*["'`]|^[ \t]*|[;&|]\s*|\$\(\s*)npm\s+run\s+(?:-[\w-]+\s+)*bdd(?::repeat)?(?=\s*(?:--|[;&|>"'`]|$))/m },
 ];
 
 /** Other ways to start cucumber-js: its API, the scripts behind npm run bdd, or the run behind them. */

@@ -63,7 +63,7 @@ Feature: The #157 standby takeover scenario passes every time in a cell and on C
       And the run reports "The standby's log has one timed line each for retrying the lock, taking it and launching the item's cell" as passed
       And `docker inspect` on the cell shows it was never stopped for running out of memory
 
-  Rule: CI runs the standby takeover scenario 3 times in a row, and every run passes
+  Rule: CI runs the standby takeover scenario 3 times in a row, the owner 20, and every run passes
 
     # Passes at Red: the flake doesn't come on demand, and 3 of 3 runs pass on a quiet machine. The scenario guards it
     # on CI, where the rest of the suite runs beside it.
@@ -72,6 +72,14 @@ Feature: The #157 standby takeover scenario passes every time in a cell and on C
       When the owner runs bdd:repeat 3 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
       Then the script exits with code 0
       And the script reports that 3 of 3 runs passed
+      And the script names no run as failed
+
+    # CI runs it 3 times, as no scenario CI runs repeats one more often (#681). The owner keeps the 20-run check.
+    @ac-2 @db @regression @local @serial
+    Scenario: The standby takeover scenario passes on each of 20 runs back to back, as CI runs it
+      When the owner runs bdd:repeat 20 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
+      Then the script exits with code 0
+      And the script reports that 20 of 20 runs passed
       And the script names no run as failed
 
   Rule: When the standby hasn't launched item "H"'s cell by the limit, the failure says whether the lock was still held in Postgres or the standby made no retry

@@ -89,12 +89,24 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "A dry run of one practice feature in an empty temp directory, which loads no step file at all, only to read the feature's report.",
   },
   {
+    file: "features/steps/pbi-519.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the whole suite inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-548.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the whole suite inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
+  },
+  {
     file: "features/steps/pbi-649.steps.ts",
     reason: "It checks `npm run bdd`'s watchdog over practice suites, so it starts `npm run bdd` itself.",
   },
   {
     file: "features/steps/pbi-681.steps.ts",
     reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
+  },
+  {
+    file: "features/steps/pbi-798.steps.ts",
+    reason: "A @local step that runs `npm run bdd` and `npm run bdd:repeat` over the suite or some of its scenarios inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
   },
   {
     file: "features/steps/pbi-876.steps.ts",

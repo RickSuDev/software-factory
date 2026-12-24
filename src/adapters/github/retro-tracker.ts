@@ -2,6 +2,7 @@
 // installation token.
 import type { CloseReason } from "../types.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "../../control/retro-filing.ts";
+import type { FlakyTracker } from "../../control/flaky-filing.ts";
 import type { GitHubClient } from "./repo-host.ts";
 
 /** The most pages of 100 issues read when looking for the issues that might cover a problem. */
@@ -101,5 +102,29 @@ export function githubPullDiff(client: () => Promise<Pick<GitHubClient, "request
       if (status(e) === 404 || status(e) === 406 || status(e) === 422) return null;
       throw e;
     }
+  };
+}
+
+/** The most pages of 100 comments read on one issue when looking for a flaky-test comment the factory made (#1065). */
+const MAX_COMMENT_PAGES = 10;
+
+/**
+ * #1065: the FlakyTracker on `client`: the RetroTracker's issues, comments and labels, and each issue's comments read
+ * back.
+ */
+export function githubFlakyTracker(client: () => Promise<Pick<GitHubClient, "request">>): FlakyTracker {
+  const t = githubRetroTracker(client);
+  return {
+    issuesWithLabel: t.issuesWithLabel, fileIssue: t.fileIssue, comment: t.comment, label: t.label, createLabel: t.createLabel,
+    async comments(repo, number) {
+      const gh = await client();
+      const out: string[] = [];
+      for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
+        const data = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...parts(repo), issue_number: number, per_page: 100, page })).data as { body?: string | null }[];
+        out.push(...data.map((c) => c.body ?? ""));
+        if (data.length < 100) break;
+      }
+      return out;
+    },
   };
 }

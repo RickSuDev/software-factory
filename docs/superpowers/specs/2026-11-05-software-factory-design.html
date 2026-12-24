@@ -863,10 +863,11 @@ stateDiagram-v2
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
   NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed
   InProgress --> InReview: PR open, CI green
-  InReview --> Queued: changes requested, or a conflict
+  InReview --> Queued: changes requested, a conflict, or a failed merge check
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
+  Queued --> Accepted: merged by a person while waiting at address or PR review
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
@@ -1437,6 +1438,40 @@ stateDiagram-v2
 
     so its slot goes to no other item (PBI 711).
 
+    Before it claims a Queued item whose run resumes at address or PR review,
+
+    or a Sign-off or Needs input item there whose question was answered,
+
+    the scheduler reads the item's PR.
+
+    One that has merged,
+
+    or closed without a merge,
+
+    leaves the stage nothing to do,
+
+    so the item is passed over:
+
+    no cell starts for it,
+
+    no attempt is recorded,
+
+    and it keeps no slot,
+
+    and the scheduler logs one line naming the item, the PR and its state,
+
+    so a free slot goes to the next item in claim order.
+
+    A held or blocked item isn't claimed, so its PR isn't read.
+
+    The poller then moves it to Accepted,
+
+    or withdraws it for a close.
+
+    A PR whose state the scheduler can't read holds nothing back,
+
+    and the item is claimed as before (#596).
+
     An item that a final-stage item depends on,
 
     directly or through other items,
@@ -1534,6 +1569,10 @@ stateDiagram-v2
     during address for example,
 
     or while it waits in Needs input after its PR opened,
+
+    or while it waits Queued with its PR open,
+
+    sent back to address or waiting for PR review (#596),
 
     counts the same way:
 
@@ -2622,6 +2661,20 @@ stateDiagram-v2
 
       and the cell doesn't run the line's command (#807).
 
+      A failed <code>dod.md</code> line about the PR body stays at Open PR, since Green changes the branch and can't fix a PR body (#1075).
+
+      When every line about the branch passes, the attempt fails, and the next attempt's agent gets the line's finding and writes the body again on the same commit.
+
+      That attempt checks only the lines about the PR body again, so CI doesn't run again, and a body that passes opens the PR at that commit.
+
+      When the retries are spent and the body still fails, the item goes to Needs input with the finding and the body, not to Failed.
+
+      A failed line about the branch beside it still sends the item to Green, with the branch's findings alone, and Open PR's next brief holds the body's finding.
+
+      A PR review whose Definition of Done check fails only lines about the PR body, as when the addresser's fix renames the log line the body names, sends the item back to Open PR with the finding, not to Green.
+
+      Each Open PR attempt stores the body's findings its brief holds, so a claim that ends before Open PR runs again keeps them.
+
       CI still running on that commit ends the claim through <code>ci_pending</code>,
 
       as for any stage that pushed a commit (PBI 515).
@@ -2977,7 +3030,9 @@ stateDiagram-v2
 
       A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,
 
-      or can't yet say whether it does (PBI 809).
+      or can't yet say whether it does (PBI 809),
+
+      or when a failed merge check sent the item back (#1073).
 
       When GitHub reports that the PR merges cleanly,
 
@@ -3108,6 +3163,30 @@ stateDiagram-v2
       That claim reads CI on the commit as the re-run leaves it and asks for no second re-run.
 
       A re-run that passed goes on as after a pass.
+
+      A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
+
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+
+      The factory creates the label just before its first filing in a repo that lacks it.
+
+      A test that failed several checks on one commit is one occurrence, so it gets one issue or one comment listing each of those checks.
+
+      At most 20 tests of one check run are filed, and the message says so of each test past them.
+
+      When an open issue labelled <code>flaky</code> already names the test, the factory comments there with the new occurrence instead, and files nothing.
+
+      A closed issue, or an open one without the label, doesn't count.
+
+      Each check run is filed or commented on once at most, however often the same re-run result is read, even after the issue it filed was closed.
+
+      A re-run that fails again is a real failure, so nothing is filed for it.
+
+      The control plane files only for a check it re-ran itself on one of the run's own commits, and only once that check reads as passed there, so a cell can't file a flaky issue for any other check.
+
+      Filing that fails is said in the stage's message, and the stage goes on as after a pass.
+
+      The worker prints a line as it starts saying it files flaky-test issues for CI re-runs that pass, as #1065's live evidence.
 
       One that failed again is charged as before,
 
@@ -3421,6 +3500,12 @@ stateDiagram-v2
 
       and leaves the item for the poller or the webhook to move to Accepted (PBI 194).
 
+      The scheduler doesn't claim an item at address or PR review whose PR it reads as merged or closed.
+
+      It starts no cell, records no attempt and leaves the item for the poller to move.
+
+      When it can't read the PR's state, it claims as before (#596).
+
       A merge or a close while the stage waits for CI on the addresser's fix ends the stage as failed,
 
       naming the PR,
@@ -3645,7 +3730,93 @@ stateDiagram-v2
 
       logs GitHub's message as a system event,
 
-      and the next poll tries again (PBI 181).</td>
+      and the next poll tries again (PBI 181).
+
+      When the repo's config names a merge check,
+
+      the poller merges a PR whose head doesn't hold the tip of its base only once that check has passed on the merged result,
+
+      so two PRs that each pass CI alone can't leave the base red together (#1073).
+
+      The merge check is the name of a GitHub check, not a command, and the factory runs nothing for it.
+
+      For a PR that meets every other merge condition and is behind its base,
+
+      the poller has GitHub merge the PR's head into the base's tip on the temporary branch <code>merge-check/pr-&lt;number&gt;</code>, through GitHub's API,
+
+      and reads the named check on that merge commit as it reads any other check.
+
+      The temporary branch is never pushed at the base's tip or at the PR's head,
+
+      since GitHub runs CI on each push and a workflow that cancels a branch's older run would leave a cancelled run on that commit,
+
+      which would stop the base's tip from reading as green.
+
+      So it first takes a commit of the factory's own with the base's tree, GitHub merges the head into that,
+
+      and the branch ends on a commit with the merge's tree whose parents are the base's tip and the PR's head.
+
+      No process of the factory checks out or runs the PR's code for this,
+
+      and the PR's own branch is left as it is.
+
+      A pass on the merge of the PR's current head and the base's current tip lets the poller merge the PR,
+
+      with no full CI run on the branch first.
+
+      A pass for an older head or an older base doesn't count,
+
+      and the pair as it is now is merged and checked instead.
+
+      A failed check is re-run once on GitHub.
+
+      A cancelled run proves nothing, so the poller has GitHub merge the same pair again, and the check runs on the new commit.
+
+      When it fails again,
+
+      an In review item goes back to Queued at Green,
+
+      and its next claim merges the base and gives Green the failure as a finding naming the check,
+
+      its output,
+
+      the PR's head and the base's tip.
+
+      The poller deletes the temporary branch once the check failed for good,
+
+      or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
+
+      It also deletes a temporary branch an earlier check left once the PR's head holds the base's tip, before that PR merges.
+
+      When a person merges or closes the PR, or the factory closes it, the factory deletes the temporary branch too.
+
+      It also deletes the branch when GitHub can't merge the pair, such as on a conflict, and the next poll reads the PR again.
+
+      Only the last commit on the branch runs CI, since the commits before it carry <code>[skip ci]</code>.
+
+      While GitHub lists no check by that name on the merge commit, the poller logs at each poll which check it waits for,
+
+      so a wrong name in the config shows.
+
+      A PR whose head holds the base's tip,
+
+      or one in a repo whose config names no merge check,
+
+      merges as before.
+
+      In this repo, <code>npm run merge-check</code> is the quick check for it:
+
+      a cucumber-js dry run of every feature file that fails on a step two step files define,
+
+      naming the step and both files,
+
+      on a step no step file defines, naming the feature files that use it,
+
+      and on a feature file cucumber-js can't load,
+
+      then the type check and the unit tests.
+
+      It fails when any of the three does.</td>
       
       <td>Item moves to Failed,
 
@@ -6388,7 +6559,8 @@ commands:                       # what the SOP's cmd checks call
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
 command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
 live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence
-ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks</pre>
+ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks
+merge_check: merge-check        # optional: the GitHub check that must pass on the merged result of a PR behind its base</pre>
 
   <ul>
 
@@ -6612,6 +6784,22 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
 
     and the readiness check's failed line names <code>live_evidence_hours</code> (PBI 960).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Merge check.</b>
+
+    <code>merge_check</code> names the GitHub check that must pass on GitHub's merge of a PR's head into its base's tip
+
+    before the poller merges a PR that is behind its base, as the poller's merge in this section describes.
+
+    The poller reads it from the config at the base's tip.
+
+    With no key, a PR behind its base merges as before.
+
+    A value that isn't a check's name makes the config invalid,
+
+    and the readiness check's failed line names <code>merge_check</code> (#1073).
 
     <span class="tag call">My call</span></li>
 
@@ -8663,7 +8851,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     or a claim at address,
 
-    skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
+    skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809),
+
+    unless a failed merge check sent the item back (#1073).
 
     A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
 
@@ -8943,7 +9133,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     One with the section goes to the judge with the summary.
 
-    Before Open PR the cell holds no summary, so the line passes there, saying Open PR checks it.
+    A failed line about the PR body stays at Open PR, which writes the body again, as §6's Open PR row says (#1075).
+
+    Green never judges a line about the PR body: its Definition of Done check stores no verdict for one, and its judge never sees a PR body.
+
+    PR review and Address check such a line against the body the PR opened with, or pass it, saying Open PR checks it, when the cell holds no summary.
+    A PR review that fails only such lines goes back to Open PR, not to Green.
 
     The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
 
@@ -9337,6 +9532,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     so one whose headers arrive but whose body stalls or is cut off counts as GitHub failing too,
     and never reads as an empty answer or a diff with no lines.
     Either way a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
+
+    A plain read of GitHub asks again with the ETag of the last answer to the same URL and <code>Accept</code> header on the same installation or token, in <code>If-None-Match</code> (#1106).
+    GitHub answers 304 when nothing changed, which doesn't count against the hourly API limit, and the factory uses the answer it remembered.
+    So items waiting on CI that doesn't change cost one full answer per URL, however many ticks pass.
+    The factory remembers at most 500 answers, and reading a new URL past that drops the one used longest ago.
+    It never remembers an answer over 256 KiB, such as a job log, a compare diff or a file's contents, nor one that came through a redirect, and passes either on as it came.
+    The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
+    An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
 
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 

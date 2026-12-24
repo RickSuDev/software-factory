@@ -8,7 +8,9 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
 import type { Server } from "node:http";
 import type pg from "pg";
-import { githubRepoHost } from "../adapters/github/repo-host.ts";
+import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
+import { githubFlakyTracker } from "../adapters/github/retro-tracker.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { stageAfter } from "../config/sop.ts";
@@ -34,6 +36,8 @@ export type CellApiDeps = {
   uploadUrl: (path: string) => Promise<string>;
   /** On the local platform, the cell API serves PBI 2's probes as well (redesign step 4b). Off by default. */
   local?: boolean;
+  /** #1065: the issue host flaky-test issues are filed through, the App's installation on GitHub. */
+  flakyTracker?: FlakyTracker;
 };
 
 /** The cell routes and the model gateway as one handler. Anything else falls through, so the server answers 404. */
@@ -45,6 +49,7 @@ export function cellApiHandler(d: CellApiDeps): Handler {
     uploadUrl: d.uploadUrl,
     gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken },
     webToolsOf: (text) => parseRepoConfig(text).webTools,
+    ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
   });
 }
 
@@ -81,8 +86,10 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
     const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
+    const flakyTracker = installationId === null ? undefined
+      : githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
     const served = await serveCellApi({
-      pool, sources, repoHost, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
+      pool, sources, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);

@@ -120,7 +120,7 @@ AfterStep({ tags: "@pbi-515 and @ac-6" }, function ({ pickleStep }) {
   c.html = f.page;
 });
 
-async function schedulerTick(world: object): Promise<void> {
+export async function schedulerTick(world: object): Promise<void> {
   const c = p89(world);
   const m = ctx(world);
   await tick({
@@ -186,7 +186,7 @@ export function ciRunning(world: object, sha: string, check = "ci"): void {
   h.ciChecks.set(key, [...others, { name: check, conclusion: "pending", url: "https://github.com/acme/widgets/actions/runs/7201" }]);
 }
 
-function ciPassed(world: object, sha: string, check = "ci"): void {
+export function ciPassed(world: object, sha: string, check = "ci"): void {
   const h = host(world);
   const key = `${ciRepo(world)}@${sha}`;
   const pending = (h.pendingChecks.get(key) ?? []).filter((x) => x !== check);

@@ -154,13 +154,13 @@ AfterStep({ tags: "@pbi-728" }, function ({ pickleStep }) {
 
 // ---- items ----
 
-const ago = (minutes: number) => new Date(Date.now() - minutes * MIN);
+export const ago = (minutes: number) => new Date(Date.now() - minutes * MIN);
 
 /** The commit an item waits on when it waits on its own. */
 const ownSha = (name: string) => `c0de${/^\d+$/.test(name) ? name : Buffer.from(name).toString("hex")}`.padEnd(12, "0");
 
 /** An item that waits on CI on `sha` in `repo`, from `since`, as `ciWaits` reads it. */
-async function waits(world: object, named: string | number, sha: string, repo = SHOP, since = ago(5)): Promise<string> {
+export async function waits(world: object, named: string | number, sha: string, repo = SHOP, since = ago(5)): Promise<string> {
   // Cucumber gives a `(\d+)` capture as a number, and items are named by string.
   const name = String(named);
   host(world);
@@ -200,7 +200,7 @@ const range = (from: number, to: number) => Array.from({ length: to - from + 1 }
 /** "701, 702 and 703" or "701 and 702" or "701" as the names they list. */
 const list = (s: string) => s.split(/, | and | or /).map((x) => x.trim());
 /** Minutes from "5 minutes ago". */
-const minutesAgo = (s: string) => {
+export const minutesAgo = (s: string) => {
   const m = /^(\d+) minutes? ago$/.exec(s.trim());
   assert.ok(m, `"${s}" isn't a time ago`);
   return Number(m[1]);

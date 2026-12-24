@@ -291,6 +291,11 @@ export interface RepoHost {
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;
   /**
+   * #759: the names of the checks the repo requires to pass on a commit before it merges into `branch`, by its branch
+   * protection or rulesets. Empty when it requires none. A host without it is taken to require none.
+   */
+  requiredChecks?(repo: string, branch: string): Promise<string[]>;
+  /**
    * PBI 233: re-runs the named checks that failed on `sha`, once, so a flaky check gets a second go before a red CI is
    * charged. Rejects when a named check didn't fail on `sha`, or when the host started no re-run at all. When it started
    * some, it answers which checks it re-ran and which it refused, and why, so a partial re-run is still a re-run.

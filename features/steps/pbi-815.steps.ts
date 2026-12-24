@@ -359,6 +359,8 @@ Then(/^the (egress proxy|BFF|Postgres container) that scenario would start was n
 function neverStarted(world: object, program: string): void {
   const c = ctx(world);
   programIs(c, program);
-  const started = eventsOf(c, "started").filter((e) => e.count > 0);
+  const reports = eventsOf(c, "started");
+  assert.ok(reports.length > 0, `the scenario never reported how many times it started the ${program}`);
+  const started = reports.filter((e) => e.count > 0);
   assert.deepEqual(started.map((e) => e.count), [], `the scenario started the ${program}`);
 }

@@ -861,7 +861,7 @@ stateDiagram-v2
   FeatureChangeRequest --> Queued: acceptance criteria changed
   FeatureChangeRequest --> Queued: the Product Owner approves or turns down the request, and the run resumes at the stage that asked
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
-  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures
+  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed
   InProgress --> InReview: PR open, CI green
   InReview --> Queued: changes requested, or a conflict
   InReview --> Accepted: approvals met, or merged by the factory or a person
@@ -869,6 +869,7 @@ stateDiagram-v2
   NeedsInput --> Accepted: merged by the factory or a person while waiting
   Accepted --> Done: DoD verified after merge, or main green again after a merge onto a red main, or, after a human re-queue, main green at a commit that contains the merge, with the item's feature files still on main, and, when the PR names live evidence, that evidence shown by the running factory
   InProgress --> Failed: retry budget spent, or its cell died three times in a row at one stage
+  NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
   InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
@@ -1483,6 +1484,12 @@ stateDiagram-v2
     An item that failed its Definition of Done on <code>main</code> also returns to Accepted on its own when a re-check finds the merge no longer broke <code>main</code>,
 
     as Red main in §10 describes (PBI 369).
+
+    An item waiting in Needs input on its pending-CI question comes back on its own too, once CI on the commit the question names has passed or failed:
+
+    the factory answers the question, naming the commit and how CI ended and nobody as the one who answered, the item goes to Queued as a system event,
+
+    and its next claim goes on at the stage that asked, as after a pass or back to Green with the failed checks as findings (#964).
 
     An item withdrawn from Eligible or NotReady never passed the readiness gate,
 
@@ -2860,6 +2867,8 @@ stateDiagram-v2
 
       with a question naming each check still pending, once a last read of CI on the commit finds it still running.
 
+      Once CI on that commit has passed or failed while the question is still open, the factory answers the question itself, naming the commit and nobody as the one who answered, and the item is claimed again at the stage that asked: CI that passed goes on as after a pass, and CI that failed goes back to Green with its failed checks as findings.
+
       While a break on main stands, as Red main in §10 describes,
 
       a cell in Open PR, address or PR review doesn't wait for CI:
@@ -3010,6 +3019,26 @@ stateDiagram-v2
       a pass goes on as after a pass on that commit,
 
       and when GitHub reports that the PR merges cleanly the claim leaves the branch as it is on GitHub and pushes nothing.
+
+      The factory needn't wait for a person to answer it (#964).
+
+      The poller reads CI on the commit each unanswered pending-CI question names,
+
+      and once every check there passed, or one failed with none still running,
+
+      it answers the question itself, naming the commit and how CI ended, with nobody named as the one who answered.
+
+      The item goes back to Queued as a system event, leaves "Waiting on you", and its next claim resumes the wait as after a person's answer.
+
+      CI still running, only cancelled checks unpassed, or CI that can't be read leaves the question open,
+
+      as does a re-run of failed checks the stage waited on that hasn't shown its new run yet.
+
+      A person's answer stands, and a held item's question stays open until the first poll after its release.
+
+      A question asked before #941 names its commit in its body alone, under whatever cap it was asked, and is answered the same way.
+
+      The factory answers no other question this way.
 
       At address the threads the addresser already fixed are resolved once CI passes, without the PR addresser running again.
 
@@ -6548,6 +6577,10 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     The claim made once the cap has passed reads CI once more first,
 
     and asks only when CI is still running then.
+
+    The question needn't wait for a person: once CI on its commit has passed or failed, the factory answers it itself and the item is claimed again at the stage that asked,
+
+    whatever cap it was asked under, including one from a factory running code from before PBI 853 (#964).
 
     It's 60 when the key is missing.
 

@@ -2445,7 +2445,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "stalled"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "stalled" | "ci_finished"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2467,6 +2467,8 @@ Azure comes in Task 19.
     `feature_change_decided` moves a FeatureChangeRequest item to Queued once the Product Owner approves or turns down its request,
     and the run resumes at the stage that asked,
     or for pr-review at the open-pr or address stage it ran under (PBI 365).
+    `ci_finished` moves a NeedsInput item to Queued once the poller answers its pending-CI question itself,
+    after CI on the commit the question names passed or failed (#964).
   - `function next(from: ItemState, event: ItemEvent): ItemState | null`,
     which returns null for an edge the diagram doesn't draw.
   - `function overrideTo(from: ItemState, to: ItemState): ItemState`,
@@ -2494,6 +2496,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
   ["InProgress", "attempt_failed", "Queued"],
+  ["NeedsInput", "ci_finished", "Queued"],
   ["InProgress", "cell_died", "Failed"],
   ["InProgress", "stalled", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
@@ -4034,6 +4037,41 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so the first poll after its release answers it.
     A question with no `base_failure` waits for a person,
     as before.
+  - **Pending CI finished (#964).**
+    After the base-passed step,
+    a NeedsInput item that isn't held,
+    whose newest open question is the pending-CI question,
+    gets that question answered once CI on the commit it names has finished.
+    The commit is `question.pending_ci.sha`,
+    or for a question asked before #941 the one `pendingCiShaOf` in `src/core/questions.ts` reads from its body,
+    which `pendingCiQuestion` wrote under the flat 60-minute cap or the repo's `ci_pending_minutes`.
+    `pendingCiOutcome` reads `checksOnSha` on it:
+    `success` is a pass,
+    and `failure` is a failure only when `pendingChecksOnSha` names no check still running.
+    When `pending_ci.rerun` names a re-run,
+    neither counts until `ciChecksOnSha` lists each re-run check as finished and none still shows its old run (#974, #1053).
+    Anything else,
+    still running,
+    only cancelled checks unpassed,
+    or a read that throws,
+    leaves the question for the next poll.
+    The poller then re-reads the item and question under a lock,
+    answers with `pendingCiAnswer(sha, outcome)`,
+    which names the commit and says CI passed or failed on it,
+    with `decision` `answer` and `answered_by` null,
+    and moves the item to Queued through `ci_finished`,
+    a system transition whose payload holds `{ questionId, sha, outcome, pendingCi }`.
+    A question with no `pending_ci` gets `{ stageId, sha }` from the run's `next_stage`,
+    so `/context` hands the next claim the wait as its `ciWait` as for a newer question,
+    and `claimNext` reads the wait off `ci_finished` as it does off `blocked`.
+    That claim goes on as after a pass on the commit,
+    or back to green with its failed checks,
+    charging no retry for the wait.
+    A person's answer, a Hold or another poll that came first wins,
+    a held item is answered on the first poll after its release,
+    and the item leaves Floor's "Waiting on you" once it's Queued.
+    The worker prints `PENDING_CI_ANSWER_LINE` as it starts,
+    and the poller logs a line naming the item, the commit and how CI ended each time it answers.
   - **No review text (PBI 305).**
     In step 2,
     a NeedsInput item that isn't held,

@@ -16,8 +16,15 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  ci:
+  # The scenario suite, split across machines that run at once: cucumber-js's --shard gives each every fourth scenario.
+  # The `ci` job below turns their results into the one required check. Every shard's failure shows, not just the first.
+  # GitHub caps the jobs an account runs at once (20 on Free), so weigh that before adding shards.
+  tests:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,10 +88,11 @@ jobs:
       - if: steps.scope.outputs.docs_only != 'true'
         run: npx tsc -p tsconfig.apphost.json --noEmit && npx eslint apphost.mts
         working-directory: aspire-apphost
-      - if: steps.scope.outputs.docs_only != 'true'
+      # The unit tests aren't split. One shard runs them.
+      - if: steps.scope.outputs.docs_only != 'true' && matrix.shard == 1
         run: npm test
       - if: steps.scope.outputs.docs_only != 'true'
-        run: npm run bdd -- --tags "not @local"
+        run: npm run bdd -- --tags "not @local" --shard ${{ matrix.shard }}/${{ strategy.job-total }}
       # The scenario report (src/bdd/run.ts writes it), kept when the scenarios fail too, so the factory can judge a
       # commit's scenarios from this run in place of running the suite again in a cell. Not on a cancelled run, whose
       # report a killed suite left half written. A failed upload leaves the check green: the factory runs the suite
@@ -93,6 +101,47 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
+          name: bdd-report-${{ matrix.shard }}
+          path: reports/bdd.ndjson
+          retention-days: 14
+
+  # The required check. It passes only when every shard passed. always() keeps it from being skipped, since GitHub and
+  # the factory both count a skipped check as passed.
+  ci:
+    needs: tests
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # A cancelled run proves nothing about the commit (PBI 423), so this check has to end cancelled too. always() makes
+      # it outlive the cancel, and only a force-cancel ends it. If that never lands, it fails.
+      - if: needs.tests.result == 'cancelled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/force-cancel"
+          sleep 120
+          exit 1
+      # One report for the whole suite, as before the split, kept when scenarios fail too. A shard with no report leaves
+      # the run with none, since a part would read as scenarios that never ran.
+      - continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bdd-report-*
+          path: shards
+      - id: report
+        run: |
+          mkdir -p shards reports
+          if [ "$(find shards -name bdd.ndjson | wc -l)" = 4 ]; then
+            cat shards/*/bdd.ndjson > reports/bdd.ndjson
+            echo "whole=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.report.outputs.whole == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
           name: bdd-report
           path: reports/bdd.ndjson
           retention-days: 14
+      - run: test "${{ needs.tests.result }}" = success

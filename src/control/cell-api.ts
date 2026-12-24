@@ -62,6 +62,11 @@ export type CellApiDeps = {
    * installation's limit is reached, the cell API sends nothing until the reset and answers 503 naming it.
    */
   rateLimits?: RateLimitScope;
+  /**
+   * #826: the tracker's key for the owner's board token a source's board reads go on, when they do (Source.board), so
+   * the cell API answers 503 during that token's hold too rather than sleeping it out.
+   */
+  boardOf?: (sourceId: string) => string | undefined;
   /** #1065: the issue host flaky-test issues are filed and commented on through. Without one, `/flaky` answers 400. */
   flakyTracker?: FlakyTracker;
 };
@@ -1342,25 +1347,38 @@ export function cellApi(given: CellApiDeps): Handler {
 }
 
 /**
- * #826: `deps` whose repo host and backlogs send GitHub nothing once it has said the installation's limit is reached,
- * throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
+ * #826: `deps` whose repo host, backlogs and flaky tracker send GitHub nothing once it has said the installation's
+ * limit is reached, or a board's token's, throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
  * running cell's work isn't starved by the background reads. Without a tracker, `deps` as they are.
  */
 function paced(deps: CellApiDeps): CellApiDeps {
   const scope = deps.rateLimits;
   if (!scope) return deps;
-  const guard = <T extends object>(target: T): T => new Proxy(target, {
+  // Each key the target's calls may go on is checked, so even a hold short enough for the Octokit hook to sleep out is
+  // answered 503 here, rather than slept with the cell's transaction open.
+  const guard = <T extends object>(target: T, keys: string[]): T => new Proxy(target, {
     get(t, k) {
       const v = Reflect.get(t, k);
       if (typeof v !== "function") return v;
       return (...args: unknown[]) => {
-        const hold = scope.limits.limitReached(scope.installation);
-        if (hold) throw new RateLimited(hold);
+        for (const key of keys) {
+          const hold = scope.limits.limitReached(key);
+          if (hold) throw new RateLimited(hold);
+        }
         return (v as (...a: unknown[]) => unknown).apply(t, args);
       };
     },
   });
-  return { ...deps, repoHost: guard(deps.repoHost), backlogFor: (id) => guard(deps.backlogFor(id)) };
+  const installation = [scope.installation];
+  return {
+    ...deps,
+    repoHost: guard(deps.repoHost, installation),
+    backlogFor: (id) => {
+      const board = deps.boardOf?.(id) ?? scope.board;
+      return guard(deps.backlogFor(id), board ? [...installation, board] : installation);
+    },
+    ...(deps.flakyTracker ? { flakyTracker: guard(deps.flakyTracker, installation) } : {}),
+  };
 }
 
 /**

@@ -49,6 +49,7 @@ export function cellApiHandler(d: CellApiDeps): Handler {
   return cellApi({
     pool: d.pool, secret: d.secret, repoHost: d.repoHost,
     backlogFor: (id) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`),
+    boardOf: (id) => d.sources.find((s) => s.id === id)?.board,
     stageAfter: (_version, stageId) => stageAfter(sop, stageId),
     uploadUrl: d.uploadUrl,
     gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken },

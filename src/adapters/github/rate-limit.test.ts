@@ -235,3 +235,22 @@ test("a low budget isn't shared, since each process learns the count from its ow
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(rows, []);
 });
+
+test("the tracker counts from a 304's own headers, not the remembered answer's, since the ETag layer is outside the pacing", async () => {
+  const now = at("14:00");
+  const reset = epoch(at("14:30"));
+  const answers = [
+    new Response('{"id":1}', { status: 200, headers: { "content-type": "application/json", etag: '"a"', "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "4000", "x-ratelimit-reset": reset } }),
+    new Response(null, { status: 304, headers: { etag: '"a"', "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "400", "x-ratelimit-reset": reset } }),
+  ];
+  const asked: (string | null)[] = [];
+  const github = (async (_url: string, init: RequestInit) => {
+    asked.push(new Headers(init.headers).get("if-none-match"));
+    return answers.shift()!;
+  }) as typeof fetch;
+  const limits = new GitHubRateLimits({ now: () => now, log: () => {} });
+  const kit = new (githubOctokit({ limits, installation: "826", fetch: github }))({ auth: "test" });
+  for (let i = 0; i < 2; i++) assert.equal((await kit.request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" })).status, 200);
+  assert.deepEqual(asked, [null, '"a"']);
+  assert.equal(limits.backgroundHold("826")?.remaining, 400);
+});

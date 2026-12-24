@@ -17,6 +17,8 @@ export type GateContext = {
   dor: Policy | null;
   dodExists: boolean;
   configValid: boolean;
+  /** PBI 853: why .factory/config.yml is invalid, as the ConfigError's message names the setting, when it is. */
+  configError?: string;
   repoKnown: boolean;
   /** `spent` hears what the call cost, whether it answers or throws (PBI 132). */
   judge: (item: FactoryItem, dor: Policy, spent?: (s: JudgeSpend) => void) => Promise<string>;
@@ -81,6 +83,12 @@ export type GateResult = {
 
 const engine = (reason: string): Verdict => ({ index: 0, criterion: "engine rule", status: "failed", reason });
 
+/** PBI 853: what's wrong with the config, as ConfigError's message names the setting, so the reason names it too. */
+function configDetail(error: string | undefined): string {
+  const detail = error?.replace(/^\.factory\/config\.yml:\s*/, "").trim();
+  return detail ? `: ${detail}` : "";
+}
+
 /**
  * The rules no policy file can weaken (spec §6). Any failure here means the judge is never asked.
  * Raise READINESS_VERSION in src/policy/policy.ts whenever these rules change (PBI 149).
@@ -92,7 +100,7 @@ function engineRules(item: FactoryItem, ctx: GateContext): Verdict[] {
   for (const e of policyErrors) failed.push(engine(e));
   if (ctx.repoKnown && !ctx.dor && policyErrors.length === 0) failed.push(engine("dor.md couldn't be loaded"));
   if (!ctx.dodExists) failed.push(engine("No .factory/dod.md in this repo"));
-  if (!ctx.configValid) failed.push(engine("No valid .factory/config.yml in this repo"));
+  if (!ctx.configValid) failed.push(engine(`No valid .factory/config.yml in this repo${configDetail(ctx.configError)}`));
   if (item.acceptanceCriteria.length === 0) failed.push(engine("The item has no acceptance criteria"));
   for (const p of ctx.missingPermissions ?? []) failed.push(missingPermission(p));
   return failed;

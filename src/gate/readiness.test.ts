@@ -36,6 +36,7 @@ describe("gate", () => {
     const cases: [Partial<GateContext>, Partial<FactoryItem>, RegExp][] = [
       [{ dodExists: false }, {}, /No \.factory\/dod\.md in this repo/],
       [{ configValid: false }, {}, /No valid \.factory\/config\.yml in this repo/],
+      [{ configValid: false, configError: ".factory/config.yml: missing or invalid ci_pending_minutes" }, {}, /No valid \.factory\/config\.yml in this repo: missing or invalid ci_pending_minutes$/],
       [{}, { acceptanceCriteria: [] }, /no acceptance criteria/],
       [{ repoKnown: false, dor: null }, {}, /doesn't know this item's repo/],
     ];

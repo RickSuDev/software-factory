@@ -44,9 +44,9 @@ When("the event {string} happens", async function (event: string) {
   c.result = m ? m.next(c.from ?? "", event) : undefined;
 });
 
-// PBI 261 reuses this wording for the item its poller harness holds, whose state the database records.
+// PBI 261 and PBI 574 reuse this wording for the item their poller harness holds, whose state the database records.
 Then("the item is in state {string}", async function (to: string) {
-  if ((this as { pbi261?: unknown }).pbi261) {
+  if ((this as { pbi261?: unknown }).pbi261 || (this as { pbi574?: unknown }).pbi574) {
     const p = pollCtx(this);
     polled(p);
     assert.equal(p.extIds.length, 1, `the scenario holds ${p.extIds.length} items`);

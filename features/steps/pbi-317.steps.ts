@@ -46,8 +46,9 @@ import { ctx as pollCtx, polled } from "./pbi-12.steps.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { prepare } from "./pbi-215.steps.ts";
 import { ctx as base260 } from "./pbi-260.steps.ts";
-import { ctx as ci292, install as installCi, shaOf } from "./pbi-292.steps.ts";
+import { brief as brief292, ctx as ci292, install as installCi, shaOf } from "./pbi-292.steps.ts";
 import { answer, waits } from "./pbi-305.steps.ts";
+import { pbi947 } from "./pbi-947.steps.ts";
 
 const REPO = "acme/widgets";
 const PR = 57;
@@ -162,6 +163,9 @@ function pollPr(world: object, n: number) {
 }
 
 Given("PR {int}'s head is commit {string}", function (n: number, label: string) {
+  // PBI 985's scenarios set the head on their own PRs, with no cell, through `prHeadIs`.
+  const own = (this as { prHeadIs?: (n: number, label: string) => void }).prHeadIs;
+  if (own) return own(n, label);
   assert.equal(n, PR, `the cell's PR is ${PR}`);
   cellOf(this);
   pollPr(this, n).headSha = label;
@@ -318,7 +322,8 @@ function firstBrief(world: object): string {
 }
 
 Then("Green's brief doesn't name the test {string}", function (test: string) {
-  const b = firstBrief(this);
+  // #947's cell scenarios start no scheduler: their Green ran in the claim's cell, whose brief PBI 292's steps read.
+  const b = pbi947.active(this) ? brief292(this, "") : firstBrief(this);
   assert.ok(!b.includes(test), `Green's brief names the test "${test}":\n${b}`);
 });
 

@@ -83,3 +83,14 @@ export function failingTests(log: string | null): string[] {
   });
   return names;
 }
+
+/**
+ * The failing tests `logs` name, as one cucumber-js summary failingTests reads, or nothing when they name none, as on
+ * a type error. CI runs the scenario suite on several machines (.github/workflows/ci.yml), and its last job, `ci`,
+ * prints this: the factory holds a failure to be main's own only when every failed check names its tests.
+ */
+export function failureSummary(logs: string[]): string {
+  const names = [...new Set(logs.flatMap((l) => failingTests(l)))];
+  if (!names.length) return "";
+  return ["Failed scenarios:", ...names.map((n, i) => `  ${i + 1}) ${n} # ci:${i + 1}`), `${names.length} scenarios (${names.length} failed)`, ""].join("\n");
+}

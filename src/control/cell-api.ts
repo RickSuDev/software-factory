@@ -27,6 +27,7 @@ import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
+import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
 export function runToken(secret: string, runId: string, generation: number): string {
@@ -55,6 +56,8 @@ export type CellApiDeps = {
   sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
+  /** #1065: the issue host flaky-test issues are filed and commented on through. Without one, `/flaky` answers 400. */
+  flakyTracker?: FlakyTracker;
 };
 
 // The only events a cell may send. Everything else is the control plane's, such as merged, which a steered cell
@@ -190,20 +193,33 @@ export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?:
  * most 50. Each string is cut to 500 characters, a URL to 2,000.
  */
 export function carriedRerunOf(v: unknown, field = "ciPending.rerun"): CarriedRerun {
-  const r = v as { checks?: unknown; old?: unknown; notes?: unknown } | null;
+  const r = v as { checks?: unknown; old?: unknown; notes?: unknown; failingTests?: unknown; logUnread?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   const strs = (x: unknown) => Array.isArray(x) && x.every(str);
   const oldOk = (x: unknown) => Array.isArray(x) && x.every((o) => {
     const c = o as { name?: unknown; url?: unknown; completedAt?: unknown } | null;
     return !!c && str(c.name) && (c.url === undefined || str(c.url)) && (c.completedAt === undefined || str(c.completedAt));
   });
-  if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))) {
-    throw new BadRequest(`${field} must be { checks, old?, notes? }: the checks re-run, their old runs and what was said`);
+  // #1065: each re-run check's first run's failing tests.
+  const testsOk = (x: unknown) => Array.isArray(x) && x.every((o) => {
+    const c = o as { name?: unknown; tests?: unknown } | null;
+    return !!c && str(c.name) && strs(c.tests);
+  });
+  if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))
+    || (r.failingTests !== undefined && !testsOk(r.failingTests)) || (r.logUnread !== undefined && !strs(r.logUnread))) {
+    throw new BadRequest(`${field} must be { checks, old?, notes?, failingTests?, logUnread? }: the checks re-run, their old runs, what was said, their first runs' failing tests and the checks whose first run's log couldn't be read`);
   }
   const old = (r.old as { name: string; url?: string; completedAt?: string }[] | undefined)?.slice(0, 50)
     .map((o) => ({ name: cut(o.name)!, ...(o.url !== undefined ? { url: Array.from(o.url).slice(0, 2000).join("") } : {}), ...(o.completedAt !== undefined ? { completedAt: cut(o.completedAt)! } : {}) }));
   const notes = (r.notes as string[] | undefined)?.slice(0, 50).map((n) => cut(n)!);
-  return { checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}) };
+  const firstTests = (r.failingTests as { name: string; tests: string[] }[] | undefined)?.slice(0, 50)
+    // Past the MAX_FLAKY_TESTS the `/flaky` route files, so the tests it won't file are still sent, and it says so of each.
+    .map((f) => ({ name: cut(f.name)!, tests: f.tests.slice(0, 100).map((t) => cut(t)!) }));
+  const logUnread = (r.logUnread as string[] | undefined)?.slice(0, 50).map((n) => cut(n)!);
+  return {
+    checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}), ...(firstTests ? { failingTests: firstTests } : {}),
+    ...(logUnread ? { logUnread } : {}),
+  };
 }
 
 /**
@@ -928,6 +944,47 @@ const routes: Record<string, Route> = {
     logRefused(refused);
     if (refused.length) await c.query("update ci_rerun set checks = $3 where run_id = $1 and sha = $2", [run.run_id, sha, rerun]);
     return { ok: true, rerun, refused };
+  },
+
+  // #1065: checks that failed on one of the run's own commits passed when they were re-run, so each test their first
+  // runs named is filed as flaky in the item's repo, or commented on in the open flaky issue naming it. The body is the
+  // commit and its re-runs, `{ sha, reruns: [{ check, firstRunUrl, tests }] }`, sent together so a test several checks
+  // name is one occurrence. Each check must read as passed on the commit, the factory must have re-run it there (the
+  // `ci_rerun` ledger names it), and its re-run's URL is the one the repo host lists for it, not the cell's. Each check
+  // run is filed once at most, so a cell that sends the same re-runs again files nothing (src/control/flaky-filing.ts).
+  // At most MAX_FLAKY_TESTS tests of each check run are filed, and each test past them answers an error saying so.
+  "POST flaky": async (deps, { c, run, body }) => {
+    const { repo, sha } = await ownCommit(deps, run, new URLSearchParams({ sha: str(body.sha, "sha") }));
+    if (!Array.isArray(body.reruns) || !body.reruns.length || body.reruns.length > 50) throw new BadRequest("reruns must be 1 to 50 re-runs, each { check, firstRunUrl?, tests }");
+    if (!deps.flakyTracker) throw new BadRequest("the control plane files no flaky-test issues");
+    const ledger = (await c.query<{ checks: string[] }>("select checks from ci_rerun where run_id = $1 and sha = $2", [run.run_id, sha])).rows[0];
+    const listedAll = await deps.repoHost.ciChecksOnSha(repo, sha) ?? [];
+    const over: { test: string; error: string }[] = [];
+    const reruns: FlakyRerun[] = [];
+    for (const raw of body.reruns as Record<string, unknown>[]) {
+      const r = raw && typeof raw === "object" ? raw : {};
+      const check = str(r.check, "check");
+      const named = [...new Set(strings(r.tests, "tests").filter((t) => t.trim() !== "").map((t) => cut(t)!))];
+      const tests = named.slice(0, MAX_FLAKY_TESTS);
+      for (const test of named.slice(MAX_FLAKY_TESTS)) over.push({ test, error: `the factory files at most ${MAX_FLAKY_TESTS} tests per check run, and the check "${check}" named ${named.length}` });
+      const firstRunUrl = typeof r.firstRunUrl === "string" ? r.firstRunUrl : "";
+      if (firstRunUrl && !/^https:\/\/\S{1,2000}$/.test(firstRunUrl)) throw new BadRequest("firstRunUrl must be an https URL");
+      if (!ledger?.checks.includes(check)) throw new BadRequest(`the check "${check}" wasn't re-run on ${sha}`);
+      const listed = listedAll.filter((x) => x.name === check);
+      if (!listed.length || listed.some((x) => x.conclusion !== "success")) throw new BadRequest(`the check "${check}" hasn't passed on ${sha}`);
+      reruns.push({ check, sha, firstRunUrl, rerunUrl: listed.find((x) => x.url)?.url ?? "", tests });
+    }
+    // One filing at a time per repo, so two runs that hit the same flake don't both find no open issue and file one each.
+    await c.query("select pg_advisory_xact_lock(1065, hashtext($1))", [repo]);
+    // A test past the cap of one check that another check names within its own is filed with that one.
+    const dropped = [...new Map(over.filter((o) => !reruns.some((r) => r.tests.includes(o.test))).map((o) => [o.test, o])).values()];
+    const outcomes = [...await fileFlaky(deps.flakyTracker, repo, `#${run.external_id}`, reruns), ...dropped];
+    const checks = reruns.map((r) => `"${r.check}"`).join(", ");
+    for (const o of outcomes) {
+      if ("error" in o) console.error(`cell API: the flaky issue for the test "${o.test}" of ${checks} on ${sha} couldn't be filed in ${repo} for run ${run.run_id}: ${o.error}`);
+      else if (o.action !== "already") console.log(`cell API: ${o.action === "filed" ? "filed" : "commented on"} flaky issue #${o.issue} in ${repo} for the test "${o.test}" of ${checks} on ${sha}, for run ${run.run_id}`);
+    }
+    return { outcomes };
   },
 
   "POST stage": async (deps, { c, run, body, now }) => {

@@ -1,5 +1,6 @@
 // Engine cases from plan Task 14 Step 3 that the PBI 14 scenarios don't already pin. Each runs in a real temporary
 // git repo cloned from a bare origin, with a scripted agent, a recording cell API and a fake repo host.
+import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1692,6 +1693,21 @@ describe("runCell", () => {
     assert.ok(passed.body.message.includes(`The check "unit" failed on ${short}, so the factory re-ran it once, and it passed on the re-run.`), passed.body.message);
   });
 
+  test("the next claim after a re-run that passed files the tests the asking claim carried as flaky (#1065)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    const { short } = rerunWait(h, { checks: ["unit", "e2e"], old: [{ name: "unit", url: "https://ci/unit" }], failingTests: [{ name: "unit", tests: ["totals"] }], logUnread: ["e2e"] });
+    h.deps.api.checks = async () => ({ status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "success", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "success", url: "https://ci/e2e/2" }];
+    const filed: FlakyRerun[] = [];
+    h.deps.api.fileFlaky = async (_sha, rs) => (filed.push(...rs), [{ test: "totals", issue: 900, action: "commented" }]);
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(filed.map((r) => [r.check, r.firstRunUrl, r.rerunUrl, r.tests]), [["unit", "https://ci/unit", "https://ci/unit/2", ["totals"]]]);
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "passed")!;
+    assert.ok(passed.body.message.includes(`The first run of the check "unit" on ${short} failed the test "totals"`), passed.body.message);
+    assert.match(passed.body.message, /commented on flaky issue #900/);
+    assert.ok(passed.body.message.includes(`couldn't read the log of the first run of the check "e2e" on ${short}`), passed.body.message);
+  });
+
   test("the next claim whose re-run check still runs, while another check failed, ends its claim again with the re-run (#974)", async () => {
     const since = new Date().toISOString();
     const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
@@ -3061,6 +3077,48 @@ describe("runCell", () => {
     assert.equal(openPr.body.status, "passed");
     assert.match(openPr.body.message, new RegExp(`The check "unit" failed on ${reruns[0].sha.slice(0, 7)}, so the factory re-ran it once, and it passed on the re-run\\.`));
     assert.doesNotMatch(openPr.body.message, /CI failed on/);
+  });
+
+  // #1065: the first run's failing tests are named in the message and filed as flaky, and filing that fails goes on.
+  test("a re-run that passes names the first run's failing tests and files them as flaky through the cell API (#1065)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async () => (rerun ? { status: "success", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [
+      { name: "unit", conclusion: rerun ? "success" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit", ...(rerun ? {} : { failingTests: ["totals", "rounds"] }) },
+      { name: "build", conclusion: rerun ? "success" : "failure", url: rerun ? "https://ci/build/2" : "https://ci/build" },
+      { name: "e2e", conclusion: rerun ? "success" : "failure", url: rerun ? "https://ci/e2e/2" : "https://ci/e2e", ...(rerun ? {} : { logUnread: true as const }) },
+    ];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+    const filed: FlakyRerun[] = [];
+    h.deps.api.fileFlaky = async (_sha, rs) => {
+      filed.push(...rs);
+      return [{ test: "totals", issue: 1001, action: "filed" }, { test: "rounds", error: "403: Resource not accessible by integration" }];
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(filed.length, 1, "only the check whose log named tests is filed");
+    assert.deepEqual({ ...filed[0], sha: "" }, { check: "unit", sha: "", firstRunUrl: "https://ci/unit", rerunUrl: "https://ci/unit/2", tests: ["totals", "rounds"] });
+    const openPr = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").at(-1)!;
+    assert.equal(openPr.body.status, "passed");
+    const m = openPr.body.message as string;
+    assert.match(m, /The first run of the check "unit" on [0-9a-f]{7} failed the tests "totals" and "rounds"/);
+    assert.match(m, /The first run of the check "build" on [0-9a-f]{7} named no failing test/);
+    // A log the factory couldn't read says so, not that it named no test.
+    assert.match(m, /couldn't read the log of the first run of the check "e2e" on [0-9a-f]{7}/);
+    assert.doesNotMatch(m, /check "e2e"[^.]*named no failing test/);
+    assert.match(m, /filed flaky issue #1001 for the test "totals"/);
+    assert.match(m, /flaky issue for the test "rounds" couldn't be filed \(403: Resource not accessible by integration\)/);
+  });
+
+  test("a re-run that fails again files nothing as flaky (#1065)", async () => {
+    const h = harness({});
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit", failingTests: ["totals"] }];
+    h.deps.api.rerunFailedChecks = async () => {};
+    let filed = 0;
+    h.deps.api.fileFlaky = async () => (filed++, []);
+    await h.run();
+    assert.equal(filed, 0);
   });
 
   // #974: without holdClaimOnPendingCi, a re-run not yet shown or still running ends the claim instead (tests below).

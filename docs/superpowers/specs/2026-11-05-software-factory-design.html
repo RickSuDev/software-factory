@@ -3109,6 +3109,30 @@ stateDiagram-v2
 
       A re-run that passed goes on as after a pass.
 
+      A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none, or that its log couldn't be read, as when GitHub refused it or the check isn't a GitHub Actions job (#1065).
+
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item, and asking for a fix shown by 20 passing runs of <code>npm run bdd:repeat</code>.
+
+      The factory creates the label just before its first filing in a repo that lacks it.
+
+      A test that failed several checks on one commit is one occurrence, so it gets one issue or one comment listing each of those checks.
+
+      At most 20 tests of one check run are filed, and the message says so of each test past them.
+
+      When an open issue labelled <code>flaky</code> already names the test, the factory comments there with the new occurrence instead, and files nothing.
+
+      A closed issue, or an open one without the label, doesn't count.
+
+      Each check run is filed or commented on once at most, however often the same re-run result is read, even after the issue it filed was closed.
+
+      A re-run that fails again is a real failure, so nothing is filed for it.
+
+      The control plane files only for a check it re-ran itself on one of the run's own commits, and only once that check reads as passed there, so a cell can't file a flaky issue for any other check.
+
+      Filing that fails is said in the stage's message, and the stage goes on as after a pass.
+
+      The worker prints a line as it starts saying it files flaky-test issues for CI re-runs that pass, as #1065's live evidence.
+
       One that failed again is charged as before,
 
       and the failure's message, Green's brief and any question asked about it say the check was re-run and failed again.

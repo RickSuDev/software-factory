@@ -530,10 +530,10 @@ describe("githubRepoHost", () => {
     });
     assert.deepEqual(await host.ciChecksOnSha("o/r", "abc"), [
       { name: "ci", conclusion: "success", url: "https://github.com/o/r/runs/ci" },
-      { name: "lint", conclusion: "failure", url: "https://github.com/o/r/runs/lint" },
+      { name: "lint", conclusion: "failure", url: "https://github.com/o/r/runs/lint", logUnread: true },
       { name: "docs", conclusion: "pending", url: "https://github.com/o/r/runs/docs" },
       { name: "skip", conclusion: "success", url: "https://github.com/o/r/runs/skip" },
-      { name: "slow", conclusion: "failure", url: "https://github.com/o/r/runs/slow" },
+      { name: "slow", conclusion: "failure", url: "https://github.com/o/r/runs/slow", logUnread: true },
       // PBI 423: a cancelled run neither failed nor passed.
       { name: "e2e", conclusion: "cancelled", url: "https://github.com/o/r/runs/e2e" },
     ]);
@@ -542,7 +542,7 @@ describe("githubRepoHost", () => {
     assert.equal(await none.host.ciChecksOnSha("o/r", "abc"), null);
   });
 
-  test("ciChecksOnSha names the tests a failed Actions job's log says failed, and none when the log can't be read (PBI 292)", async () => {
+  test("ciChecksOnSha names the tests a failed Actions job's log says failed, and marks a log it can't read (PBI 292, #1065)", async () => {
     const run = (id: number, name: string, conclusion: string, slug = "github-actions") =>
       ({ id, name, status: "completed", conclusion, html_url: `https://github.com/o/r/runs/${id}`, app: { slug } });
     const { host, calls } = stubGitHub({
@@ -557,8 +557,8 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.ciChecksOnSha("o/r", "abc"), [
       { name: "lint", conclusion: "success", url: "https://github.com/o/r/runs/1" },
       { name: "ci", conclusion: "failure", url: "https://github.com/o/r/runs/2", failingTests: ["parses the config"] },
-      { name: "e2e", conclusion: "failure", url: "https://github.com/o/r/runs/3" },
-      { name: "other", conclusion: "failure", url: "https://github.com/o/r/runs/4" },
+      { name: "e2e", conclusion: "failure", url: "https://github.com/o/r/runs/3", logUnread: true },
+      { name: "other", conclusion: "failure", url: "https://github.com/o/r/runs/4", logUnread: true },
     ]);
     assert.deepEqual(calls.filter((c) => c.route.endsWith("/logs")).map((c) => c.params.job_id), [2, 3]);
   });

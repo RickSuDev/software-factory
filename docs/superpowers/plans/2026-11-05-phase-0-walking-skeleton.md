@@ -1689,7 +1689,7 @@ A task that touches one of them follows this section and does not restate it.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
       over one `GITHUB_ETAG_CACHE` per process.
-      A GET sends `If-None-Match` with the ETag of the 200 answer remembered for the same Authorization header and URL,
+      A GET sends `If-None-Match` with the ETag of the 200 answer remembered for the same Authorization header, URL and `Accept` header,
       and a 304 to it is answered from that remembered answer as a 200,
       so a read of unchanged CI doesn't count against the API limit.
       A 200 with an ETag replaces the remembered answer.

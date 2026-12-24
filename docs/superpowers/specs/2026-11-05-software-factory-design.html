@@ -9153,7 +9153,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and never reads as an empty answer or a diff with no lines.
     Either way a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
 
-    A plain read of GitHub asks again with the ETag of the last answer to the same URL on the same installation or token, in <code>If-None-Match</code> (#1106).
+    A plain read of GitHub asks again with the ETag of the last answer to the same URL and <code>Accept</code> header on the same installation or token, in <code>If-None-Match</code> (#1106).
     GitHub answers 304 when nothing changed, which doesn't count against the hourly API limit, and the factory uses the answer it remembered.
     So items waiting on CI that doesn't change cost one full answer per URL, however many ticks pass.
     The factory remembers at most 500 answers, and reading a new URL past that drops the one used longest ago.

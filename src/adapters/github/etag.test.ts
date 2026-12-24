@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
+import test, { type TestContext } from "node:test";
 import { ETAG_ANSWERS, ETAG_LINE, etagCache, etagFetch } from "./etag.ts";
+import { timedFetch } from "./timed.ts";
 
 type Seen = { method: string; url: string; inm: string | null };
 
@@ -118,16 +121,33 @@ test("an answer over the size limit is returned whole but never remembered", asy
   assert.equal(s.seen.at(-1)!.inm, null);
 });
 
-test("an answer that came through a redirect is never remembered", async () => {
-  const base = (async () => {
-    const res = new Response("log", { status: 200, headers: { etag: '"e"' } });
-    Object.defineProperty(res, "redirected", { value: true });
-    return res;
-  }) as typeof fetch;
+/** Serve `answer` on a free local port until the test ends, and return its base URL. */
+async function serve(t: TestContext, answer: RequestListener): Promise<string> {
+  const server = createServer(answer);
+  await new Promise<void>((up) => server.listen(0, "127.0.0.1", up));
+  t.after(() => void server.close());
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+test("an answer that came through a redirect is never remembered, under the time limit every client has", async (t) => {
+  const base = await serve(t, (req, res) => {
+    if (req.url === "/blob") res.writeHead(200, { etag: '"e"' }).end("log");
+    else res.writeHead(302, { location: "/blob" }).end();
+  });
   const cache = etagCache();
-  const r = await get(etagFetch(cache, base), "https://x/jobs/1/logs");
+  const r = await get(etagFetch(cache, timedFetch(5_000)), `${base}/jobs/1/logs`);
   assert.equal(await r.text(), "log");
   assert.equal(cache.size(), 0);
+});
+
+test("a PR read as a diff never asks with the ETag of the same PR read as JSON", async () => {
+  const s = standIn();
+  const f = etagFetch(etagCache(), s.base);
+  const read = (accept: string) => f("https://x/pulls/7", { headers: { authorization: "token a", accept } });
+  const etag = (await read("application/vnd.github.v3+json")).headers.get("etag");
+  await read("application/vnd.github.v3.diff");
+  await read("application/vnd.github.v3+json");
+  assert.deepEqual(s.seen.map((x) => x.inm), [null, null, etag]);
 });
 
 test("past the byte limit, the answers used longest ago are dropped", async () => {

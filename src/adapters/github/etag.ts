@@ -1,8 +1,9 @@
-// #1106: the answers GitHub gave to plain reads, each with its ETag, so a read of the same URL on the same token asks
-// again with `If-None-Match` and a 304, which doesn't count against the API limit, is answered from what's remembered.
+// #1106: the answers GitHub gave to plain reads, each with its ETag, so a read of the same URL and Accept header on the
+// same token asks again with `If-None-Match` and a 304, which doesn't count against the API limit, is answered from what's remembered.
 // Only a GET is asked again: a POST, PUT, PATCH or DELETE, and GraphQL, which is a POST, go out as the caller sent them
-// and are never remembered. An answer is keyed by the request's Authorization header (hashed, so no token is held) and
-// its URL, so an answer remembered for one installation or token is never sent, nor its ETag, for another.
+// and are never remembered. An answer is keyed by the request's Authorization header (hashed, so no token is held),
+// its URL and its Accept header, so an answer remembered for one installation or token is never sent, nor its ETag, for
+// another, and a PR read as a diff never shares an entry with the same PR read as JSON.
 import { createHash } from "node:crypto";
 
 /** At most this many answers are remembered; reading a new URL past it drops the answer used longest ago. */
@@ -16,11 +17,11 @@ export const ETAG_ANSWER_BYTES = 256 * 1024;
 export const ETAG_TOTAL_BYTES = 32 * 1024 * 1024;
 
 /** The worker prints this as it starts (src/worker/start-lines/1106.ts). */
-export const ETAG_LINE = `GitHub reads ask again with the last answer's ETag: up to ${ETAG_ANSWERS} answers remembered (${ETAG_TOTAL_BYTES / 1024 / 1024} MiB, none over ${ETAG_ANSWER_BYTES / 1024} KiB or redirected), one per token and URL, a 304 answered from the remembered one`;
+export const ETAG_LINE = `GitHub reads ask again with the last answer's ETag: up to ${ETAG_ANSWERS} answers remembered (${ETAG_TOTAL_BYTES / 1024 / 1024} MiB, none over ${ETAG_ANSWER_BYTES / 1024} KiB or redirected), one per token, URL and Accept header, a 304 answered from the remembered one`;
 
 type Answer = { etag: string; status: number; statusText: string; headers: [string, string][]; body: ArrayBuffer };
 
-/** The remembered answers, keyed by token and URL. One serves every GitHub client the factory builds. */
+/** The remembered answers, keyed by token, URL and Accept header. One serves every GitHub client the factory builds. */
 export type EtagCache = {
   readonly max: number;
   readonly maxBytes: number;
@@ -75,7 +76,7 @@ function requestParts(input: Parameters<typeof fetch>[0], init?: Parameters<type
   return { url, method, headers };
 }
 
-const keyOf = (auth: string, url: string) => `${createHash("sha256").update(auth).digest("hex")} ${url}`;
+const keyOf = (auth: string, url: string, accept: string) => `${createHash("sha256").update(auth).digest("hex")} ${url} ${accept}`;
 
 function fromAnswer(a: Answer, url: string): Response {
   const res = new Response(a.body.slice(0), { status: a.status, statusText: a.statusText, headers: a.headers });
@@ -89,12 +90,12 @@ export function etagFetch(cache: EtagCache, base: typeof fetch = fetch, maxAnswe
     const { url, method, headers } = requestParts(input, init);
     // A read the caller already asks conditionally is theirs to answer.
     if (method !== "GET" || headers.has("if-none-match")) return base(input, init);
-    const key = keyOf(headers.get("authorization") ?? "", url);
+    const key = keyOf(headers.get("authorization") ?? "", url, headers.get("accept") ?? "");
     const known = cache.get(key);
     if (known) headers.set("if-none-match", known.etag);
     const res = await base(input, { ...init, method, headers });
     // A 304 to a read that sent no remembered ETag passes through as GitHub sent it: it is never filled with an answer
-    // remembered for another token or URL.
+    // remembered for another token, URL or Accept header.
     if (res.status === 304 && known) return fromAnswer(known, res.url || url);
     const etag = res.headers.get("etag");
     if (res.status !== 200 || !etag) return res;

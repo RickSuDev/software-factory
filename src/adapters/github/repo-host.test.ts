@@ -893,26 +893,43 @@ describe("githubRepoHost's merge check calls (#1073)", () => {
     assert.equal(await host.holdsCommit!("o/r", "c0ffee1", "b4se002"), false);
   });
 
-  test("mergeIntoBranch points an existing branch at the base by force, merges the head into it and answers the merge", async () => {
-    const { calls, host } = stubGitHub({
-      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
-      "POST /repos/{owner}/{repo}/merges": () => ({ sha: "m3rg002" }),
-    });
-    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "m3rg002");
-    assert.deepEqual(calls.map((c) => c.route), ["PATCH /repos/{owner}/{repo}/git/refs/{ref}", "POST /repos/{owner}/{repo}/merges"]);
-    assert.deepEqual([calls[0].params.ref, calls[0].params.sha, calls[0].params.force], ["heads/merge-check/pr-57", "b4se002", true]);
-    assert.deepEqual([calls[1].params.base, calls[1].params.head], ["merge-check/pr-57", "c0ffee1"]);
+  // The routes a merge check's branch move needs: each commit read answers a tree, and each new commit a sha in turn.
+  const mergeRoutes = (refs: Record<string, (p: Record<string, any>) => unknown>, merged: unknown = { sha: "m3rg002" }) => {
+    const made = ["scr4tch", "f1nal02"];
+    return {
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": (p: Record<string, any>) => ({ tree: { sha: `tree-of-${p.commit_sha}` } }),
+      "POST /repos/{owner}/{repo}/git/commits": () => ({ sha: made.shift() }),
+      "POST /repos/{owner}/{repo}/merges": () => merged,
+      ...refs,
+    };
+  };
+
+  test("mergeIntoBranch never pushes the branch at the base's tip or the head, and ends it on a merge of the two", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({ "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}) }));
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "f1nal02");
+    const pushed = calls.filter((c) => c.route.includes("/git/refs")).map((c) => [c.params.ref, c.params.sha, c.params.force]);
+    // Each push lands on a commit made here, so a run the next push cancels never sits on the base's tip or the head.
+    assert.deepEqual(pushed, [["heads/merge-check/pr-57", "scr4tch", true], ["heads/merge-check/pr-57", "f1nal02", true]]);
+    const made = calls.filter((c) => c.route === "POST /repos/{owner}/{repo}/git/commits").map((c) => [c.params.tree, c.params.parents]);
+    assert.deepEqual(made, [["tree-of-b4se002", ["b4se002"]], ["tree-of-m3rg002", ["b4se002", "c0ffee1"]]]);
+    const merge = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/merges")!;
+    assert.deepEqual([merge.params.base, merge.params.head], ["merge-check/pr-57", "c0ffee1"]);
   });
 
-  test("mergeIntoBranch creates the branch at the base when it doesn't exist", async () => {
-    const { calls, host } = stubGitHub({
-      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": fail(422),
+  test("mergeIntoBranch creates the branch at the scratch commit when it doesn't exist", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": (p) => { if (p.sha === "scr4tch") throw Object.assign(new Error("Reference does not exist"), { status: 422 }); return {}; },
       "POST /repos/{owner}/{repo}/git/refs": () => ({}),
-      "POST /repos/{owner}/{repo}/merges": () => ({ sha: "m3rg002" }),
-    });
-    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "m3rg002");
+    }));
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "f1nal02");
     const created = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/git/refs")!;
-    assert.deepEqual([created.params.ref, created.params.sha], ["refs/heads/merge-check/pr-57", "b4se002"]);
+    assert.deepEqual([created.params.ref, created.params.sha], ["refs/heads/merge-check/pr-57", "scr4tch"]);
+  });
+
+  test("mergeIntoBranch answers the base's tip when the base already holds the head", async () => {
+    const { calls, host } = stubGitHub(mergeRoutes({ "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}) }, null));
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "b4se002");
+    assert.equal(calls.filter((c) => c.route === "POST /repos/{owner}/{repo}/git/commits").length, 1);
   });
 
   test("branchMerge answers the tip and the pair a merge tip merged, nulls for a tip that is no merge, and null for no branch", async () => {

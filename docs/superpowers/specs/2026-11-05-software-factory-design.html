@@ -3663,6 +3663,16 @@ stateDiagram-v2
 
       and reads the named check on that merge commit as it reads any other check.
 
+      The temporary branch is never pushed at the base's tip or at the PR's head,
+
+      since GitHub runs CI on each push and a workflow that cancels a branch's older run would leave a cancelled run on that commit,
+
+      which would stop the base's tip from reading as green.
+
+      So it first takes a commit of the factory's own with the base's tree, GitHub merges the head into that,
+
+      and the branch ends on a commit with the merge's tree whose parents are the base's tip and the PR's head.
+
       No process of the factory checks out or runs the PR's code for this,
 
       and the PR's own branch is left as it is.
@@ -3694,6 +3704,8 @@ stateDiagram-v2
       or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
 
       It also deletes a temporary branch an earlier check left once the PR's head holds the base's tip, before that PR merges.
+
+      When a person merges or closes the PR, or the factory closes it, the factory deletes the temporary branch too.
 
       While GitHub lists no check by that name on the merge commit, the poller logs at each poll which check it waits for,
 

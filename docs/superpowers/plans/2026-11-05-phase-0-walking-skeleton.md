@@ -3395,7 +3395,7 @@ export interface RepoHost {
   checkLog(repo: string, sha: string, check: string): Promise<string | null>; // the named check's log, or null when the host keeps none (PBI 255)
   firstParent(repo: string, sha: string): Promise<string | null>; // the main commit a merge commit was merged onto (PBI 255)
   holdsCommit?(repo: string, sha: string, ancestor: string): Promise<boolean>; // whether sha holds ancestor, through compare (#1073)
-  mergeIntoBranch?(p: { repo: string; branch: string; baseSha: string; headSha: string }): Promise<string>; // the branch moved to baseSha by force or created there, then headSha merged into it through POST /merges; answers the merge commit (#1073)
+  mergeIntoBranch?(p: { repo: string; branch: string; baseSha: string; headSha: string }): Promise<string>; // the branch moved by force, or created, at a scratch commit with baseSha's tree on baseSha, headSha merged into it through POST /merges, then the branch moved to a commit of the merge's tree with parents baseSha and headSha; answers that commit, so no push lands on baseSha or headSha (#1073)
   branchMerge?(repo: string, branch: string): Promise<{ sha: string; baseSha: string | null; headSha: string | null } | null>; // the tip, and the pair a two-parent tip merged (#1073)
   deleteBranch?(repo: string, branch: string): Promise<void>; // a branch already gone changes nothing (#1073)
   checkAttempts?(repo: string, sha: string, check: string): Promise<number>; // every run of the check on the sha, its re-runs included, through filter=all (#1073)
@@ -4242,11 +4242,14 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Otherwise `branchMerge` reads `merge-check/pr-<number>`,
     and when its tip isn't the merge of the PR's current head into the base's current tip,
     `mergeIntoBranch` has GitHub make that merge there through its API,
+    never pushing the branch at the base's tip or the head, so a run that `ci.yml`'s `concurrency` rule cancels on the branch's next push lands only on a commit `mergeIntoBranch` made and never reads `cancelled` on main's tip,
     logging `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.
     The check is read on the merge commit with `ciChecksOnSha`,
     and while it lists no check by that name the poller logs, at each poll, the PR, the merge commit and the check it waits for.
     A pass merges the PR at the head the view read, and `mergeIfReady` deletes the branch once `mergePr` answers `merged: true`,
     so a refused merge keeps the pass for the next poll.
+    A PR a person merges or closes, or the factory closes, has `dropMergeCheckBranch` delete its `merge-check/pr-<number>` where the poller, the webhook or the factory's close sees it,
+    so a check still running then leaves no branch behind.
     A cancelled run has `mergeIntoBranch` merge the same pair again, so GitHub runs the check on a new commit.
     A failure is re-run once through `rerunChecksOnSha`, recorded in `ci_rerun` under the run and the merge commit,
     and once `checkAttempts` counts a second run that finished after the ask, or `RERUN_DEADLINE_MS` has passed with none,

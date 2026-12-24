@@ -687,23 +687,37 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       }
     },
 
-    // #1073: the branch is the factory's own scratch branch, so it's moved to the base by force, or created there, and
-    // GitHub merges the head into it. The PR's own branch isn't touched, and nothing is checked out anywhere.
+    // #1073: the branch is the factory's own scratch branch, so it's moved by force, or created, and GitHub merges the
+    // head into it. The PR's own branch isn't touched, and nothing is checked out anywhere. The branch is never pushed at
+    // the base's tip or the head itself: a push starts CI on the commit it lands on, the next push cancels that run, and
+    // the cancelled run would sit on the base's tip (or the head) beside its own, so checksOn would read it `cancelled`.
+    // So the branch first takes a scratch commit with the base's tree on top of the base, GitHub merges the head into
+    // that, and the branch ends on a commit with the merge's tree whose parents are the base's tip and the head, as
+    // branchMerge reads them. Only commits made here, which nothing else reads, carry the runs a later push cancels.
     async mergeIntoBranch({ repo, branch, baseSha, headSha }) {
       const gh = await client();
       const r = split(repo);
+      const treeOf = async (sha: string) =>
+        ((await gh.request("GET /repos/{owner}/{repo}/git/commits/{commit_sha}", { ...r, commit_sha: sha })).data as { tree: { sha: string } }).tree.sha;
+      const commit = async (tree: string, parents: string[], message: string) =>
+        ((await gh.request("POST /repos/{owner}/{repo}/git/commits", { ...r, tree, parents, message })).data as { sha: string }).sha;
+      const point = (sha: string) => gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", { ...r, ref: `heads/${branch}`, sha, force: true });
+      const scratch = await commit(await treeOf(baseSha), [baseSha], `merge-check: start from ${baseSha}`);
       try {
-        await gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", { ...r, ref: `heads/${branch}`, sha: baseSha, force: true });
+        await point(scratch);
       } catch (e) {
         const status = (e as { status?: number }).status;
         if (status !== 404 && status !== 422) throw e;
-        await gh.request("POST /repos/{owner}/{repo}/git/refs", { ...r, ref: `refs/heads/${branch}`, sha: baseSha });
+        await gh.request("POST /repos/{owner}/{repo}/git/refs", { ...r, ref: `refs/heads/${branch}`, sha: scratch });
       }
       const merged = (await gh.request("POST /repos/{owner}/{repo}/merges", {
-        ...r, base: branch, head: headSha, commit_message: `merge-check: merge ${headSha} into ${baseSha}`,
+        ...r, base: branch, head: headSha, commit_message: `merge-check: merge ${headSha} into ${scratch}`,
       })).data as { sha?: string } | undefined;
-      // GitHub answers 204 with no body when the base already holds the head, so the branch stays at the base.
-      return merged?.sha ?? baseSha;
+      // GitHub answers 204 with no body when the base already holds the head, so the base's own checks are the merge's.
+      if (!merged?.sha) return baseSha;
+      const sha = await commit(await treeOf(merged.sha), [baseSha, headSha], `merge-check: merge ${headSha} into ${baseSha}`);
+      await point(sha);
+      return sha;
     },
 
     async branchMerge(repo, branch) {

@@ -2795,8 +2795,28 @@ describe("runCell", () => {
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: false`\n");
     assert.equal(await h.run(), "waiting");
     assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
-    const checked = h.calls.filter((c) => c.route === "/policy-results").map((c) => c.body.checkedSha);
-    assert.ok(checked.length > 0 && checked.every((s) => s && s !== h.lockSha));
+    // #1074: a line that names no CI check runs at the fix before the push, so it fails the attempt there.
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.ok(failed.length > 0);
+    assert.match(JSON.stringify(failed[0].body), /Definition of Done line 1 failed: Unit tests pass/);
+  });
+
+  test("an address fix whose failed line the base fails too asks about the base and pushes nothing (#1074, PBI 215)", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a, stage) => { if (stage === "address" && a.agent === "factory-pr-addresser") commitWork(a.cwd, "app.txt", "fix\n"); } });
+    h.deps.ctx.dodCheckedSha = h.lockSha;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: echo 'not ok 1 - parses the config'; exit 1`\n");
+    const tip = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
+    const base = git(h.dir, "rev-parse", "origin/main");
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "blocked");
+    assert.deepEqual(t.question.baseFailure, { sha: base, tests: ["parses the config"], base: "main" });
+    // The held commit fails the line, so it stays off the branch, and the question says the branch holds the earlier work.
+    assert.notEqual(git(h.dir, "rev-parse", "HEAD"), tip);
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), tip);
+    assert.match(t.question.body, /didn't push the item's latest commit/);
+    assert.ok(!t.question.body.includes("work so far is pushed"));
   });
 
   test("an address fix whose CI check passed takes the check's verdict, and the line's command doesn't run (PBI 229)", async () => {
@@ -4769,6 +4789,45 @@ describe("the PR review at a commit the repo host has (PBI 727)", () => {
     assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
   });
 
+  test("a base merge failing a line that names no CI check isn't pushed, and goes back to Green (#1074)", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f base.txt`\n");
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let atCi = "";
+    const checks = h.deps.api.checks;
+    h.deps.api.checks = async (sha) => { atCi ||= git(h.origin, "rev-parse", BRANCH); return checks(sha); };
+    await h.run().catch(() => {});
+    assert.equal(atCi || before, before, "the merge that fails the line was pushed and CI read on it");
+    assert.equal(git(h.origin, "rev-parse", BRANCH), before, "the merge stays unpushed");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(JSON.stringify(failed.body), /Prose rules hold/);
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview"), "the held merge is never reviewed");
+  });
+
+  test("address with only a base conflict doesn't push a merge failing a line that names no CI check (#1074)", async () => {
+    const h = harness({ nextStage: "address", conflict: true, script: (a) => {
+      if (a.prompt.includes("merge conflict")) {
+        writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--no-edit");
+      }
+    } });
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: false, lastChangesRequestedAt: null });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: ! grep -q 'both sides' app.txt`\n");
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let atCi = "";
+    const checks = h.deps.api.checks;
+    h.deps.api.checks = async (sha) => { atCi ||= git(h.origin, "rev-parse", BRANCH); return checks(sha); };
+    await h.run().catch(() => {});
+    assert.equal(atCi || before, before, "the merge that fails the line was pushed and CI read on it");
+    assert.equal(git(h.origin, "rev-parse", BRANCH), before, "the merge stays unpushed");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.ok(failed, "the address attempt failed");
+    assert.match(JSON.stringify(failed.body), /Prose rules hold/);
+  });
+
   test("a repo host that doesn't have the commit fails the attempt with its message", async () => {
     const h = harness({ nextStage: "pr-review" });
     h.deps.repoHost.diffLines = async (_r, _n, sha) => { throw new Error(`The repo host doesn't have commit ${sha}.`); };
@@ -4778,6 +4837,50 @@ describe("the PR review at a commit the repo host has (PBI 727)", () => {
     assert.ok(failed, "the pr-review attempt failed");
     assert.match(failed.body.message, new RegExp(`doesn't have commit ${head}`));
     assert.ok(!h.calls.some((c) => c.route === "/repo/postReview"));
+  });
+});
+
+describe("the PR review's hand-back of a failed line (#1074)", () => {
+  for (const failsOnce of [false, true]) test(`a reply counts once per round, hand-back ${failsOnce}`, async () => {
+    let reviews = 0, fixes = 0;
+    const h = harness({ nextStage: "open-pr", script: (a) => {
+      if (a.agent === "factory-pr-reviewer") {
+        const t = /"threadId": "([^"]+)"/.exec(a.prompt)?.[1];
+        reviews++;
+        return { text: t ? `{"thread":"${t}","settled":${reviews >= 3},"reason":"still"}\n${reviews >= 3 ? "APPROVED" : "OPEN: 1"}` : '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1' };
+      }
+      if (a.agent === "factory-pr-addresser") {
+        fixes++;
+        const file = /The reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const t = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, JSON.stringify({ threadId: t, body: `kept, run ${fixes}` }) + "\n", { flag: "a" });
+        if (failsOnce && fixes === 1) commitWork(a.cwd, "bad.txt", "bad\n");
+        if (failsOnce && fixes === 2) { git(a.cwd, "rm", "-q", "bad.txt"); git(a.cwd, "commit", "-q", "-m", "drop"); }
+      }
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+    assert.equal(await h.run(), "done");
+  });
+
+  for (const line of ["true", "test ! -f bad.txt"]) test(`the note on undone edits reaches the next review, line ${line}`, async () => {
+    let reviews = 0, fixes = 0;
+    const h = harness({ nextStage: "open-pr", script: (a) => {
+      if (a.agent === "factory-pr-reviewer" && ++reviews === 1) return { text: '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1' };
+      if (a.agent === "factory-pr-addresser") {
+        if (++fixes === 1) {
+          writeFileSync(join(a.cwd, "bad.txt"), "bad\n");
+          git(a.cwd, "add", "-A");
+          git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+        } else if (fixes === 2) {
+          git(a.cwd, "rm", "-q", "bad.txt");
+          git(a.cwd, "commit", "-q", "-m", "drop bad.txt");
+        }
+      }
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: " + line + "`\n");
+    await h.run().catch(() => {});
+    const second = h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer")[1];
+    assert.match(second!.prompt, /## Edits the factory undid/);
   });
 });
 
@@ -5337,6 +5440,21 @@ describe("a failed attempt's reason (#756)", () => {
   test("an addresser that fails with nothing said gets the fallback reason", async () => {
     const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
       script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: "" } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
+  });
+
+  test("an addresser handed a failed line back that fails with nothing said gets the fallback reason too (#1074)", async () => {
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser") return undefined;
+        // The first call commits a fix that fails the line; the hand-back ends saying it failed, with no message.
+        if (calls++ % 2 === 0) { commitWork(a.cwd, "app.txt", `fix ${calls}\n`); return undefined; }
+        return { ok: false, text: "" };
+      } });
+    h.deps.ctx.dodCheckedSha = h.lockSha;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: false`\n");
     await h.run();
     assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
   });

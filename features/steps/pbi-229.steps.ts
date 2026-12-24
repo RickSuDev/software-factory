@@ -30,6 +30,7 @@ import { pbi399 } from "./pbi-399.steps.ts";
 import { pbi420 } from "./pbi-420.steps.ts";
 import { pbi680 } from "./pbi-680.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi1074 } from "./pbi-1074.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 60_000 };
@@ -92,6 +93,7 @@ Given(/^the repo's Definition of Done line (\d+) is "(.*)"$/, function (num: str
   const n = Number(num);
   const line = quoted.replace(/\\"/g, '"');
   if (pbi389.active(this)) return pbi389.setLine(this, n, line);
+  if (pbi1074.active(this)) return pbi1074.setLine(this, n, line);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
   c.lineText = line;
@@ -108,6 +110,7 @@ Given("line 1's command fails in the checkout", function () {
 Given("line {int}'s command fails in the checkout with exit code {int}", function (n: number, code: number) {
   if (pbi382.active(this)) return pbi382.lineCode(this, n, code);
   if (pbi389.active(this)) return pbi389.lineFails(this, n, code);
+  if (pbi1074.active(this)) return pbi1074.lineFails(this, n, code);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
   c.exitCode = code;
@@ -137,6 +140,7 @@ Given("no PR exists for the item", function () {
 });
 
 Given("CI reports the check {string} passed on {string} at {string}", function (name: string, sha: string, url: string) {
+  if (pbi1074.active(this)) return pbi1074.ciReported(this, name, sha, url, "success");
   if (pbi807.active(this)) return pbi807.ciReported(this, name, sha, url, "passed");
   if (pbi680.active(this)) return pbi680.reported(this, name, sha, url, "success");
   report(mine(this), sha, { name, conclusion: "success", url });

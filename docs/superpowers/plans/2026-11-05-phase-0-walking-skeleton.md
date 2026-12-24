@@ -527,6 +527,9 @@ A task that touches one of them follows this section and does not restate it.
      or a half-finished commit,
      so the next cell starts that stage fresh,
      as it did when such an attempt stayed `started`.
+     An attempt a withdrawal closed,
+     whose message is `ITEM_WITHDRAWN`,
+     gets no `resume` either (PBI 574).
      The exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
@@ -1076,7 +1079,7 @@ A task that touches one of them follows this section and does not restate it.
       as `sh -c command` in `cwd` with `env: { PATH, HOME, CI: "true", FACTORY_PG_BIN, BDD_WORKERS, ...proxy }`,
       where `proxy` is the four proxy variables and `NO_PROXY` in both cases when the cell has them (Run contract 5),
       in a process group of its own,
-      stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399),
+      stopped once it has run for the repo's `command_timeout_minutes`, 15 by default (PBI 399) and 90 in this repo's own config (PBI 1031), which the worker names as it starts in `worker: the factory's own .factory/config.yml gives each command a cell runs <n> minutes (#1031)`,
       and ended once its shell exits (PBI 503):
       `sh` reads its output for 500 ms more,
       then lets the output go,
@@ -3150,6 +3153,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     Cell API checks that read the lease message use `saysLeaseRanOut`, which matches either.
     A stopped attempt uses up none of the stage's retries (PBI 239).
     An expired `lease_expires` on an item that isn't InProgress is ignored.
+  - **Withdrawal (PBI 574).**
+    `transitionItem` moving an InProgress item to Abandoned through `withdrawn`
+    calls `closeStartedAttempts` in the same transaction with the message `ITEM_WITHDRAWN`,
+    "The item was withdrawn while this attempt ran, so the factory stopped it."
+    The attempts end at the transition's `at`, or the database's clock when it has none.
+    A lease expiry still writes `LEASE_RAN_OUT`.
   - **A cell that keeps dying (PBI 549).**
     Each expiry also counts a death on the item's open run,
     in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
@@ -6949,7 +6958,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
     Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
     The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
-    For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
+    For each Accepted item whose run has `live_evidence`, the check first reads the run's merged PR body (`mergeView` on `pr_number`) with the current `parseLiveEvidence` (#1034).
+    A reading that differs replaces `run.live_evidence` and is what the check looks for; one that names no evidence moves the item to Done through `dod_verified`.
+    A matching reading, a run without a PR, or a body that can't be read leaves the kept evidence as it is.
+    The memo's `reread` keeps the runs this worker has read, so each body is read once per worker, and a parser fix reaches waiting items when the worker that has it starts.
+    The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
+    Each line the worker's `main` prints as it starts, as a rare event's live evidence, has its own file in `src/worker/start-lines/` (#1083).
+    Such a file is a `.ts` file, other than a `*.test.ts` file, named after its issue (such as `1053.ts`), that exports `line`: the line's text, or a function giving it, or a promise of it, when it needs a value from the config or the environment.
+    The lines named above each come from one that imports its constant.
+    `printStartLines` in `src/worker/start-lines.ts` reads the folder in file name order and prints each line, before `main` reads its settings, and `main` names no line itself.
+    A file that exports no `line`, whose `line` throws, or that gives empty text, non-text or more than one line is logged by name with the reason, and the rest are printed.
+    `src/worker/start-lines.test.ts` reads the folder beside it and fails when two files give the same text, naming both, or when a file gives no line, so a new line is a new file with no edit to `main` or to a test.
+    Then nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
@@ -9032,6 +9052,32 @@ from spec §6 rows 1 to 7:
       as when a retried row runs after the item was asked again,
       the command is ignored,
       since its author never saw that question (PBI 219).
+    - **As built in PBI 525.**
+      `decide` takes an optional `answer`,
+      which `question.answer` records in place of `d.text`,
+      and an optional `answeredAt`,
+      which `question.answered_at` records in place of the time it's applied.
+      For `/approve` and `/changes`, `applyComment` passes the comment's whole body as `answer`,
+      word for word,
+      and its `postedAt`,
+      which the GitHub adapter reads from the comment's `created_at`,
+      as `answeredAt`.
+      An `/answer` still records its text alone.
+      The decision event and its announcement keep the note alone,
+      and `decisionOf` strips the command from a sign-off answer,
+      so `/context` hands the cell the note as before.
+      A comment whose body is empty or only whitespace,
+      on an item with an open question,
+      is `ignored` and logged through `console.error`,
+      naming the item by id and issue number and the question,
+      and the question stays open.
+      `workOutbox` takes an optional `schedulePass`.
+      When a comment's `/approve` applied in its rows,
+      it runs that pass once,
+      after every row is done and committed,
+      and logs a pass that fails.
+      The worker hands it a scheduler tick that runs one at a time with the periodic tick,
+      so a free cell claims the item for Red at once.
     - While the item waits in FeatureChangeRequest,
       `/approve` and `/changes` go through `decideFeatureChange(deps, d)` instead of `decide` (PBI 365).
       Only a product owner's applies,
@@ -9178,8 +9224,9 @@ from spec §6 rows 1 to 7:
     and a held item or active override shows a badge.
     The last agent message is the newest non-empty `stage_run.message` on the item's open run that an agent sent.
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
-    so Floor skips it,
-    and Run detail still shows it on that attempt (PBI 239).
+    nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
+    so Floor skips them,
+    and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,
     to the cent,
     with `<$0.01` for a cost above zero that rounds to nothing and `$0.00` for no cost.
@@ -9882,6 +9929,13 @@ A PBI with no stage attempt, no `stage_run` row in any of its runs, gets no Retr
 - `retroView` answers `none` for a recorded Retro with no `body`, and for a waiting one whose item ran no stage.
   A given-up Retro stays `given up`.
 - Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts` and `features/pbi-710-no-retro-before-any-stage-ran.feature`.
+
+**Issue references in the judge-mode writers' prompts (PBI 568).**
+`ISSUE_REFERENCE_RULE` in `src/core/issue-refs.ts` is one line: reference an issue or PR as `#N`, or as `owner/repo#N` when it is in another repo, never as "PBI N", and put no closing word (fix, close or resolve, in any tense) right before `#N`.
+Quoted text, such as a rule change's Before, stays word for word, so it still matches `main`.
+- `writerPrompt`, `retroPrompt`, `splitPrompt` and `rewritePrompt` each add it as a line of its own after the reply's shape, outside any fenced data, since these agents run in judge mode and never load the repo's `CLAUDE.md`.
+- The line is part of `splitPrompt`'s template, which `splitKey` and the readiness logic's fingerprint cover, so it counts as a split prompt change as PBI 159 describes.
+- Tests: `src/core/issue-refs.test.ts` and `features/pbi-568-judge-mode-writers-reference-issues-as-hash-n.feature`.
 
 ---
 

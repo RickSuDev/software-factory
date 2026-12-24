@@ -23,7 +23,7 @@ import type { CellExit, Launcher } from "./launcher.ts";
 import { checkStalls, STALL_TIMEOUT_MS } from "./stall.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
-import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
+import { bugItem, causeStandsComment, compareWithParent, type FailedCheck } from "./main-break.ts";
 import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
@@ -450,8 +450,9 @@ type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | 
  * merge broke main: the item is Failed, the break is recorded and the factory files one bug item for it. When the first
  * parent failed the same checks, main was already red: the item stays Accepted and waits on main, and is Done once CI
  * passes on a later main commit, which also clears every break before it. The exception is the bug item of a standing
- * break: its merge is the fix for main, so main still red after it fails the item. Exported for PBI 255's steps, which run it
- * after each poll.
+ * break: its merge is the fix for main, so main still red after it fails the item. A break that clears with no change of
+ * its bug item merged leaves the bug item where it is and comments once on its issue that the cause still stands
+ * (#1058). Exported for PBI 255's steps, which run it after each poll.
  */
 export async function pollMergedCi(d: MergedCiDeps) {
   // One read of each commit's status per pass, however many items and breaks ask about it.
@@ -784,9 +785,18 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
   for (const b of breaks.rows) {
     await isolated(`checking whether ${b.merge_sha}'s break cleared`, async () => {
       const green = await greenSince(repoName(b.repo_url), b.branch, b.merge_sha);
-      if (green) await d.pool.query("update main_break set cleared_at = $2, cleared_sha = $3 where id = $1", [b.id, d.now, green]);
+      // #1058: a break that cleared with no change of its bug item merged owes the bug item's issue a comment. A bug item
+      // the poller hasn't brought in yet has no run, so nothing of it merged: its comment waits until the break links it.
+      if (green) {
+        await d.pool.query(
+          `update main_break set cleared_at = $2, cleared_sha = $3,
+             cause_comment_due = bug_item_id is null or not exists (select from run where run.item_id = main_break.bug_item_id and run.merge_sha is not null)
+           where id = $1`,
+          [b.id, d.now, green]);
+      }
     });
   }
+  await commentCauseStands(d);
   const waiting = await d.pool.query<{ item_id: string; run_id: string; merge_sha: string; pr_number: number | null; branch: string; repo_url: string; files: string[] | null; requeued: boolean }>(
     `select i.id as item_id, r.id as run_id, r.merge_sha, r.pr_number, r.waits_on_branch as branch, repo.url as repo_url, r.locked_files as files,
        (select e.payload->>'event' from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted'
@@ -808,6 +818,27 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
         return;
       }
       await passedOnMain(d, row, (c) => c.query("update run set features_missing = null where id = $1", [row.run_id]));
+    });
+  }
+}
+
+/**
+ * #1058: comments once on the issue of each bug item whose break cleared with no change of it merged, naming the commit
+ * the branch is green at and saying the cause still stands. The bug item stays where it is, open and in the queue, so
+ * the flaky test that broke the branch gets fixed. The break's id keys the comment, so a retry posts it once, and one
+ * that fails is tried again on the next pass. A withdrawn (Abandoned) bug item gets no comment while it stays withdrawn:
+ * its issue is closed. The flag stays set, so one re-queued later still gets it.
+ */
+async function commentCauseStands(d: MergedCiDeps) {
+  const due = await d.pool.query<{ id: string; branch: string; merge_sha: string; cleared_sha: string; source_id: string; external_id: string }>(
+    `select b.id, b.branch, b.merge_sha, b.cleared_sha, i.source_id, i.external_id
+     from main_break b join item i on i.id = b.bug_item_id where b.cause_comment_due and i.state <> 'Abandoned' order by b.cleared_at`,
+  );
+  for (const b of due.rows) {
+    await isolated(`commenting that ${b.merge_sha}'s cause still stands`, async () => {
+      const body = causeStandsComment({ branch: b.branch, greenSha: b.cleared_sha, mergeSha: b.merge_sha });
+      await d.backlogFor(b.source_id).comment(b.external_id, body, `break-cleared:${b.id}`);
+      await d.pool.query("update main_break set cause_comment_due = false where id = $1", [b.id]);
     });
   }
 }

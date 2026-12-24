@@ -1324,8 +1324,25 @@ A task that touches one of them follows this section and does not restate it.
       A run whose `ctx.fixesBreak` is true reads no CI on the base (PBI 564),
       so its CI failure goes back to Green as its own,
       counted against Green's retries.
-      Address takes its head before the addresser's call.
-      When CI fails on a fix the addresser committed,
+      Since #545 address passes an attempt only when the addresser's call succeeded
+      and the last line of its last message is `ADDRESS DONE` (`addressEnd` in `src/cell/address-end.ts`).
+      Any other end fails the attempt before its push,
+      with a finding that gives the agent's last message and its denied tool calls.
+      `foldMessages` reads `permission_denials` into `deniedTools` and the last assistant text into `lastMessage`,
+      and `ask` gathers the denials of each call it makes, leaving out the background test runs the cell took.
+      A background test run the cell refused, as one the command itself also sends to the background with `&` or `nohup`,
+      ran nowhere, so it stays on the record as a denial.
+      The attempt's report carries `finished`, `deniedTools` and, when it failed, `failureReason`.
+      An attempt stopped at its time limit never gets its call's result,
+      so it reports `finished: false` and the denials its call streamed before it stopped,
+      which `TimedOut` carries out of `ask`, with the time limit as its `failureReason`.
+      Address takes its head when it starts and keeps it as `judgedFrom`, the tip it last pushed (not the engine-wide `pushedTip`).
+      Whether the addresser changed what CI ran on is judged against `judgedFrom`, not against the attempt's own start,
+      and each push moves `judgedFrom` to the head it pushed.
+      An unfinished attempt's commits aren't pushed,
+      so a later attempt that adds nothing still pushes them,
+      and they count as the addresser's fix (#545).
+      When CI fails on a fix the addresser committed, in this attempt or an earlier unfinished one,
       address retries with the findings,
       as before.
       When the addresser committed nothing,
@@ -2921,7 +2938,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     the charged `item_id` and its `pr_number`,
     `failed_checks` as `[{ name, url, tests }]`,
     the bug item's `bug_external_id` once filed and `bug_item_id` once the poller holds it,
-    and `cleared_at` and `cleared_sha` once CI passes on a later commit.
+    and `cleared_at` and `cleared_sha` once CI passes on a later commit, or on a re-run of the broken one.
+    `cause_comment_due`, added by `db/migrations/035_main_break_cause_comment.sql`, is set as the break clears when its bug item has no run with a `merge_sha`, or isn't linked yet, so its comment waits for the link.
+    The tick then comments once on the bug item's issue with `causeStandsComment`,
+    naming the green commit and saying the cause still stands,
+    keyed `break-cleared:<break id>`,
+    and clears the flag, so a comment that fails is retried next tick (#1058).
+    The bug item stays where it is.
+    A withdrawn bug item, one in Abandoned, gets no comment, and its flag stays set, so it gets the comment if it's re-queued.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
     or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.
@@ -3114,6 +3138,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item with an active `start_now` override,
     then every item whose own `bug_label` is set,
+    or that is a `main_break`'s `bug_item_id`, standing or cleared (#1058),
     then the rest (PBI 514).
     Among the bug items,
     and among the rest,
@@ -5752,6 +5777,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A `failed` report carries `failureReason`,
     which `/stage` stores in `stage_run.failure_reason`, from migration 033,
     cut to its first 2000 characters (#756).
+    An address attempt's report also carries `finished` and `deniedTools` (#545),
+    which `/stage` stores in `stage_run.finished` and `stage_run.denied_tools`, from migration 035.
+    `finished` must be a boolean, and `deniedTools` a list of `{ tool, input }` with `input` an object,
+    or `/stage` answers 400 and stores nothing (`deniedToolsOf` in `src/control/cell-api.ts`).
+    It keeps at most 50 calls, cuts each tool name to 200 characters,
+    and each string in an input, keys included, to 1,000, keeping at most 50 items of any list,
+    so a denied `Write` never stores its whole file.
+    Each NUL and each unpaired surrogate becomes U+FFFD, since Postgres refuses both in `jsonb` and one denied call would otherwise fail the whole report.
+    Another stage's report sends neither, and stores null in both.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
     Any other status stores null.
@@ -6942,6 +6976,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A matching reading, a run without a PR, or a body that can't be read leaves the kept evidence as it is.
     The memo's `reread` keeps the runs this worker has read, so each body is read once per worker, and a parser fix reaches waiting items when the worker that has it starts.
     The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
+    Each line the worker's `main` prints as it starts, as a rare event's live evidence, has its own file in `src/worker/start-lines/` (#1083).
+    Such a file is a `.ts` file, other than a `*.test.ts` file, named after its issue (such as `1053.ts`), that exports `line`: the line's text, or a function giving it, or a promise of it, when it needs a value from the config or the environment.
+    The lines named above each come from one that imports its constant.
+    `printStartLines` in `src/worker/start-lines.ts` reads the folder in file name order and prints each line, before `main` reads its settings, and `main` names no line itself.
+    A file that exports no `line`, whose `line` throws, or that gives empty text, non-text or more than one line is logged by name with the reason, and the rest are printed.
+    `src/worker/start-lines.test.ts` reads the folder beside it and fails when two files give the same text, naming both, or when a file gives no line, so a new line is a new file with no edit to `main` or to a test.
     Then nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
@@ -6983,8 +7023,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the failing tests under "Failing tests",
     a line of its own that starts "Implements:" and names the spec's §10 "Red main" rule,
     so the readiness gate finds the spec section it implements (PBI 354),
-    and one acceptance criterion,
-    CI passing on main again.
+    and acceptance criteria that ask for each failed check,
+    and each failing test it lists,
+    to pass on every run,
+    so the same cause can't break main again,
+    and say a CI run passing on a re-run doesn't meet them (#1058).
     The poller takes it in like any item,
     and the tick sets `bug_item_id` once it does.
     When the first parent failed every check that failed,

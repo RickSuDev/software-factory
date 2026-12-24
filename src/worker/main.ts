@@ -9,7 +9,7 @@
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
 // PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
 import "./process-output.ts";
-import { LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE, liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
+import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
 import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
-import { GitHubRateLimits, RATE_LIMIT_LINE } from "../adapters/github/rate-limit.ts";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
@@ -29,14 +29,9 @@ import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
-import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
+import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
-import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
-import { TEST_RUN_LINE } from "../core/pipefail.ts";
-import { commandTimeoutLine } from "../config/repo-config.ts";
-import { readFileSync } from "node:fs";
-import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
-import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
+import { printStartLines } from "./start-lines.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -696,36 +691,10 @@ function jobs(
   });
 }
 
-/** The factory's own .factory/config.yml in the checkout the worker runs from, or null when it has none. */
-function ownConfig(): string | null {
-  try {
-    return readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8");
-  } catch {
-    return null;
-  }
-}
-
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
 export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
-  // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
-  console.log(DOD_MERGE_HOLD_LINE);
-  console.log(CI_RERUN_LINE);
-  // #1053: the live evidence for a re-run check the repo host doesn't list yet (CI_RERUN_UNLISTED_LINE).
-  console.log(CI_RERUN_UNLISTED_LINE);
-  // #827: the live evidence for agent test runs, which act only when an agent runs a test command (TEST_RUN_LINE).
-  console.log(TEST_RUN_LINE);
-  // #1028: the live evidence for a comment on a closed not-planned retro issue (RETRO_NOT_PLANNED_LINE).
-  console.log(RETRO_NOT_PLANNED_LINE);
-  // #1012: how the live evidence check reads a PR body, which it does only when CI passes on main.
-  console.log(LIVE_EVIDENCE_READING_LINE);
-  // #1034: each worker reads a waiting item's merged PR body with its own parser, which matters only after a parser fix.
-  console.log(LIVE_EVIDENCE_REREAD_LINE);
-  // #1031: the command limit the factory's own config gives its cells, which acts only when a command runs past it.
-  console.log(commandTimeoutLine(ownConfig()));
-  // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
-  console.log(FINDINGS_REASON_LINE);
-  // #826: the live evidence for rate-limit pacing, which holds anything back only when an installation runs low.
-  console.log(RATE_LIMIT_LINE);
+  // #1083: live evidence for rare events, one line per file in src/worker/start-lines/, each printed once as the worker starts.
+  await printStartLines();
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

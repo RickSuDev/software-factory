@@ -53,25 +53,32 @@ export type FlakyIssue = RetroIssue;
 const short = (sha: string) => sha.slice(0, 7);
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Whether `text` names `test`, standing on its own rather than as part of a longer name. */
+/**
+ * Whether an issue names `test`: its title is `Flaky test: <test>`, or its text quotes the test's exact name, in double
+ * quotes or backticks. A bare match isn't enough, since one test's name can be the start of another's ("totals" and
+ * "totals include VAT"), and the issue for one must never count as naming the other.
+ */
 export function namesTest(text: string, test: string): boolean {
-  return new RegExp(`(?<![\\w-])${escapeRe(test)}(?![\\w-])`).test(text);
+  const name = escapeRe(test);
+  return new RegExp(`^\\s*Flaky test:\\s*${name}\\s*$|"${name}"|\`${name}\``, "m").test(text);
 }
 
 /**
- * The hidden line an issue or comment the factory makes carries for one check run, so the same re-run result handled
- * again files nothing. A check run is its first run's URL, or the check on the commit when CI gave it no URL.
+ * The hidden line an issue or comment the factory makes carries for one test of one check run, so the same re-run
+ * result handled again files nothing for that test, and an issue for another test of the run never counts as done. A
+ * check run is its first run's URL, or the check on the commit when CI gave it no URL. The test is URI-encoded, so no
+ * name can end the HTML comment or pass for another's.
  */
-export function flakyMarker(rerun: Pick<FlakyRerun, "check" | "sha" | "firstRunUrl">): string {
-  return `<!-- factory-flaky-run: ${rerun.firstRunUrl || `${rerun.check}@${rerun.sha}`} -->`;
+export function flakyMarker(rerun: Pick<FlakyRerun, "check" | "sha" | "firstRunUrl">, test: string): string {
+  return `<!-- factory-flaky-run: ${rerun.firstRunUrl || `${rerun.check}@${rerun.sha}`} test: ${encodeURIComponent(test)} -->`;
 }
 
-const facts = (item: string, rerun: FlakyRerun) => [
+const facts = (test: string, item: string, rerun: FlakyRerun) => [
   ...(rerun.firstRunUrl ? [`- First run: ${rerun.firstRunUrl}`] : []),
   ...(rerun.rerunUrl ? [`- Re-run: ${rerun.rerunUrl}`] : []),
   `- Item: ${item}`,
   "",
-  flakyMarker(rerun),
+  flakyMarker(rerun, test),
 ];
 
 /** The title and body of a new flaky-test issue for `test`. */
@@ -81,7 +88,7 @@ export function flakyIssue(test: string, item: string, rerun: FlakyRerun): { tit
     body: [
       `The test "${test}" failed on the check "${rerun.check}" on commit ${short(rerun.sha)}, and the check passed when the factory re-ran it, so the test is flaky and needs looking into.`,
       "",
-      ...facts(item, rerun),
+      ...facts(test, item, rerun),
     ].join("\n"),
   };
 }
@@ -91,7 +98,7 @@ export function flakyComment(test: string, item: string, rerun: FlakyRerun): str
   return [
     `The test "${test}" failed again, on the check "${rerun.check}" on commit ${short(rerun.sha)}, and the check passed when the factory re-ran it.`,
     "",
-    ...facts(item, rerun),
+    ...facts(test, item, rerun),
   ].join("\n");
 }
 
@@ -115,10 +122,10 @@ export async function fileFlaky(tracker: FlakyTracker, repo: string, item: strin
   } catch (e) {
     return tests.map((test) => ({ test, error: why(e) }));
   }
-  const marker = flakyMarker(rerun);
   const out: FlakyOutcome[] = [];
   for (const test of tests) {
     try {
+      const marker = flakyMarker(rerun, test);
       const naming = issues.filter((i) => namesTest(`${i.title}\n${i.body}`, test));
       // The same check run, handled before: an issue it filed, open or closed since, or a comment it made.
       let done = naming.find((i) => i.body.includes(marker));

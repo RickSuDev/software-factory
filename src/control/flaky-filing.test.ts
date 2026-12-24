@@ -90,11 +90,28 @@ describe("fileFlaky", () => {
     assert.deepEqual(await fileFlaky(h.tracker, "acme/widgets", "#482", { ...rerun, tests: [] }), []);
   });
 
-  test("names a test only on its own, and marks a run by its URL or else its check on the commit", () => {
+  test("a test whose name starts another's is filed on its own, and later flakes of each go to its own issue", async () => {
+    const h = host();
+    const two = { ...rerun, tests: ["totals include VAT", "totals"] };
+    assert.deepEqual(await fileFlaky(h.tracker, "acme/widgets", "#482", two), [
+      { test: "totals include VAT", issue: 1001, action: "filed" },
+      { test: "totals", issue: 1002, action: "filed" },
+    ]);
+    const again = { ...rerun, firstRunUrl: "https://github.com/acme/widgets/actions/runs/7300", tests: ["totals"] };
+    assert.deepEqual(await fileFlaky(h.tracker, "acme/widgets", "#482", again), [{ test: "totals", issue: 1002, action: "commented" }]);
+    assert.equal(h.issues[0].comments.length, 0);
+  });
+
+  test("names a test only by its exact name, and marks a run's test by the run's URL or else its check on the commit", () => {
     assert.ok(namesTest('Flaky test: "signs in"', "signs in"));
+    assert.ok(namesTest("Flaky test: signs in", "signs in"));
+    assert.ok(namesTest("The test `signs in` fails", "signs in"));
     assert.ok(!namesTest("Flaky test: signs in-app", "signs in"));
     assert.ok(!namesTest("Flaky test: resigns in", "signs in"));
-    assert.ok(flakyMarker(rerun).includes(rerun.firstRunUrl));
-    assert.ok(flakyMarker({ ...rerun, firstRunUrl: "" }).includes("ci@c0ffee1234567"));
+    assert.ok(!namesTest('Flaky test: totals include VAT\nThe test "totals include VAT" failed', "totals"));
+    assert.ok(flakyMarker(rerun, "totals").includes(rerun.firstRunUrl));
+    assert.ok(flakyMarker({ ...rerun, firstRunUrl: "" }, "totals").includes("ci@c0ffee1234567"));
+    assert.notEqual(flakyMarker(rerun, "totals"), flakyMarker(rerun, "totals include VAT"));
+    assert.ok(!flakyMarker(rerun, "a --> b").slice(4, -3).includes("-->"));
   });
 });

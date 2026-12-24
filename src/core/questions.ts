@@ -40,3 +40,12 @@ export const CI_BACK_TO_GREEN = "Address failed only on CI. Since #292 a CI fail
 export function basePassedAnswer(green: string, base: string, failed: string): string {
   return `CI passed on ${green}, a newer commit of the base ${base} than ${failed}, where the cell failed. The factory picks the item up again at its stage and merges the base first.`;
 }
+
+/**
+ * #964: the factory's answer to the pending-CI question of #234 about `sha`, once CI on that commit has `outcome`d.
+ * It names the commit and how CI ended there, and the claim after it goes on as after a pass, or back to Green with the
+ * commit's failed checks, as after a person's answer since #941. Null while the factory gives no answer.
+ */
+export function pendingCiAnswer(_sha: string, _outcome: "passed" | "failed"): string | null {
+  return null;
+}

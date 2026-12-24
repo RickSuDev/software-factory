@@ -130,7 +130,8 @@ Feature: A merge that changes a locked feature file to fit the base asks for the
       And the merge agent changes "Given a customer with a basket" to "Given a signed-in customer with a basket" in "features/pbi-482-orders.feature"
       And the merge agent commits the merge
       When the cell runs the claim
-      Then the merge agent's resolution of "src/app.ts" is on the pushed branch
+      Then item 482 moves from InProgress to FeatureChangeRequest
+      And the merge agent's resolution of "src/app.ts" is on the pushed branch
       And the pushed branch holds the commit of "main" the claim fetched
 
     @ac-2
@@ -145,21 +146,19 @@ Feature: A merge that changes a locked feature file to fit the base asks for the
       And the PR is not opened
 
     @ac-2
-    Scenario: Once the owner accepts the merge's request, the branch holds the merge's version
-      Given item 482 waits in FeatureChangeRequest on the merge's request to change "features/pbi-482-orders.feature"
-      And the request's text after holds the step "Given a signed-in customer with a basket"
-      When "pia" comments "/approve" on item 482
-      Then item 482 is no longer in FeatureChangeRequest
-      And "features/pbi-482-orders.feature" at the head of the item's branch holds the step "Given a signed-in customer with a basket"
+    Scenario: Once the owner accepts the merge's request, the branch holds the merge's version and the run resumes at green
+      Given an item 482 claim at the green stage
+      And the merge agent resolves the conflict in "src/app.ts"
+      And the merge agent changes "Given a customer with a basket" to "Given a signed-in customer with a basket" in "features/pbi-482-orders.feature"
+      And the merge agent commits the merge
+      When the cell runs the claim
+      And "pia" comments "/approve" on item 482
+      Then "features/pbi-482-orders.feature" at the head of the item's branch holds the step "Given a signed-in customer with a basket"
       And "features/pbi-482-orders.feature" at the lock holds the step "Given a signed-in customer with a basket"
+      And item 482 is no longer in FeatureChangeRequest
+      And item 482's run resumes at green
 
-    @ac-2
-    Scenario: Once the owner accepts the merge's request, the run resumes at the stage the merge came before
-      Given item 482's claim at the green stage moved it to FeatureChangeRequest on the merge's request to change "features/pbi-482-orders.feature"
-      When "pia" comments "/approve" on item 482
-      Then item 482's run resumes at green
-
-    @ac-2
+    @ac-2 @regression
     Scenario: An owner who asks for changes leaves the branch with the signed-off feature file
       Given item 482 waits in FeatureChangeRequest on the merge's request to change "features/pbi-482-orders.feature"
       When "pia" comments "/changes Keep the old step" on item 482

@@ -3125,10 +3125,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     then every item whose own `bug_label` is set,
     or that is a `main_break`'s `bug_item_id`, standing or cleared (#1058),
     then the rest (PBI 514).
-    PBI 1080: `CLAIM_KEYS` follows the same reach that lends priority and the final-stage group,
-    so an item that a live item with an active `start_now` override depends on, directly or down a chain, counts as Start now (`sn`),
+    PBI 1080: `CLAIM_KEYS` follows a wider reach than the one that lends priority and the final-stage group, `reach_open`,
+    which passes through a Failed dependency too, since a Failed item is still an open dependency.
+    So an item that an item with an active `start_now` override depends on, directly or down a chain of open dependencies, counts as Start now (`sn`),
     with `sn_from` naming each such item,
-    and an item that a live bug item depends on sorts among the bug items (`bug_first`),
+    and an item that an unfinished bug item, a Failed one included, depends on the same way sorts among the bug items (`bug_first`),
     though its own `bug` stays false.
     `openDependencies` lists an item's open dependencies down the chain, each with its state, hold, answer and own open dependencies,
     which Run detail of an item marked Start now shows under "Open dependencies".
@@ -6822,7 +6823,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     With `startNowOnly`,
     only an item that counts as Start now does (PBI 712):
     one with an active `start_now` override,
-    or one that such a live item depends on, directly or down a chain of live items (PBI 1080).
+    or one that such an item depends on, directly or down a chain of open dependencies, a Failed one included (PBI 1080).
 
 - [ ] **Step 1:
   Write failing tests** with `fakeLauncher` and the test DB:
@@ -6842,7 +6843,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `tick` fills free slots first,
     the standing break's bug item, then the slots kept for PR work (PBI 711), then the claim order,
     so a standing break's bug item still comes before a Start now item.
-    PBI 1080: an item that counts as Start now takes a free slot ahead of the slots kept for PR work, though never a lent one.
+    PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead of the slots kept for PR work, its own kept slot when it keeps one, though never a lent one.
+    An item with only its own Start now leaves a PR item its kept slot.
     Then it claims every item that counts as Start now and is still claimable through `claimNext` with `startNowOnly`,
     each in its own cell over `current_wip`,
     also with the open factory PRs at `review_capacity`.

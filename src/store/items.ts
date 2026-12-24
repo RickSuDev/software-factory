@@ -173,12 +173,12 @@ const LENDS = `(${LIVE} or i.state = 'FeatureChangeRequest')`;
  * `bug` is the item's own "bug" label (PBI 378), or its being the bug item of a break on main, standing or cleared
  * (#1058), never one of the items it takes its group or priority from.
  * PBI 1080: a wider reach lends Start now and the bug items' place, one that passes through a Failed dependency too,
- * since a Failed item is still an open dependency (`reach_open`). An item that a live item marked Start now depends on,
+ * since a Failed item is still an open dependency (`reach_open`). An item that an open item marked Start now depends on,
  * directly or through other open dependencies, counts as Start now (`sn`), and `sn_from` and `sn_from_ext` name each
  * marked item it comes from, in board order. It gets no override of its own, so the reach ends when the marked item's
- * Start now is cleared, when the marked item leaves the live states, or when the board drops the dependency. An item
- * that a live bug item depends on the same way is ordered among the bug items (`bug_first`), though `bug` stays its
- * own label. Priority and the final-stage group still stop at a Failed item.
+ * Start now is cleared (the scheduler clears it when the item goes to Failed), when the marked item is finished, or
+ * when the board drops the dependency. An item that an unfinished bug item, a Failed one included, depends on the same
+ * way is ordered among the bug items (`bug_first`), though `bug` stays its own label. Priority and the final-stage group still stop at a Failed item.
  */
 export const CLAIM_KEYS = `with recursive
   own as (
@@ -193,7 +193,7 @@ export const CLAIM_KEYS = `with recursive
       join own d on d.source_id = a.source_id and d.external_id = any(a.blocked_by)
   ),
   reach_open (root, id) as (
-    select o.id, o.id from own o where o.live and (o.sn or o.bug)
+    select o.id, o.id from own o where o.open and (o.sn or o.bug)
     union
     select r.root, d.id from reach_open r join own a on a.id = r.id and a.open
       join own d on d.source_id = a.source_id and d.external_id = any(a.blocked_by)

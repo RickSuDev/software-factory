@@ -162,6 +162,13 @@ describe("queue order", dbTest, () => {
     assert.deepEqual(await order(), ["13", "14"]);
   });
 
+  test("PBI 1080: a Failed bug item still hurries the item it depends on", async () => {
+    await item("10", "Failed", 1, "blocked_by = '{13}', bug_label = true");
+    await item("13", "Queued", 3);
+    await item("14", "Queued", 1, "board_priority = 1");
+    assert.deepEqual(await order(), ["13", "14"]);
+  });
+
   test("PBI 1080: Run detail links each dependency to its own repo and says when one waits on CI", async () => {
     await db.pool.query("truncate repo cascade");
     const repo = (await db.pool.query<{ id: string }>(

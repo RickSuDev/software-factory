@@ -1035,9 +1035,8 @@ type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?:
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
- * more should start this tick.
+ * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started.
  */
-/** Claims and starts one item. `claimed.id` gets the item claimed, started or not. */
 async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
   let started: string | null | false;
   try {

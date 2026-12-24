@@ -11,8 +11,17 @@ import { cellModelEnv } from "../control/model-gateway.ts";
 /** How a cell's container ended (PBI 719): its exit code, and what it printed, stdout and stderr together, oldest first. */
 export type CellExit = { code: number; output: string };
 
+/** PBI 1076: what a cell is started with beside its env. */
+export type CellStart = {
+  /**
+   * The volume holding the repo's filled package cache, which the cell mounts read-only at CELL_CACHE_MOUNT. Left out,
+   * as for a repo that doesn't set `commands.setup_cache` or whose cache is still empty, the cell has no cache mount.
+   */
+  cacheVolume?: string;
+};
+
 export interface Launcher {
-  start(env: Record<string, string>): Promise<string>;
+  start(env: Record<string, string>, opts?: CellStart): Promise<string>;
   stop(executionName: string): Promise<void>;
   /**
    * PBI 719: how the cell named `executionName` ended, or null while it still runs or when the launcher can't tell.
@@ -60,6 +69,31 @@ export const CELL_LABEL = "factory.cell";
 export const CELL_CAPS = { cpus: 2, memory: "6g", pids: 4096 } as const;
 const capArgs = ["--cpus", String(CELL_CAPS.cpus), "--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
 const PROXY = `http://${EGRESS}:3128`;
+
+/** PBI 1076: where a cell mounts its repo's cache volume, read-only, and where a fill container mounts it for writing. */
+export const CELL_CACHE_MOUNT = "/factory-cache";
+/** PBI 1076: every cache volume's name starts with this. */
+export const CACHE_VOLUME_PREFIX = "factory-cache-";
+
+/** PBI 1076: the name of the volume `repo`'s cache filled from commit `sha` is kept in. */
+export function cacheVolume(_repo: string, _sha: string): string {
+  throw new Error("cacheVolume isn't built yet");
+}
+
+/** PBI 1076: one fill of a repo's cache: `commands.setup` at `sha`, run so its cache lands on the fresh volume `volume`. */
+export type CacheFillJob = { repo: string; sha: string; setup: string; folder: string; volume: string };
+/** Resolves once the fill's container exited 0, and rejects with its reason otherwise. */
+export type CacheFill = (job: CacheFillJob) => Promise<void>;
+
+/**
+ * PBI 1076: runs a fill in a container of its own, on the cells' network under CELL_CAPS as a cell is, and the only
+ * container that mounts a cache volume for writing.
+ */
+export function dockerCacheFill(_cfg: { image: string; run?: Run }): CacheFill {
+  return async () => {
+    throw new Error("dockerCacheFill isn't built yet");
+  };
+}
 const cellVars = ["RUN_ID", "ITEM_ID", "GENERATION", "RUN_TOKEN", "CONTROL_URL", "RESUME_FROM"];
 
 // Both cases of each proxy variable, because curl, and so git, reads http_proxy only in lower case.

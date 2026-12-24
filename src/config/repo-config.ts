@@ -11,7 +11,15 @@ export type RepoConfig = {
   webTools: WebTool[];
   bdd: { parse: string; run: string; report: string };
   /** `setup` installs the repo's dependencies in a fresh checkout. The engine runs it before any stage. */
-  commands: { test: string; lint: string; setup?: string };
+  commands: {
+    test: string; lint: string; setup?: string;
+    /**
+     * PBI 1076: `setup_cache`, the folder, relative to the clone, the repo's package manager keeps its cache in. A
+     * starting cell copies the worker's filled cache for the repo into it before `setup` runs. Left out, the cell has
+     * no cache mount and starts as before.
+     */
+    setupCache?: string;
+  };
   /** PBI 369: how many hours apart the factory re-checks an item that failed its Definition of Done on main. */
   failedRecheckHours: number;
   /**

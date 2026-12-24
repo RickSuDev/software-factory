@@ -31,6 +31,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
+import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
@@ -141,6 +142,15 @@ export type CellDeps = {
    * before PBI 515. The factory's cells never set it. PBI 234's scenarios, which tell the cap within one claim, do.
    */
   holdClaimOnPendingCi?: boolean;
+  /**
+   * PBI 1076: where the cell's read-only cache volume is mounted, from FACTORY_SETUP_CACHE, or undefined when the cell
+   * has none. A repo that sets `commands.setup_cache` gets the cache copied into that folder before setup runs.
+   */
+  setupCache?: string;
+  /** PBI 1076: copies the cache into the clone. Tests pass one that fails. Defaults to a recursive copy. */
+  copyCache?: CacheCopy;
+  /** PBI 1076: writes a line to the cell's log. Defaults to console.error. */
+  log?: (line: string) => void;
 };
 
 /** What a command the cell ran ended with. `stopped` is true when the cell stopped it at its time limit (PBI 399). */
@@ -3402,6 +3412,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // A fresh clone has none of the repo's dependencies, and a cell that resumes past green runs no agent that would
     // install them, so the first gate command would fail (PBI 105's open-pr exited 127). Setup runs after the merge,
     // which can change a lockfile, and before any stage.
+    // PBI 1076: the repo's package cache goes into the clone first, so setup installs from it.
+    await startFromCache({ dir, folder: config.commands.setupCache, volume: d.setupCache, copy: d.copyCache, log: d.log ?? ((l) => console.error(l)) });
     if (config.commands.setup) {
       const r = await exec(config.commands.setup);
       if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));

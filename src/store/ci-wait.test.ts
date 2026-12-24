@@ -72,6 +72,43 @@ describe("heldOnCi", () => {
   });
 });
 
+// #759: a required check with no check run on a commit that otherwise passed counts as CI not having reported yet.
+describe("heldOnCi with required checks", () => {
+  const lint = [{ name: "lint", conclusion: "success", url: "" }] as CiCheck[];
+  const both = [...lint, { name: "ci", conclusion: "success", url: "" }] as CiCheck[];
+  const requiring = (checks: CiCheck[], required: string[] | Error) => {
+    const asked: string[] = [];
+    return Object.assign(fakeHost({ "acme/shop@c1": "success" }, { "acme/shop@c1": checks }), {
+      asked,
+      async requiredChecks(repo: string, branch: string) {
+        asked.push(`${repo}@${branch}`);
+        if (required instanceof Error) throw required;
+        return required;
+      },
+    });
+  };
+
+  it("holds an item within NONE_AFTER_MS while a required check has no run, and frees it past", async () => {
+    const host = requiring(lint, ["ci"]);
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1)), wait("2", "c1", ago(11))], host, NOW)], ["1"]);
+  });
+
+  it("frees an item once every required check has passed", async () => {
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], requiring(both, ["ci"]), NOW)], []);
+  });
+
+  it("asks each repo's required checks once, on main", async () => {
+    const host = requiring(lint, ["ci"]);
+    await heldOnCi([wait("1", "c1", ago(1)), wait("2", "c1", ago(2))], host, NOW);
+    assert.deepEqual(host.asked, ["acme/shop@main"]);
+  });
+
+  it("doesn't hold an item when the required checks can't be read, or the host can't tell them", async () => {
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], requiring(lint, new Error("boom")), NOW)], []);
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], fakeHost({ "acme/shop@c1": "success" }, { "acme/shop@c1": lint }), NOW)], []);
+  });
+});
+
 // PBI 853: each repo's `ci_pending_minutes`, read from its config.yml on main, caps how long its items are passed over.
 describe("capsOf and withinCap", () => {
   const files = (byRepo: Record<string, string | null | Error>) => {

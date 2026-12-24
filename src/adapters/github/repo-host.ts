@@ -354,6 +354,25 @@ async function pendingChecksOn(gh: GitHubClient, r: { owner: string; repo: strin
 }
 
 /**
+ * #759: the checks the branch requires before a merge, by name: its branch protection's required contexts, as the
+ * branch itself shows them on a contents read, and each ruleset's required_status_checks rule that applies to it. A
+ * branch or ruleset read that GitHub answers 404 requires none.
+ */
+async function requiredChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, branch: string): Promise<string[]> {
+  const orNone = <T>(p: Promise<T>, none: T) => p.catch((e) => { if (notFound(e)) return none; throw e; });
+  const [b, rules] = await Promise.all([
+    orNone(gh.request("GET /repos/{owner}/{repo}/branches/{branch}", { ...r, branch }).then((x) => x.data as { protection?: { required_status_checks?: { contexts?: string[]; checks?: { context: string }[] } } }), {}),
+    orNone(gh.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { ...r, branch, per_page: 100 }).then((x) => x.data as { type: string; parameters?: { required_status_checks?: { context: string }[] } }[]), []),
+  ]);
+  const protection = b.protection?.required_status_checks;
+  return [...new Set([
+    ...(protection?.contexts ?? []),
+    ...(protection?.checks ?? []).map((c) => c.context),
+    ...rules.filter((x) => x.type === "required_status_checks").flatMap((x) => (x.parameters?.required_status_checks ?? []).map((c) => c.context)),
+  ])];
+}
+
+/**
  * Each check run on the sha, by name: neutral and skipped pass, as checksOn reads them, a cancelled run is `cancelled`
  * (PBI 423), and any other end fails.
  */
@@ -522,6 +541,10 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
 
     async ciChecksOnSha(repo, sha) {
       return namedChecksOn(await client(), split(repo), sha);
+    },
+
+    async requiredChecks(repo, branch) {
+      return requiredChecksOn(await client(), split(repo), branch);
     },
 
     async rerunChecksOnSha(repo, sha, checks) {

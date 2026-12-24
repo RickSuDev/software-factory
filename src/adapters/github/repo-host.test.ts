@@ -50,6 +50,23 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.missingPermissions!("o/r"), []);
   });
 
+  test("requiredChecks names the checks the branch's protection and rulesets require, each once (#759)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ protection: { required_status_checks: { contexts: ["ci"], checks: [{ context: "ci" }] } } }),
+      "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => [
+        { type: "pull_request" },
+        { type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }, { context: "security" }] } },
+      ],
+    });
+    assert.deepEqual(await host.requiredChecks!("o/r", "main"), ["ci", "security"]);
+    assert.ok(calls.every((c) => c.params.branch === "main" && c.params.owner === "o" && c.params.repo === "r"));
+  });
+
+  test("requiredChecks is empty for a branch with no protection and no rulesets (#759)", async () => {
+    const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ protected: false }) });
+    assert.deepEqual(await host.requiredChecks!("o/r", "main"), []);
+  });
+
   const pr = { base: { ref: "main" }, user: { login: "author" }, head: { sha: "abc" } };
 
   test("requestReviewers asks the CODEOWNERS owners of the changed files when the repo has CODEOWNERS", async () => {

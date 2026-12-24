@@ -66,7 +66,7 @@ export function withinCap(waits: CiWait[], caps: Map<string, number>, now: Date)
   return waits.filter((w) => now.getTime() - w.since.getTime() < (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS));
 }
 
-type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha">;
+type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "requiredChecks">>;
 type CiCheck = NonNullable<Awaited<ReturnType<RepoHost["ciChecksOnSha"]>>>[number];
 
 /**
@@ -89,6 +89,10 @@ function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiCheck[]): b
  * one check fails, and the claim waits for every check to finish before it re-runs the failed ones.
  * #974: so is a failure on a commit whose re-run CI doesn't show yet: a wait with `rerunOld` is held while any re-run
  * check still shows its old run, by the same URL and no later finish, as its claim counts that as CI still running.
+ * #759: CI that passed or was cancelled while a check the repo requires on main has no check run on the commit yet
+ * counts as no checks yet, so it holds the item for NONE_AFTER_MS too. A fast check that passed first, such as lint,
+ * no longer frees the item before `ci` has started. A host that can't tell the required checks, or whose read of them
+ * fails, requires none.
  * PBI 853: a wait is held by the cap its cell recorded on its ci_pending transition. Only for a wait that recorded none
  * does `caps` read the repo's config.yml on main for its `ci_pending_minutes`. The scheduler and Floor pass their repo
  * host. Without it such a wait gets PENDING_CI_CAP_MS and the host is asked only about CI.
@@ -110,15 +114,20 @@ type CiOnCommit = "running" | "none" | "free" | { failed: CiCheck[] };
 /**
  * PBI 728: the items of `waits` that CI holds back. Every commit is read at once, once per repo and commit however many
  * items wait on it, so a slow host costs about one answer, not one per item. A read that fails frees only the items on
- * its commit.
+ * its commit. #759: each repo's required checks are read at most once, and only for a commit whose CI otherwise passed.
  */
 export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): Promise<Set<string>> {
+  const required = new Map<string, Promise<string[]>>();
+  const requiredOf = (repo: string) => {
+    if (!required.has(repo)) required.set(repo, requiredChecks(repoHost, repo));
+    return required.get(repo)!;
+  };
   const byCommit = new Map<string, CiWait[]>();
   for (const w of waits) {
     const key = `${w.repo}@${w.sha}`;
     byCommit.set(key, [...(byCommit.get(key) ?? []), w]);
   }
-  const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId)) })));
+  const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId), requiredOf) })));
   const out = new Set<string>();
   for (const { ws, ci } of answers) {
     for (const w of ws) {
@@ -129,13 +138,24 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
   return out;
 }
 
-async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string[]): Promise<CiOnCommit> {
+/** #759: the checks `repo` requires on main before a merge, or none when the host can't tell them or the read fails. */
+async function requiredChecks(repoHost: CiReader, repo: string): Promise<string[]> {
+  if (!repoHost.requiredChecks) return [];
+  try {
+    return await repoHost.requiredChecks(repo, "main");
+  } catch (e) {
+    console.error(`reading the checks ${repo} requires failed, so its items aren't held back for them:`, e);
+    return [];
+  }
+}
+
+async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string[], requiredOf: (repo: string) => Promise<string[]>): Promise<CiOnCommit> {
   const who = `item${items.length > 1 ? "s" : ""} ${items.join(", ")}`;
   try {
     const status = await repoHost.checksOnSha(repo, sha);
     if (status === "pending") return "running";
     if (status === "none") return "none";
-    if (status !== "failure") return "free";
+    if (status !== "failure") return (await requiredAbsent(repoHost, repo, sha, await requiredOf(repo), who)) ? "none" : "free";
   } catch (e) {
     console.error(`reading CI on ${sha} for ${who} failed, so it isn't held back for it:`, e);
     return "free";
@@ -146,5 +166,17 @@ async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string
   } catch (e) {
     console.error(`reading the checks on ${sha} for ${who} failed, so it isn't held back for them:`, e);
     return "free";
+  }
+}
+
+/** #759: whether a check of `required` has no check run on the commit yet. A read that fails finds none absent. */
+async function requiredAbsent(repoHost: CiReader, repo: string, sha: string, required: string[], who: string): Promise<boolean> {
+  if (required.length === 0) return false;
+  try {
+    const names = new Set((await repoHost.ciChecksOnSha(repo, sha) ?? []).map((c) => c.name));
+    return required.some((r) => !names.has(r));
+  } catch (e) {
+    console.error(`reading the checks on ${sha} for ${who} failed, so it isn't held back for a required one:`, e);
+    return false;
   }
 }

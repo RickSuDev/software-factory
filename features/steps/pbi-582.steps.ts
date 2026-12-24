@@ -31,7 +31,8 @@
 // takeover is free when the new holder's first tick claims, but another session can hold its row lock for a moment
 // then, and the claim's pick skips a locked row. So the patch holds the second worker's first claim pick after
 // "the second worker takes the lock" back until no session holds the row lock of any item the pick could choose, for
-// up to SETTLE_MS on the real clock, then sends it as it was. The worker's own claim doesn't change. Before the takeover,
+// up to SETTLE_MS on the real clock, then sends it as it was. Every pick of that first tick waits so, item J's in the
+// two item scenarios too, until "the second worker runs its first tick" turns the wait off. The worker's own claim doesn't change. Before the takeover,
 // the step also waits for the backends of a lock session Postgres ended to exit.
 //
 // Who held an item's row lock (#775). From the start of "the second worker takes the lock" to the end of "the second
@@ -42,7 +43,9 @@
 // item, the failure message names the item's state, its lease generation and lease expiry, as the database holds them
 // then, each other session seen holding its row lock by its application_name, and on lines of their own each of the
 // second worker's other sessions seen holding it, with its pid and the query it ran, so its poll loop can be told from
-// its outbox. With no session apart from the second worker's own, it says so.
+// its outbox. The test's own pool, whose sessions carry no application_name, gets lines of its own the same way, since
+// its probe and the faults' updates lock rows too. With no session apart from the second worker's and the test's own,
+// it says so.
 import { After, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import pg from "pg";
@@ -170,7 +173,6 @@ function patchClaims(world: object): void {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
     if (c.settle && app && app === c.second?.app && PICK(text) && typeof args.at(-1) !== "function") {
-      c.settle = false;
       return settle(text, args).then(() => original.apply(this, args));
     }
     if (!g || g.fired || app !== g.app || !PICK(text) || typeof args.at(-1) === "function") return original.apply(this, args);
@@ -414,14 +416,16 @@ async function missedBy(world: object, names: string[], launched: string[]): Pro
       continue;
     }
     const seen = holders.filter((h) => !claimPids.includes(h.pid));
-    const others = seen.filter((h) => h.app !== second);
-    const own = seen.filter((h) => h.app === second);
+    const others = seen.filter((h) => h.app !== second && h.app !== "");
+    // The test's own pool has no application_name: its probe rowLocked and the faults' updates lock the row too.
+    const own = seen.filter((h) => h.app === second || h.app === "");
     for (const h of others) lines.push(`the session "${h.app}" held item ${name}'s row lock between the takeover and the end of that tick.`);
     for (const h of own) {
       const q = h.query.replace(/\s+/g, " ").trim().slice(0, 300);
-      lines.push(`the second worker's own session "${h.app}" (pid ${h.pid}), apart from its claim session, held item ${name}'s row lock between the takeover and the end of that tick, running ${JSON.stringify(q)}.`);
+      const who = h.app === "" ? `the test's own pool session (pid ${h.pid})` : `the second worker's own session "${h.app}" (pid ${h.pid}), apart from its claim session,`;
+      lines.push(`${who} held item ${name}'s row lock between the takeover and the end of that tick, running ${JSON.stringify(q)}.`);
     }
-    if (!others.length) lines.push(`apart from the second worker's own sessions, no session held item ${name}'s row lock from the takeover through that tick.`);
+    if (!others.length) lines.push(`apart from the second worker's and the test's own sessions, no session held item ${name}'s row lock from the takeover through that tick.`);
   }
   return lines.join("\n");
 }

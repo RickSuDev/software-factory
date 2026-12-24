@@ -2651,8 +2651,10 @@ describe("runCell", () => {
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: false`\n");
     assert.equal(await h.run(), "waiting");
     assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
-    const checked = h.calls.filter((c) => c.route === "/policy-results").map((c) => c.body.checkedSha);
-    assert.ok(checked.length > 0 && checked.every((s) => s && s !== h.lockSha));
+    // #1074: a line that names no CI check runs at the fix before the push, so it fails the attempt there.
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.ok(failed.length > 0);
+    assert.match(JSON.stringify(failed[0].body), /Definition of Done line 1 failed: Unit tests pass/);
   });
 
   test("an address fix whose CI check passed takes the check's verdict, and the line's command doesn't run (PBI 229)", async () => {

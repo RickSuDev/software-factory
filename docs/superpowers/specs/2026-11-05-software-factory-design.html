@@ -3044,6 +3044,38 @@ stateDiagram-v2
 
       with a reply naming what still fails.
 
+      Before address or this stage pushes the addresser's commit,
+
+      the cell runs, at that commit, every <code>dod.md</code> line with a <code>run:</code> command and no <code>ci:</code> check,
+
+      such as the prose lint.
+
+      A line that fails holds the push:
+
+      the line, with what its command printed, goes back to the addresser as a finding in the same attempt,
+
+      and the addresser commits again on top.
+
+      A commit that passes every such line is pushed, and the stage waits on CI as before.
+
+      The addresser gets a failed line at most 2 times in one attempt.
+
+      A commit that still fails after that is never pushed,
+
+      and the attempt ends as failed with the failed line as its reason,
+
+      so address retries and this stage goes back to Green, as each does on any failed attempt.
+
+      A PR reviewer never reviews a commit that failed such a line.
+
+      A failed line that names failing tests keeps the base rules of stage 5:
+
+      when the base fails those tests too, the cell asks the base question and pushes nothing (PBI 215),
+
+      and a standing break's bug item fails the attempt and retries, running nothing on the base (PBI 564).
+
+      A line naming a CI check isn't run before the push: CI judges it on the pushed commit (#1074).
+
       The stage passes when a review brings no new finding and none of the factory's threads is open,
 
       and the PR body then states its rounds.

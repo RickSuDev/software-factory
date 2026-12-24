@@ -713,9 +713,11 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       const merged = (await gh.request("POST /repos/{owner}/{repo}/merges", {
         ...r, base: branch, head: headSha, commit_message: `merge-check: merge ${headSha} into ${scratch}`,
       })).data as { sha?: string } | undefined;
-      // GitHub answers 204 with no body when the base already holds the head, so the base's own checks are the merge's.
-      if (!merged?.sha) return baseSha;
-      const sha = await commit(await treeOf(merged.sha), [baseSha, headSha], `merge-check: merge ${headSha} into ${baseSha}`);
+      // GitHub answers 204 with no body when the base already holds the head, so the merge's tree is the base's own. The
+      // branch still ends on a commit whose parents are the pair, so branchMerge reads it as this pair's merge and the
+      // next poll reads the check on it, instead of merging the pair again at every poll.
+      const tree = merged?.sha ? await treeOf(merged.sha) : await treeOf(baseSha);
+      const sha = await commit(tree, [baseSha, headSha], `merge-check: merge ${headSha} into ${baseSha}`);
       await point(sha);
       return sha;
     },

@@ -926,10 +926,14 @@ describe("githubRepoHost's merge check calls (#1073)", () => {
     assert.deepEqual([created.params.ref, created.params.sha], ["refs/heads/merge-check/pr-57", "scr4tch"]);
   });
 
-  test("mergeIntoBranch answers the base's tip when the base already holds the head", async () => {
+  test("mergeIntoBranch ends the branch on a merge of the pair with the base's tree when the base already holds the head", async () => {
     const { calls, host } = stubGitHub(mergeRoutes({ "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}) }, null));
-    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "b4se002");
-    assert.equal(calls.filter((c) => c.route === "POST /repos/{owner}/{repo}/git/commits").length, 1);
+    assert.equal(await host.mergeIntoBranch!({ repo: "o/r", branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }), "f1nal02");
+    const made = calls.filter((c) => c.route === "POST /repos/{owner}/{repo}/git/commits").map((c) => [c.params.tree, c.params.parents]);
+    // The last commit's parents are the pair, so branchMerge reads it as their merge and the next poll doesn't merge again.
+    assert.deepEqual(made, [["tree-of-b4se002", ["b4se002"]], ["tree-of-b4se002", ["b4se002", "c0ffee1"]]]);
+    const pushed = calls.filter((c) => c.route.includes("/git/refs")).map((c) => c.params.sha);
+    assert.deepEqual(pushed, ["scr4tch", "f1nal02"]);
   });
 
   test("branchMerge answers the tip and the pair a merge tip merged, nulls for a tip that is no merge, and null for no branch", async () => {

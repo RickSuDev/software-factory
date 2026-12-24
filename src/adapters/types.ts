@@ -373,7 +373,8 @@ export interface RepoHost {
   holdsCommit?(repo: string, sha: string, ancestor: string): Promise<boolean>;
   /**
    * #1073: points `branch` at `baseSha`, creating it when it doesn't exist, then merges `headSha` into it through the
-   * host's API, and answers the merge commit. Only `branch` moves: the branch `headSha` came from is left as it is.
+   * host's API, and answers the merge commit, whose parents are `baseSha` and `headSha` even when the base already holds
+   * the head. Only `branch` moves: the branch `headSha` came from is left as it is.
    */
   mergeIntoBranch?(p: { repo: string; branch: string; baseSha: string; headSha: string }): Promise<string>;
   /**

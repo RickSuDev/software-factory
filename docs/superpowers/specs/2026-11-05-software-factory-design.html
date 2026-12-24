@@ -1232,9 +1232,15 @@ stateDiagram-v2
 
     it is claimed ahead of the slots kept for PR work.
 
-    A Start now item is the other (PBI 712):
+    A Start now item is the other (PBI 712),
 
-    it is claimed on the next tick,
+    one that an item marked Start now depends on included (PBI 1080):
+
+    it takes a free slot ahead of the slots kept for PR work,
+
+    though never one lent while its PR item waits,
+
+    and it is claimed on the next tick,
 
     in a cell over the WIP limit when every slot is taken,
 
@@ -1320,11 +1326,51 @@ stateDiagram-v2
 
     The board's own order of its items plays no part in the claim order.
 
-    Only the item's own label counts:
+    Only the item's own label marks it a bug item:
 
     an item that takes its priority or group from a bug item doesn't take its label,
 
     and Floor and Run detail mark only the item that carries it (PBI 378).
+
+    An item that an unfinished bug item depends on,
+
+    directly or down a chain of live items,
+
+    is ordered among the bug items all the same,
+
+    though neither page marks it as one (PBI 1080).
+
+    An item that an item marked Start now depends on,
+
+    directly or down a chain of live items,
+
+    counts as Start now too,
+
+    with no override of its own,
+
+    while the marked item keeps its Start now,
+
+    stays live and still depends on it (PBI 1080).
+
+    So the far end of a chain is claimed first,
+
+    then the next item once it is Done,
+
+    up to the item the owner marked.
+
+    A hold or the readiness gate still keeps such an item out,
+
+    and the marked item waits with it,
+
+    but a hold keeps out only the item it is on.
+
+    Floor's "Production Line" row for such an item says "Start now from #N",
+
+    naming each marked item it comes from,
+
+    and Run detail of an item marked Start now lists its open dependencies under "Open dependencies",
+
+    each with whether it starts now or what it waits for.
 
     Floor's "Production Line" lists the items in this order,
 
@@ -7817,6 +7863,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and puts it ahead of every other item,
 
       answered ones and the final-stage group included.
+
+      An item it depends on,
+
+      down the chain,
+
+      counts as Start now while it does (PBI 1080).
 
       Move up and Move down fit a Queued or answered item,
 

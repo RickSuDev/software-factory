@@ -15,7 +15,7 @@ import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
 import { issueRepos } from "../store/issues.ts";
-import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, mainIsRed, nextUp, prWork } from "../store/items.ts";
+import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, LEASE_RAN_OUT, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -334,7 +334,8 @@ export async function featureChangeDecision(pool: pg.Pool, id: string): Promise<
 
 /**
  * Where an item stands, for Run detail in the API (redesign step 8b): an operator's override
- * buttons, or null for anyone else, its Start now and a Move the board's order ended, which anyone sees, its claim key,
+ * buttons, or null for anyone else, its Start now with its open dependencies (PBI 1080) and a Move the board's order
+ * ended, which anyone sees, its claim key,
  * a Split parent's children and a Failed item's last re-check.
  */
 export async function itemStanding(pool: pg.Pool, id: string, state: string, canOperate: boolean) {
@@ -368,6 +369,8 @@ export async function itemStanding(pool: pg.Pool, id: string, state: string, can
       }
       : null,
     startNow,
+    // PBI 1080: an item marked Start now names each open dependency, down the chain, and what it needs to start.
+    openDependencies: startNow ? await openDependencies(pool, id) : [],
     unlocked,
     moveEnded,
     claim,

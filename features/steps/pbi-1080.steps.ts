@@ -57,6 +57,8 @@ Before({ tags: "@pbi-1080", ...long }, async function () {
   (this as { itemIs?: (name: string, state: string) => Promise<void> }).itemIs = (name, state) => inState(this, name, state);
   // An item that reaches Done leaves the slot it ran in to the next claim, as PBI 320's do.
   (this as { finishKeepsSlotFree?: boolean }).finishKeepsSlotFree = true;
+  // Once the board drops an item's dependency, the item depends on nothing else, so it's claimable in its own place.
+  (this as { removalFreesDependent?: boolean }).removalFreesDependent = true;
   p17(this).ticked = true;
 });
 

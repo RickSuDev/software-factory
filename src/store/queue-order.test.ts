@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { withTx } from "./db.ts";
-import { claimKeys, claimNext, keepMovesInPlace, moveInQueue, nextUp } from "./items.ts";
+import { claimKeys, claimNext, keepMovesInPlace, moveInQueue, nextUp, openDependencies } from "./items.ts";
 import { setOverride, type OverrideKind } from "./overrides.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
@@ -67,6 +67,63 @@ describe("queue order", dbTest, () => {
     await press(b, "start_now");
     assert.equal((await claim({ startNowOnly: true }))?.itemId, b);
     assert.equal(await claim({ startNowOnly: true }), null);
+  });
+
+  test("PBI 1080: an item a Start now item depends on counts as Start now, through the chain, with no override of its own", async () => {
+    await item("X", "Queued", 1);
+    const a = await item("A", "Queued", 2, "blocked_by = '{B}'");
+    const b = await item("B", "Queued", 3, "blocked_by = '{C}'");
+    const c = await item("C", "Queued", 4);
+    await item("Y", "Queued", 5);
+    assert.deepEqual(await order(), ["X", "C", "Y"]);
+    await press(a, "start_now");
+    assert.deepEqual(await order(), ["C", "X", "Y"]);
+    const keys = await claimKeys(db.pool, [b, c]);
+    assert.deepEqual(keys.get(c)?.startNowFrom, [{ id: a, externalId: "A" }]);
+    assert.deepEqual(keys.get(b)?.startNowFrom, [{ id: a, externalId: "A" }]);
+    const claim = () => withTx(db.pool, (tx) => claimNext(tx, "scheduler", new Date(), { startNowOnly: true }));
+    assert.equal((await claim())?.itemId, c);
+    assert.equal(await claim(), null);
+    assert.equal((await db.pool.query("select 1 from override where target_id = any($1)", [[b, c]])).rowCount, 0);
+  });
+
+  test("PBI 1080: the reach ends when the Start now is cleared or the marked item is Done, and passes a hold", async () => {
+    await item("X", "Queued", 1);
+    const a = await item("A", "Queued", 2, "blocked_by = '{B}'");
+    const b = await item("B", "Queued", 3, "held = true, blocked_by = '{C}'");
+    await item("C", "Queued", 4);
+    await press(a, "start_now");
+    assert.deepEqual(await order(), ["C", "X"]);
+    await db.pool.query("update item set state = 'Done' where id = $1", [a]);
+    assert.deepEqual(await order(), ["X", "C"]);
+    await db.pool.query("update item set state = 'Queued' where id = $1", [a]);
+    assert.deepEqual(await order(), ["C", "X"]);
+    await db.pool.query("update override set cleared_at = now()");
+    assert.deepEqual(await order(), ["X", "C"]);
+    assert.deepEqual((await claimKeys(db.pool, [b])).get(b)?.startNowFrom, []);
+  });
+
+  test("PBI 1080: an item two Start now items depend on names both", async () => {
+    const a1 = await item("A1", "Queued", 1, "blocked_by = '{B}'");
+    const a2 = await item("A2", "Queued", 2, "blocked_by = '{B}'");
+    const b = await item("B", "Queued", 3);
+    await press(a1, "start_now");
+    await press(a2, "start_now");
+    assert.deepEqual((await claimKeys(db.pool, [b])).get(b)?.startNowFrom, [{ id: a1, externalId: "A1" }, { id: a2, externalId: "A2" }]);
+  });
+
+  test("PBI 1080: an item's open dependencies follow the chain, leave out Done ones, and end at a cycle", async () => {
+    const a = await item("A", "Queued", 1, "blocked_by = '{B,E,D,Z}'");
+    await item("B", "Queued", 2, "blocked_by = '{C}'");
+    await item("C", "NeedsInput", 3, "blocked_by = '{A}'");
+    await item("E", "Queued", 4, "held = true");
+    await item("D", "Done", 5);
+    const deps = await openDependencies(db.pool, a);
+    assert.deepEqual(deps.map((d) => [d.external_id, d.state, d.held, d.answered, d.waitsOn]), [
+      ["B", "Queued", false, false, ["C"]],
+      ["E", "Queued", true, false, []],
+      ["C", "NeedsInput", false, false, ["A"]],
+    ]);
   });
 
   test("a cleared Start now gives the item back its board place", async () => {
@@ -451,7 +508,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     await item("X", "Queued", 4, 1);
     assert.deepEqual(await order(), ["D", "X"]);
     assert.deepEqual(await claimKeys(db.pool, [d]), new Map([[d, {
-      own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false,
+      own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false, startNowFrom: [],
     }]]));
   });
 
@@ -464,7 +521,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const t = await item("T", "Queued", 5, 5);
     await item("X", "Queued", 6, 1);
     assert.deepEqual(await order(), ["D", "T", "X"]);
-    const lent = { own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false };
+    const lent = { own: 5, priority: 2, finalStage: true, priorityFrom: { id: a, externalId: "A" }, finalStageFrom: { id: a, externalId: "A" }, bug: false, startNowFrom: [] };
     const keys = await claimKeys(db.pool, [b, d, t]);
     assert.deepEqual(keys.get(b), lent);
     assert.deepEqual(keys.get(d), lent);
@@ -479,8 +536,8 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const k = await item("K", "Queued", 5, 3);
     assert.deepEqual(await order(), ["D", "X", "K"]);
     const keys = await claimKeys(db.pool, [d, k]);
-    assert.deepEqual(keys.get(d), { own: 4, priority: 1, finalStage: false, priorityFrom: { id: h, externalId: "H" }, finalStageFrom: null, bug: false });
-    assert.deepEqual(keys.get(k), { own: 3, priority: 3, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false });
+    assert.deepEqual(keys.get(d), { own: 4, priority: 1, finalStage: false, priorityFrom: { id: h, externalId: "H" }, finalStageFrom: null, bug: false, startNowFrom: [] });
+    assert.deepEqual(keys.get(k), { own: 3, priority: 3, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false, startNowFrom: [] });
   });
 
   test("a Done dependent lends nothing, and a cycle of dependencies ends", async () => {
@@ -490,7 +547,7 @@ describe("claim keys (PBI 320)", dbTest, () => {
     const c = await item("C", "Queued", 3, 4, ["B"]);
     const d = await item("D", "Queued", 4, 5);
     const keys = await claimKeys(db.pool);
-    assert.deepEqual(keys.get(d), { own: 5, priority: 5, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false });
+    assert.deepEqual(keys.get(d), { own: 5, priority: 5, finalStage: false, priorityFrom: null, finalStageFrom: null, bug: false, startNowFrom: [] });
     assert.equal(keys.get(c)?.priority, 2);
   });
 
@@ -542,17 +599,28 @@ describe("claim keys (PBI 320)", dbTest, () => {
     assert.deepEqual(await order(), ["B", "A"]);
   });
 
-  test("an item doesn't take the bug label of an item that depends on it, but its own counts at an inherited priority", async () => {
-    await bug(await item("H", "Queued", 1, 1, ["D"]));
+  test("PBI 1080: an item an unfinished bug item depends on is ordered among the bug items, without the label", async () => {
+    const h = await item("H", "Queued", 1, 1, ["D"]);
+    await bug(h);
     const d = await item("D", "Queued", 2, 4);
     await item("X", "Queued", 3, 1);
     await bug(await item("Y", "Queued", 4, 1));
     const e = await item("E", "Queued", 5, 4);
     await item("K", "Queued", 6, 1, ["E"]);
-    assert.deepEqual(await order(), ["Y", "D", "X", "E"]);
+    assert.deepEqual(await order(), ["D", "Y", "X", "E"]);
     assert.equal((await claimKeys(db.pool, [d])).get(d)?.bug, false);
     await bug(e);
-    assert.deepEqual(await order(), ["Y", "E", "D", "X"]);
+    assert.deepEqual(await order(), ["D", "Y", "E", "X"]);
+    await db.pool.query("update item set state = 'Done' where id = $1", [h]);
+    assert.deepEqual(await order(), ["Y", "E", "X", "D"]);
+  });
+
+  test("PBI 1080: a bug item's reach follows the chain through another item", async () => {
+    await bug(await item("H", "Queued", 1, 5, ["E"]));
+    await item("E", "Queued", 2, 5, ["D"]);
+    await item("D", "Queued", 3, 5);
+    await item("X", "Queued", 4, 1);
+    assert.deepEqual(await order(), ["D", "X"]);
   });
 
   test("Move up doesn't take an item past a bug item at claim priority 1", async () => {

@@ -3094,9 +3094,16 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
     With `bugOnly`, it picks nothing else (PBI 562).
-    Then it picks an item with an active `start_now` override,
+    Then it picks an item that counts as Start now,
     then every item whose own `bug_label` is set,
     then the rest (PBI 514).
+    PBI 1080: `CLAIM_KEYS` follows the same reach that lends priority and the final-stage group,
+    so an item that a live item with an active `start_now` override depends on, directly or down a chain, counts as Start now (`sn`),
+    with `sn_from` naming each such item,
+    and an item that a live bug item depends on sorts among the bug items (`bug_first`),
+    though its own `bug` stays false.
+    `openDependencies` lists an item's open dependencies down the chain, each with its state, hold, answer and own open dependencies,
+    which Run detail of an item marked Start now shows under "Open dependencies".
     Among the bug items,
     and among the rest,
     it picks the final-stage group first,
@@ -6770,7 +6777,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which `tick` sets for every lent slot,
     it passes over an item marked Start now (PBI 735).
     With `startNowOnly`,
-    only an item with an active `start_now` override counts (PBI 712).
+    only an item that counts as Start now does (PBI 712):
+    one with an active `start_now` override,
+    or one that such a live item depends on, directly or down a chain of live items (PBI 1080).
 
 - [ ] **Step 1:
   Write failing tests** with `fakeLauncher` and the test DB:
@@ -6790,7 +6799,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `tick` fills free slots first,
     the standing break's bug item, then the slots kept for PR work (PBI 711), then the claim order,
     so a standing break's bug item still comes before a Start now item.
-    Then it claims every item with an active `start_now` that's still claimable through `claimNext` with `startNowOnly`,
+    PBI 1080: an item that counts as Start now takes a free slot ahead of the slots kept for PR work, though never a lent one.
+    Then it claims every item that counts as Start now and is still claimable through `claimNext` with `startNowOnly`,
     each in its own cell over `current_wip`,
     also with the open factory PRs at `review_capacity`.
     A lease renewal at review capacity doesn't tell a Start now item's cell to hand back.

@@ -2,11 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  age, blockedReason, bugFirstLine, claimLines, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
+  age, blockedReason, bugFirstLine, claimLines, dependencyNext, drainLine, heartbeatLine, mainRedLead, moveLine, recheckLine, restartLine, schedulerBanner,
   sentence, standing, summary,
 } from "./lines.ts";
 
-const key = { own: 3, priority: 3, priorityFrom: null, finalStage: false, finalStageFrom: null, bug: false };
+const key = { own: 3, priority: 3, priorityFrom: null, finalStage: false, finalStageFrom: null, bug: false, startNowFrom: [] };
 
 test("age reads minutes, hours, then days", () => {
   const now = new Date("2026-11-20T12:00:00Z");
@@ -26,6 +26,30 @@ test("standing names the priority, where it comes from and the final-stage group
   assert.equal(standing({ ...key, priority: 2, priorityFrom: { id: "x", externalId: "44" }, finalStage: true, finalStageFrom: { id: "x", externalId: "44" } }),
     "priority 2, from #44, final-stage because of #44");
   assert.equal(standing({ ...key, finalStage: true }), "priority 3, final-stage");
+});
+
+test("PBI 1080: standing and the claim lines name the Start now items an item's Start now comes from", () => {
+  const a = { id: "a", externalId: "12" };
+  const b = { id: "b", externalId: "13" };
+  assert.equal(standing({ ...key, startNowFrom: [a] }), "priority 3, Start now from #12");
+  assert.equal(standing({ ...key, startNowFrom: [a, b] }), "priority 3, Start now from #12 and #13");
+  assert.equal(claimLines({ ...key, startNowFrom: [a] }), "Priority 3. Counts as Start now because #12, marked Start now, depends on it.");
+  assert.equal(claimLines({ ...key, startNowFrom: [a, b] }), "Priority 3. Counts as Start now because #12 and #13, marked Start now, depend on it.");
+});
+
+test("PBI 1080: an open dependency says whether it starts now or what it waits for", () => {
+  const d = { state: "Queued", held: false, answered: false, waitsOn: [] as string[] };
+  assert.equal(dependencyNext(d), "starts now");
+  assert.equal(dependencyNext({ ...d, held: true }), "waits for its hold to be released");
+  assert.equal(dependencyNext({ ...d, state: "NotReady" }), "waits for the readiness gate");
+  assert.equal(dependencyNext({ ...d, state: "Eligible" }), "waits for the readiness gate");
+  assert.equal(dependencyNext({ ...d, state: "Failed" }), "waits for a person to re-queue it");
+  assert.equal(dependencyNext({ ...d, state: "NeedsInput" }), "waits for its question to be answered");
+  assert.equal(dependencyNext({ ...d, state: "NeedsInput", answered: true }), "starts now");
+  assert.equal(dependencyNext({ ...d, state: "InProgress" }), "is running now");
+  assert.equal(dependencyNext({ ...d, waitsOn: ["14"] }), "waits for #14");
+  assert.equal(dependencyNext({ ...d, waitsOn: ["14", "15"] }), "waits for #14 and #15");
+  assert.equal(dependencyNext({ ...d, state: "InReview" }), "is in review");
 });
 
 test("claim lines never say final-stage or bug label for an item that is neither", () => {

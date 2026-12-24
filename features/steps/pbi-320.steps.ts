@@ -283,11 +283,12 @@ Given(re(`items "([^"]+)" and "([^"]+)" each depend on item "([^"]+)" on the boa
 
 // The dependent stays blocked by an open issue outside the scenario, so the scenario sees only what the removed
 // dependency lent the item it named. Otherwise a Queued dependent, such as the priority-1 "H" of the @ac-6 scenarios,
-// would be claimable at its own priority and take the slot the scenario expects the other item to get.
+// would be claimable at its own priority and take the slot the scenario expects the other item to get. A feature whose
+// world sets `removalFreesDependent` (PBI 1080) has the dependent wait on nothing else, so it's claimable once it's free.
 When(re(`someone removes item "([^"]+)"'s dependency on item "([^"]+)" on the board`), function (dependent: string, on: string) {
   const deps = ctx(this).deps;
   deps.set(dependent, (deps.get(dependent) ?? []).filter((n) => n !== on));
-  ctx(this).outside.add(dependent);
+  if (!(this as { removalFreesDependent?: boolean }).removalFreesDependent) ctx(this).outside.add(dependent);
 });
 
 /** The open issue outside the scenario that a dependent whose dependency was removed still waits on. */

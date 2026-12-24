@@ -41,11 +41,37 @@ export function blockedReason(deps: string[]): string {
   return `Waits on ${names}, ${refs.length === 1 ? "which is" : "which are"} still open. It starts once ${refs.length === 1 ? "it closes" : "they close"}.`;
 }
 
-/** Floor's note on an item's claim key (PBI 320): its priority, and its final-stage group, each with where it comes from. */
+/** "#1", "#1 and #2", "#1, #2 and #3". */
+function refs(ids: string[]): string {
+  const r = ids.map((id) => `#${id}`);
+  return r.length <= 1 ? r.join("") : `${r.slice(0, -1).join(", ")} and ${r[r.length - 1]}`;
+}
+
+/**
+ * Floor's note on an item's claim key (PBI 320): its priority, and its final-stage group, each with where it comes from.
+ * PBI 1080: an item that counts as Start now because items marked Start now depend on it names them.
+ */
 export function standing(k: ClaimKey): string {
   const from = k.priorityFrom ? `, from #${k.priorityFrom.externalId}` : "";
   const group = k.finalStage ? `, final-stage${k.finalStageFrom ? ` because of #${k.finalStageFrom.externalId}` : ""}` : "";
-  return `priority ${k.priority}${from}${group}`;
+  const startNow = k.startNowFrom?.length ? `, Start now from ${refs(k.startNowFrom.map((f) => f.externalId))}` : "";
+  return `priority ${k.priority}${from}${group}${startNow}`;
+}
+
+/**
+ * PBI 1080: what happens next to an open dependency of an item marked Start now: it starts now, it's running now, or it
+ * waits, for its hold, the readiness gate, a person, its question, or the items it depends on itself.
+ */
+export function dependencyNext(d: { state: string; held: boolean; answered: boolean; waitsOn: string[] }): string {
+  if (d.held) return "waits for its hold to be released";
+  if (d.state === "Eligible" || d.state === "NotReady") return "waits for the readiness gate";
+  if (d.state === "Failed") return "waits for a person to re-queue it";
+  if (d.state === "InProgress") return "is running now";
+  if (d.state === "InReview") return "is in review";
+  if (d.state === "FeatureChangeRequest") return "waits for the Product Owner to decide its feature change";
+  if ((d.state === "SignOff" || d.state === "NeedsInput") && !d.answered) return "waits for its question to be answered";
+  if (d.state !== "Queued" && d.state !== "SignOff" && d.state !== "NeedsInput") return `is ${d.state}`;
+  return d.waitsOn.length ? `waits for ${refs(d.waitsOn)}` : "starts now";
 }
 
 /**
@@ -64,7 +90,10 @@ export function claimLines(k: ClaimKey): string {
     : ` Final-stage: its PR is open and it's in the review loop, so it's claimed ahead of ${others}.`;
   const bug = !k.bug ? ""
     : " Carries the bug label, so it's claimed before every item that doesn't, whatever its group or priority.";
-  return `${priority}${group}${bug}`;
+  const from = k.startNowFrom ?? [];
+  const startNow = !from.length ? ""
+    : ` Counts as Start now because ${refs(from.map((f) => f.externalId))}, marked Start now, ${from.length === 1 ? "depends" : "depend"} on it.`;
+  return `${priority}${group}${bug}${startNow}`;
 }
 
 /**

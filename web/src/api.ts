@@ -34,7 +34,12 @@ export type ClaimKey = {
   finalStage: boolean;
   finalStageFrom: { id: string; externalId: string } | null;
   bug: boolean;
+  /** PBI 1080: the items marked Start now that depend on it, so it counts as Start now too. */
+  startNowFrom?: { id: string; externalId: string }[];
 };
+
+/** PBI 1080: an open dependency of an item marked Start now, down the chain, with what it needs to start. */
+export type OpenDependency = { id: string; external_id: string; title: string; state: string; held: boolean; answered: boolean; waitsOn: string[] };
 
 /** A CI failure Green is fixing (PBI 292). */
 export type CiFailure = { sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
@@ -199,6 +204,8 @@ export type ItemData = {
   unlocked?: { reason: string; by: string | null; at: string } | null;
   moveEnded?: { control: "Move up" | "Move down"; at: string } | null;
   claim?: ClaimKey | null;
+  /** PBI 1080: for an item marked Start now, each of its open dependencies, down the chain. */
+  openDependencies?: OpenDependency[];
   durations?: ItemDurations;
   splitInto?: SplitChild[];
   recheck?: { last: string | null } | null;

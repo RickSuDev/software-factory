@@ -46,7 +46,7 @@ import {
 } from "./pbi-157.steps.ts";
 
 /** Where a fake clock reads when the scenario names no time. */
-const DEFAULT_START = "2026-01-01T00:00:00Z";
+export const DEFAULT_START = "2026-01-01T00:00:00Z";
 const SINGLE = "the worker";
 const TRY = /pg_try_advisory_lock/i;
 const TOOK = /took the (worker )?lock/i;
@@ -56,7 +56,9 @@ const SUITE = { timeout: 60 * 60_000 };
 type Conn = { queries: string[]; requests: number; ready: number; closed: boolean };
 export type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boardId?: string; firstTickAt?: number };
 
-export type Case = { name: string; uri: string; statuses: string[]; stepMs: number; pickleId: string; steps: string[] };
+/** `stepTimes` holds each of the scenario's steps, by its text, with its status and how long it took (PBI 944). */
+export type StepTime = { text: string; status: string; ms: number };
+export type Case = { name: string; uri: string; statuses: string[]; stepMs: number; pickleId: string; steps: string[]; stepTimes: StepTime[] };
 export type Suite = { code: number | null; out: string; cases: Case[]; pickles: number; timers?: string[] };
 
 type Ctx = {
@@ -67,7 +69,7 @@ type Ctx = {
   suite?: Suite;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi396?: Ctx };
   w.pbi396 ??= { workers: [] };
   return w.pbi396;
@@ -175,7 +177,7 @@ function tap(conns: Conn[]): Tap {
 }
 
 /** The worker's lock connection: the one that tried for the worker lock. */
-const lockConn = (w: W) => w.conns.find((c) => c.queries.some((q) => TRY.test(q)));
+export const lockConn = (w: W) => w.conns.find((c) => c.queries.some((q) => TRY.test(q)));
 const tries = (w: W) => lockConn(w)?.queries.filter((q) => TRY.test(q)).length ?? 0;
 const CHECK = /^\s*select 1\s*;?\s*$/i;
 const checks = (w: W) => lockConn(w)?.queries.filter((q) => CHECK.test(q)).length ?? 0;
@@ -184,9 +186,9 @@ const queries = (w: W) => w.conns.reduce((n, c) => n + c.queries.length, 0);
 
 // ---- Workers ----
 
-type Job = "scheduler tick" | "outbox loop" | "board poll" | "lock check";
+export type Job = "scheduler tick" | "outbox loop" | "board poll" | "lock check";
 
-function count(w: W, job: Job): number {
+export function count(w: W, job: Job): number {
   const runs = w.running?.runs;
   switch (job) {
     case "scheduler tick":
@@ -203,7 +205,9 @@ function count(w: W, job: Job): number {
 const UNSET = { tickMs: undefined, outboxMs: undefined, pollMs: undefined, lockRetryMs: undefined };
 
 /** `deps` are added to the worker's own, as PBI 435's steps add a `now` that can fail every tick. */
-type Start = { name: typeof SINGLE | "second"; clock?: FakeClock; intervals?: { tickMs?: number }; deps?: Record<string, unknown> };
+/** The intervals a worker is started with. PBI 944's steps set the outbox, poll and lock check intervals too. */
+export type Intervals = { tickMs?: number; outboxMs?: number; pollMs?: number; lockCheckMs?: number };
+type Start = { name: typeof SINGLE | "second"; clock?: FakeClock; intervals?: Intervals; deps?: Record<string, unknown> };
 
 /**
  * Starts one of this file's workers. It returns once startWorker does, which a standby's does at once. Its log stamps
@@ -280,20 +284,20 @@ export async function start(world: object, o: Start): Promise<W> {
   return w;
 }
 
-function single(world: object): W {
+export function single(world: object): W {
   const w = ctx(world).workers.find((x) => x.name === SINGLE);
   assert.ok(w, "no worker was started");
   return w;
 }
 
-function second(world: object): W {
+export function second(world: object): W {
   const w = ctx(world).workers.find((x) => x.name === "second");
   assert.ok(w, "no second worker was started");
   return w;
 }
 
 /** Fails when the worker module is missing or the worker failed to start, so the clock isn't blamed for it. */
-function started(world: object, w: W): void {
+export function started(world: object, w: W): void {
   const c = ctx(world);
   if (c.missing) assert.fail(c.missing);
   if (w157(world).missing) assert.fail(w157(world).missing);
@@ -309,7 +313,7 @@ function started(world: object, w: W): void {
  * connection of its waits on a reply, and nothing it counts has moved for many turns of the event loop. Fails with what
  * was still busy when the worker hasn't settled within 10 real seconds.
  */
-async function settle(w: W): Promise<void> {
+export async function settle(w: W): Promise<void> {
   const end = Date.now() + 10_000;
   let calm = 0;
   let last = "";
@@ -393,7 +397,7 @@ async function heartbeats(): Promise<number[]> {
 
 // ---- Hooks ----
 
-Before({ tags: "@pbi-396 and @db", ...long }, async function () {
+Before({ tags: "(@pbi-396 or @pbi-944) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query("delete from worker_heartbeat");
@@ -404,7 +408,7 @@ Before({ tags: "@pbi-396 and @db", ...long }, async function () {
 
 const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
 
-After({ tags: "@pbi-396 and @db", ...long }, async function () {
+After({ tags: "(@pbi-396 or @pbi-944) and @db", ...long }, async function () {
   const c = ctx(this);
   const c157 = w157(this);
   const all = [...new Set<Worker157>([...c157.workers, ...c.workers])];
@@ -676,22 +680,23 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   });
   const suite: Suite = { code, out, cases: [], pickles: 0 };
   if (existsSync(report)) {
-    const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[] }>();
-    const cases = new Map<string, { pickleId: string; stepIds: Set<string> }>();
-    const started = new Map<string, Case & { stepIds: Set<string> }>();
+    const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[]; byId: Map<string, string> }>();
+    const cases = new Map<string, { pickleId: string; stepIds: Set<string>; pickleStep: Map<string, string> }>();
+    const started = new Map<string, Case & { stepIds: Set<string>; pickleStep: Map<string, string>; byId: Map<string, string> }>();
     for (const line of readFileSync(report, "utf8").split("\n").filter(Boolean)) {
       const m = JSON.parse(line);
-      if (m.pickle) pickles.set(m.pickle.id, { name: m.pickle.name, uri: m.pickle.uri, steps: new Set(m.pickle.steps.map((s: { id: string }) => s.id)), texts: m.pickle.steps.map((s: { text: string }) => s.text) });
+      if (m.pickle) pickles.set(m.pickle.id, { name: m.pickle.name, uri: m.pickle.uri, steps: new Set(m.pickle.steps.map((s: { id: string }) => s.id)), texts: m.pickle.steps.map((s: { text: string }) => s.text), byId: new Map(m.pickle.steps.map((s: { id: string; text: string }) => [s.id, s.text])) });
       if (m.testCase) {
         cases.set(m.testCase.id, {
           pickleId: m.testCase.pickleId,
           stepIds: new Set(m.testCase.testSteps.filter((s: { pickleStepId?: string }) => s.pickleStepId).map((s: { id: string }) => s.id)),
+          pickleStep: new Map(m.testCase.testSteps.filter((s: { pickleStepId?: string }) => s.pickleStepId).map((s: { id: string; pickleStepId: string }) => [s.id, s.pickleStepId])),
         });
       }
       if (m.testCaseStarted) {
         const tc = cases.get(m.testCaseStarted.testCaseId)!;
         const p = pickles.get(tc.pickleId)!;
-        started.set(m.testCaseStarted.id, { name: p.name, uri: p.uri, statuses: [], stepMs: 0, stepIds: tc.stepIds, pickleId: tc.pickleId, steps: p.texts });
+        started.set(m.testCaseStarted.id, { name: p.name, uri: p.uri, statuses: [], stepMs: 0, stepIds: tc.stepIds, pickleId: tc.pickleId, steps: p.texts, stepTimes: [], pickleStep: tc.pickleStep, byId: p.byId });
       }
       if (m.testStepFinished) {
         const k = started.get(m.testStepFinished.testCaseStartedId);
@@ -699,12 +704,15 @@ export async function runSuite(world: object, files: string[], extra: string[], 
         const r = m.testStepFinished.testStepResult;
         k.statuses.push(r.status);
         if (k.stepIds.has(m.testStepFinished.testStepId)) {
-          k.stepMs += (Number(r.duration?.seconds ?? 0) * 1_000) + Number(r.duration?.nanos ?? 0) / 1e6;
+          const ms = (Number(r.duration?.seconds ?? 0) * 1_000) + Number(r.duration?.nanos ?? 0) / 1e6;
+          k.stepMs += ms;
+          const text = k.byId.get(k.pickleStep.get(m.testStepFinished.testStepId) ?? "") ?? "";
+          k.stepTimes.push({ text, status: r.status, ms });
         }
       }
       if (m.testCaseFinished?.willBeRetried === false) {
         const k = started.get(m.testCaseFinished.testCaseStartedId);
-        if (k) suite.cases.push({ name: k.name, uri: k.uri, statuses: k.statuses, stepMs: k.stepMs, pickleId: k.pickleId, steps: k.steps });
+        if (k) suite.cases.push({ name: k.name, uri: k.uri, statuses: k.statuses, stepMs: k.stepMs, pickleId: k.pickleId, steps: k.steps, stepTimes: k.stepTimes });
       }
     }
     // cucumber-js reports a pickle for every scenario in the files it reads, and a test case only for each one its

@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { loadSop } from "../config/sop.ts";
-import type { TransitionBody } from "./api-client.ts";
-import type { CellContext } from "./engine.ts";
+import { Rejected, type TransitionBody } from "./api-client.ts";
+import { ClaimUnreported, type CellContext } from "./engine.ts";
 import { resumeOnImageSop, type SopMoveApi } from "./sop-move.ts";
 
 const SOP = loadSop(readFileSync(join(import.meta.dirname, "..", "..", "sop", "default.yml"), "utf8"));
@@ -54,5 +54,22 @@ describe("resumeOnImageSop", () => {
     assert.match(t.question?.body ?? "", /qa-review/);
     assert.match(t.question?.body ?? "", new RegExp(`SOP ${SOP.version.replace(/\./g, "\\.")} has no`));
     assert.match(t.question?.body ?? "", /0\.1\.0/);
+  });
+
+  test("a move the cell API turns down with a 4xx blocks the item with a question naming the move, the status and the reason (#806)", async () => {
+    const { api, calls } = recorder();
+    api.moveSop = async (b) => { calls.moves.push(b); throw new Rejected("POST /sop-move", 422, "no SOP 9.9.9"); };
+    assert.equal(await resumeOnImageSop(api, context({ sopVersion: "0.0.3", nextStage: "red" }), SOP), null);
+    assert.equal(calls.moves.length, 1);
+    const [t] = calls.transitions;
+    assert.equal(t.event, "blocked");
+    assert.match(t.question?.body ?? "", /move to SOP .* with 422: "no SOP 9\.9\.9"/);
+  });
+
+  test("a block the cell API turns down ends ClaimUnreported, and isn't sent again (#806)", async () => {
+    const { api, calls } = recorder();
+    api.transition = async (b) => { calls.transitions.push(b); throw new Rejected("POST /transition", 400, "question body is too long"); };
+    await assert.rejects(resumeOnImageSop(api, context({ sopVersion: "0.1.0", nextStage: "qa-review" }), SOP), ClaimUnreported);
+    assert.equal(calls.transitions.length, 1);
   });
 });

@@ -25,16 +25,17 @@ export type CloseReason = "completed" | "not_planned" | "duplicate";
 
 /**
  * What an item's own issue says about its place in the backlog (PBI 520), and, once it's closed, how it was closed
- * where the backlog says (PBI 426).
+ * where the backlog says (PBI 426). A deleted issue counts as closed, with no labels, and says it was deleted (PBI 579).
  */
-export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason };
+export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason; deleted?: true };
 
 export type FactoryWebhookEvent =
   | { kind: "item_changed"; externalId: string }
   | { kind: "pr_merged"; prNumber: number; repo: string; mergeSha: string }
   | { kind: "pr_closed"; prNumber: number; repo: string; by: string } // `by`: the login that closed it
   | { kind: "checks_completed"; sha: string; repo: string }
-  | { kind: "comment"; externalId: string; repo: string; login: string; body: string; commentId: string }
+  // `postedAt`: when the comment was posted, GitHub's ISO `created_at`, which a sign-off answer records (PBI 525).
+  | { kind: "comment"; externalId: string; repo: string; login: string; body: string; commentId: string; postedAt?: string }
   | { kind: "review"; prNumber: number; repo: string; state: "changes_requested" | "approved" | "commented"; submittedAt: string; author: string; body: string }
   | { kind: "ignored" };
 
@@ -43,13 +44,17 @@ export interface BacklogAdapter {
   /**
    * The open, opted-in items changed since `cursor`. A backlog that reads its whole board to list them hands back every
    * item that read found as `board` (PBI 470), so a poll looks each item up there and never reads the board again.
+   * `since` lists the open, opted-in items of that same read changed since an earlier cursor, so a poll lists the
+   * changes short reads missed without reading the board again (PBI 578).
    */
-  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[] }>;
+  listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[]; since?: (cursor: string | null) => FactoryItem[] }>;
   getItem(externalId: string): Promise<FactoryItem | null>;
   /**
    * The item's own issue, read directly rather than found on the board: whether it's closed and the labels it carries
    * (PBI 520). The poll reads an item it holds that a board read left out, and withdraws it only on what this says.
-   * `repo` is the issue's repo where the factory knows it. A failed read throws, so the item stays put that poll.
+   * `repo` is the issue's repo where the factory knows it. A deleted issue answers as closed: one GitHub answers 410 Gone
+   * or 404 for while a read of its repo succeeds with Issues turned on (PBI 579). GitHub answers 410 for every issue in a
+   * repo with Issues off, so a 410 or 404 alone never counts as deleted. Any other failed read throws, so the item stays put.
    */
   readIssue?(externalId: string, repo: string | null): Promise<IssueStanding>;
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
@@ -281,7 +286,7 @@ export interface RepoHost {
    * can't give it (PBI 232). Only the first LOGGED_CHECKS failed checks carry a log; the rest have a null one. A check that passed, was skipped or ended neutral isn't one of them.
    */
   failedChecksOnSha(repo: string, sha: string): Promise<FailedCheck[]>;
-  /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending for 60 minutes. */
+  /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending past the repo's `ci_pending_minutes`. */
   pendingChecksOnSha(repo: string, sha: string): Promise<string[]>;
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;

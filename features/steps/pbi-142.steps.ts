@@ -7,6 +7,7 @@ import type { fakeRepoHost } from "../../src/adapters/fake.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as pollCtx, poll, polled, REPO, setup } from "./pbi-12.steps.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { onlyMoveTo, pbi579 } from "./pbi-579.steps.ts";
 
 type Host = ReturnType<typeof fakeRepoHost>;
 type Ctx = { opened: unknown[]; reviewersAsked: unknown[] };
@@ -115,6 +116,8 @@ Then("the item's run records no merge commit", long, async function () {
 });
 
 Then("the item's history shows exactly one move to {string}", long, async function (state: string) {
+  // PBI 579 holds its items on PBI 470's stand-in for GitHub.
+  if (pbi579(this)) return onlyMoveTo(this, state);
   const c = pollCtx(this);
   polled(c);
   const r = await need().pool.query<{ n: number }>(

@@ -5,6 +5,7 @@ import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, foldMessages,
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
+import { pipefailed } from "../core/pipefail.ts";
 
 const ids = { uuid: "00000000-0000-0000-0000-000000000000", session_id: "s1" };
 
@@ -98,6 +99,19 @@ test("a stream that throws after an error result keeps the limit, cost and trans
   assert.equal(r.costUsd, 0.25);
   assert.equal(r.text, "the answer");
   assert.equal(r.transcript.trimEnd().split("\n").length, 2);
+});
+
+test("#756: a process that exits non-zero before any message gives its exit code", async () => {
+  async function* throwing() { yield rateLimit({ status: "allowed" }); throw new Error("Claude Code process exited with code 137"); }
+  const r = await foldMessages(throwing() as never);
+  assert.equal(r.exitCode, 137);
+});
+
+test("#756: an exit after an error result, or an error that only quotes a code, gives no exit code", async () => {
+  async function* afterResult() { yield result("success", true, {}, { result: "process exited with code 1" }); throw new Error("Claude Code process exited with code 1"); }
+  assert.equal((await foldMessages(afterResult() as never)).exitCode, undefined);
+  async function* quoting() { throw new Error("npm test: process exited with code 1"); }
+  assert.equal((await foldMessages(quoting() as never)).exitCode, undefined);
 });
 
 test("a stream that throws before any result reports the error as its text", async () => {
@@ -360,6 +374,17 @@ describe("a test run the call starts in the background (PBI 437)", () => {
       "t", { signal: new AbortController().signal });
   };
 
+  test("a test run in the agent's own shell runs with pipefail, so it ends with the suite's status (PBI 827)", async () => {
+    const runs: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
+    for (const input of [{ command: "npm test 2>&1 | grep -E 'passing|failing'" }, { command: "npm test", run_in_background: false }]) {
+      const out = await hook(input) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecision, "allow");
+      assert.deepEqual(out.hookSpecificOutput.updatedInput, { ...input, command: pipefailed(input.command) });
+    }
+    assert.deepEqual(runs, []);
+  });
+
   test("a background test run goes to the cell, and the agent is told the cell hands it the run's result", async () => {
     const runs: string[] = [];
     const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
@@ -379,8 +404,8 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {
     const runs: string[] = [];
     const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
-    assert.deepEqual(await hook({ command: "npm test" }), {});
-    assert.deepEqual(await hook({ command: "npm test", run_in_background: false }), {});
+    assert.deepEqual(await hook({ command: "ls" }), {});
+    assert.deepEqual(await hook({ command: "npm run lint", run_in_background: false }), {});
     assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
     assert.deepEqual(await hook({ command: `until grep -q "^exit" /tmp/bdd-430.log; do sleep 5; done`, run_in_background: true }), {});
     assert.deepEqual(await hook({ command: "tail -f /tmp/test.log", run_in_background: true }), {});

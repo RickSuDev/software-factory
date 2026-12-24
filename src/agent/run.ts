@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { z } from "zod";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
+import { exitCodeOf } from "../core/failure-reason.ts";
 import { fenced } from "../core/fence.ts";
 import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
 import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
+import { pipefailed, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
@@ -18,6 +20,8 @@ export type AgentResult = {
   transcript: string;
   /** The session the call ran in, which a later call can resume (PBI 190). */
   sessionId?: string;
+  /** #756: the exit code of a Claude Code process that exited non-zero before the call got any message. */
+  exitCode?: number;
 };
 
 export type AgentArgs = {
@@ -68,13 +72,8 @@ const PM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--dir", "--cwd", "--filter"
 /** Shell words that start a loop or a test of a condition: a command holding one is the agent's own wait, not a run. */
 const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi", "elif", "else"]);
 
-/**
- * A shell run with `-c` and the quoted string it runs, its options before: `bash -lc "..."`, `/bin/sh -c '...'`,
- * `bash -o pipefail -c "..."`, `bash -euo pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster
- * such as `-l` or `+e`, one ending in `o` or `O`, such as `-o`, `+O` or `-euo`, with the option name it takes, a long option such as `--login`, or
- * `--rcfile` or `--init-file` with the file it takes.
- */
-const WRAPPER = /(?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh\s+(?:(?:[-+][A-Za-z]*[oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
+/** A shell run with `-c` and the quoted string it runs (`SHELL_CALL`, in `src/core/pipefail.ts`). */
+const WRAPPER = SHELL_CALL;
 const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
 
 /**
@@ -93,7 +92,7 @@ export function unwrapShells(command: string): string {
       if (m) {
         // Taken before the call inside, which moves WRAPPER's lastIndex.
         i = WRAPPER.lastIndex;
-        const q = m[1]!;
+        const q = m[2]!;
         const inner = q.startsWith("'") ? q.slice(1, -1) : q.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
         out += `( ${unwrapShells(inner)} )`;
         continue;
@@ -233,7 +232,14 @@ function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => st
     const refused = shellBackgroundedTestRun(input.tool_input);
     if (refused !== null) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: SHELL_BACKGROUND_REFUSED(refused) } };
     const command = backgroundTestRun(input.tool_input);
-    if (command === null) return {};
+    if (command === null) {
+      // PBI 827: a test run in the agent's own shell reports the suite's own status, not that of a filter it pipes into.
+      const i = input.tool_input as { command?: unknown } | null;
+      if (i && typeof i.command === "string" && isTestRun(i.command)) {
+        return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { ...i, command: pipefailed(i.command) } } };
+      }
+      return {};
+    }
     // The agent's Bash keeps its working directory between calls, so the run starts where the agent is.
     const id = backgroundRun(command, input.cwd);
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command, id || undefined) } };
@@ -340,6 +346,10 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
     // The CLI exits non-zero after an error result, and the SDK throws then. Keep what was folded so far.
     r.ok = false;
     if (!r.text) r.text = e instanceof Error ? e.message : String(e);
+    // #756: the exit code comes from the SDK's throw, never from an agent's message, which may quote one.
+    // Only before the agent said anything: no assistant message and no result.
+    const exitCode = !gotResult && seen.size === 0 && e instanceof Error ? exitCodeOf(e.message) : undefined;
+    if (exitCode !== undefined) r.exitCode = exitCode;
   }
   // A clean success means the run got past any rejection, such as on overage, so it isn't parked until the reset.
   if (r.ok) r.limit = null;

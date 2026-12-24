@@ -19,6 +19,7 @@
 // that, Windows gave none, so a blank listed time matched a blank read one and the sweep killed whatever held a listed
 // id. Now a listed process whose start time can't be read, when it's listed or when the run ends, is left running, and
 // the sweep names it.
+import { AssertionError } from "node:assert/strict";
 import { type ChildProcess, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -248,4 +249,19 @@ export async function sweepRunProcesses(
   const { left, unread } = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader });
   for (const pid of unread) write(`npm run bdd: left process ${pid} running, as its start time couldn't be read to tell it's the one the run started\n`);
   if (left.length > 0) write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
+}
+
+/** How long waitUntilGone waits for a process to be gone before failing (#993). */
+export const GONE_DEADLINE_MS = 5_000;
+
+/**
+ * Waits until no process with `pid` is running, asking again and again, and settles as soon as it's gone. Fails with an
+ * AssertionError naming `pid` as still running if it is still running once `deadlineMs` has passed (#993).
+ */
+export async function waitUntilGone(pid: number, deadlineMs = GONE_DEADLINE_MS): Promise<void> {
+  const deadline = Date.now() + deadlineMs;
+  while (running(pid)) {
+    if (Date.now() >= deadline) throw new AssertionError({ message: `the process ${pid} is still running ${deadlineMs} ms after the check began` });
+    await sleep(Math.min(50, Math.max(1, deadline - Date.now())));
+  }
 }

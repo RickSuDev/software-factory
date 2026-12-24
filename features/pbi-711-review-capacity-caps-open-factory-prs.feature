@@ -18,6 +18,13 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
   the slots go to the PR items in claim order. When a PR merges, its slot is free for other work on the next tick.
   These scenarios replace the scenarios of PBI 515 and PBI 320 in which the only free slot goes to the next item
   in line while an item's open PR waits on a reviewer or on CI.
+  PBI 735 changed what a kept slot does while CI on its PR runs: it's lent to the next item in claim order, and taken
+  back at that item's next stage boundary once CI finishes. Its scenarios replaced the ones here in which the slot of a
+  PR item waiting on CI stayed empty.
+  #897 lends a kept slot while its PR waits on a reviewer too, the same way. Its scenarios replaced the one here in
+  which, at capacity with two PRs waiting on reviewers, an item in flight stayed Queued. The scenarios here whose kept
+  slots waited on reviewers now count the item each lent slot takes, or give the items behind them runs that resume
+  at open-pr, which no lent slot takes at review capacity.
   A "new" item is one whose run has never started. Every scenario needs Postgres, which each test starts for
   itself, so cells and CI both run them. The board, GitHub and the cells are fakes.
 
@@ -27,8 +34,8 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
   Rule: Below review capacity, each item with an open factory PR keeps one slot and the other slots take work as usual
 
     @ac-2
-    Scenario: With one open factory PR waiting on a reviewer, the other three slots start new items
-      Given the factory has current WIP 4 and a review capacity of 2
+    Scenario: With one open factory PR waiting on a reviewer, the other two slots and the slot it lends start new items
+      Given the factory has current WIP 3 and a review capacity of 2
       And item "P" has an open factory PR and is InReview, waiting on a reviewer
       And items "A", "B", "C" and "D" are new and Queued, in that claim order
       When the scheduler ticks once
@@ -37,7 +44,7 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       And exactly three cells have started, one for each of "A", "B" and "C"
 
     @ac-2
-    Scenario: With one open factory PR, items already running carry on and one new item fills the last slot
+    Scenario: With one open factory PR, items already running carry on and new items fill the last slot and the slot the PR item lends
       Given the factory has current WIP 4 and a review capacity of 2
       And item "P" has an open factory PR and is InReview, waiting on a reviewer
       And item "A" is running in cell "cell-a" with a live lease
@@ -46,21 +53,20 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       When the scheduler ticks once
       And cell "cell-a" renews its lease
       And cell "cell-b" renews its lease
-      Then item "C" is "InProgress"
-      And item "D" is "Queued"
+      Then items "C" and "D" are "InProgress"
       And both renewals tell the cell to carry on
       And neither renewal tells the cell to end its claim at the next stage boundary
 
   Rule: At or over review capacity, only items with an open factory PR work: other cells end their claims at their next stage boundary and no other item is claimed
 
     @ac-1
-    Scenario: At capacity, the PR items keep their slots, the other cells are told to hand back, and no new item starts
+    Scenario: At capacity, the PR items keep their slots, the other cells are told to hand back, and no item about to open a PR starts
       Given the factory has current WIP 4 and a review capacity of 2
       And item "P1" has an open factory PR and is InReview, waiting on a reviewer
       And item "P2" has an open factory PR and is Queued to address requested changes
       And item "A" is running in cell "cell-a" with a live lease
       And item "B" is running in cell "cell-b" with a live lease
-      And item "C" is new and Queued
+      And item "C" is Queued with its run part-way through, resuming from "open-pr"
       When the scheduler ticks once
       And cell "cell-a" renews its lease
       And cell "cell-b" renews its lease
@@ -87,8 +93,8 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
     @ac-1
     Scenario: At capacity, an item whose cell handed back at a stage boundary isn't claimed again
       Given the factory has current WIP 4 and a review capacity of 2
-      And item "P1" has an open factory PR and is InReview, waiting on a reviewer
-      And item "P2" has an open factory PR and is InReview, waiting on a reviewer
+      And item "P1" has an open factory PR and is Queued to address requested changes
+      And item "P2" has an open factory PR and is Queued to address requested changes
       And item "A" is running at green in cell "cell-a" with a live lease
       And item "C" is new and Queued
       When the scheduler ticks once
@@ -100,30 +106,19 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       And no cell has started for item "A" or item "C"
 
     @ac-3
-    Scenario: With WIP 2 and two open factory PRs, the claimable PR item takes its slot and the new item doesn't start
+    Scenario: With WIP 2 and two open factory PRs, the claimable PR item takes its slot and the item about to open a PR doesn't start
       Given the factory has current WIP 2 and a review capacity of 2
       And item "P1" has an open factory PR and is InReview, waiting on a reviewer
       And item "P2" has an open factory PR and is Queued to address requested changes
-      And item "N" is new and Queued, has priority 1, and is first on the board
+      And item "O" is Queued with its run part-way through, resuming from "open-pr"
       When the scheduler ticks once
       Then item "P2" is "InProgress"
       And exactly one cell has started, for item "P2"
-      And item "N" is "Queued"
+      And item "O" is "Queued"
       When the reviewer requests changes on item "P1"'s PR
       And the scheduler ticks once
       Then item "P1" is "InProgress"
-      And item "N" is "Queued"
-
-    @ac-3
-    Scenario: With WIP 2 and two open factory PRs waiting on reviewers, an item in flight isn't claimed either
-      Given the factory has current WIP 2 and a review capacity of 2
-      And item "P1" has an open factory PR and is InReview, waiting on a reviewer
-      And item "P2" has an open factory PR and is InReview, waiting on a reviewer
-      And item "R" is Queued with its run part-way through, resuming from "green"
-      And item "N" is new and Queued
-      When the scheduler ticks once
-      Then no cell has started
-      And items "R" and "N" are "Queued"
+      And item "O" is "Queued"
 
     @ac-6
     Scenario: With seven open factory PRs and WIP 3, the slots go to PR items in claim order and the other cell hands back
@@ -144,45 +139,7 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       And items "P4", "P5", "P6" and "P7" are "Queued"
       And items "Y", "R" and "N" are "Queued"
 
-    @ac-6
-    Scenario: With seven open factory PRs, the PR item first in claim order keeps its slot while CI on its PR runs
-      Given the factory has current WIP 3 and a review capacity of 2
-      And items "P1", "P2", "P3", "P4", "P5", "P6" and "P7" each have an open factory PR, in that claim order
-      And item "P1"'s PR head is "c0ffee1", and item "P1" is Queued at pr-review
-      And the check "ci" is still running on "c0ffee1"
-      And items "P2", "P3", "P4", "P5", "P6" and "P7" are Queued to address requested changes
-      When the scheduler ticks once
-      Then items "P2" and "P3" are "InProgress"
-      And exactly two cells have started, one for each of "P2" and "P3"
-      And items "P1", "P4", "P5", "P6" and "P7" are "Queued"
-      When CI on "c0ffee1" finishes with the check "ci" passed
-      And the scheduler ticks once
-      Then item "P1" is "InProgress"
-      And items "P4", "P5", "P6" and "P7" are "Queued"
-
-  Rule: The slot of an item whose claim ended while CI on its PR runs goes to no other item, and the item is claimed on the tick after CI finishes
-
-    @ac-5
-    Scenario: The slot freed by a claim that ended on running CI stays with that item
-      Given the factory has current WIP 1 and a review capacity of 3
-      And item "P" has an open factory PR and is InProgress at pr-review in a cell, holding the only WIP slot
-      And item "B" is new and Queued, and next in line
-      When item "P"'s cell ends its claim because CI on its PR's head "c0ffee1" is still running
-      And the scheduler ticks once
-      Then item "P" is "Queued" at pr-review
-      And item "B" is "Queued"
-      And no cell has started
-
-    @ac-5
-    Scenario: While CI on a PR item's head runs, a free slot is still kept for it
-      Given the factory has current WIP 2 and a review capacity of 3
-      And item "A" is running in cell "cell-a" with a live lease
-      And item "P" has an open factory PR whose head is "c0ffee1", and is Queued at pr-review
-      And the check "ci" is still running on "c0ffee1"
-      And item "B" is new and Queued, has priority 1, and is first on the board
-      When the scheduler ticks once
-      Then no cell has started
-      And items "P" and "B" are "Queued"
+  Rule: Once CI on a PR item's head finishes, the item is claimed on the next tick, ahead of the rest
 
     @ac-5
     Scenario Outline: When CI on the PR item's head finishes with the check <result>, the next tick claims that item ahead of the rest
@@ -190,8 +147,6 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       And item "P" has an open factory PR whose head is "c0ffee1", is Queued at pr-review, and has priority 5
       And the check "ci" is still running on "c0ffee1"
       And item "B" is new and Queued, has priority 1, and is first on the board
-      When the scheduler ticks once
-      Then no cell has started
       When CI on "c0ffee1" finishes with the check "ci" <result>
       And the scheduler ticks once
       Then item "P" is "InProgress"
@@ -214,33 +169,33 @@ Feature: Review capacity caps the factory's own open PRs, and each open PR keeps
       And items "C" and "D" are new and Queued, in that claim order
       When the scheduler ticks once
       And cell "cell-a" renews its lease
-      Then item "C" is "InProgress"
-      And item "D" is "Queued"
+      Then items "C" and "D" are "InProgress"
       And cell "cell-a"'s renewal tells it to carry on
       And cell "cell-a"'s renewal doesn't tell it to end its claim at the next stage boundary
 
   Rule: When an open factory PR merges, its slot takes other work on the next tick
 
     @ac-7
-    Scenario: At capacity, one PR merging lets the next tick start one new item in the freed slot
+    Scenario: At capacity, one PR merging lets the next tick start an item about to open a PR in the freed slot
       Given the factory has current WIP 2 and a review capacity of 2
       And item "P1" has an open factory PR and is InReview, waiting on a reviewer
       And item "P2" has an open factory PR and is InReview, waiting on a reviewer
-      And items "A" and "B" are new and Queued, in that claim order
+      And item "A" is Queued with its run part-way through, resuming from "open-pr"
+      And item "B" is Queued with its run part-way through, resuming from "open-pr"
+      And items "A" and "B" are in that claim order
       When the scheduler ticks once
       Then no cell has started
       When item "P1"'s PR merges
       And the scheduler ticks once
-      Then item "A" is "InProgress"
-      And exactly one cell has started, for item "A"
-      And item "B" is "Queued"
+      Then items "A" and "B" are "InProgress"
+      And exactly two cells have started, one for each of "A" and "B"
 
     @ac-7
     Scenario: An item that handed back at capacity is claimed again once a PR merges
       Given the factory has current WIP 3 and a review capacity of 2
       And item "P1" has an open factory PR and is InReview, waiting on a reviewer
       And item "P2" has an open factory PR and is InReview, waiting on a reviewer
-      And item "R" is Queued with its run part-way through, resuming from "self-review"
+      And item "R" is Queued with its run part-way through, resuming from "open-pr"
       When the scheduler ticks once
       Then no cell has started
       And item "R" is "Queued"

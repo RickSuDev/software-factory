@@ -145,7 +145,7 @@ function pushToRemote(c: Ctx, name: string, paths?: string[]) {
   git(c.seed, "push", "-q", "origin", "HEAD:main");
 }
 
-Before({ tags: "(@pbi-205 or @pbi-206 or @pbi-208) and not @local" }, function () {
+Before({ tags: "(@pbi-205 or @pbi-206 or @pbi-208 or @pbi-957) and not @local" }, function () {
   const root = mkdtempSync(join(tmpdir(), "pbi-205-"));
   const origin = join(root, "origin.git");
   const seed = join(root, "seed");
@@ -167,7 +167,7 @@ Before({ tags: "(@pbi-205 or @pbi-206 or @pbi-208) and not @local" }, function (
   (this as { pbi205?: Ctx }).pbi205 = c;
 });
 
-After({ tags: "(@pbi-205 or @pbi-206 or @pbi-208) and not @local" }, function () {
+After({ tags: "(@pbi-205 or @pbi-206 or @pbi-208 or @pbi-957) and not @local" }, function () {
   const c = (this as { pbi205?: Ctx }).pbi205;
   if (c) rmSync(c.root, { recursive: true, force: true });
 });
@@ -614,14 +614,15 @@ function resources(): Map<string, string> {
   }
 }
 
-export type Local = { branch: string; behind: number; remote: string; dockerUp: boolean; run: ChildProcess | null; headAtFirstResource: string | null };
+/** `output` is what `aspire run` printed to its console, which PBI 957's scenario reads. */
+export type Local = { branch: string; behind: number; remote: string; dockerUp: boolean; run: ChildProcess | null; headAtFirstResource: string | null; output: string };
 export const lctx = (world: object): Local => {
   const w = world as { pbi205local?: Local };
-  w.pbi205local ??= { branch: "", behind: -1, remote: "", dockerUp: false, run: null, headAtFirstResource: null };
+  w.pbi205local ??= { branch: "", behind: -1, remote: "", dockerUp: false, run: null, headAtFirstResource: null, output: "" };
   return w.pbi205local;
 };
 
-After({ tags: "(@pbi-205 or @pbi-206 or @pbi-208) and @local" }, function () {
+After({ tags: "(@pbi-205 or @pbi-206 or @pbi-208 or @pbi-957) and @local" }, function () {
   const l = (this as { pbi205local?: Local }).pbi205local;
   if (l?.run) {
     sh(`aspire stop ${APPHOST}`);
@@ -643,7 +644,10 @@ Given("the owner has quit Docker Desktop", function () {
 
 When("the owner starts {string}", function (cmd: string) {
   const l = lctx(this);
-  l.run = spawn(cmd, { cwd: repo, shell: true, stdio: "ignore" });
+  l.run = spawn(cmd, { cwd: repo, shell: true, stdio: ["ignore", "pipe", "pipe"] });
+  // Reading both streams keeps them drained, so the run never blocks on a full pipe.
+  l.run.stdout?.on("data", (d: Buffer) => void (l.output += d.toString()));
+  l.run.stderr?.on("data", (d: Buffer) => void (l.output += d.toString()));
 });
 
 Then("the checkout is at the remote's {string} commit before any resource shows as starting in the Aspire dashboard", local, async function (main: string) {

@@ -32,6 +32,7 @@ import { ctx as pollCtx, poll, polled, setup, type Ctx as PollCtx } from "./pbi-
 import { ctx as dashCtx } from "./pbi-175.steps.ts";
 import { db as baseFailDb } from "./pbi-215.steps.ts";
 import { ctx as base260 } from "./pbi-260.steps.ts";
+import { pbi809 } from "./pbi-809.steps.ts";
 
 const REPO = "acme/widgets";
 const BOT = "factory[bot]";
@@ -188,6 +189,8 @@ Given("GitHub reports PR {int} as merging cleanly with its base", function (n: n
 });
 
 Given("GitHub hasn't yet worked out whether PR {int} conflicts with its base", function (n: number) {
+  // PBI 809's claims read the PR from PBI 128's repo host.
+  if (pbi809.active(this)) return pbi809.notWorkedOut(this, n);
   prOf(this, n).mergeable = null;
 });
 

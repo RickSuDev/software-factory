@@ -15,6 +15,7 @@ import {
   running,
   sweepRunProcesses,
   systemReader,
+  waitUntilGone,
 } from "./scenario-processes.ts";
 
 const PLAIN = "setInterval(() => {}, 60000); console.log('up');";
@@ -209,4 +210,37 @@ test("Windows' answer gives the start time as a FILETIME, or nothing when it gav
 test("on this machine, the system reader reads the test's own start time", { skip: process.platform !== "win32" && process.platform !== "linux" }, () => {
   if (systemReader.platform === "win32") assert.match(systemReader.windowsStartTime(process.pid) ?? "", /^\d+$/);
   else assert.ok(systemReader.procStat(process.pid));
+});
+
+// #993: the #649 liveness checks wait for a killed process to be gone, rather than ask once straight after the kill.
+test("waitUntilGone settles once a process that ends a moment later is gone", { skip: process.platform !== "linux" }, async () => {
+  const child = await start("setTimeout(() => {}, 500); console.log('up');");
+  const began = Date.now();
+  await waitUntilGone(child.pid!, 5_000);
+  assert.ok(!running(child.pid!));
+  assert.ok(Date.now() - began < 3_000, `it took ${Date.now() - began} ms`);
+});
+
+test("waitUntilGone settles at once for a process that's already gone", async () => {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await new Promise((resolve) => child.once("exit", resolve));
+  const began = Date.now();
+  await waitUntilGone(child.pid!, 5_000);
+  assert.ok(Date.now() - began < 500, `it took ${Date.now() - began} ms`);
+});
+
+test("waitUntilGone fails, naming the process as still running, once the deadline passes and not before", async () => {
+  const child = await start(PLAIN);
+  try {
+    const began = Date.now();
+    await assert.rejects(waitUntilGone(child.pid!, 600), (e: unknown) => {
+      assert.ok(e instanceof assert.AssertionError);
+      assert.match(e.message, new RegExp(`\\b${child.pid}\\b.*still running`));
+      return true;
+    });
+    assert.ok(Date.now() - began >= 600, `it failed after ${Date.now() - began} ms`);
+    assert.ok(running(child.pid!), "the check killed the process");
+  } finally {
+    child.kill("SIGKILL");
+  }
 });

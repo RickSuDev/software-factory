@@ -43,6 +43,8 @@ import { editBody, holdItem, prOf } from "./pbi-181.steps.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi680 } from "./pbi-680.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi535, selfReviewerApproves } from "./pbi-535.steps.ts";
+import { pbi827 } from "./pbi-827-pr-review.steps.ts";
 
 const PROSE_LINT = "node scripts/prose-lint.mjs";
 const FILLER = "The change is described. `run: true`";
@@ -388,6 +390,8 @@ Given("Green's implementation is at commit {string}", function (label: string) {
 });
 
 Given(/^Green's gate (?:passes|passed) at "([^"]+)" with (\d+) scenarios passed and none failed$/, function (label: string, n: string) {
+  // PBI 827: a gate run at the PR addresser's fix, after Green's own, is one more gate run on record.
+  if (pbi827.active(this) && pbi827.gatePassed(this, label, Number(n))) return;
   const m = mine(this);
   m.greenLabel = label;
   m.passed = Number(n);
@@ -396,6 +400,8 @@ Given(/^Green's gate (?:passes|passed) at "([^"]+)" with (\d+) scenarios passed 
 // ---- Given: self-review ----
 
 Given("the self-reviewer approves in its first round without a new commit", function () {
+  // PBI 535's scenarios share the words, and end the claim once self-review passes.
+  if (pbi535(this)) return selfReviewerApproves(this);
   mine(this).holdFirstRound = false;
 });
 

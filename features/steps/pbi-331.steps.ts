@@ -31,6 +31,9 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as pollCtx, setup } from "./pbi-12.steps.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { pbi727 } from "./pbi-727.steps.ts";
+import { pbi754 } from "./pbi-754.steps.ts";
+import { pbi809 } from "./pbi-809.steps.ts";
+import { pbi928 } from "./pbi-928.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -107,12 +110,16 @@ function claimed(world: object, stage: string): Ctx {
   assertConflicts(cell.root, cell.origin, b1);
   const fetchLog = join(cell.root, "fetches.log");
   countFetches(cell.dir, fetchLog);
-  cell.prNumber = stage === "address" ? PR : null;
+  // PBI 754: a claim merges the base, the pass this feature is about, when the item has a PR open, as the PR conflicting
+  // with its base implies. So the item has PR 57 open at every stage.
+  cell.prNumber = PR;
   cell.repoHost = {
     async openOrUpdatePr(p: { body: string }) { cell.prBodies.push(p.body); return { number: PR, url: `https://github.com/acme/app/pull/${PR}` }; },
     async requestReviewers() { return []; },
     async openReviewComments() { return []; },
-    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: true, lastChangesRequestedAt: null }; },
+    // The branch conflicts with main's b4se001, so GitHub reports the PR as conflicting with its base, and a claim at
+    // address merges the base (PBI 809).
+    async prState() { return { open: true, merged: false, mergeSha: null, mergeable: false, lastChangesRequestedAt: null }; },
   };
   const m: Ctx = { cell, pusher, fetchLog, labels: new Map([["b4se001", b1]]), moves: "none", agent: "resolves" };
   (world as { pbi331?: Ctx }).pbi331 = m;
@@ -219,18 +226,27 @@ Given("nothing lands on {string} while the merge agent works", function (base: s
 });
 
 Given("the merge agent resolves the conflict in {string} and commits the merge", function (path: string) {
+  // PBI 928's claim at open-pr runs on PBI 807's harness, with a merge agent of its own.
+  if (pbi928.active(this)) return pbi928.agent(this, "resolves", path);
   // PBI 727's claim at pr-review has a merge agent of its own.
   if (pbi727.active(this)) return pbi727.resolves(this, path);
+  // So has PBI 809's, on its own run.
+  if (pbi809.active(this)) return pbi809.resolves(this, path);
+  // PBI 754's claims have merge agents of their own.
+  if (pbi754.active(this)) return pbi754.resolves(this, path);
   assert.equal(path, "src/app.ts");
   ctx(this).agent = "resolves";
 });
 
 Given("the merge agent leaves conflict markers in {string}", function (path: string) {
+  if (pbi928.active(this)) return pbi928.agent(this, "markers", path);
+  if (pbi754.active(this)) return pbi754.leavesMarkers(this, path);
   assert.equal(path, "src/app.ts");
   ctx(this).agent = "markers";
 });
 
 Given("the merge agent aborts the merge and commits without merging {string}", function (base: string) {
+  if (pbi754.active(this)) return pbi754.aborts(this, base);
   assert.equal(base, "main");
   ctx(this).agent = "aborts";
 });
@@ -243,6 +259,8 @@ Given("the green, refactor and open-pr stages pass", function () {
 When("the cell runs the claim", { timeout: 120_000 }, async function () {
   // PBI 727's claim at pr-review runs through the same harness, with no fetch log.
   if (pbi727.active(this)) return pbi727.runClaim(this);
+  // PBI 754's claims, one cell per item.
+  if (pbi754.active(this)) return pbi754.runClaim(this);
   const m = ctx(this);
   writeFileSync(m.fetchLog, "");
   await runTheCell(this);
@@ -251,11 +269,14 @@ When("the cell runs the claim", { timeout: 120_000 }, async function () {
 // ---- what the claim did ----
 
 Then("the item is not blocked", function () {
+  if (pbi754.active(this)) return pbi754.notBlocked(this);
   const blocked = transitions(ctx(this).cell).filter((t) => t.event === "blocked");
   assert.deepEqual(blocked.map((t) => t.question?.body), [], "the item was blocked");
 });
 
 Then("the {string} attempt ends as passed", function (stage: string) {
+  if (pbi928.active(this)) return pbi928.attemptPassed(this, stage);
+  if (pbi754.active(this)) return pbi754.attemptPassed(this, stage);
   const c = ctx(this).cell;
   settled(c);
   const ends = c.calls.filter((x) => x.route === "/stage" && x.body.stageId === stage && x.body.status !== "started").map((x) => x.body.status);
@@ -316,6 +337,7 @@ Then("the item is blocked with the reason {string}", function (reason: string) {
 });
 
 Then("the conflict markers are not committed to the branch", function () {
+  if (pbi754.active(this)) return pbi754.noMarkers(this);
   const m = ctx(this);
   settled(m.cell);
   const marked = /^(<{7}|={7}|>{7})( |$)/m;

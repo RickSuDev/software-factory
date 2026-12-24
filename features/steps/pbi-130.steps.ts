@@ -20,6 +20,7 @@ import {
 import { ctx as pbi12, polled, REPO as REPO12 } from "./pbi-12.steps.ts";
 import { ctx as pbi28 } from "./pbi-28.steps.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
+import { doesNotResumeFrom, pbi535 } from "./pbi-535.steps.ts";
 
 // ---- the PR review after address ----
 
@@ -33,6 +34,14 @@ function cell(world: object): CellCtx {
 }
 
 Given("a run for item {int} whose PR is in review", function (_item: number) {
+  // A Background that already set up a run and said "CI passes on every commit unless a scenario says otherwise" put
+  // PBI 128's fakes on that run (#947). This run replaces it, so its fakes go on this run instead, from the first step
+  // that needs them.
+  const w = this as { pbi128?: unknown; pbi128Later?: boolean };
+  if (w.pbi128) {
+    delete w.pbi128;
+    w.pbi128Later = true;
+  }
   const run = setUp(this, "address", true);
   run.prNumber = PR;
 });
@@ -273,6 +282,8 @@ When("GitHub delivers octo's reply to the webhook as a review that only comments
 });
 
 Then("the item's run doesn't resume from {string}", long, async function (stage: string) {
+  // PBI 535's scenarios share the words, and read where the cell's own run resumes.
+  if (pbi535(this)) return doesNotResumeFrom(this, stage);
   const c = pbi12(this);
   polled(c);
   const r = await need().pool.query<{ next_stage: string | null }>(

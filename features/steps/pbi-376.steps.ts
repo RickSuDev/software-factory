@@ -38,10 +38,11 @@ import pg from "pg";
 import { HEARD_BY, LOCK_CHECK_MS, LostLock, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { NOTE } from "../../src/bdd/repeat.ts";
 import { inTurn } from "../../src/bdd/ahead.ts";
+import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
-import { moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
+import { clockTimeout, moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
 /** Long enough for 20 runs of the takeover scenario back to back. */
@@ -184,8 +185,12 @@ function startRepeat(args: string[], opts: { practiceDir?: string; fault?: Fault
 // "first-keeps-working" holds in CI since #571, so its scenario runs there too and its runs are started ahead with the
 // others.
 export const FAULTS: Fault[] = ["never", "late", "first-keeps-working"];
-/** Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. */
-const AHEAD = join(tmpdir(), `pbi376-ahead-${process.pid}`);
+/**
+ * Where the runs started ahead leave their results, one directory per arguments, shared by this process's workers. It
+ * is named for the process's id and start time, so a directory an earlier process with the same id left isn't taken
+ * for this one's, whose scenarios would wait out REPEAT_TIMEOUT_MS for results no run writes (#649).
+ */
+const AHEAD = join(tmpdir(), `pbi376-ahead-${processIdentity()}`);
 /** The runs this worker started ahead, which it waits for once the suite ends. */
 const startedHere: Promise<void>[] = [];
 
@@ -242,7 +247,7 @@ function result(world: object): NonNullable<Ctx["result"]> {
 }
 
 /** The runs the script named as failed. */
-function failedRuns(out: string): number[] {
+export function failedRuns(out: string): number[] {
   return [...new Set([...out.matchAll(/\brun (\d+) of \d+ failed\b/gi)].map((m) => Number(m[1])))].sort((a, b) => a - b);
 }
 
@@ -399,7 +404,7 @@ const DEADLINE_LINE = /PBI376: the takeover Then for item "(.*?)" waited (\d+) s
 /** How long past its deadline the Then may give up: one poll and its queries. Well under the "late" fault's 15 seconds more. */
 const DEADLINE_SLACK_MS = 5_000;
 
-type Holder = { client: pg.PoolClient; granted: Promise<unknown>; timer?: NodeJS.Timeout; released?: boolean };
+type Holder = { client: pg.PoolClient; granted: Promise<unknown>; timer?: NodeJS.Timeout; cancel?: () => void; released?: boolean };
 const holders = new WeakMap<object, Holder>();
 
 // "never" and "late": a session of the test's own queues on the worker lock while the first worker still holds it.
@@ -426,11 +431,19 @@ AfterStep({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))", ...
   const h = holders.get(this);
   if (!h) return;
   await h.granted;
-  const lostAt = p157(this).stoppedAt ?? Date.now();
-  h.timer = setTimeout(() => {
+  const release = () => {
     h.released = true;
-    void h.client.query("select pg_advisory_unlock($1)", [WORKER_LOCK_KEY]).catch(() => {});
-  }, Math.max(lostAt + LATE_MS - Date.now(), 0));
+    return h.client.query("select pg_advisory_unlock($1)", [WORKER_LOCK_KEY]).catch(() => {});
+  };
+  // On fake clocks (PBI 396) the 45 seconds are the workers' own, as the takeover Then's 30 are, so a slow machine
+  // can't bring the release inside the Then's window. With no fake clock they stay real.
+  const c = p157(this);
+  if (onFakeClocks(this)) {
+    h.cancel = clockTimeout(this, release, Math.max(LATE_MS - (moved(this) - (c.stoppedMoved ?? moved(this))), 0));
+    return;
+  }
+  const lostAt = c.stoppedAt ?? Date.now();
+  h.timer = setTimeout(() => void release(), Math.max(lostAt + LATE_MS - Date.now(), 0));
 });
 
 /** Says, in an inner run, what deadline a takeover Then for item `name` waited for when it failed, and when it gave up. */
@@ -453,6 +466,7 @@ After({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))" }, async
   const h = holders.get(this);
   if (!h) return;
   clearTimeout(h.timer);
+  h.cancel?.();
   // Destroyed, not returned to the pool, so its session ends and gives the lock back.
   h.client.release(true);
 });

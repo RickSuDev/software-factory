@@ -40,7 +40,34 @@ function WaitsOnYou({ w, zone }: { w: WaitingOnYouRow; zone: string }) {
     case "feature-change": return <WaitsOnOwner path={runPath(w.id)} />;
     case "not-ready": return <>Not ready. The readiness gate turned it down, failing:<ul className="ml-6 list-disc">{(w.failed ?? []).map((l, i) => <li key={i}>{l}</li>)}</ul></>;
     case "failed-on-main": return <>{recheckLine(w.rechecked ?? null, zone, false)}.</>;
+    case "live-evidence": return <LiveEvidenceLine e={w.live_evidence} />;
   }
+}
+
+/** PBI 960: an Accepted item whose live evidence hasn't shown: the check, what the factory found and the commit it runs. */
+function LiveEvidenceLine({ e }: { e: WaitingOnYouRow["live_evidence"] }) {
+  if (!e) return <>Waits on its live evidence.</>;
+  return <>Waits on its live evidence: the factory checks for {e.check}, running commit <code>{short(e.commit)}</code>. {e.found}</>;
+}
+
+/**
+ * PBI 985: the poller passes the item's PR over while the cell's last Definition of Done check at its head failed a
+ * line. Names the PR, each failed line with its text, and the head in full, since a later attempt's head replaces it.
+ * When no check has run at the head, the run's newest check decides, and the row names the commit it ran at apart from
+ * the head.
+ */
+function MergeWithheldLine({ m }: { m: NonNullable<WaitingOnYouRow["merge_withheld"]> }) {
+  const one = m.lines.length === 1;
+  const atHead = m.checkedSha === m.headSha;
+  return (
+    <>
+      The factory won't merge PR #{m.prNumber} while Definition of Done {one ? "line" : "lines"} {m.lines.map((l) => l.line).join(", ")} {one ? "fails" : "fail"}{" "}
+      {atHead
+        ? <>at its head <code>{m.headSha}</code></>
+        : <>at <code>{m.checkedSha}</code>, the last commit checked, while no check has run at its head <code>{m.headSha}</code></>}:
+      <ul className="ml-6 list-disc">{m.lines.map((l) => <li key={l.line}>line {l.line} “{l.text}”{l.reason ? `: ${l.reason}` : ""}</li>)}</ul>
+    </>
+  );
 }
 
 /** "1 more item is queued." or "N more items are queued.", under Production Line. */
@@ -177,6 +204,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
         <li key={w.id}>
           <ItemName r={w} /><PartOfLink p={w.partOf} /> <span className="text-muted-foreground">{w.state}{w.since ? `, waiting ${age(w.since, now)}` : ""}</span>
           {st(w.id)} <WaitsOnYou w={w} zone={zone} />
+          {w.merge_withheld && <> <MergeWithheldLine m={w.merge_withheld} /></>}
         </li>
       ))} />
       <H2>Production Line</H2>
@@ -197,7 +225,7 @@ export function Floor({ data: f, now, zone, message, onSubmit, onReasonField, co
       <List empty="No item has failed." rows={(f.failed ?? []).map((r) => (
         <li key={r.id}>
           <ItemName r={r} /><PartOfLink p={r.partOf} />{" "}
-          <span className="text-muted-foreground">{failedLine(r.event, r.failed_at ? new Date(r.failed_at) : null, zone)}</span>
+          <span className="text-muted-foreground">{failedLine(r.event, r.failed_at ? new Date(r.failed_at) : null, zone, r.stage ?? null)}</span>
         </li>
       ))} />
       {f.canOperate && (

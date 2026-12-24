@@ -44,6 +44,12 @@ describe("rerunNotes", () => {
     ]);
   });
 
+  test("doesn't call a check the repo host doesn't list after the re-run passed (#1053)", () => {
+    assert.deepEqual(rerunNotes(SHA, ["ci"], "success", [{ name: "lint", conclusion: "success", url: "u" }]), [
+      `The check "ci" failed on c0ffee1, so the factory re-ran it once, and its re-run hadn't finished when CI was read.`,
+    ]);
+  });
+
   test("falls back on CI's overall answer when the checks couldn't be read", () => {
     assert.deepEqual(rerunNotes(SHA, ["ci"], "failure", null), [
       `The check "ci" failed on c0ffee1, so the factory re-ran it once, and CI was still red after the re-run.`,

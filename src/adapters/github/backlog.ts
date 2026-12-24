@@ -4,7 +4,7 @@ import { TimedOctokit } from "./timed.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
-import type { BacklogAdapter, FactoryItem, FactoryWebhookEvent } from "../types.ts";
+import type { BacklogAdapter, CloseReason, FactoryItem, FactoryWebhookEvent, IssueStanding } from "../types.ts";
 import type { AppLike, GitHubClient } from "./repo-host.ts";
 
 export type FieldMap = {
@@ -88,7 +88,8 @@ export function parseGitHubWebhook(headers: Record<string, string>, body: unknow
     if (event === "issues" && b.issue?.number) return { kind: "item_changed", externalId: str(b.issue.number) };
     if (event === "issue_comment" && b.action === "created" && b.issue?.number && b.comment && repo) {
       if (bot(b.comment.user)) return { kind: "ignored" };
-      return { kind: "comment", externalId: str(b.issue.number), repo, login: str(b.comment.user?.login), body: str(b.comment.body), commentId: str(b.comment.id) };
+      return { kind: "comment", externalId: str(b.issue.number), repo, login: str(b.comment.user?.login), body: str(b.comment.body), commentId: str(b.comment.id),
+        ...(b.comment.created_at ? { postedAt: str(b.comment.created_at) } : {}) };
     }
     if (event === "pull_request" && b.action === "closed" && b.pull_request?.number && repo) {
       // `by` lets the webhook tell the factory's own close, which already moved the item, from anyone else's,
@@ -130,8 +131,13 @@ export function splitFiling(board: SplitBoard, fieldMap: FieldMap): FileSplitDep
   return { board, optInLabel: fieldMap.optInLabel, backlogStatus, criteriaHeading: fieldMap.acceptanceCriteriaHeading };
 }
 
+const CLOSE_REASONS: readonly CloseReason[] = ["completed", "not_planned", "duplicate"];
+
+/** What readIssue answers for an issue that was deleted: closed, with no labels and no close reason (PBI 579). */
+const deleted = (): IssueStanding => ({ closed: true, labels: [], deleted: true });
+
 type RestIssue = { id: number; node_id: string; number: number; title: string; body?: string | null; html_url: string; user?: { type?: string; login?: string }; pull_request?: unknown; repository_url?: string;
-  state?: string; labels?: (string | { name?: string })[] };
+  state?: string; state_reason?: string | null; labels?: (string | { name?: string })[] };
 
 export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   if (cfg.owner.type === "user" && !cfg.projectToken) {
@@ -327,11 +333,10 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
 
     async listEligible(cursor) {
       const all = await scan();
-      const since = cursor ?? "";
       // >= rather than >: timestamps have one-second precision, and the poller's upsert makes a repeat harmless.
-      const items = all.map((l) => l.item).filter((i) => !i.closed && i.labels.includes(cfg.fieldMap.optInLabel) && i.updatedAt >= since);
+      const changed = (c: string | null) => all.map((l) => l.item).filter((i) => !i.closed && i.labels.includes(cfg.fieldMap.optInLabel) && i.updatedAt >= (c ?? ""));
       const newest = all.map((l) => l.item.updatedAt).sort().at(-1);
-      return { items, cursor: newest ?? since, board: all.map((l) => l.item) };
+      return { items: changed(cursor), cursor: newest ?? cursor ?? "", board: all.map((l) => l.item), since: changed };
     },
 
     async getItem(externalId) {
@@ -345,8 +350,30 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       const known = owner && name ? `${owner}/${name}` : repoOf.get(externalId);
       if (!known) throw new Error(`no repo known for issue ${externalId}`);
       const [o, r] = known.split("/");
-      const found = (await (await app()).request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner: o, repo: r, issue_number: Number(externalId) })).data as RestIssue;
-      return { closed: found.state !== "open", labels: (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? "")) };
+      const gh = await app();
+      let found: RestIssue;
+      try {
+        found = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}", { owner: o, repo: r, issue_number: Number(externalId) })).data as RestIssue;
+      } catch (e) {
+        // A deleted issue counts as closed (#579). GitHub answers 410 Gone for one, or sometimes 404. It also answers
+        // 404 for an issue in a repo the App can't see, and 410 for every issue in a repo with Issues turned off, so
+        // either means deleted only when the repo itself reads and has Issues turned on.
+        const status = (e as { status?: number })?.status;
+        if (status !== 404 && status !== 410) throw e;
+        let hasIssues: unknown;
+        try {
+          hasIssues = ((await gh.request("GET /repos/{owner}/{repo}", { owner: o, repo: r })).data as { has_issues?: boolean }).has_issues;
+        } catch {
+          throw e;
+        }
+        if (hasIssues !== true) throw e;
+        return deleted();
+      }
+      const closed = found.state !== "open";
+      const labels = (found.labels ?? []).map((l) => (typeof l === "string" ? l : l.name ?? ""));
+      // How a closed issue was closed (PBI 426). An issue closed before GitHub kept a reason has none, and says nothing.
+      const reason = closed && CLOSE_REASONS.find((r) => r === found.state_reason);
+      return { closed, labels, ...(reason ? { closedAs: reason } : {}) };
     },
 
     async openDependencies(externalId, repo) {

@@ -3447,6 +3447,11 @@ export interface RepoHost {
   checkRuns(repo: string, sha: string): Promise<CheckRun[]>; // each check run on the sha: { name, status: "pending" | "success" | "failure" | "cancelled", url }, a cancelled run reported as its own status (PBI 255)
   checkLog(repo: string, sha: string, check: string): Promise<string | null>; // the named check's log, or null when the host keeps none (PBI 255)
   firstParent(repo: string, sha: string): Promise<string | null>; // the main commit a merge commit was merged onto (PBI 255)
+  holdsCommit?(repo: string, sha: string, ancestor: string): Promise<boolean>; // whether sha holds ancestor, through compare (#1073)
+  mergeIntoBranch?(p: { repo: string; branch: string; baseSha: string; headSha: string }): Promise<string>; // the branch moved by force, or created, at a scratch commit with baseSha's tree on baseSha, headSha merged into it through POST /merges, then the branch moved to a commit of the merge's tree with parents baseSha and headSha; answers that commit, so no push lands on baseSha or headSha (#1073)
+  branchMerge?(repo: string, branch: string): Promise<{ sha: string; baseSha: string | null; headSha: string | null } | null>; // the tip, and the pair a two-parent tip merged (#1073)
+  deleteBranch?(repo: string, branch: string): Promise<void>; // a branch already gone changes nothing (#1073)
+  checkAttempts?(repo: string, sha: string, check: string): Promise<number>; // every run of the check on the sha, its re-runs included, through filter=all (#1073)
   mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null }): Promise<MergeResult>; // a refusal returns { merged: false, reason }, never throws (PBI 181)
 }
 export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[] }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves
@@ -4287,6 +4292,45 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the next poll tries again.
     An InProgress item is never merged,
     so a run still in pr-review or address finishes first (PBI 181).
+    When the repo's config at the base's tip names a `merge_check`,
+    `mergeIfReady` first asks `mergeCheck` (`src/watcher/merge-check.ts`) whether the PR may merge (#1073).
+    A head `holdsCommit` says holds the base's tip merges as before, once `deleteBranch` has removed any `merge-check/pr-<number>` an earlier check left there,
+    and so does every PR on a host without the merge check's calls.
+    Otherwise `branchMerge` reads `merge-check/pr-<number>`,
+    and when its tip isn't the merge of the PR's current head into the base's current tip,
+    `mergeIntoBranch` has GitHub make that merge there through its API,
+    never pushing the branch at the base's tip or the head.
+    Its scratch commit and GitHub's merge carry `[skip ci]`, so only the last commit, the one with the pair as parents, runs CI,
+    and a run that `ci.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
+    When GitHub can't merge the pair, as on a conflict, `mergeIntoBranch` deletes the branch before it rethrows, and the next poll reads the PR again.
+    Once the merge is made, the poller logs
+    `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.
+    The check is read on the merge commit with `ciChecksOnSha`,
+    and while it lists no check by that name the poller logs, at each poll, the PR, the merge commit and the check it waits for.
+    A pass merges the PR at the head the view read, and `mergeIfReady` deletes the branch once `mergePr` answers `merged: true`,
+    so a refused merge keeps the pass for the next poll.
+    A PR a person merges or closes, or the factory closes, has `dropMergeCheckBranch` delete its `merge-check/pr-<number>` where the poller, the webhook or the factory's close sees it,
+    so a check still running then leaves no branch behind.
+    A cancelled run has `mergeIntoBranch` merge the same pair again, so GitHub runs the check on a new commit.
+    A failure is re-run once through `rerunChecksOnSha`, recorded in `ci_rerun` under the run and the merge commit,
+    and once `checkAttempts` counts a second run that finished after the ask, or `RERUN_DEADLINE_MS` has passed with none,
+    the branch is deleted and an InReview item moves to Queued through `changes_requested`,
+    with `next_stage` set to `green` and a cause of kind `merge_check_failed` naming the check, the merge commit, the head, the base's tip and the check's output.
+    An item that isn't InReview, such as a NeedsInput one, stays where it is and keeps the branch,
+    so a later poll reads that failed merge again and has GitHub make no new merge for CI to run on.
+    The cell API's `/context` hands that event's finding to Green as `retry` until a Green attempt has started since,
+    and the claim merges the base, since the PR is open.
+    A PR GitHub still reads `unknown` but that meets every other condition has its check started,
+    and a pass keeps the branch until a poll reads the PR `clean` and merges it.
+    The worker prints `MERGE_CHECK_LINE` as it starts, since the check acts only on a ready PR behind its base.
+    `npm run merge-check` (`scripts/merge-check.ts`) is this repo's quick check:
+    a cucumber-js dry run of the scenarios in `features/**/*.feature` that CI runs, all but `@local`, with the suite's support code and step definitions,
+    which names each step two definitions match with the files that define it,
+    and each step no definition matches with the feature files that use it (`src/bdd/ambiguous-steps.ts`),
+    and fails on those and on a tree cucumber-js can't load, such as a feature file that doesn't parse.
+    Where the tree has a `tsconfig.json` it then runs `npm run typecheck` and `npm test`,
+    and it exits 1 when any of the three fails.
+    The merge check's scenarios build a scratch tree with no `tsconfig.json`, so they get the dry run alone.
     An item that lost its label,
     closed or changed criteria is left for step 3,
     which closes its PR unmerged.
@@ -4494,6 +4538,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `ciPendingMinutes` is the YAML key `ci_pending_minutes`,
     60 (`DEFAULT_CI_PENDING_MINUTES`) when it's missing,
     and a value that isn't a whole number above zero throws `ConfigError` naming it too (PBI 853).
+    `mergeCheck` is the YAML key `merge_check`, trimmed, unset when it's missing,
+    and a value that isn't a non-empty string throws `ConfigError` naming it (#1073).
+    `mergeCheckName(yamlText)` reads that key alone, null when it's missing or wrong or there's no config.
     The readiness check's reason for an invalid config carries the error's text after "No valid .factory/config.yml in this repo: ",
     so it names the setting that's wrong.
     `ciPendingCapMs(yamlText)` reads that key alone, in milliseconds, 60 minutes for a null text or a wrong value,

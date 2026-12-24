@@ -128,7 +128,7 @@ const QUEUE_RANK = `(case when ${LATEST_MOVE} is null then i.backlog_rank
        else (${LATEST_MOVE}->>'rank')::numeric end)`;
 const QUEUE_TIE = `coalesce((${LATEST_MOVE}->>'tie')::numeric, ${ID_NUM})`;
 // A SignOff or NeedsInput item whose question was answered, and that has no newer open one.
-const ANSWERED = `(i.state in ('SignOff', 'NeedsInput')
+export const ANSWERED = `(i.state in ('SignOff', 'NeedsInput')
            and exists (select from question q where q.item_id = i.id and q.answer is not null)
            and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null))`;
 // The decision on an item's last answered question: approve, changes or answer (PBI 329).
@@ -633,7 +633,8 @@ export async function claimNext(
   const itemId = pick.rows[0].id;
   // The wait the item's last claim ended on, while CI on the commit its stage pushed was still running (PBI 515), read
   // before this claim's own transition becomes the last. #941: a pending-CI question the item was answered on names the
-  // wait it ended too, which this claim takes up, from the time of the claim.
+  // wait it ended too, which this claim takes up, from the time of the claim. #964: so does the move to Queued once the
+  // poller answered that question itself.
   const last = (await c.query<{ event: string | null; stage_id: string | null; since: string | null; pending_stage: string | null }>(
     `select payload->>'event' as event, payload->>'stageId' as stage_id, payload->>'since' as since,
        payload->'pendingCi'->>'stageId' as pending_stage from event
@@ -641,7 +642,7 @@ export async function claimNext(
     [itemId],
   )).rows[0];
   const ciWait = last?.event === "ci_pending" && last.stage_id && last.since ? { stageId: last.stage_id, since: new Date(last.since) }
-    : last?.event === "blocked" && last.pending_stage ? { stageId: last.pending_stage, since: now } : null;
+    : (last?.event === "blocked" || last?.event === "ci_finished") && last.pending_stage ? { stageId: last.pending_stage, since: now } : null;
   await transitionItem(c, itemId, "claimed", system(owner));
   const lease = await c.query<{ lease_generation: number }>(
     `update item set lease_generation = lease_generation + 1, lease_owner = $2, lease_expires = $3,

@@ -73,7 +73,7 @@ type CiCheck = NonNullable<Awaited<ReturnType<RepoHost["ciChecksOnSha"]>>>[numbe
  * #974: whether a re-run check still shows its old run, as the cell's rerunShown tells: a check shows its re-run once
  * it reads at a new URL, or has finished again after its old run finished. A check with neither is taken as it reads.
  */
-function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiCheck[]): boolean {
+export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiCheck[]): boolean {
   return old.some((o) => !now.some((c) => c.name === o.name && (
     (!!o.url && c.url !== o.url) ||
     (c.conclusion !== "pending" && !!o.completedAt && !!c.completedAt && Date.parse(c.completedAt) > Date.parse(o.completedAt)) ||

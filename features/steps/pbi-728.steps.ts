@@ -227,6 +227,9 @@ Given(re(`item (\\d+) waits on CI on the commit "([^"]+)"`), long, async functio
 });
 
 Given(re(`item (\\d+) waits on CI on the commit "([^"]+)" in the repo "([^"]+)"`), long, async function (n: string, sha: string, repo: string) {
+  // #1106's scenarios wait on CI read from their stand-in for GitHub, through `waitsOnCi`.
+  const own = (this as { waitsOnCi?: (item: string, sha: string, repo: string) => void }).waitsOnCi;
+  if (own) return own(String(n), sha, repo);
   await waits(this, n, sha, repo);
 });
 

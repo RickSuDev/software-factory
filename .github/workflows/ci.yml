@@ -16,15 +16,18 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # The scenario suite, split across machines that run at once: cucumber-js's --shard gives each every fourth scenario.
+  # The scenario suite, split across machines that run at once: cucumber-js's --shard deals the scenarios out in turn.
   # The `ci` job below turns their results into the one required check. Every shard's failure shows, not just the first.
-  # GitHub caps the jobs an account runs at once (20 on Free), so weigh that before adding shards.
+  # How many machines is the repository variable CI_MACHINES, 1 to 8, under Settings, Secrets and variables, Actions.
+  # Unset, or anything else, it's 4. GitHub caps the jobs an account runs at once, at 20 on Free, and the rest wait.
   tests:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: ${{ fromJSON('{"1":[1],"2":[1,2],"3":[1,2,3],"4":[1,2,3,4],"5":[1,2,3,4,5],"6":[1,2,3,4,5,6],"7":[1,2,3,4,5,6,7],"8":[1,2,3,4,5,6,7,8]}')[vars.CI_MACHINES] || fromJSON('[1,2,3,4]') }}
+    outputs:
+      machines: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,6 +107,7 @@ jobs:
           name: bdd-report-${{ matrix.shard }}
           path: reports/bdd.ndjson
           retention-days: 14
+          overwrite: true
 
   # The required check. It passes only when every shard passed. always() keeps it from being skipped, since GitHub and
   # the factory both count a skipped check as passed.
@@ -113,6 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      contents: read
     steps:
       # A cancelled run proves nothing about the commit (PBI 423), so this check has to end cancelled too. always() makes
       # it outlive the cancel, and only a force-cancel ends it. If that never lands, it fails.
@@ -125,7 +130,8 @@ jobs:
           exit 1
       # One report for the whole suite, as before the split, kept when scenarios fail too. A shard with no report leaves
       # the run with none, since a part would read as scenarios that never ran.
-      - continue-on-error: true
+      - if: needs.tests.result == 'success' || needs.tests.result == 'failure'
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           pattern: bdd-report-*
@@ -133,7 +139,7 @@ jobs:
       - id: report
         run: |
           mkdir -p shards reports
-          if [ "$(find shards -name bdd.ndjson | wc -l)" = 4 ]; then
+          if [ "$(find shards -name bdd.ndjson | wc -l)" = "${{ needs.tests.outputs.machines }}" ]; then
             cat shards/*/bdd.ndjson > reports/bdd.ndjson
             echo "whole=true" >> "$GITHUB_OUTPUT"
           fi
@@ -144,4 +150,22 @@ jobs:
           name: bdd-report
           path: reports/bdd.ndjson
           retention-days: 14
+          overwrite: true
+      # The factory reads a failed check's tests from its log, so this one names the failed machines' tests.
+      - if: needs.tests.result == 'failure'
+        uses: actions/checkout@v4
+      - if: needs.tests.result == 'failure'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.0
+      - if: needs.tests.result == 'failure'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p logs
+          for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.conclusion == "failure") | .id'); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "logs/$id.txt"
+          done
+          node scripts/ci-failures.ts logs/*.txt
       - run: test "${{ needs.tests.result }}" = success

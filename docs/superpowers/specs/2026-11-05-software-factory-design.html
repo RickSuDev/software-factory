@@ -8463,6 +8463,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     as when a later push cancelled it,
 
     so a check cancelled on the first parent counts as one that never ran there.
+    The jobs of one matrix,
+    such as <code>tests (1)</code> and <code>tests (2)</code>,
+    count as one check,
+    which failed when any of them did.
 
     A merge whose own runs were cancelled and none failed broke nothing,
 

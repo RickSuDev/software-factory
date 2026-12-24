@@ -6939,6 +6939,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A matching reading, a run without a PR, or a body that can't be read leaves the kept evidence as it is.
     The memo's `reread` keeps the runs this worker has read, so each body is read once per worker, and a parser fix reaches waiting items when the worker that has it starts.
     The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
+    Each line the worker's `main` prints as it starts, as a rare event's live evidence, has its own file in `src/worker/start-lines/` (#1083).
+    Such a file is a `.ts` file, other than a `*.test.ts` file, named after its issue (such as `1053.ts`), that exports `line`: the line's text, or a function giving it, or a promise of it, when it needs a value from the config or the environment.
+    The lines named above each come from one that imports its constant.
+    `printStartLines` in `src/worker/start-lines.ts` reads the folder in file name order and prints each line, before `main` reads its settings, and `main` names no line itself.
+    A file that exports no `line`, whose `line` throws, or that gives empty text, non-text or more than one line is logged by name with the reason, and the rest are printed.
+    `src/worker/start-lines.test.ts` reads the folder beside it and fails when two files give the same text, naming both, or when a file gives no line, so a new line is a new file with no edit to `main` or to a test.
     Then nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
@@ -9899,6 +9905,13 @@ A PBI with no stage attempt, no `stage_run` row in any of its runs, gets no Retr
 - `retroView` answers `none` for a recorded Retro with no `body`, and for a waiting one whose item ran no stage.
   A given-up Retro stays `given up`.
 - Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts` and `features/pbi-710-no-retro-before-any-stage-ran.feature`.
+
+**Issue references in the judge-mode writers' prompts (PBI 568).**
+`ISSUE_REFERENCE_RULE` in `src/core/issue-refs.ts` is one line: reference an issue or PR as `#N`, or as `owner/repo#N` when it is in another repo, never as "PBI N", and put no closing word (fix, close or resolve, in any tense) right before `#N`.
+Quoted text, such as a rule change's Before, stays word for word, so it still matches `main`.
+- `writerPrompt`, `retroPrompt`, `splitPrompt` and `rewritePrompt` each add it as a line of its own after the reply's shape, outside any fenced data, since these agents run in judge mode and never load the repo's `CLAUDE.md`.
+- The line is part of `splitPrompt`'s template, which `splitKey` and the readiness logic's fingerprint cover, so it counts as a split prompt change as PBI 159 describes.
+- Tests: `src/core/issue-refs.test.ts` and `features/pbi-568-judge-mode-writers-reference-issues-as-hash-n.feature`.
 
 ---
 

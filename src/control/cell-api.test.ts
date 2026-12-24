@@ -7,7 +7,7 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
-import { claimNext, deadCellMessage, expireLeases, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
+import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
 import { cellApi, PUSH_FAILURES_TO_FAIL, runToken } from "./cell-api.ts";
@@ -1316,6 +1316,14 @@ describe("cell API", dbTest, () => {
     assert.equal(body.stageAttempts.green, 1);
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 2, 'stopped', 'work in progress')", [cell.runId]);
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 2 });
+  });
+
+  test("context offers no resume for an attempt a withdrawal stopped, which no stop cut short at a boundary (PBI 574)", async () => {
+    const cell = await claimed("pr-review");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'pr-review', 1, 'stopped', $2)", [cell.runId, ITEM_WITHDRAWN]);
+    const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(body.resume, null);
+    assert.equal(body.stageAttempts["pr-review"], 1);
   });
 
   test("context offers no resume for an attempt closed with its dead cell's exit code and output either (PBI 719)", async () => {

@@ -13,6 +13,8 @@
 // <n> times" and PBI 470's "the poller runs once more" poll this way when the scenario runs under @pbi-578.
 //
 // The spec's §4 Backlog watcher row is the text of its table row, with tags stripped and entities read.
+// PBI 579's steps define "the owner reads the Backlog watcher row of the spec's §4", and it reads the row for this
+// item's Thens through readBacklogRow here.
 import { Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -360,11 +362,19 @@ function says(world: object, patterns: RegExp[], what: string): void {
   assert.ok(found.length > 0, `the Backlog watcher row doesn't say ${what}. It says:\n${sentences(text).join("\n")}`);
 }
 
-When("the owner reads the Backlog watcher row of the spec's §4", function () {
+/**
+ * Reads the spec's §4 Backlog watcher row for this item's Thens. PBI 579's step "the owner reads the Backlog watcher
+ * row of the spec's §4" calls it, since a step of those words can have only one definition in the suite.
+ */
+export function readBacklogRow(world: object): void {
+  // Only a scenario of this item's, whose Before made its context, keeps the row: making the context here would mark a
+  // PBI 579 scenario on a stand-in board as one of this item's, which PBI 255's and PBI 470's poll steps ask.
+  const c = (world as { pbi578?: Ctx }).pbi578;
+  if (!c) return;
   const m = /<tr>\s*<td>\s*Backlog watcher\s*<\/td>([\s\S]*?)<\/tr>/.exec(section(4));
   assert.ok(m, "§4 has no Backlog watcher row");
-  ctx(this).row = plain(m[1]);
-});
+  c.row = plain(m[1]);
+}
 
 Then("the row says an item changed on a page that short reads left out is listed once the board reads in full again, even when its change is older than the cursor", function () {
   says(this, [/\bshort\b/i, /\bin full\b/i, /\blist/i, /\bcursor\b/i, /\b(older|before|earlier)\b/i],

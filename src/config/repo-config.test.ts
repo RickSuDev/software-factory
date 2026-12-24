@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { parse } from "yaml";
 import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, mergeCheckName, parseRepoConfig } from "./repo-config.ts";
+import { mergeCheckBranch } from "../watcher/merge-check.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -115,6 +117,14 @@ describe("parseRepoConfig", () => {
     assert.equal(c.bdd.report, "reports/bdd.ndjson");
     // PBI 1031: the full BDD suite runs past 40 minutes in a cell.
     assert.equal(c.commandTimeoutMinutes, 90);
+  });
+
+  test("the merge check this repo's config names is a job that runs on the merge-check/ branches (#1073)", () => {
+    // The poller waits for a check by that name, so with none every PR behind main would wait for good.
+    const read = (...p: string[]) => readFileSync(join(import.meta.dirname, "..", "..", ...p), "utf8");
+    const wf = parse(read(".github", "workflows", "merge-check.yml")) as { on: { push: { branches: string[] } }; jobs: Record<string, { name?: string }> };
+    assert.deepEqual(Object.entries(wf.jobs).map(([id, job]) => job.name ?? id), [parseRepoConfig(read(".factory", "config.yml")).mergeCheck]);
+    assert.ok(wf.on.push.branches.some((b) => mergeCheckBranch(1).startsWith(b.replace("**", ""))), String(wf.on.push.branches));
   });
 });
 

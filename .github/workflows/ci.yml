@@ -3,9 +3,10 @@ run-name: "CI - #${{ github.run_number }}"
 
 # Push only, on every branch, so a PR's push runs once. Every PR here comes from a branch in this repo. Don't swap it
 # for pull_request: GitHub runs no pull_request workflow on a PR with a merge conflict, and a factory cell would wait
-# on CI that never runs.
+# on CI that never runs. The factory's temporary merge-check/ branches get merge-check.yml alone.
 on:
   push:
+    branches-ignore: ["merge-check/**"]
 
 # A new push to a branch cancels that branch's run still going, since only its newest head matters. The factory reads
 # a cancelled run as neither failed nor passed (PBI 423). Each push to main gets a group of its own, keyed by its
@@ -38,11 +39,12 @@ jobs:
       # check of a filtered-out workflow Pending and blocks the merge. The list below is what may skip. Any other path,
       # a new kind of file included, runs everything. The tests read README.md, the plan, the spikes, the spec and
       # .factory/, so none of those is on it. One scenario (features/pbi-294) prose-lints every tracked .md, the
-      # listed files included; prose.yml runs that same lint on every push as the required `lint` check, so keep it
-      # running on every path while this list stands. The branch is diffed against its merge base with main, all of its
-      # commits, so a docs-only push on top of a code change still runs everything. main always runs everything: the
-      # factory clears a red main, and marks a merged item Done, on the first green run on main at or after a commit
-      # (greenSince in src/scheduler/scheduler.ts), and a skipped run would vouch for code it never tested.
+      # listed files included; prose.yml runs that same lint as the required `lint` check on every push except those to
+      # merge-check/ branches, so keep it running on every path while this list stands. The branch is diffed against its
+      # merge base with main, all of its commits, so a docs-only push on top of a code change still runs everything.
+      # main always runs everything: the factory clears a red main, and marks a merged item Done, on the first green run
+      # on main at or after a commit (greenSince in src/scheduler/scheduler.ts), and a skipped run would vouch for code
+      # it never tested.
       - id: scope
         run: |
           skip=false

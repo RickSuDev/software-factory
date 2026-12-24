@@ -8,7 +8,8 @@
 //   picked  runs with each port the step picks for the proxy, after the pick and before the proxy starts on it. A
 //           scenario's other program takes the port there, which is both after the pick and before the proxy binds it,
 //           and before the proxy starts. The step is expected to pick its ports through this hook, the first one and
-//           any it moves to.
+//           any it moves to. The other program may take another port than the one picked, when another worker's
+//           server took that one first (PBI 815), and the hook gives back the port it took for the step to start on.
 //   up      runs once the step counts the proxy as up, with the port. It records, at that moment, whether the proxy
 //           the step started is still running and whether the port is one an other program holds.
 //   main    the file the step starts the proxy from: a file that isn't there, features/fixtures/pbi-466-silent-proxy.ts
@@ -29,6 +30,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { cleanUp, ctx as p223, startScenarioProxy, type ProxyHooks } from "./pbi-223.steps.ts";
 import { long } from "./pbi-8.steps.ts";
+import { SetupError } from "../../src/bdd/ports.ts";
 import { probe as pbi815 } from "../support/pbi-815-probe.ts";
 import { MARK, startFailure, startResult, startStep, stopOthers, takePort, takenPorts } from "./start-step.steps.ts";
 
@@ -57,7 +59,7 @@ function takeFirst(world: object, n: number): void {
   let picks = 0;
   c.hooks.picked = async (port) => {
     picks += 1;
-    if (picks <= n) await takePort(s, port);
+    if (picks <= n) return takePort(s, port);
   };
   assert.ok(c.hooks.picked, "the other program isn't set to take a port");
 }
@@ -144,21 +146,26 @@ When(
     const hooks: ProxyHooks = {
       ...c.hooks,
       picked: async (port) => {
-        await c.hooks.picked?.(port);
-        await pbi815.offered(s, port);
+        const offered = (await c.hooks.picked?.(port)) ?? port;
+        await pbi815.offered(s, offered);
+        return offered;
       },
       up: async (port) => {
         c.ups.push({ port, proxyRunning: !!p.proxy && p.proxy.exitCode === null, heldByOther: takenPorts(s).includes(port) });
         await pbi815.runs(s, port);
       },
     };
+    let setup: SetupError | undefined;
     try {
       await startScenarioProxy(this, a, b, hooks);
       s.start = null;
     } catch (e) {
-      s.start = e instanceof Error ? e : new Error(String(e));
+      // A stand-in that couldn't take a port is the scenario's setup failing, not the start step (PBI 815).
+      if (e instanceof SetupError) setup = e;
+      else s.start = e instanceof Error ? e : new Error(String(e));
     }
     await pbi815.started(s, p.proxySpawns);
+    if (setup) throw setup;
   },
 );
 

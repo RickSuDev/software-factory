@@ -23,7 +23,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
-import { freePort } from "../../src/bdd/ports.ts";
+import { freePort, SetupError, takeOwnPort } from "../../src/bdd/ports.ts";
 import type { StartedPg } from "../../src/bdd/pg-container.ts";
 import { standInDocker, type StandInContainer, type StandInDocker } from "../support/stand-in-docker.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
@@ -69,23 +69,34 @@ function ctx(world: object): Ctx {
 
 // ---- other programs ----
 
-async function takePort(c: Ctx, port: number): Promise<void> {
+/**
+ * Takes a port with the scenario's other program, trying `port` first, and gives back the port it took. When another
+ * worker's server takes the port between its pick and the listen, it picks another free port and tries there (PBI
+ * 815). When it can't take any port, it throws a SetupError, which the hook's start passes on rather than counting as
+ * its own failure.
+ */
+async function takePort(c: Ctx, port: number): Promise<number> {
   const standIn = c.others.length;
-  await probe.standInPicked(c, standIn, port);
-  const o: Other = { port, server: createServer(), connections: 0, sockets: new Set() };
-  o.server.on("connection", (s) => {
-    o.connections++;
-    o.sockets.add(s);
-    s.on("error", () => undefined);
-    s.destroy();
-  });
-  const err = await new Promise<Error | null>((resolve) => {
-    o.server.once("error", resolve);
-    o.server.listen({ port, exclusive: true }, () => resolve(null));
-  });
-  assert.ok(!err, `the other program couldn't take port ${port}: ${err?.message}`);
-  c.others.push(o);
-  await probe.standInTook(c, standIn, port);
+  const { port: took, held } = await takeOwnPort(
+    async (p) => {
+      const o: Other = { port: p, server: createServer(), connections: 0, sockets: new Set() };
+      o.server.on("connection", (s) => {
+        o.connections++;
+        o.sockets.add(s);
+        s.on("error", () => undefined);
+        s.destroy();
+      });
+      await new Promise<void>((resolve, reject) => {
+        o.server.once("error", reject);
+        o.server.listen({ port: p, exclusive: true }, () => resolve());
+      });
+      return o;
+    },
+    { first: port, picked: (p) => probe.standInPicked(c, standIn, p) },
+  );
+  c.others.push(held);
+  await probe.standInTook(c, standIn, took);
+  return took;
 }
 
 const taken = (c: Ctx) => c.others.map((o) => o.port);
@@ -94,8 +105,8 @@ const taken = (c: Ctx) => c.others.map((o) => o.port);
 function picker(c: Ctx): () => Promise<number> {
   let picked = 0;
   return async () => {
-    const port = await freePort();
-    if (picked++ < c.take) await takePort(c, port);
+    let port = await freePort();
+    if (picked++ < c.take) port = await takePort(c, port);
     await probe.offered(c, port);
     return port;
   };
@@ -116,15 +127,21 @@ After({ tags: "@pbi-876", ...long }, async function () {
 async function startHook(world: object): Promise<void> {
   const c = ctx(world);
   c.docker = standInDocker();
+  let setup: SetupError | undefined;
   try {
     c.pg = await ownPostgres({ docker: c.docker, pick: picker(c) });
     c.hook = null;
     await probe.runs(c, portOf(c.pg.url));
   } catch (e) {
-    c.hook = e as Error;
-    console.log(`[pbi-876] the PBI 133 Before hook's start failed: ${c.hook.message}`);
+    // A stand-in that couldn't take a port is the scenario's setup failing, not the Before hook (PBI 815).
+    if (e instanceof SetupError) setup = e;
+    else {
+      c.hook = e as Error;
+      console.log(`[pbi-876] the PBI 133 Before hook's start failed: ${c.hook.message}`);
+    }
   }
   await probe.started(c, c.docker.containers.length);
+  if (setup) throw setup;
 }
 
 function hookPassed(c: Ctx): StartedPg {
@@ -335,9 +352,7 @@ When("the PBI 133 scenario {string} runs", nested, async function (name: string)
   const c = ctx(this);
   const first: number[] = [];
   for (let i = 0; i < c.take; i++) {
-    const port = await freePort();
-    await takePort(c, port);
-    first.push(port);
+    first.push(await takePort(c, await freePort()));
   }
   const dir = mkdtempSync(join(tmpdir(), "pbi876-nested-"));
   const report = join(dir, "report.ndjson");

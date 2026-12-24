@@ -1803,6 +1803,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Any other failure fails at once.
   PBI 876's scenarios start the container through a stand-in for Docker in `features/support/stand-in-docker.ts`,
   which refuses a host port another program holds, as Docker does, so cells and CI both run them.
+  The stand-in, "the other program", that a taken-port scenario of PBI 466, PBI 418 or PBI 876 starts takes its port through `takeOwnPort` in `src/bdd/ports.ts` (PBI 815).
+  It tries the picked port first, and when that listen fails with EADDRINUSE, it picks another free port and tries there, up to 5 ports.
+  The start step's `picked` hook gives back the port the stand-in took, and the step offers the program under test that port.
+  When the stand-in can't take any port, `takeOwnPort` throws a `SetupError` that says "the scenario's setup failed: the stand-in couldn't take a port".
+  The start step and the Before hook's start pass it on rather than recording it as their own failure.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.

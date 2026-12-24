@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { test } from "node:test";
-import { freePort, ScenarioPorts, scenarioPorts } from "./ports.ts";
+import { freePort, ScenarioPorts, scenarioPorts, SetupError, takeOwnPort } from "./ports.ts";
 
 test("a free port can be listened on", async () => {
   const port = await freePort();
@@ -87,4 +87,60 @@ test("a server that fails to start for any other reason fails at once", async ()
     throw new Error("no database");
   }), /no database/);
   assert.equal(calls, 1);
+});
+
+// ---- PBI 815: a stand-in's own port ----
+
+const listenOn = (port: number) =>
+  new Promise<ReturnType<typeof createServer>>((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen({ port, exclusive: true }, () => resolve(s));
+  });
+const close = (s: ReturnType<typeof createServer>) => new Promise((resolve) => s.close(resolve));
+
+test("a stand-in takes the first port it's given when nothing holds it", async () => {
+  const first = await freePort();
+  const picked: number[] = [];
+  const { port, held } = await takeOwnPort(listenOn, { first, picked: async (p) => void picked.push(p) });
+  assert.equal(port, first);
+  assert.deepEqual(picked, [first]);
+  await close(held);
+});
+
+test("when another process takes the stand-in's pick in the gap, the stand-in takes another port", async () => {
+  const others: ReturnType<typeof createServer>[] = [];
+  const picked: number[] = [];
+  const { port, held } = await takeOwnPort(listenOn, {
+    picked: async (p) => {
+      picked.push(p);
+      if (picked.length === 1) others.push(await listenOn(p));
+    },
+  });
+  assert.equal(picked.length, 2);
+  assert.equal(port, picked[1]);
+  assert.notEqual(port, picked[0]);
+  await close(held);
+  for (const o of others) await close(o);
+});
+
+test("when every port the stand-in tries is held, it fails as the scenario's setup, not as the step under test", async () => {
+  const others: ReturnType<typeof createServer>[] = [];
+  const err = await takeOwnPort(listenOn, { tries: 3, picked: async (p) => void others.push(await listenOn(p)) }).catch((e) => e);
+  assert.ok(err instanceof SetupError, `not a SetupError: ${err}`);
+  assert.match(err.message, /the scenario's setup failed/);
+  assert.match(err.message, /the stand-in couldn't take a port/);
+  assert.doesNotMatch(err.message, /start step|Before hook/);
+  assert.equal(others.length, 3);
+  for (const o of others) await close(o);
+});
+
+test("a stand-in's failure other than a taken port fails the setup at once", async () => {
+  let tries = 0;
+  const err = await takeOwnPort(async () => {
+    tries++;
+    throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+  }).catch((e) => e);
+  assert.ok(err instanceof SetupError);
+  assert.equal(tries, 1);
 });

@@ -79,3 +79,48 @@ export function scenarioPorts(world: object): ScenarioPorts {
   const w = world as { scenarioPorts?: ScenarioPorts };
   return (w.scenarioPorts ??= new ScenarioPorts());
 }
+
+/** A scenario's own setup failed, as opposed to the step or hook the scenario tests (PBI 815). */
+export class SetupError extends Error {
+  override name = "SetupError";
+}
+
+export type TakeOwnPortOptions = {
+  /** The port to try first. A free port otherwise, as are the ports tried after it. */
+  first?: number;
+  /** Picks each port after the first. freePort unless set. */
+  pick?: () => Promise<number>;
+  /** Runs with each port picked, after the pick and before the stand-in takes it. */
+  picked?: (port: number) => Promise<void>;
+  /** How many ports to try. 5 unless set. */
+  tries?: number;
+};
+
+/**
+ * Takes a port of its own for a scenario's stand-in, the server a test starts to hold the port the program under test
+ * is about to start on (PBI 815). A free port can be taken by another worker's server between its pick and the
+ * stand-in's listen, so when `open` fails with EADDRINUSE the stand-in picks another port and tries there, and gives
+ * back the port it holds, which is the one to offer the program under test. When it can't take any port, or `open`
+ * fails for another reason, it throws a SetupError saying the scenario's setup failed.
+ */
+export async function takeOwnPort<T>(open: (port: number) => Promise<T>, o: TakeOwnPortOptions = {}): Promise<{ port: number; held: T }> {
+  const tries = o.tries ?? 5;
+  const tried: string[] = [];
+  for (let i = 0; i < tries; i++) {
+    let port: number;
+    try {
+      port = i === 0 && o.first !== undefined ? o.first : await (o.pick ?? freePort)();
+    } catch (e) {
+      throw new SetupError(`the scenario's setup failed: the stand-in couldn't take a port, since it found none to pick: ${(e as Error).message}`);
+    }
+    await o.picked?.(port);
+    try {
+      return { port, held: await open(port) };
+    } catch (e) {
+      const code = (e as { code?: unknown })?.code;
+      tried.push(`${port} (${(e as Error).message})`);
+      if (code !== "EADDRINUSE") break;
+    }
+  }
+  throw new SetupError(`the scenario's setup failed: the stand-in couldn't take a port; it tried ${tried.join(", ")}`);
+}

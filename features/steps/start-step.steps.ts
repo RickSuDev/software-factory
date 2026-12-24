@@ -8,6 +8,7 @@
 import { Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
+import { takeOwnPort } from "../../src/bdd/ports.ts";
 import { probe } from "../support/pbi-815-probe.ts";
 
 export const MARK = "x-pbi-418-other";
@@ -26,23 +27,33 @@ export function startStep(world: object): StartStep {
   return w.startStep;
 }
 
-/** Takes `port` with an HTTP server that records every call it gets. */
-export async function takePort(s: StartStep, port: number): Promise<void> {
+/**
+ * Takes a port with an HTTP server that records every call it gets, and gives back the port it took. It tries `port`
+ * first. When another worker's server takes that port between its pick and the listen, it picks another free port and
+ * tries there (PBI 815), so the caller must offer the program under test the port this gives back. When it can't take
+ * any port, it throws a SetupError, which the step under test passes on rather than counting as its own failure.
+ */
+export async function takePort(s: StartStep, port: number): Promise<number> {
   const standIn = s.others.length;
-  await probe.standInPicked(s, standIn, port);
-  const o: Other = { port, server: createServer(), calls: [] };
-  o.server.on("request", (req, res) => {
-    o.calls.push({ method: req.method ?? "", path: req.url ?? "" });
-    req.resume();
-    res.writeHead(200, { [MARK]: "1", "content-type": "application/json" }).end("{}");
-  });
-  const err = await new Promise<Error | null>((resolve) => {
-    o.server.once("error", resolve);
-    o.server.listen({ port, exclusive: true }, () => resolve(null));
-  });
-  assert.ok(!err, `the other program couldn't take port ${port}: ${err?.message}`);
-  s.others.push(o);
-  await probe.standInTook(s, standIn, port);
+  const { port: took, held } = await takeOwnPort(
+    async (p) => {
+      const o: Other = { port: p, server: createServer(), calls: [] };
+      o.server.on("request", (req, res) => {
+        o.calls.push({ method: req.method ?? "", path: req.url ?? "" });
+        req.resume();
+        res.writeHead(200, { [MARK]: "1", "content-type": "application/json" }).end("{}");
+      });
+      await new Promise<void>((resolve, reject) => {
+        o.server.once("error", reject);
+        o.server.listen({ port: p, exclusive: true }, () => resolve());
+      });
+      return o;
+    },
+    { first: port, picked: (p) => probe.standInPicked(s, standIn, p) },
+  );
+  s.others.push(held);
+  await probe.standInTook(s, standIn, took);
+  return took;
 }
 
 /** Stops every other program the scenario started. */

@@ -629,7 +629,7 @@ function compared(world: object): Output {
   return c;
 }
 
-const lines = (out: string) => out.split("\n");
+const outputLines = (out: string) => out.split("\n");
 
 Then("the comparison exits 0", function () {
   const r = compared(this);
@@ -644,7 +644,7 @@ Then("the comparison exits non-zero", function () {
 
 Then(/^its output names (src\/\S+) as dropping in (line|branch) coverage from (\d+)% to (\d+)%$/, function (file: string, kind: string, from: string, to: string) {
   const r = compared(this);
-  const named = lines(r.out).some((l) => {
+  const named = outputLines(r.out).some((l) => {
     if (!l.includes(file) || !new RegExp(`\\b${kind}`, "i").test(l)) return false;
     const a = l.indexOf(`${from}%`);
     const b = l.indexOf(`${to}%`, a + 1);
@@ -655,7 +655,7 @@ Then(/^its output names (src\/\S+) as dropping in (line|branch) coverage from (\
 
 Then("its output doesn't say src\\/a.ts dropped in line coverage", function () {
   const r = compared(this);
-  const said = lines(r.out).filter((l) => l.includes("src/a.ts") && /\bline/i.test(l) && !/\bbranch/i.test(l));
+  const said = outputLines(r.out).filter((l) => l.includes("src/a.ts") && /\bline/i.test(l) && !/\bbranch/i.test(l));
   assert.deepEqual(said, [], "the output says src/a.ts dropped in line coverage");
 });
 

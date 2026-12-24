@@ -341,6 +341,17 @@ export function allStepFiles(cwd: string): string[] {
     .sort();
 }
 
+/**
+ * The longest word of a Cucumber expression that every step it matches holds as written: one with no parameter,
+ * optional text, alternative or escape in it. Empty when it has none.
+ */
+export function longestWord(expression: string): string {
+  return expression
+    .split(/\s+/)
+    .filter((w) => /^[\w'",.:;!?#@%&*+=<>-]+$/.test(w))
+    .reduce((a, b) => (b.length > a.length ? b : a), "");
+}
+
 /** Whether `source` is a regular expression. */
 function compiles(source: string): boolean {
   try {
@@ -374,13 +385,12 @@ function matcher(d: Definition, factory: ExpressionFactory): ((text: string) => 
   } catch {
     return undefined;
   }
-  return (text) => {
-    try {
-      return e.match(text) !== null;
-    } catch {
-      return true;
-    }
-  };
+  // The expression's regular expression, tested alone, says whether the step matches; match() also builds its arguments.
+  // A word every step it matches holds is looked for first, which is far quicker than the regular expression.
+  const { regexp } = e as unknown as { regexp: RegExp };
+  const re = new RegExp(regexp.source, regexp.flags.replace(/[gy]/g, ""));
+  const word = d.kind === "expression" ? longestWord(d.text) : "";
+  return (text) => text.includes(word) && re.test(text);
 }
 
 /** Which of `texts`' step files the scenarios of `pickles` need, from the files' texts by name. */

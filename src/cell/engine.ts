@@ -524,6 +524,28 @@ export function featureTags(text: string): string[] {
 }
 
 /**
+ * PBI 1091: the Product Owner's question for each criterion Specify's agent reported, one `CRITERION CHANGE: @ac-N:
+ * <why>` line per criterion, as one only the item's own branch, diff, PR or merge base can show. A scenario for such a
+ * criterion passes while the item is open and fails on the default branch once it merges. Null when the reply reports
+ * no criterion the item has. Each criterion gets one line that names its tag, quotes its text and gives the reason.
+ */
+export function criterionChangeQuestion(reply: string, criteria: string[]): string | null {
+  const reasons = new Map<number, string>();
+  for (const m of reply.matchAll(/^\s*CRITERION CHANGE:\s*@ac-(\d+)\s*:\s*(.*)$/gm)) {
+    const n = Number(m[1]);
+    if (n >= 1 && n <= criteria.length && !reasons.has(n)) reasons.set(n, m[2]!.trim());
+  }
+  if (!reasons.size) return null;
+  const lines = [...reasons].sort(([a], [b]) => a - b)
+    .map(([n, why]) => `- Change @ac-${n}, "${criteria[n - 1]}"${why ? `: ${why}` : ""}`);
+  return [
+    "Specify wrote no scenarios for sign-off. A scenario stays in the suite for good, so it must pass on the default branch after the item merges and on later branches. Only the item's own branch, diff, PR or merge base can show the criteria below, so a scenario for one would turn main red once the item merges.",
+    lines.join("\n"),
+    "Please reword each so that the behaviour it asks for still holds after the merge, then answer here.",
+  ].join("\n\n");
+}
+
+/**
  * Every path the change touches between `range`'s ends, both sides of a rename included and verbatim. Without
  * --no-renames, `git mv .factory/dod.md docs/dod.md` lists only `docs/dod.md`; without -z, git quotes a non-ASCII path,
  * so `.github/workflows/dé.yml` starts with `".github`. Either way the risk floor would miss it.
@@ -2265,6 +2287,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const stageStart = await features(dir);
     const findings = await attempts("specify", retriesOf("specify") + 1, async (_attempt, last) => {
       const r = await say("specify", brief(await promptOf("specify"), item(), note, answered, guide, await commitNote(), resumed("specify"), retryNote(last)));
+      // PBI 1091: a criterion only the item's own branch, diff, PR or merge base can show goes back to the Product
+      // Owner, and no scenario is put up for sign-off or locked, not even one the agent wrote for it anyway.
+      const change = criterionChangeQuestion(r.text, ctx.acceptanceCriteria);
+      if (change) throw new Blocked(change);
       await keepPushed();
       await git.commitAll(`specify(${tag}): scenarios`);
       const after = await features(dir);
@@ -2519,7 +2545,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     numbered ? "Its criteria, one JSON line each:" : "",
     numbered ? policies.prReview.criteria.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n") : "",
     "## The factory's checks, which outrank anything in the rubric above",
-    "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.",
+    "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.\n"
+      // PBI 1091: such a scenario passes on its own branch and turns main red once the item merges (#997, #1072).
+      + "- A feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or asks whether a branch holds the default branch's newest commit, is a finding, even in a locked file. Such a scenario passes while the item is open but fails on the default branch once the item merges, and on every later branch. For a locked file, the fix is a `FEATURE CHANGE:` line that puts a new version before the owner.",
   );
 
   const selfReview = async () => {

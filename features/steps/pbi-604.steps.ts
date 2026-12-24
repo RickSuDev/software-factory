@@ -11,9 +11,8 @@
 // such a change changes no rule (or isn't a rule change).
 //
 // "Its copy on main" is the file as main had it before this item changed it, read as PBI 408's steps read it: at the
-// parent of the commit that first added this item's feature file, or origin/main's copy with no such commit. The
-// comparison sits in PBI 408's context, so its "exactly one line of the file differs" reads it. On the branch the file
-// is the working tree's; once the item has merged it is the copy in the commit that added the feature file, so a later
+// parent of the commit that first added this item's feature file, or origin/main's copy with no such commit. On the
+// branch the file is the working tree's; once the item has merged it is the copy in the commit that added the feature file, so a later
 // item that changes another line of the file leaves this scenario green.
 //
 // The @ac-2 scenarios run on PBI 395's harness (features/steps/pbi-395.steps.ts): PBI 131's item in "acme/widgets",
@@ -40,7 +39,7 @@ const DOR = ".factory/dor.md";
 /** The repo the factory's own items are issues in, in PBI 395's harness. */
 const OWN_REPO = "acme/widgets";
 
-type Ctx = { path?: string; text?: string; prompt?: string; dor?: Policy };
+type Ctx = { path?: string; text?: string; prompt?: string; dor?: Policy; compared?: Compared };
 
 function ctx(world: object): Ctx {
   const w = world as { pbi604?: Ctx };
@@ -63,6 +62,8 @@ function saysRowsTrueChangeNoRule(line: string): boolean {
     && /\b(true|holds?|hold true)\b/i.test(s)
     && /\b(changes no (factory )?rules?|(is|isn't|is not) (no|not a|a) (factory )?rule change|changes none of (them|those rules|the factory's rules)|is not a change to (a|any) rule)\b/i.test(s));
 }
+
+type Compared = { path: string; here: string[]; main: string[] };
 
 const SAYS = "says that a change which leaves the words of every row of the stage table true changes no rule";
 
@@ -137,8 +138,6 @@ Then("that line " + SAYS, function () {
 
 // ---- comparing the file with main ----
 
-type Compared = { path: string | null; here: string[]; main: string[] };
-
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 /** The commit that first added this item's feature file, or null when there's none. */
@@ -173,8 +172,8 @@ function sides(path: string): { here: string; main: string } {
 }
 
 function compared(world: object): Compared {
-  const c = (world as { pbi408?: Compared }).pbi408;
-  assert.ok(c?.path, "the file wasn't compared with main");
+  const c = ctx(world).compared;
+  assert.ok(c, "the file wasn't compared with main");
   return c;
 }
 
@@ -182,14 +181,25 @@ When("this repo's {string} is compared with its copy on main", function (path: s
   const s = sides(path);
   const here = s.here.split(/\r?\n/);
   const main = s.main.split(/\r?\n/);
-  // PBI 408's "exactly one line of the file differs" reads its own context.
-  (this as { pbi408?: Compared }).pbi408 = { path, here, main };
+  ctx(this).compared = { path, here, main };
+});
+
+/** The indexes of the lines that differ between the file here and on main. */
+function differing(c: Compared): number[] {
+  const d: number[] = [];
+  for (let i = 0; i < Math.max(c.here.length, c.main.length); i++) if (c.here[i] !== c.main[i]) d.push(i);
+  return d;
+}
+
+Then("exactly one line of the file differs", function () {
+  const c = compared(this);
+  const n = differing(c).length;
+  assert.equal(n, 1, `${n} lines of ${c.path} differ from main`);
 });
 
 Then("the line that differs is the line about the factory's own rules", function () {
   const c = compared(this);
-  const d: number[] = [];
-  for (let i = 0; i < Math.max(c.here.length, c.main.length); i++) if (c.here[i] !== c.main[i]) d.push(i);
+  const d = differing(c);
   assert.equal(d.length, 1, `${d.length} lines of ${c.path} differ from main`);
   const text = c.here[d[0]!] ?? "";
   assert.ok(text.startsWith("- [ ] ") && RULES_LINE.test(text), `the line that differs isn't the line about the factory's own rules: ${JSON.stringify(text)}`);

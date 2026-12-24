@@ -283,22 +283,29 @@ Given(re(`items "([^"]+)" and "([^"]+)" each depend on item "([^"]+)" on the boa
 
 // The dependent stays blocked by an open issue outside the scenario, so the scenario sees only what the removed
 // dependency lent the item it named. Otherwise a Queued dependent, such as the priority-1 "H" of the @ac-6 scenarios,
-// would be claimable at its own priority and take the slot the scenario expects the other item to get.
+// would be claimable at its own priority and take the slot the scenario expects the other item to get. A feature whose
+// world sets `removalFreesDependent` (PBI 1080) has the dependent wait on nothing else, so it's claimable once it's free.
 When(re(`someone removes item "([^"]+)"'s dependency on item "([^"]+)" on the board`), function (dependent: string, on: string) {
   const deps = ctx(this).deps;
   deps.set(dependent, (deps.get(dependent) ?? []).filter((n) => n !== on));
-  ctx(this).outside.add(dependent);
+  if (!(this as { removalFreesDependent?: boolean }).removalFreesDependent) ctx(this).outside.add(dependent);
 });
 
 /** The open issue outside the scenario that a dependent whose dependency was removed still waits on. */
 const OUTSIDE = "999";
 
-/** Puts every dependency the scenario named on the board, by external id, so the next poll reads them. */
+/**
+ * Puts every dependency the scenario named on the board, by external id, so the next poll reads them. A feature that
+ * names the items whose issues are closed, in the world's `closedOnBoard`, has the board leave those out, as GitHub
+ * leaves a closed issue out of an item's open dependencies (PBI 1080).
+ */
 function syncDependencies(world: object): void {
   const fake = p89(world).fake!;
   const c = ctx(world);
+  const closed = (world as { closedOnBoard?: Set<string> }).closedOnBoard ?? new Set<string>();
   for (const [dependent, on] of c.deps) {
-    fake.setDependencies(itemOf(world, dependent).ext, [...on.map((n) => itemOf(world, n).ext), ...(c.outside.has(dependent) ? [OUTSIDE] : [])]);
+    const open = on.filter((n) => !closed.has(n));
+    fake.setDependencies(itemOf(world, dependent).ext, [...open.map((n) => itemOf(world, n).ext), ...(c.outside.has(dependent) ? [OUTSIDE] : [])]);
   }
 }
 

@@ -32,6 +32,8 @@ import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "
 import { realClock, type Clock } from "../clock.ts";
 import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
+import { commandTimeoutLine } from "../config/repo-config.ts";
+import { readFileSync } from "node:fs";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
 import { ADDRESS_END_LINE } from "../cell/address-end.ts";
 import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
@@ -686,6 +688,15 @@ function jobs(
   });
 }
 
+/** The factory's own .factory/config.yml in the checkout the worker runs from, or null when it has none. */
+function ownConfig(): string | null {
+  try {
+    return readFileSync(join(import.meta.dirname, "..", "..", ".factory", "config.yml"), "utf8");
+  } catch {
+    return null;
+  }
+}
+
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
 export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
   // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
@@ -701,6 +712,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(LIVE_EVIDENCE_READING_LINE);
   // #1034: each worker reads a waiting item's merged PR body with its own parser, which matters only after a parser fix.
   console.log(LIVE_EVIDENCE_REREAD_LINE);
+  // #1031: the command limit the factory's own config gives its cells, which acts only when a command runs past it.
+  console.log(commandTimeoutLine(ownConfig()));
   // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
   console.log(FINDINGS_REASON_LINE);
   // #545: the live evidence for address attempts that pass only when the addresser finishes (ADDRESS_END_LINE).

@@ -4826,7 +4826,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     as `ruleVerdicts` does for the item's own section,
     and a proposal with any entry that has a problem is dropped,
     logging `readiness: the rewrite proposed for item <id> quotes a rule that doesn't hold against main, so it isn't kept`,
-    and the module logs `readiness: a proposed rewrite is kept only when its rules section holds against main` as it loads.
+    and the worker prints `readiness: a proposed rewrite is kept only when its rules section holds against main (#880)` (`RULES_HOLD_LINE`) as it starts, beside the other live evidence lines, so no module prints on import.
     `ctx.rewrites.keep` inserts it into `item_rewrite`,
     with a null body when the reply carried none or the proposal was dropped,
     so the text asks the coding model nothing again.

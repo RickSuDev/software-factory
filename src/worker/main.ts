@@ -33,6 +33,7 @@ import { realClock, type Clock } from "../clock.ts";
 import { CI_RERUN_LINE } from "../core/ci-wait.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
+import { RULES_HOLD_LINE } from "../gate/readiness.ts";
 import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
@@ -681,6 +682,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(LIVE_EVIDENCE_READING_LINE);
   // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
   console.log(FINDINGS_REASON_LINE);
+  // #880: the live evidence for a proposed rewrite dropped because its rules section doesn't hold against main.
+  console.log(RULES_HOLD_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

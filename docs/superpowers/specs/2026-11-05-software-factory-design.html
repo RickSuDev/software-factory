@@ -4196,18 +4196,6 @@ Feature: Export invoices to CSV
 
     An item that was Queued before a takeover is therefore free for the new holder's first tick.
 
-    Another session can still hold such an item's row lock for a moment as that tick claims,
-
-    as the old holder's backend does while it exits after Postgres ends it (#775).
-
-    A claim's pick skips a locked row, so when every claimable item is row locked,
-
-    the claim waits up to 2 seconds for the first one's lock, on Postgres's lock timeout,
-
-    then picks again.
-
-    A lock let go in that time skips no item, and one held longer leaves the item to the next tick.
-
     A standby logs each step of a takeover with the time on its own clock:
 
     the retry that found the lock free,

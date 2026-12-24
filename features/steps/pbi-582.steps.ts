@@ -27,13 +27,22 @@
 // records the count with each cell, so a cell is put down to the tick that launched it. The second worker's first tick
 // is the one that ends first after it takes the lock: it ticks every 15 seconds, so the next is far off.
 //
+// The wait before the second worker's first claim (#775). The scenarios assume each item that was Queued before the
+// takeover is free when the new holder's first tick claims, but another session can hold its row lock for a moment
+// then, and the claim's pick skips a locked row. So the patch holds the second worker's first claim pick after
+// "the second worker takes the lock" back until no session holds the row lock of any item the pick could choose, for
+// up to SETTLE_MS on the real clock, then sends it as it was. The worker's own claim doesn't change. Before the takeover,
+// the step also waits for the backends of a lock session Postgres ended to exit.
+//
 // Who held an item's row lock (#775). From the start of "the second worker takes the lock" to the end of "the second
-// worker runs its first tick", a connection of the test's own reads, over and over with no pause, which session's open
-// transaction locks each item's row: the one whose backend_xid is the row's xmax. The second worker's own sessions don't
-// count, nor does the watcher's. Before it starts, the step waits for the backends of a lock session Postgres ended to
-// exit, so a dying claim's lock from before the takeover isn't put down to it. When the second worker's first tick
-// launched no cell for an item, the failure message names the item's state, its lease generation and lease expiry, as
-// the database holds them then, and each session seen holding its row lock by its application_name, or says none did.
+// worker runs its first tick", a connection of the test's own reads, over and over with no pause, each session that
+// holds each item's row lock: every pid pgrowlocks gives, multixact members included, or, where the extension can't be
+// made, the session whose backend_xid is the row's xmax. Only the watcher's own session and the second worker's claim
+// session, the one that holds the worker lock, don't count. When the second worker's first tick launched no cell for an
+// item, the failure message names the item's state, its lease generation and lease expiry, as the database holds them
+// then, each other session seen holding its row lock by its application_name, and on lines of their own each of the
+// second worker's other sessions seen holding it, with its pid and the query it ran, so its poll loop can be told from
+// its outbox. With no session apart from the second worker's own, it says so.
 import { After, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import pg from "pg";
@@ -49,6 +58,8 @@ import { start as start396, standingBy, type W } from "./pbi-396.steps.ts";
 /** claimNext's pick: the one query of a tick that row locks the item it claims. */
 const PICK = (text: string) => /\bfor update of i\b/i.test(text) && /\bskip locked\b/i.test(text);
 const SECOND_TICK_MS = 15_000;
+/** The longest the second worker's first claim pick is held back for the queued items' row locks to be let go. */
+const SETTLE_MS = 3_000;
 
 type Gate = {
   /** The application_name of the paused worker's connections. */
@@ -87,10 +98,15 @@ type Ctx = {
   /** Reads who holds each item's row lock, from the takeover through the second worker's first tick. */
   watcher?: Watcher;
   /** Each session the watcher saw holding an item's row lock, by item id, in the order seen. */
-  rowLockHolders?: Map<string, string[]>;
+  rowLockHolders?: Map<string, Sighting[]>;
+  /** The second worker's claim sessions: those that hold its worker lock. */
+  claimPids?: number[];
+  /** Hold the second worker's next claim pick back until the queued items' row locks are free. */
+  settle?: boolean;
 };
 
-type Watcher = { stop: () => Promise<Map<string, string[]>> };
+type Sighting = { pid: number; app: string; query: string };
+type Watcher = { stop: () => Promise<Map<string, Sighting[]>> };
 
 function ctx(world: object): Ctx {
   const w = world as { pbi582?: Ctx };
@@ -149,9 +165,14 @@ function patchClaims(world: object): void {
   patched = { query: proto.query };
   const original = patched.query as (...a: unknown[]) => unknown;
   proto.query = function (this: pg.Client, ...args: unknown[]) {
-    const g = ctx(world).gate;
+    const c = ctx(world);
+    const g = c.gate;
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
+    if (c.settle && app && app === c.second?.app && PICK(text) && typeof args.at(-1) !== "function") {
+      c.settle = false;
+      return settle(text, args).then(() => original.apply(this, args));
+    }
     if (!g || g.fired || app !== g.app || !PICK(text) || typeof args.at(-1) === "function") return original.apply(this, args);
     if ("before" in g.mode) {
       g.fired = true;
@@ -170,6 +191,24 @@ function patchClaims(world: object): void {
       return res;
     });
   } as pg.Client["query"];
+}
+
+/**
+ * Waits until no session holds the row lock of any item the claim pick `text` could choose, or SETTLE_MS on the real
+ * clock has passed. A pick whose form isn't known isn't waited for.
+ */
+async function settle(text: string, args: unknown[]): Promise<void> {
+  const all = text.replace(/\blimit\s+1\s+for\s+update\s+of\s+i\s+skip\s+locked\b/i, "");
+  if (all === text) return;
+  const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
+  const end = Date.now() + SETTLE_MS;
+  while (Date.now() < end) {
+    const ids = (await pool().query<{ id: string }>(all, values).catch(() => ({ rows: [] as { id: string }[] }))).rows.map((r) => r.id);
+    let locked = false;
+    for (const id of ids) if (await rowLocked(id).catch(() => false)) locked = true;
+    if (!locked) return;
+    await sleep(10);
+  }
 }
 
 function reach(world: object, g: Gate): void {
@@ -304,25 +343,37 @@ async function exited(pids: number[]): Promise<void> {
   }
 }
 
+/** Each session that holds a row lock on items `ids`, by every pid pgrowlocks gives, multixact members included. */
+const BY_PGROWLOCKS = `select i.id, a.pid, a.application_name as app, a.query
+  from pgrowlocks('item') l join item i on i.ctid = l.locked_row cross join lateral unnest(l.pids) as p(pid)
+  join pg_stat_activity a on a.pid = p.pid
+  where i.id = any($1::uuid[]) and a.pid <> pg_backend_pid()`;
+/** The session whose open transaction is a row's xmax, where pgrowlocks can't be had. It misses shared lockers. */
+const BY_XMAX = `select i.id, a.pid, a.application_name as app, a.query from item i join pg_stat_activity a on a.backend_xid = i.xmax
+  where i.id = any($1::uuid[]) and a.pid <> pg_backend_pid()`;
+
 /**
- * Starts reading, on a connection of its own, which sessions' open transactions hold the row locks of items `ids`, and
- * goes on until stopped. Sessions named `skip` don't count.
+ * Starts reading, on a connection of its own, each session that holds a row lock on items `ids`, and goes on until
+ * stopped. Only the watcher's own session doesn't count; the caller leaves out the second worker's claim session.
  */
-async function watchRowLocks(ids: string[], skip: string): Promise<Watcher> {
+async function watchRowLocks(ids: string[]): Promise<Watcher> {
   const client = new pg.Client({ connectionString: await dbUrl(), application_name: "pbi582-row-lock-watcher" });
   client.on("error", () => {});
   await client.connect();
-  const seen = new Map<string, string[]>(ids.map((id) => [id, []]));
+  // Two scenarios can make it at once, so whether it's there is read after the try.
+  await client.query("create extension if not exists pgrowlocks").catch(() => {});
+  const has = !!(await client.query("select 1 from pg_extension where extname = 'pgrowlocks'").catch(() => ({ rowCount: 0 }))).rowCount;
+  const sql = has ? BY_PGROWLOCKS : BY_XMAX;
+  const seen = new Map<string, Sighting[]>(ids.map((id) => [id, []]));
   let stopped = false;
   const loop = (async () => {
     while (!stopped) {
-      const rows = (await client.query<{ id: string; app: string }>(
-        `select i.id, a.application_name as app from item i join pg_stat_activity a on a.backend_xid = i.xmax
-         where i.id = any($1::uuid[]) and a.pid <> pg_backend_pid() and a.application_name <> $2`, [ids, skip]).catch(() => ({ rows: [] }))).rows;
+      const rows = (await client.query<{ id: string; pid: number; app: string; query: string }>(sql, [ids]).catch(() => ({ rows: [] }))).rows;
       for (const r of rows) {
-        const apps = seen.get(r.id)!;
-        if (!apps.includes(r.app)) apps.push(r.app);
+        const all = seen.get(r.id)!;
+        if (!all.some((x) => x.pid === r.pid && x.app === r.app)) all.push({ pid: r.pid, app: r.app, query: r.query });
       }
+      if (!rows.length) await sleep(0);
     }
   })();
   return {
@@ -339,11 +390,14 @@ async function watchRowLocks(ids: string[], skip: string): Promise<Watcher> {
 
 /**
  * The failure message for items `names` the second worker's first tick launched no cell for: each one's state and lease
- * as the database holds them now, and each session seen holding its row lock from the takeover through that tick.
+ * as the database holds them now, and each session seen holding its row lock from the takeover through that tick, apart
+ * from the second worker's claim session. The second worker's other sessions get lines of their own, with their query.
  */
 async function missedBy(world: object, names: string[], launched: string[]): Promise<string> {
   const c = ctx(world);
   const ids = p17(world).items;
+  const second = c.second?.app;
+  const claimPids = c.claimPids ?? [];
   const named = launched.map((id) => Object.entries(ids).find(([, x]) => x === id)?.[0] ?? id);
   const lines = [`the second worker's first tick launched cells for ${JSON.stringify(named)}.`];
   for (const name of names) {
@@ -355,9 +409,19 @@ async function missedBy(world: object, names: string[], launched: string[]): Pro
       ? `item ${name}'s state is ${row.state}, lease generation ${row.g}, lease expiry ${row.e ? row.e.toISOString() : "none"}.`
       : `item ${name} is no longer in the database.`);
     const holders = c.rowLockHolders?.get(id);
-    if (!holders) lines.push(`who held item ${name}'s row lock wasn't watched.`);
-    else if (!holders.length) lines.push(`no session held item ${name}'s row lock from the takeover through that tick.`);
-    else for (const h of holders) lines.push(`the session "${h}" held item ${name}'s row lock between the takeover and the end of that tick.`);
+    if (!holders) {
+      lines.push(`who held item ${name}'s row lock wasn't watched.`);
+      continue;
+    }
+    const seen = holders.filter((h) => !claimPids.includes(h.pid));
+    const others = seen.filter((h) => h.app !== second);
+    const own = seen.filter((h) => h.app === second);
+    for (const h of others) lines.push(`the session "${h.app}" held item ${name}'s row lock between the takeover and the end of that tick.`);
+    for (const h of own) {
+      const q = h.query.replace(/\s+/g, " ").trim().slice(0, 300);
+      lines.push(`the second worker's own session "${h.app}" (pid ${h.pid}), apart from its claim session, held item ${name}'s row lock between the takeover and the end of that tick, running ${JSON.stringify(q)}.`);
+    }
+    if (!others.length) lines.push(`apart from the second worker's own sessions, no session held item ${name}'s row lock from the takeover through that tick.`);
   }
   return lines.join("\n");
 }
@@ -525,9 +589,11 @@ When("the second worker takes the lock", long, async function () {
   const c = ctx(this);
   await exited(c.ended);
   await c.watcher?.stop();
-  c.watcher = await watchRowLocks(Object.values(p17(this).items), w.app);
+  c.watcher = await watchRowLocks(Object.values(p17(this).items));
+  c.claimPids = undefined;
+  c.settle = true;
   await rehome(this);
-  await moveUntil(this, "the second worker takes the worker lock", async () => (await lockSessions(w.app)).length > 0, 60_000);
+  await moveUntil(this, "the second worker takes the worker lock", async () => (c.claimPids = await lockSessions(w.app)).length > 0, 60_000);
 });
 
 When("the second worker runs its first tick", long, async function () {
@@ -537,6 +603,7 @@ When("the second worker runs its first tick", long, async function () {
   await moveUntil(this, "the second worker ends its first tick", () => ticks() >= 1, 60_000);
   c.firstTick = [...w.launched];
   if (c.watcher) c.rowLockHolders = await c.watcher.stop();
+  c.settle = false;
   await learnItems(this);
 });
 

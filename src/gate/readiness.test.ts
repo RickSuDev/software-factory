@@ -796,6 +796,7 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     assert.equal(out.proposed, true);
     assert.ok(!c.asked[0].prompt.includes("factory's own rules"), "the coding model was given the rules line to meet");
     assert.doesNotMatch(st.kept[0] ?? "", /Changes the factory's rules/);
+    assert.doesNotMatch(st.kept[0] ?? "", /Spec §7|\*\*Before\*\*|\*\*After\*\*/);
     assert.match(st.kept[0] ?? "", /^Make the checkout page faster\./);
   });
 

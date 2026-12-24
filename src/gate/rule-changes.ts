@@ -91,6 +91,23 @@ export function rulesSection(body: string): string[] | null {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
+/**
+ * `body` without its "Changes the factory's rules" section, each up to the next heading of level one or two as
+ * rulesSection reads it, so its "###" entries and their Before and After go with it (PBI 687).
+ */
+export function withoutRulesSection(body: string): string {
+  const kept: string[] = [];
+  let dropping = false;
+  let dropped = false;
+  for (const line of body.split(/\r?\n/)) {
+    if (line.trim() === RULES_HEADING) dropping = true;
+    else if (/^#{1,2}\s/.test(line)) dropping = false;
+    if (dropping) dropped = true;
+    else kept.push(line);
+  }
+  return !dropped ? body : kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /**

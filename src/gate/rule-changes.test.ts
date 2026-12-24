@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, wordDiff,
+  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, withoutRulesSection, wordDiff,
 } from "./rule-changes.ts";
 
 const section = (s: string) => `Lead.\n\n## Acceptance criteria\n\n- One\n\n${s}\n`;
@@ -131,4 +131,10 @@ test("a .factory/ policy heading is read by its first word, so a description may
   assert.deepEqual(ch.place, { kind: "policy", path: ".factory/dor.md" });
   const [c] = await checkRuleChanges([ch], async (p) => (p === ".factory/dor.md" ? "- [ ] The item fits one Sprint.\n" : null));
   assert.equal(c.problem, undefined);
+});
+
+test("a body without its rules section loses the section's entries too (PBI 687)", () => {
+  const body = section("## Changes the factory's rules\n\n### Spec §7\n\n**Before**\n> a\n\n**After**\n> b\n\n## Notes\n\n- kept");
+  assert.equal(withoutRulesSection(body), "Lead.\n\n## Acceptance criteria\n\n- One\n\n## Notes\n\n- kept");
+  assert.equal(withoutRulesSection("Lead.\n"), "Lead.\n");
 });

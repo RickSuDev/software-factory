@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
-import { checkRuleChanges, isFactoryRule, judgedRuleNames, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
+import { checkRuleChanges, isFactoryRule, judgedRuleNames, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
 import { itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
@@ -355,7 +355,7 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   const needsNoRules = !!rulesLine && rulesSection(item.body) === null && !failed.some((r) => r.index === rulesLine.index);
   const dor = needsNoRules ? withoutCriterion(ctx.dor, rulesLine) : ctx.dor;
   const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, dor, ctx, deps, "item");
-  const own = text !== null && needsNoRules ? withoutSection(text, RULES_HEADING.slice(3)) : text;
+  const own = text !== null && needsNoRules ? withoutRulesSection(text) : text;
   const body = own === null ? null : proposedBody(item.body, item.acceptanceCriteria, own, failed);
   await ctx.rewrites.keep(item, body);
   return body !== null;

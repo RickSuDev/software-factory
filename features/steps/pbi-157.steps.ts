@@ -173,6 +173,14 @@ function methodsOf(o: object): string[] {
   return [...out];
 }
 
+/** `value` without its own functions, which can't cross the IPC channel. The one there is, the board list's `since`
+ * (types.ts), is optional, and only a poll after a short board read calls it. */
+function sendable(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const own = Object.entries(value);
+  return own.some(([, v]) => typeof v === "function") ? Object.fromEntries(own.filter(([, v]) => typeof v !== "function")) : value;
+}
+
 const errorOf = (e: unknown) => ({ message: e instanceof Error ? e.message : String(e), stack: e instanceof Error ? e.stack : undefined });
 
 /** The scenario's worker host, started on first use. */
@@ -211,7 +219,7 @@ function host(world: object): Host {
             return (fn as (...a: unknown[]) => unknown).apply(t, m.args as unknown[]);
           })
           .then(
-            (value) => send({ t: "answer", id: m.id, ok: true, value }),
+            (value) => send({ t: "answer", id: m.id, ok: true, value: sendable(value) }),
             (e: unknown) => send({ t: "answer", id: m.id, ok: false, error: errorOf(e) }),
           );
         return;

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  budgetFrom, grewTooMuch, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
+  budgetFrom, enforcesBudget, grewTooMuch, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
   NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, pssOf, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
   type ScenarioLine,
 } from "./memory.ts";
@@ -124,6 +124,14 @@ test("a run whose peak reached its budget says so, naming the budget, the peak a
   assert.match(said, /went over its memory budget of 64 MiB/);
   assert.match(said, /peak[^\n]*300 MiB/);
   assert.match(said, /"Holds 256"/);
+});
+
+test("GitHub Actions reports the budget without enforcing it, unless the run is given one of its own", () => {
+  assert.equal(enforcesBudget({}), true);
+  assert.equal(enforcesBudget({ CI: "true" }), true);
+  assert.equal(enforcesBudget({ GITHUB_ACTIONS: "true" }), false);
+  assert.equal(enforcesBudget({ GITHUB_ACTIONS: "true", [MEMORY_BUDGET_ENV]: " " }), false);
+  assert.equal(enforcesBudget({ GITHUB_ACTIONS: "true", [MEMORY_BUDGET_ENV]: "64" }), true);
 });
 
 test("a run under its budget says nothing of going over it", () => {

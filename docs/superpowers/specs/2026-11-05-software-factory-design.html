@@ -4431,6 +4431,8 @@ Feature: Export invoices to CSV
 
     A run whose peak reaches the suite's memory budget, 3584 MiB, fails, naming the budget, the peak and the scenarios at the peak.
 
+    On GitHub Actions, whose runners have more memory than a cell, the run reports that without failing.
+
     A run never hangs silently (#649).
 
     It has an idle window, <code>BDD_IDLE_SECONDS</code> seconds, 600 when unset,

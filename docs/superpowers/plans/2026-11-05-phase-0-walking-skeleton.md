@@ -1870,6 +1870,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   The scenarios at the peak are those running in at least half of the samples within 5% of the peak, or, when none is, those running at the highest sample.
   A run whose peak reaches `MEMORY_BUDGET_BYTES` (3584 MiB), or the MiB `BDD_MEMORY_BUDGET_MIB` sets, exits non-zero,
   saying last that its peak went over its memory budget, with the budget, the peak and the scenarios running at the peak.
+  On GitHub Actions a run reports that and keeps the suite's own exit code, unless `BDD_MEMORY_BUDGET_MIB` is set (`enforcesBudget`).
   A run under its budget says its peak and the budget.
   `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run of the suite's own scenarios or of the factory's workers,
   and `src/bdd/memory.test.ts` checks each is a scenario of the suite.

@@ -10,7 +10,7 @@
 // - The run's peak is the highest resident memory of the test process and its child processes together, sampled every
 //   SAMPLE_MS from /proc while cucumber-js runs: the test process's whole resident memory, and each child process's
 //   proportional share of the pages it holds (sample below). A run whose peak reaches the budget, MEMORY_BUDGET_BYTES,
-//   fails.
+//   fails, except on GitHub Actions, where it only says so (enforcesBudget below).
 // - Each scenario's growth is the test process's resident memory just after the scenario less just before it, which
 //   features/support/memory.ts reads in a hook that runs before every other Before hook and one that runs after every
 //   other After hook.
@@ -345,6 +345,18 @@ export function memoryRecord(o: {
     scenarios,
   };
 }
+
+/**
+ * Whether a run whose peak reached its budget fails for it. The budget keeps the suite inside a cell's 4 GiB, a limit
+ * GitHub's runners don't have, so CI measures the peak and reports it without failing. A run given a budget of its own
+ * in MEMORY_BUDGET_ENV holds to it anywhere, as a practice run does.
+ */
+export function enforcesBudget(env: NodeJS.ProcessEnv): boolean {
+  return env.GITHUB_ACTIONS !== "true" || !!env[MEMORY_BUDGET_ENV]?.trim();
+}
+
+/** What the run says when it went over a budget it isn't held to. */
+export const REPORTED_ONLY = "npm run bdd: on GitHub Actions the budget is reported and doesn't fail the run. A cell enforces it.";
 
 /** What the run says when its peak reached its budget, or undefined when it stayed under. */
 export function overBudget(record: MemoryRecord): string | undefined {

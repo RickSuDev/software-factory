@@ -27,7 +27,7 @@
 // memory of the test process, cucumber-js's own, and every process under it, and the test process writes a line of each
 // scenario to a directory the run names in RUN_MEMORY (features/support/memory.ts). Once cucumber-js has ended, the run
 // writes its memory record to MEMORY_RECORD. A run whose peak reached the budget exits non-zero, saying so last, with
-// the budget, the peak and the scenarios running at the peak.
+// the budget, the peak and the scenarios running at the peak. On GitHub Actions it says so and keeps the suite's verdict.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,7 +35,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
-import { budgetFrom, MEMORY_RECORD, memoryRecord, overBudget, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
+import { budgetFrom, enforcesBudget, MEMORY_RECORD, memoryRecord, overBudget, REPORTED_ONLY, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
 import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
 import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, loadingWindow, Progress, STOPPED_EXIT, stopReport, takeReport, workerStacks, type Envelope } from "./watchdog.ts";
 
@@ -199,6 +199,10 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
   const over = overBudget(record);
   // Said last, so the budget's message is the last thing the run says.
   process.stderr.write(`${over ?? underBudget(record)}\n`);
+  if (over && !enforcesBudget(env)) {
+    process.stderr.write(`${REPORTED_ONLY}\n`);
+    return code;
+  }
   return over ? code || 1 : code;
 }
 

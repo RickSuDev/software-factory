@@ -16,6 +16,8 @@ concurrency:
 jobs:
   merge-check:
     runs-on: ubuntu-latest
+    # It takes about 4 minutes. One that hangs fails here, not at GitHub's 6 hours, since the PR waits on it.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

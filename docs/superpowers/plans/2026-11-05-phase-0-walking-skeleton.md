@@ -1745,10 +1745,10 @@ aspire-apphost/apphost.mts         Aspire app host for Phase 0a, with aspire.con
 config/sources.yml                 the repos and boards migrate upserts
 .factory/config.yml, dod.md, dor.md   this repo's own policy as a target
 features/*.feature, features/steps/*.ts   Gherkin scenarios and step definitions
-.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push but one to a merge-check/ branch, each run titled "CI - #<run number>"
+.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push except those to merge-check/ branches, each run titled "CI - #<run number>"
 .github/workflows/merge-check.yml  the merge check on merge-check/ branches (#1073), each run titled "Merge check - #<run number>"
 .github/workflows/deploy.yml       amd64 images to ACR, bicep deploy, each run titled "Deploy - #<run number>"
-.github/workflows/prose.yml        the prose lint on every push but one to a merge-check/ branch, each run titled "Prose - #<run number>"
+.github/workflows/prose.yml        the prose lint on every push except those to merge-check/ branches, each run titled "Prose - #<run number>"
 infra/main.bicep, infra/main.bicepparam
 db/migrations/001_init.sql
 src/core/states.ts                 state machine, pure
@@ -4302,7 +4302,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `mergeIntoBranch` has GitHub make that merge there through its API,
     never pushing the branch at the base's tip or the head.
     Its scratch commit and GitHub's merge carry `[skip ci]`, so only the last commit, the one with the pair as parents, runs CI,
-    and a run that `ci.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
+    and a run that `merge-check.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
     When GitHub can't merge the pair, as on a conflict, `mergeIntoBranch` deletes the branch before it rethrows, and the next poll reads the PR again.
     Once the merge is made, the poller logs
     `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.

@@ -1,3 +1,4 @@
+import { FLAKY_LABEL, type FlakyTracker } from "./flaky-filing.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -32,6 +33,20 @@ describe("cell API", dbTest, () => {
   /** Runs after each wait the API asks for, so a test can put a commit on a branch partway through. */
   let onSleep: (() => void) | null = null;
 
+  /** #1065: the issues the cell API's flaky-test filing filed or commented on, in a fake issue host. */
+  const flaky: { repo: string; number: number; title: string; body: string; comments: string[] }[] = [];
+  const flakyTracker: FlakyTracker = {
+    async issuesWithLabel(repo) {
+      return flaky.filter((i) => i.repo === repo).map((i) => ({ repo, number: i.number, title: i.title, body: i.body, open: true, labels: [FLAKY_LABEL] }));
+    },
+    async comments(repo, n) { return flaky.find((i) => i.repo === repo && i.number === n)?.comments ?? []; },
+    async fileIssue(repo, p) {
+      flaky.push({ repo, number: 1001 + flaky.length, title: p.title, body: p.body, comments: [] });
+      return 1000 + flaky.length;
+    },
+    async comment(repo, n, body) { flaky.find((i) => i.repo === repo && i.number === n)?.comments.push(body); },
+  };
+
   before(async () => {
     db = await startTestDb();
     upstream = createServer((req, res) => {
@@ -51,6 +66,7 @@ describe("cell API", dbTest, () => {
         return text.includes("WebSearch") ? ["WebSearch"] : [];
       },
       killSwitch: () => killed,
+      flakyTracker,
       now: () => clock,
       sleep: async (ms) => {
         slept.push(ms);
@@ -690,7 +706,7 @@ describe("cell API", dbTest, () => {
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
     const since = "2026-11-06T09:55:00.000Z";
-    const rerun = { checks: ["ci"], old: [{ name: "ci", url: "https://ci/1", completedAt: "2026-11-06T09:50:00Z" }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
+    const rerun = { checks: ["ci"], old: [{ name: "ci", url: "https://ci/1", completedAt: "2026-11-06T09:50:00Z" }], failingTests: [{ name: "ci", tests: ["totals include VAT"] }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, rerun }, message: "The factory re-ran \"ci\"" })).status, 200);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
     assert.ok(next);
@@ -702,7 +718,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
-    for (const rerun of [{}, { checks: "ci" }, { checks: ["ci"], old: [{ url: "u" }] }, { checks: ["ci"], notes: [1] }, null]) {
+    for (const rerun of [{}, { checks: "ci" }, { checks: ["ci"], old: [{ url: "u" }] }, { checks: ["ci"], notes: [1] }, { checks: ["ci"], failingTests: [{ name: "ci", tests: "t" }] }, null]) {
       const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", rerun } });
       assert.equal(r.status, 400, JSON.stringify(rerun));
     }
@@ -1556,6 +1572,27 @@ describe("cell API", dbTest, () => {
     assert.equal(again.status, 400);
     assert.match(JSON.stringify(again.body), /already re-run once/);
     assert.equal(host.reruns.length, 1);
+  });
+
+  test("flaky: files each test of a check that passed on the run's own commit once, naming the item and the host's re-run URL (#1065)", async (t) => {
+    t.mock.method(console, "log", () => {});
+    flaky.length = 0;
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["0a0a0a0", "abc1234"]);
+    host.branches.set(`${repo}@main`, ["0a0a0a0"]);
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }]);
+    const rerun = { check: "ci", sha: "abc1234", firstRunUrl: "https://github.com/acme/widgets/actions/runs/1", rerunUrl: "https://evil.test/x", tests: ["totals include VAT"] };
+    const first = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
+    assert.deepEqual(first.body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "filed" }] });
+    assert.equal(flaky.length, 1);
+    assert.ok(flaky[0].body.includes("#7") && flaky[0].body.includes("actions/runs/2") && !flaky[0].body.includes("evil.test"), flaky[0].body);
+    assert.deepEqual((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "already" }] });
+    assert.equal(flaky.length, 1);
+    // A check that hasn't passed, or a commit off the branch, files nothing.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "failure", url: "u" }]);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, sha: "0ff0ff0" })).status, 400);
+    assert.equal(flaky.length, 1);
   });
 
   test("rerun-checks: a re-run the host refuses isn't recorded, so it can be asked for again (PBI 233)", async (t) => {

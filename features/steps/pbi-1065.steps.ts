@@ -247,11 +247,11 @@ Given("a run for item {int} in the repo {string} whose scenarios were signed off
 
 // ---- Givens: CI and its re-runs ----
 
-const ON = `(?:(the PR's first head)(?: "([^"]+)")?|"([^"]+)")`;
-
-Given(re(`CI reports the check "([^"]+)" failed on ${ON} at "([^"]+)"`),
-  function (check: string, head: string | undefined, headLabel: string | undefined, label: string | undefined, url: string) {
-    addRule(this, roleOf(this, head, headLabel ?? label), { name: check, conclusion: "failure", url, failingTests: [] });
+// Only the PR's first head: on a commit named by its label, PBI 229's "CI reports the check {string} failed on {string}
+// at {string}" is the step, and a second definition would make it ambiguous.
+Given(re(`CI reports the check "([^"]+)" failed on (the PR's first head)(?: "([^"]+)")? at "([^"]+)"`),
+  function (check: string, head: string, headLabel: string | undefined, url: string) {
+    addRule(this, roleOf(this, head, headLabel), { name: check, conclusion: "failure", url, failingTests: [] });
   });
 
 Given("the log of the check {string} on {string} names no failing test", function (check: string, label: string) {

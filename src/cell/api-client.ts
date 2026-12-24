@@ -263,6 +263,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       const a = await call("POST", "/rerun-checks", { sha, checks }, { once: true });
       return Array.isArray(a?.rerun) ? { rerun: a.rerun, refused: Array.isArray(a.refused) ? a.refused : [] } : undefined;
     },
+    // #1065: the control plane files each check run once at most, so a retry files nothing twice.
+    fileFlaky: async (rerun) => {
+      const a = await call("POST", "/flaky", rerun);
+      return Array.isArray(a?.outcomes) ? a.outcomes : [];
+    },
     ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });

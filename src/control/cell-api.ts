@@ -26,6 +26,7 @@ import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
+import { fileFlaky, type FlakyTracker } from "./flaky-filing.ts";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
 export function runToken(secret: string, runId: string, generation: number): string {
@@ -54,6 +55,8 @@ export type CellApiDeps = {
   sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
+  /** #1065: the issue host flaky-test issues are filed and commented on through. Without one, `/flaky` answers 400. */
+  flakyTracker?: FlakyTracker;
 };
 
 // The only events a cell may send. Everything else is the control plane's, such as merged, which a steered cell
@@ -174,20 +177,28 @@ export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?:
  * most 50. Each string is cut to 500 characters, a URL to 2,000.
  */
 export function carriedRerunOf(v: unknown, field = "ciPending.rerun"): CarriedRerun {
-  const r = v as { checks?: unknown; old?: unknown; notes?: unknown } | null;
+  const r = v as { checks?: unknown; old?: unknown; notes?: unknown; failingTests?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   const strs = (x: unknown) => Array.isArray(x) && x.every(str);
   const oldOk = (x: unknown) => Array.isArray(x) && x.every((o) => {
     const c = o as { name?: unknown; url?: unknown; completedAt?: unknown } | null;
     return !!c && str(c.name) && (c.url === undefined || str(c.url)) && (c.completedAt === undefined || str(c.completedAt));
   });
-  if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))) {
-    throw new BadRequest(`${field} must be { checks, old?, notes? }: the checks re-run, their old runs and what was said`);
+  // #1065: each re-run check's first run's failing tests.
+  const testsOk = (x: unknown) => Array.isArray(x) && x.every((o) => {
+    const c = o as { name?: unknown; tests?: unknown } | null;
+    return !!c && str(c.name) && strs(c.tests);
+  });
+  if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))
+    || (r.failingTests !== undefined && !testsOk(r.failingTests))) {
+    throw new BadRequest(`${field} must be { checks, old?, notes?, failingTests? }: the checks re-run, their old runs, what was said and their first runs' failing tests`);
   }
   const old = (r.old as { name: string; url?: string; completedAt?: string }[] | undefined)?.slice(0, 50)
     .map((o) => ({ name: cut(o.name)!, ...(o.url !== undefined ? { url: Array.from(o.url).slice(0, 2000).join("") } : {}), ...(o.completedAt !== undefined ? { completedAt: cut(o.completedAt)! } : {}) }));
   const notes = (r.notes as string[] | undefined)?.slice(0, 50).map((n) => cut(n)!);
-  return { checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}) };
+  const failingTests = (r.failingTests as { name: string; tests: string[] }[] | undefined)?.slice(0, 50)
+    .map((f) => ({ name: cut(f.name)!, tests: f.tests.slice(0, 20).map((t) => cut(t)!) }));
+  return { checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}), ...(failingTests ? { failingTests } : {}) };
 }
 
 /**
@@ -904,6 +915,28 @@ const routes: Record<string, Route> = {
     logRefused(refused);
     if (refused.length) await c.query("update ci_rerun set checks = $3 where run_id = $1 and sha = $2", [run.run_id, sha, rerun]);
     return { ok: true, rerun, refused };
+  },
+
+  // #1065: a check that failed on one of the run's own commits passed when it was re-run, so each test its first run
+  // named is filed as flaky in the item's repo, or commented on in the open flaky issue naming it. The check must read
+  // as passed on the commit, and the re-run's URL is the one the repo host lists for it, not the cell's. Each check
+  // run is filed once at most, so a cell that sends the same re-run again files nothing (src/control/flaky-filing.ts).
+  "POST flaky": async (deps, { run, body }) => {
+    const { repo, sha } = await ownCommit(deps, run, new URLSearchParams({ sha: str(body.sha, "sha") }));
+    const check = str(body.check, "check");
+    const tests = strings(body.tests, "tests").filter((t) => t.trim() !== "").slice(0, 20).map((t) => cut(t)!);
+    const firstRunUrl = typeof body.firstRunUrl === "string" ? body.firstRunUrl : "";
+    if (firstRunUrl && !/^https:\/\/\S{1,2000}$/.test(firstRunUrl)) throw new BadRequest("firstRunUrl must be an https URL");
+    if (!deps.flakyTracker) throw new BadRequest("the control plane files no flaky-test issues");
+    const listed = (await deps.repoHost.ciChecksOnSha(repo, sha) ?? []).filter((x) => x.name === check);
+    if (!listed.length || listed.some((x) => x.conclusion !== "success")) throw new BadRequest(`the check "${check}" hasn't passed on ${sha}`);
+    const rerunUrl = listed.find((x) => x.url)?.url ?? "";
+    const outcomes = await fileFlaky(deps.flakyTracker, repo, `#${run.external_id}`, { check, sha, firstRunUrl, rerunUrl, tests });
+    for (const o of outcomes) {
+      if ("error" in o) console.error(`cell API: the flaky issue for the test "${o.test}" of the check "${check}" on ${sha} couldn't be filed in ${repo} for run ${run.run_id}: ${o.error}`);
+      else if (o.action !== "already") console.log(`cell API: ${o.action === "filed" ? "filed" : "commented on"} flaky issue #${o.issue} in ${repo} for the test "${o.test}" of the check "${check}" on ${sha}, for run ${run.run_id}`);
+    }
+    return { outcomes };
   },
 
   "POST stage": async (deps, { c, run, body, now }) => {

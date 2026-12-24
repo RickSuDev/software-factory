@@ -12,6 +12,12 @@
 // run's item and its repo, so the cell sends only the re-run: the check, the commit, both runs' URLs and the tests.
 import type { RetroIssue, RetroTracker } from "./retro-filing.ts";
 
+/**
+ * #1065: a CI re-run that passes is rare, so the worker prints this line as main() starts, to show the factory it runs
+ * files flaky-test issues for one. It's the item's live evidence (PBI 960).
+ */
+export const FLAKY_RERUN_LINE = "worker: a CI re-run that passes names the tests its first run failed, and files them as flaky-test issues in the item's repo, or comments on the open one (#1065)";
+
 /** The label every flaky-test issue carries, and that makes an open issue count when the factory looks for one naming a test. */
 export const FLAKY_LABEL = "flaky";
 
@@ -44,10 +50,102 @@ export type FlakyTracker = Pick<RetroTracker, "issuesWithLabel" | "fileIssue" | 
 
 export type FlakyIssue = RetroIssue;
 
+const short = (sha: string) => sha.slice(0, 7);
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether `text` names `test`, standing on its own rather than as part of a longer name. */
+export function namesTest(text: string, test: string): boolean {
+  return new RegExp(`(?<![\\w-])${escapeRe(test)}(?![\\w-])`).test(text);
+}
+
+/**
+ * The hidden line an issue or comment the factory makes carries for one check run, so the same re-run result handled
+ * again files nothing. A check run is its first run's URL, or the check on the commit when CI gave it no URL.
+ */
+export function flakyMarker(rerun: Pick<FlakyRerun, "check" | "sha" | "firstRunUrl">): string {
+  return `<!-- factory-flaky-run: ${rerun.firstRunUrl || `${rerun.check}@${rerun.sha}`} -->`;
+}
+
+const facts = (item: string, rerun: FlakyRerun) => [
+  ...(rerun.firstRunUrl ? [`- First run: ${rerun.firstRunUrl}`] : []),
+  ...(rerun.rerunUrl ? [`- Re-run: ${rerun.rerunUrl}`] : []),
+  `- Item: ${item}`,
+  "",
+  flakyMarker(rerun),
+];
+
+/** The title and body of a new flaky-test issue for `test`. */
+export function flakyIssue(test: string, item: string, rerun: FlakyRerun): { title: string; body: string } {
+  return {
+    title: `Flaky test: ${test}`,
+    body: [
+      `The test "${test}" failed on the check "${rerun.check}" on commit ${short(rerun.sha)}, and the check passed when the factory re-ran it, so the test is flaky and needs looking into.`,
+      "",
+      ...facts(item, rerun),
+    ].join("\n"),
+  };
+}
+
+/** The comment on an open flaky issue naming `test` for a new occurrence. */
+export function flakyComment(test: string, item: string, rerun: FlakyRerun): string {
+  return [
+    `The test "${test}" failed again, on the check "${rerun.check}" on commit ${short(rerun.sha)}, and the check passed when the factory re-ran it.`,
+    "",
+    ...facts(item, rerun),
+  ].join("\n");
+}
+
+const why = (e: unknown) => {
+  const status = (e as { status?: unknown } | null)?.status;
+  const text = (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
+  return typeof status === "number" ? `${status}: ${text}` : text;
+};
+
 /**
  * Files a flaky-test issue in `repo`, the item's repo, for each test `rerun` names, or comments on the open `flaky`
- * issue naming it. `item` is the item as `#<n>`. Answers what became of each test.
+ * issue naming it. `item` is the item as `#<n>`. Answers what became of each test. A test whose filing fails answers
+ * why, and the other tests are still filed.
  */
-export async function fileFlaky(_tracker: FlakyTracker, _repo: string, _item: string, _rerun: FlakyRerun): Promise<FlakyOutcome[]> {
-  return [];
+export async function fileFlaky(tracker: FlakyTracker, repo: string, item: string, rerun: FlakyRerun): Promise<FlakyOutcome[]> {
+  const tests = [...new Set(rerun.tests.filter((t) => t.trim() !== ""))];
+  if (!tests.length) return [];
+  let issues: FlakyIssue[];
+  try {
+    issues = (await tracker.issuesWithLabel(repo, FLAKY_LABEL)).filter((i) => i.labels.includes(FLAKY_LABEL)).sort((a, b) => a.number - b.number);
+  } catch (e) {
+    return tests.map((test) => ({ test, error: why(e) }));
+  }
+  const marker = flakyMarker(rerun);
+  const out: FlakyOutcome[] = [];
+  for (const test of tests) {
+    try {
+      const naming = issues.filter((i) => namesTest(`${i.title}\n${i.body}`, test));
+      // The same check run, handled before: an issue it filed, open or closed since, or a comment it made.
+      let done = naming.find((i) => i.body.includes(marker));
+      for (const i of done ? [] : naming) {
+        if ((await tracker.comments(repo, i.number)).some((c) => c.includes(marker))) {
+          done = i;
+          break;
+        }
+      }
+      if (done) {
+        out.push({ test, issue: done.number, action: "already" });
+        continue;
+      }
+      const open = naming.find((i) => i.open);
+      if (open) {
+        await tracker.comment(repo, open.number, flakyComment(test, item, rerun));
+        out.push({ test, issue: open.number, action: "commented" });
+        continue;
+      }
+      const { title, body } = flakyIssue(test, item, rerun);
+      const number = await tracker.fileIssue(repo, { title, body, labels: [FLAKY_LABEL] });
+      // A later test of the same run, or a later call, sees the issue as open and naming its test.
+      issues.push({ repo, number, title, body, open: true, labels: [FLAKY_LABEL] });
+      out.push({ test, issue: number, action: "filed" });
+    } catch (e) {
+      out.push({ test, error: why(e) });
+    }
+  }
+  return out;
 }

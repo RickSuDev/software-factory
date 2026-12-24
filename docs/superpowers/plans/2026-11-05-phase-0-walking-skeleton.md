@@ -732,6 +732,21 @@ A task that touches one of them follows this section and does not restate it.
    A re-run check `/ci-checks` doesn't list yet counts as still running (#1053).
    A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
    as #974's live evidence (PBI 960), and `CI_RERUN_UNLISTED_LINE` from the same file as #1053's.
+   Since #1065 a re-run check that passed names its first run's failing tests and files them as flaky.
+   `rerunOnce` takes each re-run check's first run from `ciChecks` before the re-run with `firstRuns`,
+   and `ciPending.rerun.failingTests` carries the tests of each check whose log named any to the next claim.
+   Once the re-run has finished, `passedReruns` picks the checks that passed, each with its first run's URL and its re-run's,
+   and `firstRunNotes` adds a sentence per check naming the tests its first run failed, or saying its log named none.
+   For each such check that named tests the cell calls `fileFlaky` on the cell API, `POST /flaky`,
+   and `flakyNotes` adds a sentence per test saying which issue was filed or commented on, or why filing failed.
+   A failed call is a note too, and the stage goes on as after a pass.
+   The route refuses a commit that isn't the run's own, or a check `ciChecksOnSha` doesn't read as passed,
+   and takes the re-run's URL from the repo host, not the cell.
+   It runs `fileFlaky` from `src/control/flaky-filing.ts` over `githubFlakyTracker`, in the run's repo, naming the item as `#<external_id>`.
+   That reads every issue labelled `flaky`, and for each test comments on the oldest open one naming it, or files a new one labelled `flaky`.
+   Each issue and comment carries a hidden `flakyMarker` for the check run, its first run's URL or else the check on the commit,
+   so a check run found in any flaky issue naming the test, open or closed, or in one of its comments, files nothing again.
+   The worker's `main` prints `FLAKY_RERUN_LINE` from that file as it starts, as #1065's live evidence.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.

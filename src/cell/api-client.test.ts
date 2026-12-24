@@ -83,7 +83,7 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
-const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks"]);
+const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky"]);
 test("every report method of the client has a 4xx test through the shared rejected-report handler (#806)", () => {
   const methods = Object.keys(httpCellApi(cfg)).filter((m) => !NOT_REPORTS.has(m)).sort();
   assert.deepEqual(methods, REPORTS.map((r) => r.method).sort(), "a report method of the client has no entry in REPORTS");
@@ -113,6 +113,18 @@ for (const r of REPORTS) {
     assert.deepEqual(logged, []);
   });
 }
+
+test("fileFlaky posts the re-run to /flaky and answers what became of each test (#1065)", async () => {
+  const sent: { url: string; body: unknown }[] = [];
+  const fetch = (async (url: string, init?: RequestInit) => {
+    sent.push({ url, body: JSON.parse(String(init?.body)) });
+    return json(200, { outcomes: [{ test: "t", issue: 1001, action: "filed" }] });
+  }) as unknown as typeof globalThis.fetch;
+  const rerun = { check: "ci", sha: "c0ffee1", firstRunUrl: "u1", rerunUrl: "u2", tests: ["t"] };
+  assert.deepEqual(await httpCellApi(cfg, { fetch }).fileFlaky!(rerun), [{ test: "t", issue: 1001, action: "filed" }]);
+  assert.ok(sent[0].url.endsWith("/flaky"), sent[0].url);
+  assert.deepEqual(sent[0].body, rerun);
+});
 
 test("a 409 after a 503 is LeaseLost at once", async () => {
   const s = scripted([503, 409]);

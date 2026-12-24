@@ -2968,6 +2968,22 @@ stateDiagram-v2
 
       A re-run that passed goes on as after a pass.
 
+      A check that passed on its re-run had a flaky first run, so the stage's message also names the tests that first run's log named, or says it named none (#1065).
+
+      Each named test is filed in the item's repo as an issue labelled <code>flaky</code>, naming the test, the check, the commit, both runs' URLs and the item.
+
+      When an open issue labelled <code>flaky</code> already names the test, the factory comments there with the new occurrence instead, and files nothing.
+
+      A closed issue, or an open one without the label, doesn't count.
+
+      Each check run is filed or commented on once at most, however often the same re-run result is read, even after the issue it filed was closed.
+
+      A re-run that fails again is a real failure, so nothing is filed for it.
+
+      Filing that fails is said in the stage's message, and the stage goes on as after a pass.
+
+      The worker prints a line as it starts saying it files flaky-test issues for CI re-runs that pass, as #1065's live evidence.
+
       One that failed again is charged as before,
 
       and the failure's message, Green's brief and any question asked about it say the check was re-run and failed again.

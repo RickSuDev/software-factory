@@ -3,8 +3,11 @@ Feature: A FEATURE CHANGE line in any of a session's results asks for the change
   A stage that runs after sign-off asks to change a locked feature file with a line in its report of the
   form "FEATURE CHANGE: <path>: <reason>". One agent session can end more than once: when the agent
   starts a test run in the background, its call ends with a result, the cell hands it the run's result
-  once the run is over, and the session carries on to a later result. Today only the session's last
-  result is read for FEATURE CHANGE lines, so a request the agent made in an earlier result is lost:
+  once the run is over, and the session carries on to a later result. One agent call can also hold
+  more than one result: when a background task the cell didn't take over finishes, its notification
+  starts another turn in the same call, and that turn ends with its own result. Today only the
+  session's last result is read for FEATURE CHANGE lines, so a request the agent made in an earlier
+  result is lost, whichever of the two ways the session ended more than once:
   the locked file is restored silently and the item carries on as if nothing were asked. With this
   item, a FEATURE CHANGE line in any of the session's results asks for the change. A path named in
   more than one result is asked for once, with the reason the later result gives. A session with one
@@ -91,6 +94,18 @@ Feature: A FEATURE CHANGE line in any of a session's results asks for the change
       And the comment names "features/pbi-482-orders.feature"
       And the comment gives the reason "An empty order is held, not refused"
 
+    @ac-1
+    Scenario: A request in an earlier result of a single agent call is asked for
+      Given a run for item 482 that resumes at green
+      And the green agent changes "Then the order is refused" to "Then the order is held for review" in "features/pbi-482-orders.feature"
+      And the green agent's one call ends its first turn with a result that asks to change "features/pbi-482-orders.feature" because "An empty order is held, not refused"
+      And a background task the cell didn't take over then finishes, and its notification starts a second turn in the same call
+      And that second turn's result asks to change no feature file
+      And the call's messages are read the way a real agent call reads them
+      When the cell runs
+      Then item 482 moves from InProgress to FeatureChangeRequest
+      And the request names "features/pbi-482-orders.feature" with the reason "An empty order is held, not refused"
+
   Rule: A path named in more than one result is asked for once, with the later reason
 
     @ac-2
@@ -152,3 +167,13 @@ Feature: A FEATURE CHANGE line in any of a session's results asks for the change
       Then "features/pbi-482-orders.feature" on the branch matches the lock commit
       And item 482 is not in FeatureChangeRequest
       And the owner is asked no question
+
+    @ac-3 @regression
+    Scenario: A session's last result is still its stage's message
+      Given a run for item 482 that resumes at green
+      And the green agent starts a test run in the background
+      And the green agent's first result says "Waiting for the tests" and asks to change no feature file
+      And the green agent's last result, after the test run's result, says "The order is held for review" and asks to change no feature file
+      When the cell runs
+      Then the green attempt's message holds "The order is held for review"
+      And the green attempt's message doesn't hold "Waiting for the tests"

@@ -14,3 +14,15 @@ test("no stage or cell code pushes outside the shared push step", async (t) => {
   assert.deepEqual(outside.map((s) => `${s.file}:${s.line} pushes by ${s.how}`), [],
     `stage or cell code pushes outside the shared push step, ${SHARED_PUSH_STEP}`);
 });
+
+test("the guard reads past comments and finds each way to push", async () => {
+  const { pushSitesIn } = await import("./push-path.ts");
+  const text = [
+    "// a comment saying git push and git.push() is no push",
+    'await run("git", ["push", "origin", "HEAD"]);',
+    "await git.push(fence);",
+    'await gh.request("PATCH /repos/{owner}/{repo}/git/refs/{ref}", {});',
+    "calls.push({ route: '/x' });",
+  ].join("\n");
+  assert.deepEqual(pushSitesIn("x.ts", text).map((s) => `${s.line} ${s.how}`), ["2 git push", "3 git helper push", "4 ref update API"]);
+});

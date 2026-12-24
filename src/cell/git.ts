@@ -2,6 +2,7 @@
 // configures a credential helper that asks the cell API for a fresh token on demand.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { pushArgs } from "./push.ts";
 import { realSleep, type RetryFence, withRetries } from "./retry.ts";
 
 const run = promisify(execFile);
@@ -26,7 +27,7 @@ export type Git = {
   /** Commits every change, deletions included. Returns HEAD, unchanged when there's nothing to commit. */
   commitAll(msg: string): Promise<string>;
   /**
-   * Pushes HEAD to the run's branch, retrying a network fault. `fence.signal` ends the retries and kills a push in
+   * Pushes HEAD to the run's branch, retrying a network fault. Only the shared push step, src/cell/push.ts, calls it (#713). `fence.signal` ends the retries and kills a push in
    * flight. `fence.beforeRetry` runs before each retry, so a lease check there keeps a fenced-off cell from pushing.
    */
   push(fence?: RetryFence): Promise<void>;
@@ -150,7 +151,8 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       return git("rev-parse", "HEAD");
     },
     async push(fence = {}) {
-      await remote(fence, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
+      // #713: the command line comes from the shared push step's file, the one place in cell code that names a push.
+      await remote(fence, ...pushArgs(branch));
     },
     head: () => git("rev-parse", "HEAD"),
     async branchHead(fence = {}) {

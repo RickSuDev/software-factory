@@ -31,7 +31,8 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
-import type { PushEvent } from "./push.ts";
+import { pushBranch, type PushEvent } from "./push.ts";
+import type { RetryFence } from "./retry.ts";
 
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
@@ -1441,6 +1442,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // The stage attempt in flight: its report and its message. The meter holds what its agent calls cost.
   let current: {
     stageId: Recorded; attempt: number; report: string | null; message?: string; scenarioNotes?: string[];
+    /** #713: a self-review attempt's review once the self-reviewer answered APPROVED, its own or a reused one. Its
+     *  reports carry it, so a retry after a failed push reuses it. */
+    passedReview?: PassedReview;
     /** PBI 190: each restate the PR reviewer was asked for in this attempt, by round, with why its answer couldn't be read. */
     restates?: { round: number; reason: string }[];
     /** Notes the factory adds, such as a missing CI check (PBI 229). They go before the message, since the cell API
@@ -1521,6 +1525,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // push stays one command however long the retries run (PBI 259).
   // PBI 741: a push only adds commits to the branch head on GitHub, as the engine last pushed it or cloned it. A local
   // branch whose history lost that head is never pushed.
+  // #713: every push the cell makes goes through the shared push step, src/cell/push.ts. It returns the commit the
+  // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
+  const sharedPush = (f: RetryFence) => pushBranch({ git, branch: ctx.branch, fence: f, integrate: d.pushIntegration !== false, onEvent: d.onPush });
   const push = async () => {
     await guard();
     const head = await git.head();
@@ -1529,10 +1536,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // would anywhere else. Only the push's own failure is a PushFailed.
     let checked: unknown;
     const beforeRetry = () => guard().catch((e: unknown) => { checked = e; throw e; });
-    await git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
+    // #713: through the shared push step, which takes in a branch on GitHub that moved on once before it pushes again.
+    pushedTip = await sharedPush({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
       throw e === checked || fence.signal.aborted ? e : new PushFailed(e);
     });
-    pushedTip = head;
   };
 
   /** Starts the stage's next attempt and returns its number. */
@@ -1590,6 +1597,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const report: StageReport = { stageId: c.stageId, attempt: c.attempt, status, model: modelOf(c.stageId), effort, tokensIn: m.tokensIn, tokensOut: m.tokensOut,
       costUsd: m.costUsd, ...(c.message === undefined && !c.notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(c.notes ?? [])] : [...(c.notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
+      ...(c.passedReview && status !== "stopped" ? { passedReview: c.passedReview } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
@@ -2547,7 +2555,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       "No finding you hold open may ask for a change to a scenario, because the feature files are locked.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
-    await begin("self-review");
+    const attempt = await begin("self-review");
+    // #713: an earlier attempt of the run whose reviewer answered APPROVED at this very commit, and which failed after,
+    // as on its push, stands. Its review is reused, the self-reviewer is asked nothing, and only the push runs again.
+    const reused = ctx.passedReview;
+    if (reused && reused.sha === await git.head()) {
+      console.log(`self-review attempt ${attempt} reuses attempt ${reused.attempt}'s passed review at ${reused.sha.slice(0, 7)}, so it asks the self-reviewer nothing and pushes again`);
+      scenarioNotes = reused.scenarioNotes;
+      if (current) Object.assign(current, { scenarioNotes, passedReview: reused });
+      await push();
+      await end("passed");
+      return;
+    }
     // PBI 365: findings carried to this stage, such as the note of a feature change request the Product Owner turned down.
     const carriedNote = retryNote(carriedOver("self-review").findings);
     // Every earlier round goes back to the reviewer, so it can see a finding rebutted twice and answer DEADLOCK.
@@ -2584,8 +2603,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // `OPEN: 0` says the same as APPROVED: no finding is open. A reviewer wrote it for five clean rounds on PBI 105.
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
         scenarioNotes = [...r.text.matchAll(/^\s*SCENARIO NOTE:\s*(.+)$/gm)].map((m) => m[1]!.trim());
-        if (current) current.scenarioNotes = scenarioNotes;
         await keepLock("self-review", `self-review(${tag}): fixes`, r.text);
+        // #713: the review is recorded before the push, so a failed push's report hands it to the retry.
+        if (current) Object.assign(current, { scenarioNotes, passedReview: { attempt, sha: await git.head(), scenarioNotes } });
         await push();
         await end("passed");
         return;
@@ -3527,10 +3547,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     // A retry checks the lease again, and a lease lost meanwhile ends the retries, as before the first try.
     const leased = async () => { await api.lease(); };
-    const head = await git.head();
-    const pushed = await git.push({ signal: fence.signal, beforeRetry: leased }).then(() => true, (e) => { console.error("pushing the work in progress failed:", e); return false; });
-    if (pushed) pushedTip = head;
-    return { leased: true, pushed };
+    const tip = await sharedPush({ signal: fence.signal, beforeRetry: leased }).catch((e: unknown) => { console.error("pushing the work in progress failed:", e); return null; });
+    if (tip !== null) pushedTip = tip;
+    return { leased: true, pushed: tip !== null };
   }
 
   /**

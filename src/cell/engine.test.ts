@@ -16,6 +16,7 @@ import type { CarriedRerun } from "../core/ci-wait.ts";
 import { backgroundRunResult, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
+import { PushFailure } from "./push.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const FEATURE = "features/pbi-482.feature";
@@ -675,10 +676,13 @@ describe("runCell", () => {
     test(`an attempt whose push fails because ${why} ends the claim with its failed report`, async () => {
       const h = harness({ nextStage: "green" });
       h.deps.git = { ...h.deps.git, push: async () => { throw boom; } };
-      await assert.rejects(h.run(), (e) => e === boom);
+      // #713: a push GitHub answered fails through the shared push step, whose PushFailure names the branch and the
+      // commit. The network's failure is rethrown as it is.
+      let thrown: unknown;
+      await assert.rejects(h.run(), (e) => { thrown = e; return why === "GitHub rejects it" ? e instanceof PushFailure && /rejected/.test(e.message) : e === boom; });
       const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
       assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["green started", "green failed"]);
-      assert.equal(stages.at(-1).message, boom.message);
+      assert.equal(stages.at(-1).message, (thrown as Error).message);
       assert.equal(stages.at(-1).endsClaim, true);
       assert.deepEqual(h.transitions(), []);
       // The report that ends the claim goes last: the cell API turns down an upload once the item has left InProgress.

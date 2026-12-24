@@ -378,6 +378,15 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(body.scenarioNotes, notes);
   });
 
+  test("a failed self-review's passed review goes to the retry's context, and a later attempt leaves none (#713)", async () => {
+    const cell = await claimed("self-review");
+    const review = { attempt: 1, sha: "b".repeat(40), scenarioNotes: ["the export scenario covers the empty list"] };
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 1, status: "failed", message: "The push of b failed", passedReview: review })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, review);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 2, status: "failed", message: "the fix pass failed" })).status, 200);
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, undefined);
+  });
+
   test("a PR review attempt's restates are stored on its stage row (PBI 190)", async () => {
     const cell = await claimed("pr-review");
     const restates = [{ round: 1, reason: "its last line is neither APPROVED nor OPEN: <n>: Looks fine." }];

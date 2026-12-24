@@ -1611,6 +1611,46 @@ A task that touches one of them follows this section and does not restate it.
       one at another stage,
       or one by another run breaks the row.
       A report that never reaches the cell API leaves the claim to the expiry sweep, as before.
+    - **One shared push step (#713).**
+      Every push the cell makes goes through `pushBranch` in `src/cell/push.ts`:
+      the engine's `push` and `pushWorkInProgress` both call it,
+      and `Git.push` builds its command line from that file's `pushArgs`.
+      It pushes HEAD once, without force.
+      When git prints `! [rejected] ... (non-fast-forward)` or `(fetch first)`,
+      it fetches the run's branch with `fetchBase`,
+      asks `mergesCleanly` whether the branch's commits on GitHub merge into HEAD,
+      and only then merges them with `mergeAt` and pushes once more.
+      A clash merges nothing,
+      so the checkout holds no merge in progress and stays at its commit,
+      and pushes nothing more.
+      A second rejection ends the step too, so it never pushes a third time.
+      Each of those ends, and a rejection of another kind such as a repository rule's `! [remote rejected]`,
+      throws `PushFailure`,
+      whose message names the branch, the local commit and the remote commit when known.
+      The engine wraps it in `PushFailed` as any failed push (#634),
+      and the claim ends with the attempt's failed report.
+      A failure GitHub didn't answer, such as a `NetworkError` or a fence that fired, is rethrown as it is.
+      The step returns the commit the branch on GitHub then points at, HEAD or the merge,
+      which the engine keeps as the pushed tip (#614).
+      `CellDeps.onPush` is told each `push` and `integrate` event,
+      and `CellDeps.pushIntegration: false` turns the integration off, as the replay of #680 and #634's and #259's scenarios do.
+      The push-path guard, `src/cell/push-path.test.ts`, reads every file under `src/cell` but the tests and its own reader `src/cell/push-path.ts`.
+      Comments blanked, it fails on any line outside `src/cell/push.ts` that runs `git push`,
+      calls a git helper's `push`,
+      or calls GitHub's API to create or move a ref.
+    - **A self-review retry reuses a passed review (#713).**
+      Once the self-reviewer answers APPROVED,
+      the attempt records `passedReview` `{ attempt, sha, scenarioNotes }` on its reports,
+      `sha` being HEAD before the push.
+      The cell API keeps it in `stage_run.passed_review`,
+      added by `db/migrations/035_stage_run_passed_review.sql`,
+      on a failed self-review report only.
+      The next claim's context carries it as `passedReview` while that failed attempt is the run's last self-review attempt.
+      A self-review attempt whose HEAD is that `sha` asks the self-reviewer nothing:
+      it takes the recorded scenario notes,
+      pushes through the shared push step,
+      and passes with the reused `passedReview` on its report.
+      It logs `self-review attempt N reuses attempt M's passed review at SHA, so it asks the self-reviewer nothing and pushes again`.
     - **The lease fence.**
       `withRetries` takes a `RetryFence`,
       `{ signal?, beforeRetry? }`.

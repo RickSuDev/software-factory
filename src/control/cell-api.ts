@@ -84,6 +84,19 @@ export function keptGateRun(status: string, gateRun: unknown): GateRun | null {
   return gateRun === undefined || status !== "passed" ? null : gateRunOf(gateRun);
 }
 
+/** #713: a self-review attempt's passed review, as its `/stage` report gives it, or null when it isn't one. */
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[] };
+export function passedReviewOf(v: unknown): PassedReview | null {
+  const r = v as Partial<PassedReview> | null;
+  if (!r || typeof r !== "object" || !Number.isInteger(r.attempt) || typeof r.sha !== "string" || !/^[0-9a-f]{40}$/.test(r.sha)) return null;
+  const notes = Array.isArray(r.scenarioNotes) ? r.scenarioNotes.filter((n): n is string => typeof n === "string") : [];
+  return { attempt: r.attempt!, sha: r.sha, scenarioNotes: notes };
+}
+
+// #713: a failed self-review's passed review reaches its retry only on a rare event, a push that failed after an
+// approval, so this line, printed as the module loads, shows the running factory holds the change.
+console.log("cell API: a self-review retry after a failed push gets the passed review of its last attempt (#713)");
+
 /**
  * Reads a passed `/stage` report's `gateRun` (PBI 680): the commit Green's gate passed at, its commands, at most 10, each
  * cut to 2,000 characters, and the counts of scenarios that passed and failed. A gate CI ran (PBI 550) also names its
@@ -689,6 +702,13 @@ const routes: Record<string, Route> = {
       "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
       [run.run_id],
     )).rows.map((r) => r.gate_run);
+    // #713: the run's last self-review attempt, when it failed after its reviewer answered APPROVED, hands that review
+    // to the retry. A later attempt, passed or not, leaves none standing.
+    const lastSelfReview = await c.query<{ passed_review: PassedReview | null }>(
+      "select passed_review from stage_run where run_id = $1 and stage_id = 'self-review' and status <> 'started' order by attempt desc limit 1",
+      [run.run_id],
+    );
+    const passedReview = lastSelfReview.rows[0]?.passed_review ?? null;
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
@@ -788,6 +808,7 @@ const routes: Record<string, Route> = {
       dodVerdicts: dod.rows.map((v) => ({ index: v.criterion_index, criterion: v.criterion, status: v.status, reason: v.reason ?? "" })),
       dodCheckedSha: dod.rows[0]?.checked_sha ?? null,
       scenarioNotes: run.scenario_notes ?? [],
+      ...(passedReview ? { passedReview } : {}),
       trustedComments,
       threadCommentCounts,
       trustedBot: run.trusted_bot,
@@ -965,6 +986,11 @@ const routes: Record<string, Route> = {
     // PBI 549: an attempt that ends passed or failed shows the cell lived to report it, so its deaths in a row start again.
     if (status === "passed" || status === "failed") {
       await c.query("update run set cell_deaths = 0, cell_death_stage = null where id = $1", [run.run_id]);
+    }
+    // #713: a failed self-review attempt whose reviewer answered APPROVED keeps that review, so a retry can reuse it.
+    if (status === "failed" && stageId === "self-review" && body.passedReview !== undefined) {
+      const review = passedReviewOf(body.passedReview);
+      if (review) await c.query("update stage_run set passed_review = $4 where run_id = $1 and stage_id = $2 and attempt = $3", [run.run_id, stageId, attempt, JSON.stringify(review)]);
     }
     // PBI 152: a passed self-review's scenario notes stay with the run, so an open-pr in a later claim still has them.
     if (status === "passed" && stageId === "self-review") {

@@ -2411,7 +2411,9 @@ stateDiagram-v2
 
       A stage whose HEAD no longer holds the branch's head doesn't push,
 
-      and its attempt fails naming both commits.</td>
+      and its attempt fails naming both commits.
+
+      A retry after a failed push reuses an approval given at the same commit (#713).</td>
       
       <td>A finding still held after 2 rebuttals,
 
@@ -8959,6 +8961,20 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     such as the failed renewal,
 
     rather than on the network error.
+    Every push the cell makes goes through one shared push step (#713).
+    When GitHub rejects a push as non-fast-forward,
+    because the branch gained a commit from elsewhere while a stage worked,
+    the step fetches the branch,
+    takes its new commits into the local branch once,
+    and pushes once more, never with force.
+    When those commits clash with the local ones,
+    it merges nothing and pushes nothing,
+    and its push failure names the branch, the local commit and the remote commit.
+    It never pushes a third time.
+    A guard test fails when any cell code pushes outside that step.
+    A self-review whose reviewer answered APPROVED keeps that review on its attempt,
+    so when its push fails,
+    the retry at the same commit pushes again without asking the self-reviewer.
     A stage attempt whose push fails ends its claim at once (PBI 634),
     whether GitHub rejected the push,
     a repository rule on GitHub declined it,

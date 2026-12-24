@@ -737,17 +737,23 @@ A task that touches one of them follows this section and does not restate it.
    as #974's live evidence (PBI 960), and `CI_RERUN_UNLISTED_LINE` from the same file as #1053's.
    Since #1065 a re-run check that passed names its first run's failing tests and files them as flaky.
    `rerunOnce` takes each re-run check's first run from `ciChecks` before the re-run with `firstRuns`,
-   and `ciPending.rerun.failingTests` carries the tests of each check whose log named any to the next claim.
+   and `ciPending.rerun` carries to the next claim the tests of each check whose log named any, in `failingTests`,
+   and the checks whose first run's log couldn't be read, in `logUnread`.
    Once the re-run has finished, `passedReruns` picks the checks that passed, each with its first run's URL and its re-run's,
-   and `firstRunNotes` adds a sentence per check naming the tests its first run failed, or saying its log named none.
-   For each such check that named tests the cell calls `fileFlaky` on the cell API, `POST /flaky`,
-   and `flakyNotes` adds a sentence per test saying which issue was filed or commented on, or why filing failed.
+   and `firstRunNotes` adds a sentence per check naming the tests its first run failed, or saying its log named none or couldn't be read.
+   The cell sends the checks that named tests in one `fileFlaky` call to the cell API, `POST /flaky`,
+   so a test several checks on one commit name is one occurrence, with one issue or one comment listing each check.
+   `flakyNotes` adds a sentence per test saying which issue was filed or commented on, or why filing failed.
    A failed call is a note too, and the stage goes on as after a pass.
    The route refuses a commit that isn't the run's own, a check the `ci_rerun` row for the run and sha doesn't list as re-run,
    or a check `ciChecksOnSha` doesn't read as passed, each with a 400, and takes the re-run's URL from the repo host, not the cell.
-   It runs `fileFlaky` from `src/control/flaky-filing.ts` over `githubFlakyTracker`, in the run's repo, naming the item as `#<external_id>`.
-   That reads every issue labelled `flaky`, and for each test comments on the oldest open one naming it, or files a new one labelled `flaky`.
-   Each issue and comment carries a hidden `flakyMarker` for the check run, its first run's URL or else the check on the commit,
+   It files at most `MAX_FLAKY_TESTS` tests of each check run, and each test past them answers an error saying so.
+   It runs `fileFlaky` from `src/control/flaky-filing.ts` over `githubFlakyTracker`, in the run's repo, naming the item as `#<external_id>`,
+   under an advisory lock per repo, so two runs that hit one flake at once file one issue.
+   That reads every issue labelled `flaky`, and for each test comments on the oldest open one naming it, or files a new one labelled `flaky`,
+   creating the label first in a repo that lacks it.
+   GitHub failing throws, so the route answers 503 and the cell tries again.
+   Each issue and comment carries a hidden `flakyMarker` for each check run and test, by the first run's URL or else the check on the commit,
    so a check run found in any flaky issue naming the test, open or closed, or in one of its comments, files nothing again.
    The worker prints `FLAKY_RERUN_LINE` as it starts, from `src/worker/start-lines/1065.ts`, as #1065's live evidence.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.

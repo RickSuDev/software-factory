@@ -14,7 +14,8 @@
 // - The PR reviewer's message. "... and ends with the message M" puts M in the reviewer's first answer, on a line of
 //   its own just before its last line, which must stay APPROVED or `OPEN: <n>` for the engine to read the review.
 // - The address stage's addresser message. "... and ends with the message M" makes the addresser's call at address
-//   answer with M, after PBI 128's addresser has made its commit or written its reply.
+//   answer with M, after PBI 128's addresser has made its commit or written its reply. The answer ends with the address
+//   stage's completion result on a line of its own after M, as a finished addresser's does, so address goes on to CI.
 // - Fake CI, by commit and by check, through the cell API's `checks` and `ciChecks`. A commit is one of these:
 //   - "open-pr's head": the first commit CI is asked about while open-pr runs, other than the base commit.
 //   - "the addresser's fix" and "the addresser's commit": a commit PBI 128's PR addresser made, at pr-review or address.
@@ -36,6 +37,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CiCheck } from "../../src/adapters/types.ts";
+import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import { loadSop } from "../../src/config/sop.ts";
 import { setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, newPass, raise, that } from "./pbi-128.steps.ts";
@@ -260,7 +262,7 @@ function install(world: object, run: CellCtx): void {
       }
     }
     const r = prev ? await prev(a, base) : await base(a);
-    if (a.agent === ADDRESSER && run.stage === "address" && m.addresserSays !== null) return { ...r, text: m.addresserSays };
+    if (a.agent === ADDRESSER && run.stage === "address" && m.addresserSays !== null) return { ...r, text: `${m.addresserSays}\n${ADDRESS_DONE}` };
     return r;
   };
 }

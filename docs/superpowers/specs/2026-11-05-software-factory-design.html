@@ -6071,17 +6071,7 @@ Feature: Export invoices to CSV
 
     The factory doesn't apply it.
 
-    A proposed body with a "Changes the factory's rules" section has that section held to <code>main</code>
-
-    as an item's own is:
-
-    when any entry quotes a Before that differs from <code>main</code>,
-
-    or names a path that isn't a spec section or a policy file of the factory,
-
-    the factory keeps no proposal for the item and the readiness comment offers none (PBI 880).
-
-    Otherwise it keeps the proposal and shows it on the item page beside the current body,
+    It keeps the proposal and shows it on the item page beside the current body,
 
     and the readiness comment says a rewrite is proposed there for the owner to accept.
 
@@ -6100,6 +6090,12 @@ Feature: Export invoices to CSV
     and none for a text that is a rewrite the owner accepted,
 
     or for an item the judge finds too big for one Sprint.
+
+    It keeps no proposal whose <code>## Changes the factory's rules</code> section fails the engine's check against <code>main</code>,
+
+    such as a Before that isn't on <code>main</code> word for word
+
+    or a heading that names no spec section or policy file.
 
     A proposal nobody accepted stays until the text changes.
 

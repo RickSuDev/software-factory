@@ -14,6 +14,7 @@ import { isPbi319 } from "./pbi-319.steps.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
 import { loadSop, stageAfter } from "../../src/config/sop.ts";
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
+import { branchesOf, recordStartingRepoBuild } from "../support/starting-repo.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -150,6 +151,8 @@ export function setUp(world: object, nextStage: string, signedOff: boolean): Ctx
     lockSha = git(seed, "rev-parse", "HEAD");
     writeFileSync(join(fixtures, "parse.ndjson"), report(scenarios, () => "red"));
   }
+  // PBI 1136: each build of the starting repo is recorded, while its practice scenarios run.
+  recordStartingRepoBuild({ path: root, signedOff, refs: branchesOf(origin, ["main", BRANCH]), app: readFileSync(join(seed, "app.txt"), "utf8") });
   git(root, "clone", "-q", "-b", signedOff ? BRANCH : "main", origin, dir);
   if (!signedOff) git(dir, "checkout", "-q", "-b", BRANCH);
   git(dir, "config", "user.email", "cell@example.com");

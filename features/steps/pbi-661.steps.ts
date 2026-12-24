@@ -978,10 +978,16 @@ Then("the run exits non-zero", function () {
   assert.ok(run.status !== 0, `the run exited ${run.status}:\n${tail(run.out)}`);
 });
 
-Then("the run exits 0", function () {
-  const run = lastRun(this);
+/**
+ * "the run exits 0" for a scenario that ran a practice run, which features/steps/pbi-1072.steps.ts's one definition of
+ * that step hands over to. False when the scenario ran no practice run, so the step is #1072's to judge.
+ */
+export function practiceRunExitedZero(world: object): boolean {
+  const run = (world as { pbi661?: Ctx }).pbi661?.run;
+  if (!run) return false;
   assert.equal(run.status, 0, `the run exited ${run.status}:\n${tail(run.out)}`);
-});
+  return true;
+}
 
 Then("its message names the budget of {int} MiB", function (n: number) {
   const message = budgetMessage(this);

@@ -56,7 +56,10 @@ export const NESTED_HEAP_CAP_MIB = 1536;
  * memory record holds such a nested run, with a Scenario Outline's rows under the names their examples give them.
  * #390's, #419's, #468's and #486's scenarios start nested runs too, through startNestedRun, but of small practice
  * projects of their own rather than of the suite, and #661's own scenarios start practice runs to measure this harness,
- * so none of those is listed. src/bdd/memory.test.ts checks that each name is a scenario of the suite.
+ * so none of those is listed. Later items' checks that run other items' scenarios through startNestedRun, such as
+ * #990's, #997's and #1072's, aren't listed either, so #661's @ac-1 practice run, which runs every listed scenario, still
+ * fits a cell's time limit. Their nested runs still get the heap cap, and features/support/memory.ts's checks still
+ * apply to them. src/bdd/memory.test.ts checks that each name is a scenario of the suite.
  */
 export const NESTED_RUN_SCENARIOS: readonly string[] = [
   // #157: the workers of #157's own scenarios, in its worker host, and its worker run as a process of its own.

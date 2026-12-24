@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { cleanEnv, run, scratchRepo } from "./pbi-390.steps.ts";
 import { tally } from "./pbi-649.steps.ts";
+import { practiceRunExitedZero } from "./pbi-661.steps.ts";
 import { ctx as pbi990 } from "./pbi-990.steps.ts";
 
 const repo = process.cwd();
@@ -248,7 +249,9 @@ Then("no step in it matched more than one step definition", function () {
   assert.deepEqual(v.ambiguousSteps, [], `steps of "${s.name}" matched more than one step definition`);
 });
 
+// #661's budget scenarios say the same of their practice run, and a step has one definition, so this one judges both.
 Then("the run exits 0", function () {
+  if (practiceRunExitedZero(this)) return;
   const n = nestedRun(this);
   assert.ok(!n.stopped, `the run was killed at its time limit:\n${tail(n.out)}`);
   assert.equal(n.status, 0, `the run exited ${n.status}: ${n.verdicts.filter((v) => v.status !== "PASSED").map(describe).join("\n")}\n${tail(n.out)}`);

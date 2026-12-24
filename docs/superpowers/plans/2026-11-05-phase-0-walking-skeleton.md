@@ -4160,8 +4160,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and when its tip isn't the merge of the PR's current head into the base's current tip,
     `mergeIntoBranch` has GitHub make that merge there through its API,
     logging `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.
-    The check is read on the merge commit with `ciChecksOnSha`.
-    A pass deletes the branch and the PR merges at the head the view read.
+    The check is read on the merge commit with `ciChecksOnSha`,
+    and while it lists no check by that name the poller logs, at each poll, the PR, the merge commit and the check it waits for.
+    A pass merges the PR at the head the view read, and `mergeIfReady` deletes the branch once `mergePr` answers `merged: true`,
+    so a refused merge keeps the pass for the next poll.
+    A cancelled run has `mergeIntoBranch` merge the same pair again, so GitHub runs the check on a new commit.
     A failure is re-run once through `rerunChecksOnSha`, recorded in `ci_rerun` under the run and the merge commit,
     and once `checkAttempts` counts a second run that finished after the ask, or `RERUN_DEADLINE_MS` has passed with none,
     the branch is deleted and an InReview item moves to Queued through `changes_requested`,
@@ -4174,8 +4177,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and a pass keeps the branch until a poll reads the PR `clean` and merges it.
     The worker prints `MERGE_CHECK_LINE` as it starts, since the check acts only on a ready PR behind its base.
     `npm run merge-check` (`scripts/merge-check.ts`) is this repo's quick check:
-    a cucumber-js dry run of `features/**/*.feature` with the suite's support code and step definitions,
-    which exits 1 and names each step two definitions match with the files that define it (`src/bdd/ambiguous-steps.ts`).
+    a cucumber-js dry run of the scenarios in `features/**/*.feature` that CI runs, all but `@local`, with the suite's support code and step definitions,
+    which names each step two definitions match with the files that define it,
+    and each step no definition matches with the feature files that use it (`src/bdd/ambiguous-steps.ts`),
+    and fails on those and on a tree cucumber-js can't load, such as a feature file that doesn't parse.
+    Where the tree has a `tsconfig.json` it then runs `npm run typecheck` and `npm test`,
+    and it exits 1 when any of the three fails.
+    The merge check's scenarios build a scratch tree with no `tsconfig.json`, so they get the dry run alone.
     An item that lost its label,
     closed or changed criteria is left for step 3,
     which closes its PR unmerged.

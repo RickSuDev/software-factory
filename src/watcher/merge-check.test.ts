@@ -106,12 +106,38 @@ describe("mergeCheck (#1073)", () => {
     assert.deepEqual(t.deleted, []);
   });
 
-  test("a pass on the merge of the current pair merges, and deletes the branch", async () => {
+  test("a pass on the merge of the current pair merges, and keeps the branch for the poller to delete once GitHub merged the PR", async () => {
     const t = host();
     t.pushed("m3rg002", "c0ffee1", "b4se002");
     t.report("m3rg002", "success");
-    assert.deepEqual(await mergeCheck(t.h, input), { kind: "merge" });
-    assert.deepEqual(t.deleted, ["merge-check/pr-57"]);
+    assert.deepEqual(await mergeCheck(t.h, input), { kind: "merge", branch: "merge-check/pr-57" });
+    assert.deepEqual(t.deleted, []);
+    assert.deepEqual(await mergeCheck(t.h, input), { kind: "merge", branch: "merge-check/pr-57" }, "a later poll merges on the same pass");
+    assert.deepEqual(t.asked, []);
+  });
+
+  test("a cancelled check has GitHub merge the pair again for a new run, and asks for no re-run", async () => {
+    const t = host({}, { "c0ffee1>b4se002": "m3rg003" });
+    t.pushed("m3rg002", "c0ffee1", "b4se002");
+    t.h.ciChecks.set(`${REPO}@m3rg002`, [{ name: "merge-check", conclusion: "cancelled", url: "https://ci/m3rg002" }]);
+    const reruns = ledger();
+    assert.deepEqual(await mergeCheck(t.h, input, reruns), { kind: "wait" });
+    assert.deepEqual(t.asked, [{ branch: "merge-check/pr-57", baseSha: "b4se002", headSha: "c0ffee1" }]);
+    assert.deepEqual(t.reruns, []);
+    assert.equal(reruns.rows.size, 0);
+    assert.deepEqual(t.deleted, []);
+  });
+
+  test("a check GitHub doesn't list on the merge waits, and logs at each poll what it waits for", async (ctx) => {
+    const t = host();
+    t.pushed("m3rg002", "c0ffee1", "b4se002");
+    const log = ctx.mock.method(console, "log", () => {});
+    assert.deepEqual(await mergeCheck(t.h, input), { kind: "wait" });
+    assert.deepEqual(await mergeCheck(t.h, input), { kind: "wait" });
+    const lines = log.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.includes("m3rg002"));
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].includes("#57") && lines[0].includes('"merge-check"'));
+    assert.deepEqual(t.asked, []);
   });
 
   test("a pass while the PR isn't ready to merge keeps the branch, so a later poll merges on it", async () => {

@@ -1939,6 +1939,25 @@ describe("pollOnce", dbTest, () => {
         assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
       });
 
+      test("a merge GitHub refuses keeps the pass, so the next poll merges on it with no new merge check", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr, p } = await ready();
+        let merges = 0;
+        const mergeInto = (host as any).mergeIntoBranch;
+        (host as any).mergeIntoBranch = async (x: unknown) => { merges++; return mergeInto(x); };
+        await poll();
+        report("m-h1-b1", "success");
+        p.refusals = ["Base branch was modified."];
+        await poll();
+        assert.equal((await row(ext)).state, "InReview");
+        assert.deepEqual(host.branches.get(`${REPO}@merge-check/pr-${pr}`), ["b1", "m-h1-b1"], "a refused merge keeps the pass's branch");
+        await poll();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`), "the branch goes once GitHub merged the PR");
+        assert.equal(merges, 1, "no second merge check started for the same pair");
+      });
+
       test("a merge check that fails again on its re-run sends the item to Queued at green, naming the failure", async () => {
         await allow("octo");
         withMergeCheck(false);

@@ -854,7 +854,8 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   const blocker = mergeBlocker(view);
   const settling = view.mergeState === "unknown" && mergeBlocker({ ...view, mergeState: "clean" }) === null;
   if (blocker !== null && !settling) return;
-  if (!(await mergeChecked(pool, host, repo, prNumber, row, view.headSha, blocker === null, clock))) return;
+  const checked = await mergeChecked(pool, host, repo, prNumber, row, view.headSha, blocker === null, clock);
+  if (!checked.merge) return;
   if (blocker !== null) return;
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
@@ -870,17 +871,17 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
     return true;
   });
   if (!attempted) return;
-  await withTx(pool, async (c) => {
+  const merged = await withTx(pool, async (c) => {
     // A Hold or another move that landed since the attempt was logged stops the merge. The attempt is closed, so a
     // person's later merge of the PR isn't logged as the factory's.
     if (!(await mayMerge(c))) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: "the item was held or moved before the merge" } });
-      return;
+      return false;
     }
     const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha });
     if (!res.merged) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: res.reason } });
-      return;
+      return false;
     }
     // The question a NeedsInput item waited on, which the move to Accepted closes unanswered (PBI 194).
     const question = row.state === "NeedsInput" ? await openQuestion(c, row.id) : null;
@@ -891,37 +892,45 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
     }
     const waiting = row.state === "NeedsInput" ? { waitingIn: row.state, question: question?.body ?? null } : {};
     await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merged", payload: { repo, prNumber, mergeSha: res.sha, approvers: view.approvedBy, ...waiting } });
+    return true;
   });
+  // #1073: the merge check branch whose pass let the PR merge goes once GitHub merged it, and not before, so a refused
+  // merge keeps the pass. A failure to delete it leaves it for a later check of this PR number to replace.
+  if (merged && checked.branch) {
+    await host.deleteBranch?.(repo, checked.branch).catch((e: unknown) => console.error(`deleting ${checked.branch} in ${repo} after PR #${prNumber} merged failed:`, e));
+  }
 }
 
 /**
  * #1073: whether the merge check lets the PR merge now. With no `merge_check` in the repo's config at the base's tip,
  * or a head that holds that tip, it does, as before. Otherwise the check runs on GitHub's merge of the head into the
  * tip (src/watcher/merge-check.ts), and the PR merges once it passes there. A check that failed twice sends an InReview
- * item back to Queued at green with the failure as Green's finding. A NeedsInput item stays where it is.
+ * item back to Queued at green with the failure as Green's finding. A NeedsInput item stays where it is. `branch` names
+ * the merge check branch whose pass lets the PR merge, for the caller to delete once GitHub merged the PR.
  */
 async function mergeChecked(
   pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, headSha: string | null, ready: boolean, clock?: Clock,
-): Promise<boolean> {
-  if (!headSha) return true;
+): Promise<{ merge: boolean; branch?: string }> {
+  const yes = { merge: true };
+  if (!headSha) return yes;
   // GitHub failing to answer throws, and the next poll asks again. A base the host can't name has no config to read.
   const baseSha = await host.defaultBranchSha(repo).catch((e: unknown) => {
     if (githubFailed(e)) throw e;
     return null;
   });
-  if (!baseSha) return true;
+  if (!baseSha) return yes;
   const check = mergeCheckName(await host.readFile(repo, baseSha, ".factory/config.yml"));
-  if (!check) return true;
+  if (!check) return yes;
   const ledger = row.run_id ? rerunLedger(pool, row.run_id) : undefined;
   // Only an InReview item goes back to Queued on a failure. Any other keeps the failed merge's branch, so a later poll
   // reads that result again and doesn't have GitHub make a new merge for CI to run on at every poll.
   const sendsBack = row.state === "InReview" && !!row.run_id;
   const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready, keepOnFailure: !sendsBack }, ledger, clock);
-  if (v.kind === "merge") return true;
+  if (v.kind === "merge") return { merge: true, ...(v.branch ? { branch: v.branch } : {}) };
   if (v.kind === "failed" && sendsBack && row.run_id) {
     await sendBackForMergeCheck(pool, { itemId: row.id, runId: row.run_id, externalId: row.external_id, prNumber }, v.failure, system);
   }
-  return false;
+  return { merge: false };
 }
 
 /**

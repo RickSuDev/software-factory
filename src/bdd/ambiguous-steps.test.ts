@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ambiguousReport, ambiguousSteps, type StepEnvelope } from "./ambiguous-steps.ts";
+import { ambiguousReport, ambiguousSteps, undefinedSteps, type StepEnvelope } from "./ambiguous-steps.ts";
 
 const def = (id: string, source: string, uri: string, line = 3): StepEnvelope => ({ stepDefinition: { id, pattern: { source }, sourceReference: { uri, location: { line } } } });
 const pickle = (id: string, uri: string, steps: [string, string][]): StepEnvelope => ({ pickle: { id, uri, steps: steps.map(([sid, text]) => ({ id: sid, text })) } });
@@ -36,7 +36,39 @@ describe("ambiguousSteps (#1073)", () => {
   });
 });
 
+describe("undefinedSteps (#1073)", () => {
+  test("a step no definition matches is named once with each feature file that uses it, and a hook's step isn't", () => {
+    const envelopes: StepEnvelope[] = [
+      def("d1", "the poller runs once", "features/steps/pbi-12.steps.ts"),
+      pickle("p1", "features/a.feature", [["s1", "the poller runs twice"], ["s2", "the poller runs once"]]),
+      pickle("p2", "features/b.feature", [["s3", "the poller runs twice"]]),
+      testCase("p1", [["s1", []], ["s2", ["d1"]]]),
+      testCase("p2", [["s3", []]]),
+      { testCase: { pickleId: "p2", testSteps: [{ stepDefinitionIds: [] }] } },
+    ];
+    assert.deepEqual(undefinedSteps(envelopes), [{ text: "the poller runs twice", usedIn: ["features/a.feature", "features/b.feature"] }]);
+    assert.deepEqual(ambiguousSteps(envelopes), []);
+  });
+
+  test("steps with one definition or more are not undefined", () => {
+    assert.deepEqual(undefinedSteps([
+      def("d1", "x", "features/steps/1.ts"),
+      def("d2", "x", "features/steps/2.ts"),
+      def("d3", "y", "features/steps/3.ts"),
+      pickle("p1", "features/a.feature", [["s1", "x"], ["s2", "y"]]),
+      testCase("p1", [["s1", ["d1", "d2"]], ["s2", ["d3"]]]),
+    ]), []);
+  });
+});
+
 describe("ambiguousReport (#1073)", () => {
+  test("an undefined step is named with the feature files that use it, and not as ambiguous", () => {
+    const out = ambiguousReport([], [{ text: "the poller runs twice", usedIn: ["features/a.feature"] }]);
+    assert.match(out, /Undefined step "the poller runs twice", used in features\/a\.feature/);
+    assert.doesNotMatch(out, /ambiguous/i);
+    assert.doesNotMatch(out, /every step/);
+  });
+
   test("each ambiguous step gets one paragraph that names it and its files", () => {
     const out = ambiguousReport([
       { text: "a", usedIn: ["features/a.feature"], definitions: [{ pattern: "a", at: "features/steps/1.ts:1" }, { pattern: "a", at: "features/steps/2.ts:1" }] },

@@ -5,8 +5,9 @@
 //
 // Only a pass on the merge of the PR's current head and the base's current tip lets the PR merge: a pass for an older
 // head or an older base doesn't count, and the pair as it is now is merged and checked instead. A failed check is
-// re-run once on GitHub, and a check that fails again is the PR's, as a finding for Green. Once the poller has read the
-// check's final result, passed or failed, it deletes the temporary branch, and a PR whose head came to hold the base's
+// re-run once on GitHub, and a check that fails again is the PR's, as a finding for Green. A cancelled run proves nothing,
+// so GitHub merges the pair again for a new run. The poller deletes the temporary branch once the check failed for good,
+// or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll. And a PR whose head came to hold the base's
 // tip by another path, such as a claim that merged the base, has a branch an earlier check left deleted before it merges.
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
@@ -36,7 +37,11 @@ export type MergeCheckFailure = {
  * `merge`: the PR may merge, since its head holds the base's tip or the check passed on the merge of the two.
  * `wait`: the check was started on the merged result, still runs, or is being re-run. `failed`: it failed on its re-run.
  */
-export type MergeCheckVerdict = { kind: "merge" } | { kind: "wait" } | { kind: "failed"; failure: MergeCheckFailure };
+export type MergeCheckVerdict =
+  /** `branch`: the merge check branch whose pass this is, which the poller deletes once GitHub merged the PR. */
+  | { kind: "merge"; branch?: string }
+  | { kind: "wait" }
+  | { kind: "failed"; failure: MergeCheckFailure };
 
 export type MergeCheckInput = {
   repo: string; prNumber: number; headSha: string;
@@ -81,13 +86,21 @@ export async function mergeCheck(host: RepoHost, p: MergeCheckInput, reruns?: Re
     return { kind: "wait" };
   }
   const read = (await host.ciChecksOnSha(repo, tip.sha))?.find((c) => c.name === check);
-  if (!read || read.conclusion === "pending") return { kind: "wait" };
-  if (read.conclusion === "success") {
-    if (p.ready === false) return { kind: "wait" };
-    await host.deleteBranch(repo, branch);
-    return { kind: "merge" };
+  if (!read) {
+    // Logged at each poll, so a check the config names wrongly, or one no workflow runs on the branch, shows.
+    console.log(`poller: PR #${prNumber} in ${repo} waits for the merge check "${check}" on ${tip.sha} (${branch}), which GitHub doesn't list there yet`);
+    return { kind: "wait" };
   }
-  // A failure, or a run that was cancelled and so proves nothing: it gets its one re-run.
+  if (read.conclusion === "pending") return { kind: "wait" };
+  // The branch stays until GitHub merged the PR, so a merge it refuses keeps the pass for the next poll.
+  if (read.conclusion === "success") return p.ready === false ? { kind: "wait" } : { kind: "merge", branch };
+  // A cancelled run proves nothing, and GitHub re-runs only failed checks, so the pair is merged again for a new run.
+  if (read.conclusion === "cancelled") {
+    const sha = await host.mergeIntoBranch({ repo, branch, baseSha: base.sha, headSha });
+    console.log(`poller: the merge check "${check}" on ${tip.sha} for PR #${prNumber} in ${repo} was cancelled, so it runs again on ${sha}, a new merge of ${headSha} into ${base.sha}`);
+    return { kind: "wait" };
+  }
+  // A failure gets its one re-run.
   const failed = async (neverRerun = false): Promise<MergeCheckVerdict> => {
     const output = (await host.checkLog(repo, tip.sha, check).catch(() => null)) ?? `the check's log isn't available: ${read.url}`;
     if (!p.keepOnFailure) await host.deleteBranch(repo, branch);

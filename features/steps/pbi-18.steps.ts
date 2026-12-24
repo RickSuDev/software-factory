@@ -13,6 +13,7 @@ import { runMeteredCell } from "./pbi-132.steps.ts";
 import { isPbi319 } from "./pbi-319.steps.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
 import { loadSop, stageAfter } from "../../src/config/sop.ts";
+import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -279,6 +280,8 @@ function agent(c: Ctx) {
       text = "## Problem\n\nItem 482 asked for it.";
     } else if (c.stage === "address") {
       writeFileSync(join(a.cwd, "app.txt"), `fix ${c.agentCalls.length}\n`);
+      // The addresser ends with the address stage's completion result, as a finished one does (PBI 545).
+      if (a.agent === "factory-pr-addresser") text = `${text}\n${ADDRESS_DONE}`;
     }
     // The shadow risk classifier's two passes at open-pr (PBI 16).
     if (a.mode === "judge" && a.prompt.includes('{"tier":')) {

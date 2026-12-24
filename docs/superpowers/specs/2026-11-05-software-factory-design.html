@@ -1263,6 +1263,18 @@ stateDiagram-v2
 
     and its cell isn't told to hand back.
 
+    One that counts as Start now because an item marked Start now depends on it (PBI 1080)
+
+    takes a free slot ahead of the slots kept for PR work,
+
+    its own kept slot when it keeps one,
+
+    though never one lent while its PR item waits.
+
+    An item with only its own Start now leaves a PR item its kept slot,
+
+    and goes over the limit as above.
+
     Floor shows the count beside the WIP number.
 
     <span class="tag call">My call</span></li>
@@ -1343,11 +1355,61 @@ stateDiagram-v2
 
     The board's own order of its items plays no part in the claim order.
 
-    Only the item's own label counts:
+    Only the item's own label marks it a bug item:
 
     an item that takes its priority or group from a bug item doesn't take its label,
 
     and Floor and Run detail mark only the item that carries it (PBI 378).
+
+    An item that an unfinished bug item depends on,
+
+    directly or down a chain of open dependencies, a Failed one included,
+
+    is ordered among the bug items all the same,
+
+    though neither page marks it as one (PBI 1080).
+
+    An item that an item marked Start now depends on,
+
+    directly or down a chain of open dependencies, a Failed one included,
+
+    counts as Start now too,
+
+    with no override of its own,
+
+    while the marked item keeps its Start now,
+
+    stays live and still depends on it (PBI 1080).
+
+    So the far end of a chain is claimed first,
+
+    then the next item once it is Done,
+
+    up to the item the owner marked.
+
+    A hold or the readiness gate still keeps such an item out,
+
+    and the marked item waits with it,
+
+    but a hold keeps out only the item it is on.
+
+    Floor's "Production Line" row for such an item says "Start now from #N",
+
+    naming each marked item it comes from,
+
+    and Run detail of an item marked Start now lists its open dependencies under "Open dependencies",
+
+    each with whether it starts now or what it waits for,
+
+    CI on its PR included, as Floor's row for it says,
+
+    and links each to its own repo.
+
+    A blocker the factory holds no item for is listed by its issue number,
+
+    as waiting for its issue to close.
+
+    Priority and the final-stage group still stop at a Failed item.
 
     Floor's "Production Line" lists the items in this order,
 
@@ -3332,6 +3394,18 @@ stateDiagram-v2
       it passes,
 
       and this stage hands the PR back once its review passes (PBI 258).
+
+      An address run whose agent runs passes only when the agent ends with the stage's completion result.
+
+      When the agent ends any other way,
+
+      such as by stopping to ask for instructions, stopping after a tool call was denied, running out of turns or ending with no completion result,
+
+      the attempt fails.
+
+      The failed attempt keeps the agent's last message as its reason.
+
+      Each tool call denied during an address attempt goes on that attempt's record (#545).
 
       The webhook can't see a review's line comments,
 
@@ -5427,11 +5501,31 @@ Feature: Export invoices to CSV
 
     So a cell run that names one of the factory's agents passes the factory's own definition in the run's options.
 
+    In the address stage, the addresser may read the output of the test command it runs:
+
+    its stdout and stderr, and the test result and log files that command writes in the work tree.
+
+    That is the only access the stage gains, so writes outside the work tree and network access stay as they are (#545).
+
     The Agent SDK ranks a definition passed that way above any <code>.claude/agents/</code> file of the same name (<a href="https://code.claude.com/docs/en/agent-sdk/subagents" target="_blank" rel="noopener">Agent SDK subagents</a>,
 
     "Filesystem-based definition"),
 
     so the self-review and address stages run the factory's reviewer and addresser whatever the checkout holds (PBI 96).</li>
+
+    <li><b>How an address attempt's addresser says it finished.</b>
+
+    The stage's completion result is the line <code>ADDRESS DONE</code>, last in the addresser's last message, once it has worked every comment and committed.
+
+    An unfinished attempt's commits stay in the checkout unpushed, so the next attempt carries on from them.
+
+    They count as the addresser's fix: whether the addresser changed what CI runs on is judged against the tip address last pushed, not the attempt's start, so CI failing on commits an unfinished attempt left is retried in address, not sent back to Green.
+
+    The denied tool calls on the attempt's record come from the result message's <code>permission_denials</code>,
+
+    or, for a call stopped before its result, as at the stage's time limit, from the <code>permission_denied</code> messages it streamed.
+
+    A background test run the cell took over for the agent isn't one of them; one the cell refused is (#545).</li>
 
     <li><b>The PR reviewer only comments.</b>
 
@@ -7907,6 +8001,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       answered ones and the final-stage group included.
 
+      An item it depends on,
+
+      down the chain,
+
+      counts as Start now while it does (PBI 1080).
+
       Move up and Move down fit a Queued or answered item,
 
       and move it one place among the items it's ordered with,
@@ -8557,6 +8657,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
+    Its acceptance criteria ask for each failed check,
+
+    and each failing test its log names,
+
+    to pass on every run,
+
+    so the same cause can't break <code>main</code> again,
+
+    and say that a CI run passing on a re-run doesn't meet them (#1058).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
@@ -8596,6 +8706,32 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and the scheduler claims items under the WIP limit again,
 
     the bug item's cell counting as running.
+
+    A re-run of the broken commit that passes clears the break too,
+
+    as when a flaky test broke <code>main</code>.
+
+    When the break clears with no change of the bug item merged,
+
+    the bug item stays open and where it is in the queue,
+
+    and the factory comments once on its issue,
+
+    naming the commit <code>main</code> is green at and saying the cause still stands (#1058).
+
+    A bug item that was withdrawn gets no comment unless it's re-queued.
+
+    From then on the bug item is ordered as any bug item is,
+
+    as if it carried the "bug" label,
+
+    and other items are claimed beside it.
+
+    When the break clears because the bug item's own change merged and CI passed on it,
+
+    the bug item moves on as any merged item does,
+
+    with no comment.
 
     A break recorded with no item charged gets no bug item,
 
@@ -10608,11 +10744,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       message,
 
-      failure_reason.
+      failure_reason,
+
+      finished,
+
+      denied_tools.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
-      Any other attempt's is null.</td></tr>
+      Any other attempt's is null.
+
+      An address attempt's <code>finished</code> says whether its addresser ended with the stage's completion result,
+
+      and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL or unpaired surrogate replaced by U+FFFD.
+
+      Both are null for any other stage's attempt (#545).</td></tr>
 
       <tr><td>readiness_check</td>
 

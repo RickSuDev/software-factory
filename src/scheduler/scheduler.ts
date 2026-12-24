@@ -11,7 +11,7 @@ import type { ItemEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent, type Actor } from "../store/events.ts";
 import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
-import { claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
+import { CLAIM_KEYS, claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { prGone } from "../store/pr-gone.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
@@ -23,7 +23,7 @@ import type { CellExit, Launcher } from "./launcher.ts";
 import { checkStalls, STALL_TIMEOUT_MS } from "./stall.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
-import { bugItem, compareWithParent, type FailedCheck } from "./main-break.ts";
+import { bugItem, causeStandsComment, compareWithParent, type FailedCheck } from "./main-break.ts";
 import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
@@ -430,8 +430,9 @@ type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | 
  * merge broke main: the item is Failed, the break is recorded and the factory files one bug item for it. When the first
  * parent failed the same checks, main was already red: the item stays Accepted and waits on main, and is Done once CI
  * passes on a later main commit, which also clears every break before it. The exception is the bug item of a standing
- * break: its merge is the fix for main, so main still red after it fails the item. Exported for PBI 255's steps, which run it
- * after each poll.
+ * break: its merge is the fix for main, so main still red after it fails the item. A break that clears with no change of
+ * its bug item merged leaves the bug item where it is and comments once on its issue that the cause still stands
+ * (#1058). Exported for PBI 255's steps, which run it after each poll.
  */
 export async function pollMergedCi(d: MergedCiDeps) {
   // One read of each commit's status per pass, however many items and breaks ask about it.
@@ -764,9 +765,18 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
   for (const b of breaks.rows) {
     await isolated(`checking whether ${b.merge_sha}'s break cleared`, async () => {
       const green = await greenSince(repoName(b.repo_url), b.branch, b.merge_sha);
-      if (green) await d.pool.query("update main_break set cleared_at = $2, cleared_sha = $3 where id = $1", [b.id, d.now, green]);
+      // #1058: a break that cleared with no change of its bug item merged owes the bug item's issue a comment. A bug item
+      // the poller hasn't brought in yet has no run, so nothing of it merged: its comment waits until the break links it.
+      if (green) {
+        await d.pool.query(
+          `update main_break set cleared_at = $2, cleared_sha = $3,
+             cause_comment_due = bug_item_id is null or not exists (select from run where run.item_id = main_break.bug_item_id and run.merge_sha is not null)
+           where id = $1`,
+          [b.id, d.now, green]);
+      }
     });
   }
+  await commentCauseStands(d);
   const waiting = await d.pool.query<{ item_id: string; run_id: string; merge_sha: string; pr_number: number | null; branch: string; repo_url: string; files: string[] | null; requeued: boolean }>(
     `select i.id as item_id, r.id as run_id, r.merge_sha, r.pr_number, r.waits_on_branch as branch, repo.url as repo_url, r.locked_files as files,
        (select e.payload->>'event' from event e where e.item_id = i.id and e.kind = 'transition' and e.payload->>'to' = 'Accepted'
@@ -788,6 +798,27 @@ async function settleBranches(d: MergedCiDeps, greenSince: GreenSince) {
         return;
       }
       await passedOnMain(d, row, (c) => c.query("update run set features_missing = null where id = $1", [row.run_id]));
+    });
+  }
+}
+
+/**
+ * #1058: comments once on the issue of each bug item whose break cleared with no change of it merged, naming the commit
+ * the branch is green at and saying the cause still stands. The bug item stays where it is, open and in the queue, so
+ * the flaky test that broke the branch gets fixed. The break's id keys the comment, so a retry posts it once, and one
+ * that fails is tried again on the next pass. A withdrawn (Abandoned) bug item gets no comment while it stays withdrawn:
+ * its issue is closed. The flag stays set, so one re-queued later still gets it.
+ */
+async function commentCauseStands(d: MergedCiDeps) {
+  const due = await d.pool.query<{ id: string; branch: string; merge_sha: string; cleared_sha: string; source_id: string; external_id: string }>(
+    `select b.id, b.branch, b.merge_sha, b.cleared_sha, i.source_id, i.external_id
+     from main_break b join item i on i.id = b.bug_item_id where b.cause_comment_due and i.state <> 'Abandoned' order by b.cleared_at`,
+  );
+  for (const b of due.rows) {
+    await isolated(`commenting that ${b.merge_sha}'s cause still stands`, async () => {
+      const body = causeStandsComment({ branch: b.branch, greenSha: b.cleared_sha, mergeSha: b.merge_sha });
+      await d.backlogFor(b.source_id).comment(b.external_id, body, `break-cleared:${b.id}`);
+      await d.pool.query("update main_break set cause_comment_due = false where id = $1", [b.id]);
     });
   }
 }
@@ -818,7 +849,8 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * while the open factory PRs are below review_capacity. Each item is tried at most once a tick, so one a pin failure or
  * a failed start sent back to Queued is never claimed twice in one tick, and either ends the starts of other work.
  * A Start now item is the exception to the limit and to review_capacity: it's claimed on the tick, in a cell over the
- * limit if every slot is taken, and counts as running (PBI 712).
+ * limit if every slot is taken, and counts as running (PBI 712). PBI 1080: so is an item that an item marked Start now
+ * depends on, directly or down a chain (CLAIM_KEYS), while that item keeps its Start now and still depends on it.
  * PBI 735: the slot kept for a PR item waiting on CI is lent to the next item in claim order, at or over review_capacity
  * too, though there never to an item whose run resumes at open-pr. Once CI on the lender's PR finishes and no slot is
  * free, the tick recalls the loan. PBI 897: so is the slot kept for an InReview PR item waiting on a reviewer, recalled
@@ -831,14 +863,11 @@ async function startNext(d: TickDeps, result: TickResult) {
   )).rows[0];
   if (policy.usage_paused_until && policy.usage_paused_until > d.now) return;
   const counts = (await d.pool.query<{ running: number; running_start_now: number; resuming: boolean; start_now: boolean; broken: boolean }>(
-    `select
+    `${CLAIM_KEYS} select
        exists (select from main_break where cleared_at is null and bug_item_id is not null) as broken,
        (select count(*)::int from item where state = 'InProgress') as running,
-       (select count(*)::int from item i where i.state = 'InProgress' and exists (select from override o where o.scope = 'item'
-         and o.kind = 'start_now' and o.target_id = i.id and o.cleared_at is null and (o.expires_at is null or o.expires_at > now())))
-         as running_start_now,
-       exists (select from override o join item i on i.id = o.target_id where o.scope = 'item' and o.kind = 'start_now'
-         and o.cleared_at is null and (o.expires_at is null or o.expires_at > now()) and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
+       (select count(*)::int from item i join claim_key k on k.id = i.id where i.state = 'InProgress' and k.sn) as running_start_now,
+       exists (select from item i join claim_key k on k.id = i.id where k.sn and i.state in ('Queued', 'SignOff', 'NeedsInput')) as start_now,
        exists (select from run where ended_at is null and resume_at > $1) as resuming`,
     [d.now],
   )).rows[0];
@@ -912,6 +941,23 @@ async function claimFree(
   }
   const work = free > 0 ? (await lendingWork(d.pool, skip)).filter((w) => !gone.has(w.id)) : [];
   const share = shareSlots(free, work, policy.review_capacity);
+  // PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead
+  // of the slots kept for PR work and the rest, as it comes first in the claim order. One that keeps a slot itself takes
+  // its own; any other takes first a slot the rest would take, then the last kept one. A slot lent while its PR item
+  // waits is never one (PBI 735). An item with only its own Start now takes none of them: as under PBI 712 it's claimed
+  // over the limit below, so a PR item still takes its kept slot. One that finds no free slot is claimed there too.
+  if (counts.start_now && !counts.broken) {
+    while (share.others + share.kept.length > 0) {
+      const claimed: { id?: string } = {};
+      const outcome = await startOne(d, { startNowOnly: true, startNowFromOnly: true, skip: tried }, result, claimed);
+      if (outcome === "halt") return;
+      if (outcome === "none") break;
+      const own = claimed.id === undefined ? -1 : share.kept.indexOf(claimed.id);
+      if (own >= 0) share.kept.splice(own, 1);
+      else if (share.others > 0) share.others--;
+      else share.kept.pop();
+    }
+  }
   // A kept slot whose item can't be claimed now, one held by a running dependency say, stays empty. Each item is tried once.
   for (const id of share.kept) await startOne(d, { only: [id], skip: tried }, result);
   const others = new Set([...tried, ...work.map((w) => w.id)]);
@@ -996,16 +1042,16 @@ async function recallLoans(d: TickDeps, wip: number, skip: Set<string> | undefin
 /** Main-red bug-only claims (PBI 562), the items passed over while CI on their stage's commit still runs (PBI 515),
  * the one PR item a kept slot may take (PBI 711), Start now claims over the limit (PBI 712), and a claim into a lent
  * slot (PBI 735). */
-type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
+type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?: boolean; skip: Set<string>; only?: string[]; lentBy?: string; lentDuringReview?: boolean; noOpenPr?: boolean; noStartNow?: boolean };
 
 /**
  * Claims and starts one cell. "none" when nothing is claimable, and "halt" when a pin or a start failed, so nothing
- * more should start this tick.
+ * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started.
  */
-async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult): Promise<"started" | "none" | "halt"> {
+async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
   let started: string | null | false;
   try {
-    started = await claimAndStart(d, opts);
+    started = await claimAndStart(d, opts, claimed);
   } catch (e) {
     if (!(e instanceof PinError)) throw e;
     // The claim rolled back. Held, the item can't come first in line again, so it never blocks the items behind it.
@@ -1040,10 +1086,11 @@ class PinError extends Error {
  * fails moves the item out of InProgress, which raises the generation past anything the launcher might have begun.
  * Null when nothing is claimable, and false when the start failed.
  */
-async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | null | false> {
+async function claimAndStart(d: TickDeps, opts: ClaimOpts, out: { id?: string } = {}): Promise<string | null | false> {
   const claimed = await claimAndPin(d, opts);
   if (!claimed) return null;
   const { claim, env } = claimed;
+  out.id = claim.itemId;
   let name: string;
   try {
     name = await d.launcher.start(env);

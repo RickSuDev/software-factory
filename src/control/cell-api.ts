@@ -772,17 +772,22 @@ const routes: Record<string, Route> = {
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
     // #1102: the question Green or the PR addresser stopped at and the owner's answer, for the brief of the claim's first
-    // agent, until an attempt briefed with it passes. Of two unused answers, only the newer.
+    // agent, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
+    // unused answers, only the newer.
     const answered = answerForBrief(
       (await c.query<{ kind: string; body: string; asked_at: Date; answer: string; answered_at: Date }>(
         `select kind, body, asked_at, answer, answered_at from question
          where item_id = $1 and asked_at >= $2 and answer is not null and answered_at is not null`,
         [run.item_id, run.started_at],
       )).rows.map((q) => ({ kind: q.kind, body: q.body, askedAt: q.asked_at.toISOString(), answer: q.answer, answeredAt: q.answered_at.toISOString() })),
-      (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null }>(
-        "select stage_id, attempt, status, answered_at from stage_run where run_id = $1 and answered_at is not null",
-        [run.run_id],
-      )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null })),
+      // Every attempt, since the one that takes over a briefed attempt's CI wait and passes carries no answeredAt.
+      (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean }>(
+        `select s.stage_id, s.attempt, s.status, s.answered_at,
+           exists (select from event e where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+                     and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as ci_pending
+         from stage_run s where s.run_id = $1`,
+        [run.run_id, run.item_id],
+      )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null, ciPending: a.ci_pending })),
     );
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address

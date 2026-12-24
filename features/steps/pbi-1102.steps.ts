@@ -25,8 +25,9 @@
 //   claim's decision; and the review threads that reach the cell (`trustedComments`).
 // - The contract this item adds, which the fake control plane reads. The context's `answered` is the question, the
 //   owner's answer and the answer's time, `{ question, answer, at }`, that src/core/answered-question.ts picks from the
-//   run's questions and its ended attempts: the cell API hands it on until an attempt briefed with it passes, and of
-//   two unused answers only the newer. An attempt whose agent's brief carried an answer reports the answer's time as
+//   run's questions and its ended attempts: the cell API hands it on until an attempt briefed with it passes, itself
+//   or, when it stopped on running CI, through a later attempt of its stage that passes, and of two unused answers only
+//   the newer. An attempt whose agent's brief carried an answer reports the answer's time as
 //   `answeredAt` on its ended `/stage` report, which is how the control plane knows the answer was used.
 // - Questions. The engine has no way yet for Green or the PR addresser to ask a question in their own words, so "Green
 //   asked the question <q> and the item moved to Needs input" and "the PR addresser asked the question <q> at address"
@@ -73,7 +74,9 @@
 // - "Green started afresh at <c>" when the first call of Green's agent in the claims the When ran had the branch's
 //   head at <c>, and no claim of those took up a CI wait at green.
 //
-// Given and When only set up and record: a setup that went wrong is kept, and every Then fails on it first.
+// Given and When only set up and record: a setup that went wrong is kept, and every Then fails on it first. A Given
+// that runs a claim and names how it ended ("ran no agent and ended while CI ... was still running", "Green was briefed
+// with that answer, passed, and pushed <c>") checks that in the claim's calls and the agents it ran, and fails there.
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -315,7 +318,8 @@ function contextNow(world: object): Record<string, unknown> {
   }
   const questions: RunQuestion[] = m.questions.map((q) => ({ kind: "needs_input", body: q.body, askedAt: q.askedAt, answer: q.answer, answeredAt: q.answeredAt }));
   const attempts: RunAttempt[] = all.filter((x) => x.route === "/stage" && x.body.status !== "started")
-    .map((x) => ({ stageId: String(x.body.stageId), attempt: Number(x.body.attempt ?? 0), status: String(x.body.status), answeredAt: typeof x.body.answeredAt === "string" ? x.body.answeredAt : null }));
+    .map((x) => ({ stageId: String(x.body.stageId), attempt: Number(x.body.attempt ?? 0), status: String(x.body.status), answeredAt: typeof x.body.answeredAt === "string" ? x.body.answeredAt : null,
+      ciPending: x.body.status === "stopped" && !!x.body.ciPending }));
   const answered = answerForBrief(questions, attempts);
   return {
     trustedComments: (run.context?.trustedComments as unknown[]) ?? [],
@@ -611,21 +615,46 @@ Given("the PR reviewer found {string} on its next review", function (body: strin
 
 // ---- the claims ----
 
+/** The claim ran no agent and ended on a stopped attempt whose `ciPending` names the commit, `label`'s when given. */
+function ranNoAgentAndWaited(world: object, c: Claim, label?: string) {
+  const m = mine(world);
+  assert.equal(c.error, null, `claim ${c.n} failed: ${c.error instanceof Error ? c.error.stack : String(c.error)}`);
+  const ran = m.agents.filter((a) => a.claim === c.n);
+  assert.deepEqual(ran.map((a) => `${a.stage}: ${a.agent ?? "Green"}`), [], `claim ${c.n} ran an agent`);
+  const end = ending(c);
+  assert.ok(end?.route === "/stage" && end.body.status === "stopped" && end.body.ciPending,
+    `claim ${c.n} didn't end on a stopped attempt with ciPending; it ended on ${JSON.stringify(end?.body)}`);
+  if (label !== undefined) assert.equal(end.body.ciPending.sha, sha(world, label), `claim ${c.n} waited on CI on another commit than "${label}"`);
+}
+
 Given("the next claim's cell ran from green, ran no agent, and ended while CI was still running", LONG, async function () {
-  await runClaim(this, "next");
+  const c = await runClaim(this, "next");
+  assert.equal(c.from, "green", `the next claim ran from ${c.from}, not from green`);
+  ranNoAgentAndWaited(this, c);
 });
 
-Given("the next claim ran no agent and ended while CI on {string} was still running", LONG, async function (_label: string) {
-  await runClaim(this, "next");
+Given("the next claim ran no agent and ended while CI on {string} was still running", LONG, async function (label: string) {
+  ranNoAgentAndWaited(this, await runClaim(this, "next"), label);
 });
 
-Given("the next {int} claims each ran no agent and ended while CI on {string} was still running", LONG, async function (n: number, _label: string) {
-  for (let i = 0; i < n; i++) await runClaim(this, "next");
+Given("the next {int} claims each ran no agent and ended while CI on {string} was still running", LONG, async function (n: number, label: string) {
+  for (let i = 0; i < n; i++) ranNoAgentAndWaited(this, await runClaim(this, "next"), label);
 });
 
 Given("the next claim's Green was briefed with that answer, passed, and pushed {string}", LONG, async function (label: string) {
-  mine(this).labelGreen = label;
-  await runClaim(this, "next");
+  const m = mine(this);
+  const answer = [...m.questions].filter((q) => q.answeredAt).sort((a, b) => Date.parse(b.answeredAt!) - Date.parse(a.answeredAt!))[0]?.answer;
+  assert.ok(answer, "no question was answered before the next claim");
+  m.labelGreen = label;
+  const c = await runClaim(this, "next");
+  assert.equal(c.error, null, `claim ${c.n} failed: ${c.error instanceof Error ? c.error.stack : String(c.error)}`);
+  const briefs = m.agents.filter((a) => a.claim === c.n && a.stage === "green" && !a.agent);
+  assert.ok(briefs.length > 0, `Green's agent never ran in claim ${c.n}`);
+  assert.ok(briefs[0].prompt.includes(answer), `Green's brief in claim ${c.n} doesn't hold the answer "${answer}"`);
+  assert.ok(c.calls.some((x) => x.route === "/stage" && x.body.stageId === "green" && x.body.status === "passed"), `Green didn't pass in claim ${c.n}`);
+  const s = sha(this, label);
+  const origin = cell(this).origin;
+  assert.doesNotThrow(() => git(origin, "merge-base", "--is-ancestor", s, BRANCH), `"${label}" (${short(s)}) wasn't pushed to ${BRANCH}`);
 });
 
 When(/^the claim after (that|those) runs from green$/, LONG, async function (which: string) {

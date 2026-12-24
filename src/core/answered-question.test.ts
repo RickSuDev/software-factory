@@ -57,3 +57,22 @@ test("the attempt's note says its brief carried the owner's answer, and when the
   assert.match(n, /brief.*answer|answer.*brief/);
   assert.match(n, /2026-12-20T10:15:00Z/);
 });
+
+const ci = (attempt: RunAttempt): RunAttempt => ({ ...attempt, ciPending: true });
+
+test("a briefed attempt that stopped on pending CI uses the answer once a later attempt of its stage passes", () => {
+  const qs = [q("Which?", "This one.", "2026-12-20T10:15:00Z")];
+  assert.equal(answerForBrief(qs, [ci(a("stopped", "2026-12-20T10:15:00Z", "green", 1)), a("passed", null, "green", 2)]), null);
+});
+
+test("a briefed attempt stopped on pending CI keeps the answer while its stage hasn't passed since", () => {
+  const qs = [q("Which?", "This one.", "2026-12-20T10:15:00Z")];
+  assert.equal(answerForBrief(qs, [ci(a("stopped", "2026-12-20T10:15:00Z", "green", 2))])?.answer, "This one.");
+  assert.equal(answerForBrief(qs, [ci(a("stopped", "2026-12-20T10:15:00Z", "green", 2)), a("passed", null, "green", 1)])?.answer, "This one.");
+  assert.equal(answerForBrief(qs, [ci(a("stopped", "2026-12-20T10:15:00Z", "green", 1)), a("passed", null, "pr-review", 2)])?.answer, "This one.");
+});
+
+test("a briefed attempt stopped for another reason keeps the answer when a later attempt passes unbriefed", () => {
+  const qs = [q("Which?", "This one.", "2026-12-20T10:15:00Z")];
+  assert.equal(answerForBrief(qs, [a("stopped", "2026-12-20T10:15:00Z", "green", 1), a("passed", null, "green", 2)])?.answer, "This one.");
+});

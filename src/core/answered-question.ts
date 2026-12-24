@@ -2,7 +2,9 @@
 // moves to Needs input with a question, and the owner answers it on the item. The first agent that runs after the
 // answer gets the question and the answer in its brief, through the context's `answered`. The answer counts as used
 // once an attempt whose agent was briefed with it passes: that attempt's report names the answer's time as
-// `answeredAt`. Until then each claim's context hands it on, so a claim that only waits on CI, a push that cancels CI
+// `answeredAt`. A briefed attempt that ended its claim while CI on its push was still running passes only in the claim
+// that takes over that CI wait, in a later attempt of the same stage with no agent and no `answeredAt`; that pass uses
+// the answer too. Until then each claim's context hands it on, so a claim that only waits on CI, a push that cancels CI
 // on the commit the item waited on and a failed attempt's retry don't drop it. Of two unused answers, only the newer
 // one is handed on.
 import { fenced } from "./fence.ts";
@@ -25,6 +27,8 @@ export type RunAttempt = {
   attempt: number;
   status: string;
   answeredAt?: string | null;
+  /** The attempt ended its claim while CI on the commit it pushed was still running (its ci_pending transition). */
+  ciPending?: boolean;
 };
 
 /** The question and the owner's answer a claim's agent is briefed with, and when the owner answered. */
@@ -35,7 +39,8 @@ const ms = (t: string | null | undefined) => (t ? Date.parse(t) : Number.NaN);
 
 /**
  * The answered question the next claim's agents are briefed with: the run's newest answered Needs-input question,
- * unless an attempt briefed with its answer has passed. Null when there is none. A sign-off question's answer is
+ * unless an attempt briefed with its answer has passed, or stopped on pending CI before a later attempt of its stage
+ * passed. Null when there is none. A sign-off question's answer is
  * Specify's decision, which reaches its brief another way.
  */
 export function answerForBrief(questions: RunQuestion[], attempts: RunAttempt[]): AnsweredQuestion | null {
@@ -44,7 +49,10 @@ export function answerForBrief(questions: RunQuestion[], attempts: RunAttempt[])
     .sort((a, b) => ms(b.answeredAt) - ms(a.answeredAt))[0];
   if (!newest) return null;
   const at = ms(newest.answeredAt);
-  if (attempts.some((a) => a.status === "passed" && ms(a.answeredAt) === at)) return null;
+  const briefed = attempts.filter((a) => ms(a.answeredAt) === at);
+  if (briefed.some((a) => a.status === "passed")) return null;
+  const passedAfter = (b: RunAttempt) => attempts.some((a) => a.status === "passed" && a.stageId === b.stageId && a.attempt > b.attempt);
+  if (briefed.some((b) => b.status === "stopped" && b.ciPending && passedAfter(b))) return null;
   return { question: newest.body, answer: newest.answer!, at: newest.answeredAt! };
 }
 

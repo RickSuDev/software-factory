@@ -1159,6 +1159,29 @@ describe("cell API", dbTest, () => {
     assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 3, status: "passed", answeredAt: "not a time" })).status, 400);
   });
 
+  // #1102: Green's work usually passes only in the claim that takes over its CI wait, with no agent and no answeredAt.
+  test("a briefed attempt that stopped on running CI uses the answer once the claim that takes over its wait passes (#1102)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    await db.pool.query(
+      "insert into question (item_id, kind, body, answer, decision, answered_at) values ($1, 'needs_input', 'Which?', 'This one.', 'answer', '2099-01-01T12:30:00Z')",
+      [cell.itemId],
+    );
+    const want = { question: "Which?", answer: "This one.", at: "2099-01-01T12:30:00.000Z" };
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2099-01-01T12:30:00Z",
+      ciPending: { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" }, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const send2 = (method: string, route: string, body?: unknown) => send(next.runId, runToken(secret, next.runId, next.generation), method, route, body);
+    const ctx = (await send2("GET", "/context")).body;
+    assert.deepEqual(ctx.answered, want, "the claim that only waits on CI still carries the answer");
+    assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" })).status, 200);
+    assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "passed" })).status, 200);
+    assert.equal((await send2("GET", "/context")).body.answered, undefined, "the pass that took over the briefed attempt's wait used the answer");
+  });
+
   test("a claim at address after the pending-CI question was answered keeps the reviews-seen mark and gets address's threads back (#941, #808)", async () => {
     const cell = await claimed("address");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);

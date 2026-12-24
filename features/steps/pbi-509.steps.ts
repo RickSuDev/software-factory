@@ -1,4 +1,5 @@
-// Step definitions for features/pbi-509-shell-wrapped-test-run-is-a-test-run.feature.
+// Step definitions for features/pbi-509-shell-wrapped-test-run-is-a-test-run.feature, and for
+// features/pbi-841-ansi-quoted-or-double-dash-shell-test-run.feature, whose scenarios read the same way (#841).
 //
 // The scenarios run PBI 437's harness: PBI 18's engine against a fake control plane, agent and repo, with the stand-in
 // test runs first on PATH and the fake clock. Stand-ins answer for `npm`, `npx` and `pytest`; each follows the plan of
@@ -14,7 +15,7 @@
 // on that suite's log, as PBI 437's agent does, and the stage goes on when the cell aborts the call.
 //
 // A scenario with no "the cell runs Green" or "the cell runs Red" step runs the cell in its "calls Bash" step.
-import { Before, Given, Then, When } from "@cucumber/cucumber";
+import { Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
@@ -45,6 +46,10 @@ type Ctx = {
   own: { command: string; background: boolean }[];
   /** The refusal the Given's earlier, unwrapped call heard, and its command. */
   first: { command: string; heard: string } | null;
+  /** The type of the step running now, from its keyword: "Context", "Action" or "Outcome". */
+  stepType: string | null;
+  /** Whether a "the cell refuses the call" step among the scenario's When steps left its check to the Thens (PBI 841). */
+  refusalOwed: boolean;
 };
 
 function x(world: object): Ctx {
@@ -82,7 +87,7 @@ done
 exec /bin/sh "$@"
 `;
 
-Before({ tags: "@pbi-509" }, function ({ pickle }) {
+Before({ tags: "@pbi-509 or @pbi-841" }, function ({ pickle }) {
   const m = setUp437(this);
   for (const sh of ["bash", "zsh"]) {
     writeFileSync(join(m.bin, sh), FAKE_SHELL);
@@ -90,8 +95,12 @@ Before({ tags: "@pbi-509" }, function ({ pickle }) {
   }
   (this as { pbi509?: Ctx }).pbi509 = {
     runsLater: pickle.steps.some((s) => /^the cell runs (Green|Red)$/.test(s.text)),
-    input: null, decision: null, heard: null, handed: [], own: [], first: null,
+    input: null, decision: null, heard: null, handed: [], own: [], first: null, stepType: null, refusalOwed: false,
   };
+});
+
+BeforeStep({ tags: "@pbi-509 or @pbi-841" }, function ({ pickleStep }) {
+  x(this).stepType = pickleStep.type ?? null;
 });
 
 /** The agent's Bash call, made through the cell's hook. It says whether the agent then waits on a suite's log. */
@@ -195,9 +204,20 @@ function ran(world: object, suite: string): string | null {
 
 // ---- Then ----
 
+// Written under a When, as in "When ... And the cell refuses the call", the step is part of what happens, not what it
+// checks: it leaves the refusal to the scenario's first Then that reads the run, which checks it before its own claim.
 Then("the cell refuses the call", function () {
-  refused(made(this));
+  const me = made(this);
+  if (me.stepType === "Action") { me.refusalOwed = true; return; }
+  refused(me);
 });
+
+/** The refusal a When's "the cell refuses the call" left to the Thens, checked once. */
+function owed(me: Ctx): void {
+  if (!me.refusalOwed) return;
+  me.refusalOwed = false;
+  refused(me);
+}
 
 Then("the cell does not refuse the call", function () {
   const me = made(this);
@@ -265,6 +285,7 @@ Then("the refusal it hears says the same as the first, with only the command cha
 
 Then(/^no "([^"]+)" is running$/, function (suite: string) {
   const me = made(this);
+  owed(me);
   const own = me.own.find((o) => o.background && o.command.includes(suite));
   assert.equal(own, undefined, `"${suite}" is running in the agent's own shell, from \`${own?.command}\`, where no limit reaches it`);
   for (const e of entries(mine(this)).filter((e) => e.cmd === key(suite) && e.event === "started")) {
@@ -277,7 +298,7 @@ Then(/^no "([^"]+)" is running$/, function (suite: string) {
 });
 
 Then(/^(Green|Red) is not waiting on the log of "([^"]+)"$/, function (stage: string, suite: string) {
-  made(this);
+  owed(made(this));
   const w = mine(this).wait;
   assert.ok(!w || w.how === "none" || w.how === "aborted" || w.how === "line", `${stage}'s agent is waiting on the log of "${suite}", which its own shell runs, and the stage never went on`);
 });

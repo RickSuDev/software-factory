@@ -520,20 +520,28 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.pendingChecksOnSha("o/r", "abc"), ["ci", "e2e", "deploy/preview"]);
   });
 
-  test("commitStatusesOnSha names each commit status by context with its state, and none when none reported (#725)", async () => {
+  test("reportedChecksOnSha names each check run and commit status with whether it is unfinished, reads no log, and none when none reported (#725)", async () => {
     const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 7, name: "lint", status: "completed", conclusion: "failure", app: { slug: "github-actions" } },
+        { name: "e2e", status: "queued", conclusion: null },
+      ] }),
       "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 2, statuses: [
         { context: "deploy/preview", state: "pending" },
         { context: "license", state: "error" },
       ] }),
     });
-    assert.deepEqual(await host.commitStatusesOnSha!("o/r", "abc"), [
-      { context: "deploy/preview", state: "pending" },
-      { context: "license", state: "error" },
+    assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), [
+      { name: "lint", pending: false }, { name: "e2e", pending: true },
+      { name: "deploy/preview", pending: true }, { name: "license", pending: false },
     ]);
-    assert.equal(calls[0].params.ref, "abc");
-    const none = stubGitHub({ "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 0, statuses: [] }) });
-    assert.deepEqual(await none.host.commitStatusesOnSha!("o/r", "abc"), []);
+    assert.equal(calls.length, 2, "a failed Actions job's log isn't downloaded");
+    assert.ok(calls.every((c) => c.params.ref === "abc"));
+    const none = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 0, statuses: [] }),
+    });
+    assert.deepEqual(await none.host.reportedChecksOnSha!("o/r", "abc"), []);
   });
 
   test("requiredChecks names the checks a branch's protection and rulesets require, once each, and none when neither does (#725)", async () => {

@@ -4,7 +4,7 @@ import { TimedOctokit } from "./timed.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type CommitStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, type ReportedCheck, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -353,11 +353,18 @@ async function pendingChecksOn(gh: GitHubClient, r: { owner: string; repo: strin
   return [...runs.filter((c) => c.status !== "completed").map((c) => c.name), ...statuses.filter((s) => s.state === "pending").map((s) => s.context)];
 }
 
-/** #725: each commit status on the sha, by context, as the combined status lists it, apart from its check runs. */
-async function statusesOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<CommitStatus[]> {
-  // ponytail: the combined status's first page, as pendingChecksOn reads.
-  const statuses = ((await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha })).data.statuses ?? []) as { context: string; state: string }[];
-  return statuses.map((s) => ({ context: s.context, state: (["success", "failure", "error"].includes(s.state) ? s.state : "pending") as CommitStatus["state"] }));
+/**
+ * #725: each check run and commit status on the sha, by name, and whether it is unfinished, from the check runs and the
+ * combined status alone: two requests, and no job's log, however many checks failed.
+ */
+async function reportedOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<ReportedCheck[]> {
+  // ponytail: one page of 100 check runs and the combined status's statuses, as pendingChecksOn reads.
+  const [runs, statuses] = await Promise.all([
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 }).then((x) => x.data.check_runs as { name: string; status: string }[]),
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string; state: string }[]),
+  ]);
+  return [...runs.map((c) => ({ name: c.name, pending: c.status !== "completed" })),
+    ...statuses.map((s) => ({ name: s.context, pending: !["success", "failure", "error"].includes(s.state) }))];
 }
 
 /**
@@ -552,8 +559,8 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       return namedChecksOn(await client(), split(repo), sha);
     },
 
-    async commitStatusesOnSha(repo, sha) {
-      return statusesOn(await client(), split(repo), sha);
+    async reportedChecksOnSha(repo, sha) {
+      return reportedOn(await client(), split(repo), sha);
     },
 
     async requiredChecks(repo, branch) {

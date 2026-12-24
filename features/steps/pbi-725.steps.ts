@@ -24,7 +24,7 @@
 //   the ones still queued or in progress, and `checksOnSha` answers as GitHub's check runs do: failure when one failed
 //   (a timed-out run fails), else pending while one is unfinished, else cancelled when one was, else success. A queued
 //   check run reads as one in progress: both are unfinished.
-// - Commit statuses are the fake repo host's `statuses` by `repo@sha`, which `commitStatusesOnSha` answers. They don't
+// - Commit statuses are the fake repo host's `statuses` by `repo@sha`, which `reportedChecksOnSha` names. They don't
 //   change what `checksOnSha` says, as GitHub's check runs don't count them, but `pendingChecksOnSha` lists a pending
 //   one. A status that becomes success or error is final.
 // - "The PR's branch rules require the checks ..." are the fake repo host's `branchRules` for the PR's base, main, which

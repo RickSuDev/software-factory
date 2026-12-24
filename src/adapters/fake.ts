@@ -184,8 +184,9 @@ type PostedReview = { repo: string; prNumber: number; commitSha: string; body: s
  * PBI 255: each commit's check runs by `repo@sha` in `runs`, a check's log by `repo@sha:check` in `logs`, and each
  * commit's first parent by `repo@sha` in `parents`.
  * #725: each commit's commit statuses by `repo@sha` in `statuses`, which pendingChecksOnSha lists while pending, as
- * GitHub's does, each branch's required checks by `repo@branch` in `branchRules`, and in `unreadable` each `repo@sha`
- * whose CI the host can't read: every read of CI on it rejects.
+ * GitHub's does, and reportedChecksOnSha names along with the check runs of `ciChecks` and `pendingChecks`, each
+ * branch's required checks by `repo@branch` in `branchRules`, and in `unreadable` each `repo@sha` whose CI the host
+ * can't read: every read of CI on it rejects.
  */
 export function fakeRepoHost(): RepoHost & {
   prs: FakePr[];
@@ -318,9 +319,13 @@ export function fakeRepoHost(): RepoHost & {
       readable(repo, sha);
       return ciChecks.get(`${repo}@${sha}`) ?? null;
     },
-    async commitStatusesOnSha(repo, sha) {
+    async reportedChecksOnSha(repo, sha) {
       readable(repo, sha);
-      return (statuses.get(`${repo}@${sha}`) ?? []).map((x) => ({ ...x }));
+      const key = `${repo}@${sha}`;
+      const pending = pendingChecks.get(key) ?? [];
+      const runs = (ciChecks.get(key) ?? []).map((x) => ({ name: x.name, pending: x.conclusion === "pending" || pending.includes(x.name) }));
+      return [...runs, ...pending.filter((n) => !runs.some((x) => x.name === n)).map((name) => ({ name, pending: true })),
+        ...(statuses.get(key) ?? []).map((x) => ({ name: x.context, pending: x.state === "pending" }))];
     },
     async requiredChecks(repo, branch) {
       return [...(branchRules.get(`${repo}@${branch}`) ?? [])];

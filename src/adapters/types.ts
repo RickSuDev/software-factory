@@ -242,6 +242,8 @@ export type CiCheck = {
  * `pending` hasn't finished; `success`, `failure` and `error` are final.
  */
 export type CommitStatus = { context: string; state: "pending" | "success" | "failure" | "error" };
+/** #725: a check run or commit status reported on a commit, by name, and whether it is still unfinished. */
+export type ReportedCheck = { name: string; pending: boolean };
 
 /** GitHub's `mergeable_state` for a PR, lower case. Only `clean` lets the factory merge (PBI 181). */
 export type MergeState = "clean" | "blocked" | "behind" | "unstable" | "unknown" | "dirty" | "draft" | "has_hooks";
@@ -297,10 +299,11 @@ export interface RepoHost {
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;
   /**
-   * #725: each commit status reported on `sha`, by context, apart from its check runs, so the scheduler can hold an
-   * address attempt while one is still pending. Empty when none has reported.
+   * #725: every check run and commit status reported on `sha`, by name (a status by its context), and whether it is
+   * still unfinished: a check run queued or in progress, a status pending. It reads no logs, so the scheduler can ask it
+   * every tick for each item it holds before address. Empty when nothing has reported.
    */
-  commitStatusesOnSha?(repo: string, sha: string): Promise<CommitStatus[]>;
+  reportedChecksOnSha?(repo: string, sha: string): Promise<ReportedCheck[]>;
   /**
    * #725: the checks `branch`'s rules require before a PR into it can merge, by name: check runs and commit status
    * contexts alike. Empty when the branch requires none.

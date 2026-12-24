@@ -137,36 +137,43 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
   return rows.map((r) => ({ itemId: r.id, repo: repoName(r.repo_url), prNumber: r.pr_number, since: r.since }));
 }
 
-type HeadReader = Pick<RepoHost, "prState" | "ciChecksOnSha" | "commitStatusesOnSha" | "requiredChecks">;
+type HeadReader = Pick<RepoHost, "prState"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks">>;
 
 /**
- * #725: whether anything on `sha` is unfinished: a check run queued or in progress, a commit status pending, or a check
- * the base's rules require that hasn't reported as either. A commit on which nothing has reported and nothing is
- * required is final, so a repo with no CI never holds address. A read that fails rejects.
+ * #725: whether anything on `sha` is unfinished: a check run queued or in progress, a commit status pending, or one of
+ * `required`, the checks the base's rules require, that hasn't reported as either. A commit on which nothing has
+ * reported and nothing is required is final, so a repo with no CI never holds address. It is one read of the names on
+ * the commit, never their logs, so holding an item costs the same each tick whether its checks failed or not. A host
+ * that can't list them holds nothing. A read that fails rejects.
  */
-export async function ciOnHead(host: Omit<HeadReader, "prState">, repo: string, sha: string): Promise<"unfinished" | "final"> {
-  const [runs, statuses, required] = await Promise.all([
-    host.ciChecksOnSha(repo, sha), host.commitStatusesOnSha?.(repo, sha) ?? [], host.requiredChecks?.(repo, BASE) ?? []]);
-  if ((runs ?? []).some((x) => x.conclusion === "pending") || statuses.some((x) => x.state === "pending")) return "unfinished";
-  const reported = new Set([...(runs ?? []).map((x) => x.name), ...statuses.map((x) => x.context)]);
-  return required.some((n) => !reported.has(n)) ? "unfinished" : "final";
+export async function ciOnHead(host: Omit<HeadReader, "prState">, repo: string, sha: string, required: string[]): Promise<"unfinished" | "final"> {
+  const reported = (await host.reportedChecksOnSha?.(repo, sha)) ?? [];
+  if (reported.some((x) => x.pending)) return "unfinished";
+  const names = new Set(reported.map((x) => x.name));
+  return required.some((n) => !names.has(n)) ? "unfinished" : "final";
 }
 
 /**
  * #725: the head waits CI on their PR's head holds, within the repo's cap in `caps` (PENDING_CI_CAP_MS for a repo it
  * lacks), and those past the cap with CI still unfinished, `overdue`, each with the head and when the wait began. An
- * overdue item is claimed, and its claim asks the owner about the pending CI. Each PR and head is read once, all at
- * once. A head or CI that can't be read holds nothing, and its claim reads CI itself.
+ * overdue item is claimed, and its claim asks the owner about the pending CI. Each repo's rules on BASE are read once,
+ * and each PR and head once, all at once. A head, CI or rules that can't be read hold nothing, and the claim reads CI
+ * itself.
  */
 export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date, caps: Map<string, number>):
   Promise<{ held: Set<string>; overdue: Map<string, { sha: string; since: Date }> }> {
+  const rules = new Map<string, Promise<string[]>>();
+  const required = (repo: string) => {
+    if (!rules.has(repo)) rules.set(repo, (async () => (await host.requiredChecks?.(repo, BASE)) ?? [])());
+    return rules.get(repo)!;
+  };
   const reads = new Map<string, Promise<{ sha: string; ci: "unfinished" | "final" } | null>>();
   const read = (w: HeadWait) => {
     const key = `${w.repo}#${w.prNumber}`;
     if (!reads.has(key)) {
       reads.set(key, (async () => {
-        const sha = (await host.prState(w.repo, w.prNumber, [])).headSha;
-        return sha ? { sha, ci: await ciOnHead(host, w.repo, sha) } : null;
+        const [sha, need] = await Promise.all([host.prState(w.repo, w.prNumber, []).then((p) => p.headSha), required(w.repo)]);
+        return sha ? { sha, ci: await ciOnHead(host, w.repo, sha, need) } : null;
       })().catch((e: unknown) => {
         console.error(`reading CI on the head of ${key} failed, so its address attempt isn't held back for it:`, e);
         return null;

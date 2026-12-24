@@ -5841,13 +5841,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A host that can't answer doesn't hold the item back.
     #725: `waitingOnCi` also skips each Queued item of `headWaits`, one whose open run is at address with a PR and whose last transition isn't `ci_pending`,
     while `ciOnHead` finds anything unfinished on the PR's head, as `prState` reads it:
-    a check run `ciChecksOnSha` names as `pending`, a status `commitStatusesOnSha` names as `pending`,
-    or a check `requiredChecks(repo, "main")` names that neither lists.
-    `heldOnHead` reads each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its last transition.
+    a check run or status `reportedChecksOnSha` names as pending, or a check `requiredChecks(repo, "main")` names that it doesn't list.
+    `reportedChecksOnSha` reads names and states only, never a job's log, so a held item costs the same few requests each tick whether its checks failed or not.
+    `heldOnHead` reads each repo's rules once, and each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its last transition.
     Past them, the item is claimable, and `claimNext`'s `claimDetail` hook records `headWait: { sha, since }` on the claim's `claimed` transition through `overdueHeadWait`.
     `GET context` hands that to the cell as its `ciWait` at address, with an empty `seen`, when no other wait applies,
     so the cell asks the pending-CI question at once, and once CI has finished the addresser answers every trusted thread.
-    The GitHub host reads statuses from the combined status, and required checks from the branch's classic protection, when the App can read it, and from the rulesets that apply to the branch.
+    The GitHub host reads `reportedChecksOnSha` from the check runs and the combined status, and required checks from the branch's classic protection, when the App can read it, and from the rulesets that apply to the branch.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
     so it sends this instead before it exits (PBI 140).

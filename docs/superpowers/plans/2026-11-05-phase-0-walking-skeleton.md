@@ -1672,6 +1672,7 @@ A task that touches one of them follows this section and does not restate it.
     - **GitHub rate-limit pacing (#826).**
       `GitHubRateLimits` in `src/adapters/github/rate-limit.ts` keeps each installation's budget from the `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset` headers on GitHub's answers,
       and a refusal's `retry-after`, a minute when a 429 or the secondary rate limit's message names none.
+      It keeps each `x-ratelimit-resource` apart, REST's `core` and `graphql` among them, since GitHub counts each on its own, and holds on whichever runs low.
       The worker and the cell API build one App per installation with `pacedApps` in `src/sources.ts`,
       whose Octokit, `githubOctokit`, waits out a hold of a minute or less before a request goes,
       starts the 30-second limit only then,

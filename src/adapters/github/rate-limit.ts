@@ -46,8 +46,13 @@ export class RateLimited extends Error {
   }
 }
 
-/** What the tracker keeps of an installation's last answers. */
-type Budget = { limit: number | null; remaining: number | null; reset: Date | null; retryUntil: Date | null };
+/**
+ * What the tracker keeps of an installation's last answers. GitHub keeps a separate budget per resource, named by
+ * x-ratelimit-resource (REST's "core", "graphql", "search" ...), so each is kept apart: one resource's answer never
+ * overwrites another's count. A retry-after holds the whole installation.
+ */
+type Count = { limit: number | null; remaining: number; reset: Date | null };
+type Budget = { counts: Map<string, Count>; retryUntil: Date | null };
 
 /** Background reads hold once this share of the budget, or less, is left. */
 export const LOW_BUDGET_SHARE = 0.1;
@@ -94,21 +99,19 @@ export class GitHubRateLimits {
   /** Learns from one of GitHub's answers on `installation`, as of now. */
   record(installation: string, answer: RateLimitAnswer): void {
     const now = this.now();
-    const b = this.budgets.get(installation) ?? { limit: null, remaining: null, reset: null, retryUntil: null };
+    const b = this.budgets.get(installation) ?? { counts: new Map<string, Count>(), retryUntil: null };
     const limit = num(header(answer.headers, "x-ratelimit-limit"));
     const remaining = num(header(answer.headers, "x-ratelimit-remaining"));
     const reset = num(header(answer.headers, "x-ratelimit-reset"));
-    if (remaining !== null) {
-      b.remaining = remaining;
-      b.limit = limit;
-      b.reset = reset === null ? null : new Date(reset * 1000);
-    }
+    const resource = header(answer.headers, "x-ratelimit-resource") ?? "core";
+    const count = remaining === null ? null : { limit, remaining, reset: reset === null ? null : new Date(reset * 1000) };
+    if (count) b.counts.set(resource, count);
     const refused = answer.status === 403 || answer.status === 429;
     const retryAfter = num(header(answer.headers, "retry-after"));
     const secondary = /secondary rate limit/i.test(answer.message ?? "");
     if (refused && retryAfter !== null) {
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + retryAfter * 1000));
-    } else if (refused && (answer.status === 429 || secondary || remaining === 0) && !(remaining === 0 && b.reset && b.reset > now)) {
+    } else if (refused && (answer.status === 429 || secondary || remaining === 0) && !(count?.remaining === 0 && count.reset && count.reset > now)) {
       // A refusal that names no time to wait, nor a reset still to come, waits a minute.
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + DEFAULT_RETRY_MS));
     }
@@ -120,13 +123,12 @@ export class GitHubRateLimits {
     const b = this.budgets.get(installation);
     if (!b) return null;
     const now = this.now();
-    let until = this.reached(b, now);
-    if (!until && b.limit && b.remaining !== null && b.reset && b.reset > now && b.remaining <= b.limit * LOW_BUDGET_SHARE) until = b.reset;
-    if (!until) return null;
-    const hold = { installation, until, remaining: b.remaining, limit: b.limit };
-    if (this.logged.get(installation) !== until.getTime()) {
-      this.logged.set(installation, until.getTime());
-      this.log(`rate limit: GitHub installation ${installation} has ${b.remaining ?? "an unknown number of"} of ${b.limit ?? "its"} requests left, so the board poll and the CI reads wait until ${until.toISOString()}`);
+    const hold = this.reached(installation, b, now)
+      ?? this.latest(installation, b, now, (c) => c.limit !== null && c.limit > 0 && c.remaining <= c.limit * LOW_BUDGET_SHARE);
+    if (!hold) return null;
+    if (this.logged.get(installation) !== hold.until.getTime()) {
+      this.logged.set(installation, hold.until.getTime());
+      this.log(`rate limit: GitHub installation ${installation} has ${hold.remaining ?? "an unknown number of"} of ${hold.limit ?? "its"} requests left, so the board poll and the CI reads wait until ${hold.until.toISOString()}`);
     }
     return hold;
   }
@@ -134,9 +136,7 @@ export class GitHubRateLimits {
   /** The hold every request on `installation` keeps to now, since GitHub said its limit was reached, or null. */
   limitReached(installation: string): RateLimitHold | null {
     const b = this.budgets.get(installation);
-    if (!b) return null;
-    const until = this.reached(b, this.now());
-    return until ? { installation, until, remaining: b.remaining, limit: b.limit } : null;
+    return b ? this.reached(installation, b, this.now()) : null;
   }
 
   /** Waits until a request on `installation` may go to GitHub: out a hold of MAX_HOLD_MS or less, and no longer. */
@@ -147,11 +147,25 @@ export class GitHubRateLimits {
     if (ms > 0 && ms <= MAX_HOLD_MS) await this.sleep(ms);
   }
 
-  /** When requests may go again, since GitHub said the limit is reached: a retry-after, or nothing left until the reset. */
-  private reached(b: Budget, now: Date): Date | null {
+  /** The hold since GitHub said the limit is reached: a retry-after, or a resource with nothing left until its reset. */
+  private reached(installation: string, b: Budget, now: Date): RateLimitHold | null {
+    const empty = this.latest(installation, b, now, (c) => c.remaining === 0);
     const retry = b.retryUntil && b.retryUntil > now ? b.retryUntil : null;
-    const empty = b.remaining === 0 && b.reset && b.reset > now ? b.reset : null;
-    return later(retry, empty);
+    if (retry && (!empty || retry > empty.until)) {
+      const core = b.counts.get("core");
+      return { installation, until: retry, remaining: empty?.remaining ?? core?.remaining ?? null, limit: empty?.limit ?? core?.limit ?? null };
+    }
+    return empty;
+  }
+
+  /** The hold of the resource `low` picks whose reset is still to come, the latest if several, or null. */
+  private latest(installation: string, b: Budget, now: Date, low: (c: Count) => boolean): RateLimitHold | null {
+    let hold: RateLimitHold | null = null;
+    for (const c of b.counts.values()) {
+      if (!c.reset || c.reset <= now || !low(c)) continue;
+      if (!hold || c.reset > hold.until) hold = { installation, until: c.reset, remaining: c.remaining, limit: c.limit };
+    }
+    return hold;
   }
 }
 

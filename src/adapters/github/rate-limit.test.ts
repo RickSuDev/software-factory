@@ -135,3 +135,17 @@ test("githubOctokit holds before the time limit starts and records GitHub's answ
   assert.ok(!githubFailed(error));
   assert.equal(limits.backgroundHold("acme")?.until.toISOString(), at("14:01", 30).toISOString());
 });
+
+test("each resource's budget is kept apart, so a GraphQL answer doesn't lift a low REST budget's hold", () => {
+  const { t, limits } = tracker();
+  const on = (resource: string, remaining: number) => ({ status: 200, headers: { ...budget(5000, remaining, at("14:30")).headers, "x-ratelimit-resource": resource } });
+  limits.record("acme", on("core", 400));
+  limits.record("acme", on("graphql", 4900));
+  assert.equal(limits.backgroundHold("acme")?.remaining, 400);
+  limits.record("acme", { status: 403, headers: on("core", 0).headers, message: "API rate limit exceeded" });
+  limits.record("acme", on("graphql", 4800));
+  assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:30").toISOString());
+  t.now = at("14:31");
+  assert.equal(limits.limitReached("acme"), null);
+  assert.equal(limits.backgroundHold("acme"), null);
+});

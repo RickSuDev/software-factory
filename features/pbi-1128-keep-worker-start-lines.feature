@@ -62,10 +62,12 @@ Feature: The worker keeps the lines it printed as it started, so a busy log can'
       And it holds "line 180001"
 
     @ac-2
-    Scenario: After 200,000 lines no line is kept twice
-      Given a worker that has printed 200,000 lines
+    Scenario: The first 2,000 lines are counted across stdout and stderr together
+      Given a worker that has printed 200,000 lines, the odd-numbered ones to stdout and the even-numbered ones to stderr
       When its kept output is read
-      Then no line in it appears twice
+      Then it holds 22,000 lines
+      And its first 2,000 lines are "line 1" to "line 2000" in order
+      And its next 20,000 lines are "line 180001" to "line 200000" in order
 
     @ac-2
     Scenario: A worker whose first and newest lines overlap keeps each line once, oldest first

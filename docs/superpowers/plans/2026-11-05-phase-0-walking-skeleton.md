@@ -6930,6 +6930,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A failed line about the branch goes back to Green with the branch's findings alone, and `heldBodyFindings` keeps the body's for Open PR's next brief.
     With only lines about the PR body failing, the attempt fails like a summary `summaryOf` turns down: the next attempt's brief names the finding, and its body is checked by `checkDod(stageId, attempt, aboutBody)` alone, at the same head, keeping the other lines' verdicts, with no push of a new commit and no new CI read.
     Once Open PR's retries are spent, the attempt ends `blocked`, so the item goes to Needs input with the finding.
+    Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
   - **A red main (PBI 255).**
     On `failure`,
     `pollMergedCi` compares the merge commit's `checkRuns` with its `firstParent`'s,

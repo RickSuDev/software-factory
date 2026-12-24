@@ -34,6 +34,7 @@ import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
 import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
+import { BODY_REWRITE_LINE } from "../cell/engine.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -702,6 +703,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(LIVE_EVIDENCE_REREAD_LINE);
   // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
   console.log(FINDINGS_REASON_LINE);
+  // #1075: the live evidence for a PR body sent back to Open PR, which acts only when a body fails a line (BODY_REWRITE_LINE).
+  console.log(BODY_REWRITE_LINE);
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {

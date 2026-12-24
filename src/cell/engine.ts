@@ -1316,6 +1316,13 @@ export function prBodySection(line: string): string | null {
   return /["“`]([^"”`]+)["”`] section\b/i.exec(line)?.[1]?.trim() ?? null;
 }
 
+/**
+ * #1075: a PR body that fails a Definition of Done line is rare, so the worker prints this line as main() starts, to
+ * show the factory it runs sends such a body back to Open PR and keeps the line from Green. It isn't printed as this
+ * module loads, so a process that only imports it, such as cucumber's dry run, keeps a clean stdout.
+ */
+export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
+
 /** #1075: whether a Definition of Done line is about the PR body, judging the body the PR opens with, not the branch. */
 export const aboutBody = (c: Criterion): boolean => !c.run && prBodySection(c.text) !== null;
 

@@ -51,6 +51,7 @@ import { mine as mine515 } from "./pbi-515.steps.ts";
 import { ciRunning, host as host515, utc, waitingOnCi } from "./pbi-515-db.steps.ts";
 import { itemOf, poll, user } from "./pbi-265.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
+import { pbi725 } from "./pbi-725.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "acme/app";
@@ -353,7 +354,9 @@ async function runOf(world: object, name: string): Promise<{ id: string; pr_numb
   return r;
 }
 
-Given("item {string} has an open factory PR whose head is {string}", function (name: string, sha: string) {
+Given("item {string} has an open factory PR whose head is {string}", long, async function (name: string, sha: string) {
+  // #725's scenarios set up the item and its PR on these words, in features/steps/pbi-725.steps.ts.
+  if (pbi725.active(this)) return pbi725.openPr(this, name, sha);
   db(this).heads.set(name, sha);
 });
 

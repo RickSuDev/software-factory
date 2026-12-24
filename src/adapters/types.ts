@@ -237,6 +237,12 @@ export type CiCheck = {
   completedAt?: string;
 };
 
+/**
+ * #725: a commit status a CI or other app reported on a commit, by its context, as GitHub's combined status lists it.
+ * `pending` hasn't finished; `success`, `failure` and `error` are final.
+ */
+export type CommitStatus = { context: string; state: "pending" | "success" | "failure" | "error" };
+
 /** GitHub's `mergeable_state` for a PR, lower case. Only `clean` lets the factory merge (PBI 181). */
 export type MergeState = "clean" | "blocked" | "behind" | "unstable" | "unknown" | "dirty" | "draft" | "has_hooks";
 
@@ -290,6 +296,16 @@ export interface RepoHost {
   pendingChecksOnSha(repo: string, sha: string): Promise<string[]>;
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;
+  /**
+   * #725: each commit status reported on `sha`, by context, apart from its check runs, so the scheduler can hold an
+   * address attempt while one is still pending. Empty when none has reported.
+   */
+  commitStatusesOnSha?(repo: string, sha: string): Promise<CommitStatus[]>;
+  /**
+   * #725: the checks `branch`'s rules require before a PR into it can merge, by name: check runs and commit status
+   * contexts alike. Empty when the branch requires none.
+   */
+  requiredChecks?(repo: string, branch: string): Promise<string[]>;
   /**
    * PBI 233: re-runs the named checks that failed on `sha`, once, so a flaky check gets a second go before a red CI is
    * charged. Rejects when a named check didn't fail on `sha`, or when the host started no re-run at all. When it started

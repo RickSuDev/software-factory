@@ -1,5 +1,5 @@
 import { CLAIM_MARKER, OPT_IN_LABEL, type ContractTarget } from "./contract.ts";
-import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CloseReason, type DiffRange, type LineComment, type RepoHost, type ReviewComment } from "./types.ts";
+import { type ChangeCause, loginKey, type CheckRun, type FailedCheck, type MergeState, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, withoutFactoryThreads, type FactoryItem, type CiCheck, type CiStatus, type CommitStatus, type CloseReason, type DiffRange, type LineComment, type RepoHost, type ReviewComment } from "./types.ts";
 
 /**
  * An in-memory backlog for tests. Its cursor is a change counter, so listEligible returns only items changed since the
@@ -183,6 +183,9 @@ type PostedReview = { repo: string; prNumber: number; commitSha: string; body: s
  * `branches` holds the PR's branch, it refuses a commit that line doesn't hold, naming it, as GitHub does (PBI 727).
  * PBI 255: each commit's check runs by `repo@sha` in `runs`, a check's log by `repo@sha:check` in `logs`, and each
  * commit's first parent by `repo@sha` in `parents`.
+ * #725: each commit's commit statuses by `repo@sha` in `statuses`, which pendingChecksOnSha lists while pending, as
+ * GitHub's does, each branch's required checks by `repo@branch` in `branchRules`, and in `unreadable` each `repo@sha`
+ * whose CI the host can't read: every read of CI on it rejects.
  */
 export function fakeRepoHost(): RepoHost & {
   prs: FakePr[];
@@ -207,6 +210,12 @@ export function fakeRepoHost(): RepoHost & {
   parents: Map<string, string>;
   /** The permissions the App lacks, by repo (PBI 264). A repo not here lacks none. */
   permissionsMissing: Map<string, string[]>;
+  /** #725: the commit statuses reported, by `repo@sha`. */
+  statuses: Map<string, CommitStatus[]>;
+  /** #725: the checks each branch's rules require, by `repo@branch`. */
+  branchRules: Map<string, string[]>;
+  /** #725: the commits, as `repo@sha`, whose CI the host can't read. */
+  unreadable: Set<string>;
 } {
   const diffs = new Map<string, DiffRange[]>();
   const mergeCalls: MergeCall[] = [];
@@ -227,6 +236,12 @@ export function fakeRepoHost(): RepoHost & {
   const runs = new Map<string, CheckRun[]>();
   const logs = new Map<string, string>();
   const parents = new Map<string, string>();
+  const statuses = new Map<string, CommitStatus[]>();
+  const branchRules = new Map<string, string[]>();
+  const unreadable = new Set<string>();
+  const readable = (repo: string, sha: string) => {
+    if (unreadable.has(`${repo}@${sha}`)) throw new Error(`the repo host can't read CI on ${repo}@${sha}`);
+  };
   const pr = (repo: string, n: number) => {
     const found = prs.find((p) => p.repo === repo && p.number === n);
     if (!found) throw new Error(`no PR ${repo}#${n}`);
@@ -261,6 +276,9 @@ export function fakeRepoHost(): RepoHost & {
     logs,
     parents,
     permissionsMissing,
+    statuses,
+    branchRules,
+    unreadable,
     async cellToken(repo) {
       return { token: `fake-token-${repo}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
     },
@@ -285,16 +303,27 @@ export function fakeRepoHost(): RepoHost & {
       return (head && checks.get(`${repo}@${head}`)) || "pending";
     },
     async checksOnSha(repo, sha) {
+      readable(repo, sha);
       return checks.get(`${repo}@${sha}`) ?? "none";
     },
     async failedChecksOnSha(repo, sha) {
       return failedChecks.get(`${repo}@${sha}`) ?? [];
     },
     async pendingChecksOnSha(repo, sha) {
-      return [...(pendingChecks.get(`${repo}@${sha}`) ?? [])];
+      readable(repo, sha);
+      const key = `${repo}@${sha}`;
+      return [...(pendingChecks.get(key) ?? []), ...(statuses.get(key) ?? []).filter((x) => x.state === "pending").map((x) => x.context)];
     },
     async ciChecksOnSha(repo, sha) {
+      readable(repo, sha);
       return ciChecks.get(`${repo}@${sha}`) ?? null;
+    },
+    async commitStatusesOnSha(repo, sha) {
+      readable(repo, sha);
+      return (statuses.get(`${repo}@${sha}`) ?? []).map((x) => ({ ...x }));
+    },
+    async requiredChecks(repo, branch) {
+      return [...(branchRules.get(`${repo}@${branch}`) ?? [])];
     },
     async rerunChecksOnSha(repo, sha, names) {
       const failed = (ciChecks.get(`${repo}@${sha}`) ?? []).filter((c) => c.conclusion === "failure").map((c) => c.name);

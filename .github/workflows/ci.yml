@@ -125,7 +125,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/force-cancel"
+          for try in 1 2 3 4 5; do
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/force-cancel" && break
+            sleep 5
+          done
           sleep 120
           exit 1
       # One report for the whole suite, as before the split, kept when scenarios fail too. A shard with no report leaves
@@ -166,7 +169,7 @@ jobs:
           mkdir -p logs
           for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '.jobs[] | select(.conclusion == "failure") | .id'); do
             # Not gh, which refuses to print a log that holds colour codes.
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "logs/$id.txt" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs"
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "logs/$id.txt" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" || rm -f "logs/$id.txt"
           done
           node scripts/ci-failures.ts logs/*.txt
       - run: test "${{ needs.tests.result }}" = success

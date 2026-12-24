@@ -63,6 +63,7 @@ import { ctx as ci292, shaOf } from "./pbi-292.steps.ts";
 import { nextClaim, runNextClaim, type Answered } from "./pbi-423.steps.ts";
 import { mine as mine515 } from "./pbi-515.steps.ts";
 import { pbi809 } from "./pbi-809.steps.ts";
+import { pbi1102 } from "./pbi-1102.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const REPO = "acme/app";
@@ -333,6 +334,8 @@ function askedAbout(world: object, stage: string, name: string) {
 
 Given(/^CI on "([^"]+)" stayed pending for (\d+) minutes, and the item moved to Needs input(?: at (open-pr|address|green))? with the pending-CI question about "([^"]+)"$/, LONG,
   async function (name: string, minutes: string, at: string | undefined, about: string) {
+    // #1102's runs ask it in claims of their own.
+    if (pbi1102.active(this)) return pbi1102.pendingCiQuestion(this, name);
     assert.equal(name, about);
     assert.equal(Number(minutes), 60, "the pending-CI question is asked after 60 minutes");
     const m = mine(this);

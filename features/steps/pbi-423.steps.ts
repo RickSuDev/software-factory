@@ -54,6 +54,7 @@ import { ctx as ci292, install as install292, keyOf, namesWord, settled, shaOf }
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
+import { pbi1102 } from "./pbi-1102.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
 import { pbi947 } from "./pbi-947.steps.ts";
 
@@ -409,6 +410,7 @@ When("the next claim's cell runs from open-pr", LONG, async function () {
 });
 
 When("the next claim's cell runs from address", LONG, async function () {
+  if (pbi1102.active(this)) return pbi1102.nextClaim(this, "address");
   if (pbi941.active(this)) return pbi941.nextClaim(this, "address");
   await runNextClaim(this, "address");
 });

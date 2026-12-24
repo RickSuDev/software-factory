@@ -79,6 +79,8 @@ export type StageReport = {
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    */
   retryCarry?: { tried: number; findings: string[] };
+  /** #1102: set on an attempt whose agent's brief carried the owner's answer: when the owner answered, as an ISO time. */
+  answeredAt?: string;
   /**
    * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
    * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.

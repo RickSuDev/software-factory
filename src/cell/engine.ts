@@ -31,6 +31,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
+import type { AnsweredQuestion } from "../core/answered-question.ts";
 
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
@@ -107,6 +108,12 @@ export type CellContext = {
    * failure the base shares is charged to the item and its stage retries. Absent or false for any other run.
    */
   fixesBreak?: boolean;
+  /**
+   * #1102: the question Green or the PR addresser asked, the owner's answer and when they answered, for the brief of the
+   * first agent this claim runs. The control plane hands it on until an attempt briefed with it passes, and of two
+   * unused answers only the newer (src/core/answered-question.ts). Absent or null when there is none.
+   */
+  answered?: AnsweredQuestion | null;
 };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */

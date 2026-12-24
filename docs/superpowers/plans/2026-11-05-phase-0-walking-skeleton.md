@@ -7495,7 +7495,7 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   `prePushFailures` runs each `dod.md` line with a `run:` command and no `ci:` check in the checkout, and gives each failed line with its reason and the failing tests its output names.
   `prePushFindings` words one `dodFindings` finding per failed line, with what its command printed.
   On a standing break's bug item (`ctx.fixesBreak`), a failed line that names failing tests fails the attempt at once, running nothing on the base, as PBI 564 has it.
-  Otherwise, when every failed line names failing tests and `onBase` fails each line's tests too, it throws `BaseFails`, pushing nothing, as PBI 215 has it.
+  Otherwise, when every failed line names failing tests and `onBase` fails each line's tests too, it throws `BaseFails` marked `held`, as PBI 215 has it, but pushing nothing: `finish` skips `pushWorkInProgress` for a held `BaseFails`, and `baseQuestion(…, "held")` says the latest commit wasn't pushed, so the branch holds only what was pushed before.
   A head that equals `pushedTip` runs nothing, as when the addresser only replied.
   A failed line holds the push, and the addresser runs again in the same attempt, on a fresh brief carrying `failedLinesNote(failed)`, and its commit goes through `keepLock` again.
   It gets a failed line at most `PRE_PUSH_RETURNS` (2) times in one attempt.

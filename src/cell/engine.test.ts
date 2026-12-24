@@ -2657,6 +2657,24 @@ describe("runCell", () => {
     assert.match(JSON.stringify(failed[0].body), /Definition of Done line 1 failed: Unit tests pass/);
   });
 
+  test("an address fix whose failed line the base fails too asks about the base and pushes nothing (#1074, PBI 215)", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a, stage) => { if (stage === "address" && a.agent === "factory-pr-addresser") commitWork(a.cwd, "app.txt", "fix\n"); } });
+    h.deps.ctx.dodCheckedSha = h.lockSha;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: echo 'not ok 1 - parses the config'; exit 1`\n");
+    const tip = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
+    const base = git(h.dir, "rev-parse", "origin/main");
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "blocked");
+    assert.deepEqual(t.question.baseFailure, { sha: base, tests: ["parses the config"], base: "main" });
+    // The held commit fails the line, so it stays off the branch, and the question says the branch holds the earlier work.
+    assert.notEqual(git(h.dir, "rev-parse", "HEAD"), tip);
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), tip);
+    assert.match(t.question.body, /didn't push the item's latest commit/);
+    assert.ok(!t.question.body.includes("work so far is pushed"));
+  });
+
   test("an address fix whose CI check passed takes the check's verdict, and the line's command doesn't run (PBI 229)", async () => {
     const asked: string[] = [];
     const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
@@ -5153,6 +5171,21 @@ describe("a failed attempt's reason (#756)", () => {
   test("an addresser that fails with nothing said gets the fallback reason", async () => {
     const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
       script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: "" } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
+  });
+
+  test("an addresser handed a failed line back that fails with nothing said gets the fallback reason too (#1074)", async () => {
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser") return undefined;
+        // The first call commits a fix that fails the line; the hand-back ends saying it failed, with no message.
+        if (calls++ % 2 === 0) { commitWork(a.cwd, "app.txt", `fix ${calls}\n`); return undefined; }
+        return { ok: false, text: "" };
+      } });
+    h.deps.ctx.dodCheckedSha = h.lockSha;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: false`\n");
     await h.run();
     assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
   });

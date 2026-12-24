@@ -3070,7 +3070,7 @@ stateDiagram-v2
 
       A failed line that names failing tests keeps the base rules of stage 5:
 
-      when the base fails those tests too, the cell asks the base question and pushes nothing (PBI 215),
+      when the base fails those tests too, the cell asks the base question (PBI 215), but, unlike stage 5, pushes nothing, since the held commit fails the line, and the question says the branch holds only what was pushed before,
 
       and a standing break's bug item fails the attempt and retries, running nothing on the base (PBI 564).
 

@@ -54,7 +54,8 @@ Then("it reads the route {string} and that its answer holds {string}", function 
   assert.deepEqual(e, { kind: "route", route, holds }, `the factory reads ${JSON.stringify(e)}, not the route "${route}" holding "${holds}"`);
 });
 
+// PBI 1034's scenarios use this step too, on the harness its Before hook already set up.
 Given("item {int} is Accepted and its merged PR's body is:", long, async function (n: number, body: string) {
-  await setUpRunningFactory(this);
+  if (!(this as { pbi960?: unknown }).pbi960) await setUpRunningFactory(this);
   await acceptedItem(this, n, body);
 });

@@ -9,7 +9,7 @@
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
 // PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
 import "./process-output.ts";
-import { LIVE_EVIDENCE_READING_LINE, liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
+import { LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE, liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
 import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
@@ -682,6 +682,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   console.log(RETRO_NOT_PLANNED_LINE);
   // #1012: how the live evidence check reads a PR body, which it does only when CI passes on main.
   console.log(LIVE_EVIDENCE_READING_LINE);
+  // #1034: each worker reads a waiting item's merged PR body with its own parser, which matters only after a parser fix.
+  console.log(LIVE_EVIDENCE_REREAD_LINE);
   // #1005: the live evidence for failure reasons built from findings, which act only when an attempt fails back to Green.
   console.log(FINDINGS_REASON_LINE);
   // #1058: a break on main that clears with no fix merged leaves its bug item queued and comments on it (CAUSE_STANDS_LINE).

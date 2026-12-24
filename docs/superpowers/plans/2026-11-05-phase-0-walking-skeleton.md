@@ -6920,7 +6920,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
     Its log line is a backtick span on a line of its own when the section has one, ahead of code the prose names, and the first backtick span otherwise.
     The worker's `main` prints `LIVE_EVIDENCE_READING_LINE` once as it starts, as #1012's live evidence.
-    For each Accepted item whose run has `live_evidence`, nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
+    For each Accepted item whose run has `live_evidence`, the check first reads the run's merged PR body (`mergeView` on `pr_number`) with the current `parseLiveEvidence` (#1034).
+    A reading that differs replaces `run.live_evidence` and is what the check looks for; one that names no evidence moves the item to Done through `dod_verified`.
+    A matching reading, a run without a PR, or a body that can't be read leaves the kept evidence as it is.
+    The memo's `reread` keeps the runs this worker has read, so each body is read once per worker, and a parser fix reaches waiting items when the worker that has it starts.
+    The worker's `main` prints `LIVE_EVIDENCE_REREAD_LINE` once as it starts, as #1034's live evidence.
+    Then nothing moves while the running commit isn't the merge or after it on `main` (`commitsAfter`).
     The worker keeps a `LiveEvidenceMemo` across ticks: a running commit found to contain the merge is never asked about again, a no is asked again after 10 minutes, and `live_evidence_hours` is read from config.yml at most every 10 minutes.
     Otherwise `run.live_evidence_since` keeps when the factory first ran such a commit.
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.

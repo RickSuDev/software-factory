@@ -1756,7 +1756,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and none starts while it runs.
   `src/bdd/serial-last.ts` queues the `@serial` scenarios last,
   and, within each kind, the scenarios `LONGEST_FIRST` in `src/bdd/parallel.ts` names first (#661),
-  so #798's 20 runs of the takeover scenario run beside the rest rather than after it, with the other workers idle.
+  so #798's and #829's 20 runs of one scenario run beside the rest rather than after it, with the other workers idle.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -1826,6 +1826,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   One that V8 says ran out of heap rejects, saying it ran out of heap.
   One that ends on a signal the step didn't send through the nested run's `kill` rejects, saying it was killed,
   and a SIGKILL counts as an out-of-memory kill in the run's memory record.
+  While a nested run runs, every 2 minutes (`HEARTBEAT_MS`) it writes a line to stderr saying it is still running,
+  with its process id, its command, its scenario and how long it has run, and so do #661's practice runs.
+  A step that waits on a nested run prints nothing of its own, and `npm run bdd`'s watchdog stops a run that prints nothing and finishes no scenario for 10 minutes.
+  #661's @ac-1 practice run, which runs alone as a `@serial` scenario, ran longer than that on a CI runner, and the watchdog stopped the whole suite.
+  A nested run that hangs still ends, by its step's time limit and the kill its scenario's end gives it.
   `features/support/memory.ts` loads first of the support files, so its Before hook runs before every other Before hook and its After hook after every other After hook.
   The Before hook reads the test process's resident memory and names the scenario that nested runs started from then on belong to.
   The After hook kills, with every process under it, each of the scenario's nested runs still running,

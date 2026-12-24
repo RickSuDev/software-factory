@@ -18,10 +18,13 @@ export const SERIAL_TAG = "@serial";
 
 /**
  * The scenarios that run longest, by name, which start before every other scenario of their kind (#661). Only the few
- * that run for minutes: a long one per worker at most, since each holds a nested-run slot.
+ * that run for minutes: #798's and #829's 20 runs of one scenario each. Each holds a nested-run slot while it runs, so
+ * no more of them start at once than there are slots, and the rest of the queue runs beside them.
  */
 export const LONGEST_FIRST: readonly string[] = [
   "The standby takeover scenario passes on each of 20 runs back to back, as CI runs it",
+  "The scenario passes on each of 20 runs in a row while another process takes each port a BFF frees",
+  "The scenario passes on each of 20 runs in a row beside the rest of the suite, as CI runs it",
 ];
 
 type Tagged = { name?: string; tags: readonly { name: string }[] };

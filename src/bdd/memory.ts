@@ -113,6 +113,9 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
   // #798: `npm run bdd:repeat` as CI runs it.
   "The standby takeover scenario passes on each of 20 runs back to back, as CI runs it",
   "A repeated run that fails because the lock was still held shows that reason in the script's report",
+  // #829: `npm run bdd:repeat` on the scenario whose cucumber worker dies.
+  "The scenario passes on each of 20 runs in a row while another process takes each port a BFF frees",
+  "The scenario passes on each of 20 runs in a row beside the rest of the suite, as CI runs it",
 ];
 
 /** Where `npm run bdd` writes the run's memory record, from the directory it runs in. */

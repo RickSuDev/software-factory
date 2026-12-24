@@ -4362,6 +4362,10 @@ Feature: Export invoices to CSV
 
     fails only its own scenario.
 
+    While a nested run runs, it says every 2 minutes that it is still running, naming its process and its scenario,
+
+    so the run's watchdog doesn't read a long nested run as a stalled suite.
+
     The harness reads the test process's resident memory just before and just after each scenario,
 
     and a scenario that started a nested run and grew it by more than 384 MiB fails, naming the threshold, the increase and the scenario.

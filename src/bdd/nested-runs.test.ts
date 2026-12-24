@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NESTED_HEAP_CAP_MIB, RUN_MEMORY } from "./memory.ts";
-import { beginScenario, cappedNodeOptions, endScenario, runNested, scenarioRuns, startNestedRun } from "./nested-runs.ts";
+import { beginScenario, cappedNodeOptions, endScenario, heartbeat, runNested, scenarioRuns, startNestedRun } from "./nested-runs.ts";
 import { running } from "./scenario-processes.ts";
 
 const node = (code: string, o: { heapCapMiB?: number; env?: NodeJS.ProcessEnv } = {}) => ({ command: process.execPath, args: ["-e", code], ...o });
@@ -71,4 +71,29 @@ test("a scenario whose nested runs all exited ends with no failure, and records 
   assert.equal(ended.failure, undefined);
   assert.equal(ended.nestedRuns.length, 1);
   assert.equal(scenarioRuns(), 0);
+});
+
+test("a heartbeat says every interval that the nested run is still running, naming it, its scenario and how long, until stopped", async () => {
+  const lines: string[] = [];
+  const stop = heartbeat({ pid: 42, command: "npm run bdd:repeat", scenario: "the long one" }, { everyMs: 20, write: (l) => lines.push(l) });
+  await new Promise((r) => setTimeout(r, 70));
+  stop();
+  const seen = lines.length;
+  assert.ok(seen >= 2, `only ${seen} heartbeat lines`);
+  for (const l of lines) assert.match(l, /^npm run bdd: nested run 42 \(npm run bdd:repeat\) of "the long one" is still running after \d+ s\n$/);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(lines.length, seen, "the heartbeat went on after it was stopped");
+});
+
+test("a nested run beats while it runs and stops beating once it exits", async () => {
+  const lines: string[] = [];
+  beginScenario("beating");
+  const run = startNestedRun({ ...node("setTimeout(() => {}, 300)"), heartbeat: { everyMs: 50, write: (l: string) => lines.push(l) } });
+  await run.ended;
+  await endScenario();
+  const seen = lines.length;
+  assert.ok(seen >= 2, `only ${seen} heartbeat lines`);
+  assert.match(lines[0], new RegExp(`nested run ${run.pid} .* of "beating" is still running`));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(lines.length, seen);
 });

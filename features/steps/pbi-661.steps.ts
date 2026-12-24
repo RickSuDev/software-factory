@@ -47,6 +47,7 @@ import { pathToFileURL } from "node:url";
 import * as harness from "../../src/bdd/memory.ts";
 import { MEMORY_BUDGET_ENV, MEMORY_RECORD, type MemoryRecord, type ScenarioMemory } from "../../src/bdd/memory.ts";
 import { exactName } from "../../src/bdd/repeat.ts";
+import { heartbeat } from "../../src/bdd/nested-runs.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { REGISTRY_ENV } from "../../src/store/test-db-registry.ts";
 import { RUN_PROCESSES } from "../../src/bdd/scenario-processes.ts";
@@ -402,6 +403,8 @@ async function bddIn(world: object, dir: string, args: string[], env: NodeJS.Pro
   return (allSlots ? inAllNestedSlots : inNestedSlot)(async () => {
     const child = spawn(process.execPath, [join(repo, "scripts", "bdd.ts"), ...args], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
     c.children.push(child);
+    // A practice run of many scenarios runs longer than the outer run's watchdog lets it go quiet, so it beats.
+    const stopBeat = heartbeat({ pid: child.pid, command: `npm run bdd, a practice run in ${dir}`, scenario: c.self ?? null });
     const out: string[] = [];
     for (const s of [child.stdout!, child.stderr!]) s.on("data", (b: Buffer) => out.push(b.toString()));
     let forced = false;
@@ -417,6 +420,7 @@ async function bddIn(world: object, dir: string, args: string[], env: NodeJS.Pro
       child.on("close", (s, sig) => resolve({ status: s, signal: sig }));
     });
     clearTimeout(timer);
+    stopBeat();
     const reportFile = join(dir, "reports", "bdd.ndjson");
     const recordFile = join(dir, MEMORY_RECORD);
     let record: MemoryRecord | null = null;

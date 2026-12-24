@@ -16,6 +16,14 @@
 //   exit, and fails the scenario, saying the nested run was still running when the scenario finished and naming its
 //   process id.
 //
+// While a nested run runs, it beats: every HEARTBEAT_MS it writes a line to stderr saying it's still running, naming
+// its process id, its command, its scenario and how long it has run. The step waits on the nested run printing nothing
+// of its own, and `npm run bdd`'s watchdog stops a run in which nothing is printed and no scenario finishes for its idle
+// window, 10 minutes (src/bdd/watchdog.ts). A nested run of many scenarios, such as #661's @ac-1 practice run, which
+// runs alone as a @serial scenario, took longer than that on a CI runner, and the watchdog stopped the whole suite while
+// it was still making progress. A nested run that hangs still ends, by its step's own time limit and the kill its
+// scenario's end gives it, and the beat ends with it.
+//
 // Each nested run is listed in the run's RUN_PROCESSES directory too, so the run kills it should the scenario not
 // (src/bdd/scenario-processes.ts).
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
@@ -38,6 +46,8 @@ export type NestedRunSpec = {
   ipc?: boolean;
   /** Starts the child in a process group of its own, so a step can signal the whole group. */
   detached?: boolean;
+  /** How often it beats and where the beat goes, in place of HEARTBEAT_MS and stderr, for tests. */
+  heartbeat?: HeartbeatOptions;
 };
 
 export type NestedRunResult = { code: number | null; signal: NodeJS.Signals | null; out: string };
@@ -99,6 +109,26 @@ function signalTree(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
+/** How often a nested run that's still running says so: 2 minutes, well inside the watchdog's 10-minute idle window. */
+export const HEARTBEAT_MS = 2 * 60_000;
+
+export type HeartbeatOptions = { everyMs?: number; write?: (line: string) => void };
+
+/**
+ * Writes a line every `everyMs`, HEARTBEAT_MS by default, to stderr by default, saying the nested run `run` is still
+ * running, until the function it gives back is called.
+ */
+export function heartbeat(run: { pid: number | undefined; command: string; scenario: string | null }, o: HeartbeatOptions = {}): () => void {
+  const started = Date.now();
+  const write = o.write ?? ((line: string) => process.stderr.write(line));
+  const of = run.scenario === null ? "" : ` of ${JSON.stringify(run.scenario)}`;
+  const timer = setInterval(() => {
+    write(`npm run bdd: nested run ${run.pid ?? "?"} (${run.command})${of} is still running after ${Math.round((Date.now() - started) / 1000)} s\n`);
+  }, o.everyMs ?? HEARTBEAT_MS);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 /** Starts a nested run in a child process for the scenario running now. */
 export function startNestedRun(spec: NestedRunSpec): NestedRun {
   const cap = spec.heapCapMiB ?? NESTED_HEAP_CAP_MIB;
@@ -117,6 +147,8 @@ export function startNestedRun(spec: NestedRunSpec): NestedRun {
   let markExited!: () => void;
   const live: Live = { record, child, command: [spec.command, ...(spec.args ?? [])].join(" "), stopping: false, exited: new Promise((r) => (markExited = r)) };
   owner?.runs.push(live);
+  const stopBeat = heartbeat({ pid: child.pid, command: live.command, scenario: owner?.name ?? null }, spec.heartbeat);
+  void live.exited.then(stopBeat);
   const listed = child.pid !== undefined && process.env[RUN_PROCESSES] ? join(process.env[RUN_PROCESSES]!, String(child.pid)) : undefined;
   if (listed) {
     try {

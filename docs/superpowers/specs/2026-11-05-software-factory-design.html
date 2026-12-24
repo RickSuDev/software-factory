@@ -8914,6 +8914,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
 
+    The worker keeps the first 2,000 lines of its output, stdout and stderr together, as well as its newest 20,000, oldest first and each line once, so a line it printed as it started still counts after a busy log (PBI 1128).
+
     The worker asks the route of the API's own app, which it builds in its own process, so the answer is the one the commit it runs gives.
 
     That app reads the same database, never listens on a port, answers GET only, and reads every <code>/v1</code> request as a viewer's, with no token.

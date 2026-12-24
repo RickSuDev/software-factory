@@ -7016,6 +7016,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
     `src/worker/running-factory.ts` builds one for the worker process: the factory's repo (`FACTORY_REPO` or the checkout's remote), its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `viewerApi` from `src/api/main.ts` for routes.
     The lines come from `src/worker/process-output.ts`, which `src/worker/main.ts` imports first, so a line a module prints as it loads counts, and the worker's start is the process's (`performance.timeOrigin`).
+    `src/worker/tee-lines.ts`'s `teeLines` keeps the first `OUTPUT_FIRST` (2,000) lines written into the list stdout and stderr share, and the newest `OUTPUT_MAX` (20,000) after them, dropping only lines between the two, so the list reads oldest first with no line twice (#1128).
+    The worker prints `OUTPUT_KEPT_LINE` once as it starts (`src/worker/start-lines/1128.ts`), as #1128's live evidence.
     `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
     `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).

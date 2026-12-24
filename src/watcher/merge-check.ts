@@ -48,6 +48,12 @@ export type MergeCheckInput = {
    * push: the check still starts, and a pass keeps its branch, so the poll that reads the PR clean merges on it.
    */
   ready?: boolean;
+  /**
+   * Whether a check that failed twice keeps its branch, for an item the failure doesn't send back to Queued, such as a
+   * NeedsInput one. The next poll then reads the same failed merge again, instead of having GitHub make a new merge
+   * commit that CI runs on afresh at every poll.
+   */
+  keepOnFailure?: boolean;
 };
 
 const hasCalls = (host: RepoHost): host is RepoHost & Calls =>
@@ -79,7 +85,7 @@ export async function mergeCheck(host: RepoHost, p: MergeCheckInput, reruns?: Re
   // A failure, or a run that was cancelled and so proves nothing: it gets its one re-run.
   const failed = async (neverRerun = false): Promise<MergeCheckVerdict> => {
     const output = (await host.checkLog(repo, tip.sha, check).catch(() => null)) ?? `the check's log isn't available: ${read.url}`;
-    await host.deleteBranch(repo, branch);
+    if (!p.keepOnFailure) await host.deleteBranch(repo, branch);
     return { kind: "failed", failure: { check, sha: tip.sha, headSha, baseSha: base.sha, base: base.name, output, ...(neverRerun ? { neverRerun } : {}) } };
   };
   const asked = (await reruns?.get(tip.sha)) ?? null;

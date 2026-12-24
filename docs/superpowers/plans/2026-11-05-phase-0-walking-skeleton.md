@@ -4145,6 +4145,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and once `checkAttempts` counts a second run that finished after the ask, or `RERUN_DEADLINE_MS` has passed with none,
     the branch is deleted and an InReview item moves to Queued through `changes_requested`,
     with `next_stage` set to `green` and a cause of kind `merge_check_failed` naming the check, the merge commit, the head, the base's tip and the check's output.
+    An item that isn't InReview, such as a NeedsInput one, stays where it is and keeps the branch,
+    so a later poll reads that failed merge again and has GitHub make no new merge for CI to run on.
     The cell API's `/context` hands that event's finding to Green as `retry` until a Green attempt has started since,
     and the claim merges the base, since the PR is open.
     A PR GitHub still reads `unknown` but that meets every other condition has its check started,

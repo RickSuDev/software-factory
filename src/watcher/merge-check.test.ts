@@ -142,6 +142,20 @@ describe("mergeCheck (#1073)", () => {
     assert.deepEqual(t.deleted, ["merge-check/pr-57"]);
   });
 
+  test("a failure on the re-run for an item it doesn't send back keeps the branch, so the next poll pushes no new merge", async () => {
+    const t = host();
+    const l = ledger();
+    t.pushed("m3rg002", "c0ffee1", "b4se002");
+    t.report("m3rg002", "failure");
+    await mergeCheck(t.h, { ...input, keepOnFailure: true }, l);
+    t.h.reruns.push({ key: `${REPO}@m3rg002`, checks: ["merge-check"] });
+    t.report("m3rg002", "failure", new Date(Date.now() + 60_000).toISOString());
+    for (let i = 0; i < 2; i++) assert.equal((await mergeCheck(t.h, { ...input, keepOnFailure: true }, l)).kind, "failed");
+    assert.deepEqual(t.deleted, []);
+    assert.deepEqual(t.asked, []);
+    assert.deepEqual(t.reruns, [["merge-check"]]);
+  });
+
   test("a re-run GitHub hasn't shown yet waits, until the deadline leaves the first failure standing", async () => {
     const t = host();
     const l = ledger();

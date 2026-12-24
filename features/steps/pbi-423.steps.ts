@@ -413,6 +413,11 @@ When("the next claim's cell runs from address", LONG, async function () {
   await runNextClaim(this, "address");
 });
 
+/** #964: no next claim ran, for the reason given, which the Thens about the next claim fail on. */
+export function noNextClaim(world: object, why: string): void {
+  mine(world).noNextClaim = why;
+}
+
 /** The next claim, once it ran. PBI 515's Thens read it too. */
 export function nextClaim(world: object): Claim {
   const m = mine(world);

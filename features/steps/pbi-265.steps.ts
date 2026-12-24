@@ -507,7 +507,7 @@ When(re(`the issue blocking item "([^"]+)" closes and the poller reads it`), lon
 
 // ---- the scheduler and the readiness gate ----
 
-async function tickWithoutSlot(world: object): Promise<void> {
+export async function tickWithoutSlot(world: object): Promise<void> {
   const before = (await pool().query<{ current_wip: number }>("select current_wip from wip_policy limit 1")).rows[0].current_wip;
   await pool().query("update wip_policy set current_wip = 0");
   try {

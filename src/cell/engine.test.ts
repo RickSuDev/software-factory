@@ -1,5 +1,6 @@
 // Engine cases from plan Task 14 Step 3 that the PBI 14 scenarios don't already pin. Each runs in a real temporary
 // git repo cloned from a bare origin, with a scripted agent, a recording cell API and a fake repo host.
+import type { FlakyRerun } from "../control/flaky-filing.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -16,6 +17,7 @@ import type { CarriedRerun } from "../core/ci-wait.ts";
 import { backgroundRunResult, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
+import { ADDRESS_DONE } from "./address-end.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const FEATURE = "features/pbi-482.feature";
@@ -142,6 +144,8 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
       const judged = [...a.prompt.matchAll(/^\{"index":(\d+),"criterion":".*"\}$/gm)].map((m) => JSON.stringify({ index: Number(m[1]), status: "passed", reason: "ok" }));
       let text = a.agent === "factory-self-reviewer" ? `${judged.join("\n")}\nAPPROVED` : a.agent === "factory-pr-reviewer" ? "APPROVED"
         : judged.length ? judged.join("\n") : "@ac-1\n@ac-2";
+      // The addresser ends with the address stage's completion result, as a finished one does (PBI 545).
+      if (a.agent === "factory-pr-addresser" && !judged.length) text = `Addressed.\n${ADDRESS_DONE}`;
       // The shadow risk classifier's two passes at open-pr (Task 16).
       if (a.mode === "judge" && a.prompt.includes('{"tier":')) text = JSON.stringify({ tier: "Low", reason: "a fake Low" });
       if (a.mode === "judge" && a.prompt.includes('{"needsPerson":')) text = JSON.stringify({ needsPerson: false, reason: "a fake no" });
@@ -1689,6 +1693,21 @@ describe("runCell", () => {
     assert.ok(passed.body.message.includes(`The check "unit" failed on ${short}, so the factory re-ran it once, and it passed on the re-run.`), passed.body.message);
   });
 
+  test("the next claim after a re-run that passed files the tests the asking claim carried as flaky (#1065)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
+    const { short } = rerunWait(h, { checks: ["unit", "e2e"], old: [{ name: "unit", url: "https://ci/unit" }], failingTests: [{ name: "unit", tests: ["totals"] }], logUnread: ["e2e"] });
+    h.deps.api.checks = async () => ({ status: "success", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "success", url: "https://ci/unit/2" }, { name: "e2e", conclusion: "success", url: "https://ci/e2e/2" }];
+    const filed: FlakyRerun[] = [];
+    h.deps.api.fileFlaky = async (_sha, rs) => (filed.push(...rs), [{ test: "totals", issue: 900, action: "commented" }]);
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(filed.map((r) => [r.check, r.firstRunUrl, r.rerunUrl, r.tests]), [["unit", "https://ci/unit", "https://ci/unit/2", ["totals"]]]);
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "passed")!;
+    assert.ok(passed.body.message.includes(`The first run of the check "unit" on ${short} failed the test "totals"`), passed.body.message);
+    assert.match(passed.body.message, /commented on flaky issue #900/);
+    assert.ok(passed.body.message.includes(`couldn't read the log of the first run of the check "e2e" on ${short}`), passed.body.message);
+  });
+
   test("the next claim whose re-run check still runs, while another check failed, ends its claim again with the re-run (#974)", async () => {
     const since = new Date().toISOString();
     const h = harness({ nextStage: "open-pr", ctx: { prNumber: 7 } });
@@ -2683,7 +2702,7 @@ describe("runCell", () => {
       script: (a, stage) => {
         if (stage !== "address" || a.mode === "judge" || a.agent === "factory-self-reviewer") return undefined;
         writeFileSync(join(a.cwd, "app.txt"), "fix\n");
-        return { text: "x".repeat(800) };
+        return { text: `${"x".repeat(800)}\n${ADDRESS_DONE}` };
       } });
     h.deps.api.ciChecks = async () => [{ name: "lint", conclusion: "success", url: "https://ci/2" }];
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: true` `ci: ci`\n");
@@ -3058,6 +3077,48 @@ describe("runCell", () => {
     assert.equal(openPr.body.status, "passed");
     assert.match(openPr.body.message, new RegExp(`The check "unit" failed on ${reruns[0].sha.slice(0, 7)}, so the factory re-ran it once, and it passed on the re-run\\.`));
     assert.doesNotMatch(openPr.body.message, /CI failed on/);
+  });
+
+  // #1065: the first run's failing tests are named in the message and filed as flaky, and filing that fails goes on.
+  test("a re-run that passes names the first run's failing tests and files them as flaky through the cell API (#1065)", async () => {
+    let rerun = false;
+    const h = harness({});
+    h.deps.api.checks = async () => (rerun ? { status: "success", failedChecks: [] } : { status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [
+      { name: "unit", conclusion: rerun ? "success" : "failure", url: rerun ? "https://ci/unit/2" : "https://ci/unit", ...(rerun ? {} : { failingTests: ["totals", "rounds"] }) },
+      { name: "build", conclusion: rerun ? "success" : "failure", url: rerun ? "https://ci/build/2" : "https://ci/build" },
+      { name: "e2e", conclusion: rerun ? "success" : "failure", url: rerun ? "https://ci/e2e/2" : "https://ci/e2e", ...(rerun ? {} : { logUnread: true as const }) },
+    ];
+    h.deps.api.rerunFailedChecks = async () => { rerun = true; };
+    const filed: FlakyRerun[] = [];
+    h.deps.api.fileFlaky = async (_sha, rs) => {
+      filed.push(...rs);
+      return [{ test: "totals", issue: 1001, action: "filed" }, { test: "rounds", error: "403: Resource not accessible by integration" }];
+    };
+    assert.equal(await h.run(), "done");
+    assert.equal(filed.length, 1, "only the check whose log named tests is filed");
+    assert.deepEqual({ ...filed[0], sha: "" }, { check: "unit", sha: "", firstRunUrl: "https://ci/unit", rerunUrl: "https://ci/unit/2", tests: ["totals", "rounds"] });
+    const openPr = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status !== "started").at(-1)!;
+    assert.equal(openPr.body.status, "passed");
+    const m = openPr.body.message as string;
+    assert.match(m, /The first run of the check "unit" on [0-9a-f]{7} failed the tests "totals" and "rounds"/);
+    assert.match(m, /The first run of the check "build" on [0-9a-f]{7} named no failing test/);
+    // A log the factory couldn't read says so, not that it named no test.
+    assert.match(m, /couldn't read the log of the first run of the check "e2e" on [0-9a-f]{7}/);
+    assert.doesNotMatch(m, /check "e2e"[^.]*named no failing test/);
+    assert.match(m, /filed flaky issue #1001 for the test "totals"/);
+    assert.match(m, /flaky issue for the test "rounds" couldn't be filed \(403: Resource not accessible by integration\)/);
+  });
+
+  test("a re-run that fails again files nothing as flaky (#1065)", async () => {
+    const h = harness({});
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit", failingTests: ["totals"] }];
+    h.deps.api.rerunFailedChecks = async () => {};
+    let filed = 0;
+    h.deps.api.fileFlaky = async () => (filed++, []);
+    await h.run();
+    assert.equal(filed, 0);
   });
 
   // #974: without holdClaimOnPendingCi, a re-run not yet shown or still running ends the claim instead (tests below).
@@ -5204,6 +5265,55 @@ describe("a failed attempt's reason (#756)", () => {
     }
   });
 
+  test("CI failing on commits an unfinished address attempt left is retried in address (#545)", async () => {
+    let n = 0;
+    let checks = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "why?" }] },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser") return;
+        n++;
+        if (n === 1) { commitWork(a.cwd, "app.txt", "half fix\n"); return { text: "Waiting for instructions." }; }
+        if (n === 3) commitWork(a.cwd, "app.txt", "whole fix\n");
+      } });
+    h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });
+    await h.run();
+    assert.equal(h.started().includes("green"), false);
+  });
+
+  test("a background test run the cell refused stays on the address attempt's record (#545)", async () => {
+    // The command sends itself to the background too, so the hook refuses it and nothing runs.
+    const refused = { tool: "Bash", input: { command: ["npm test > t.log 2>&1", "&"].join(" "), run_in_background: true } };
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { text: "Waiting for instructions.", deniedTools: [refused] } : undefined) });
+    await h.run();
+    const r = closing(h, "address")[0];
+    assert.equal(r.status, "failed");
+    assert.deepEqual(r.deniedTools, [refused]);
+  });
+
+  test("an address attempt stopped at its time limit says it didn't finish and lists what it was denied (#545)", async () => {
+    let clock = Date.parse("2026-12-18T09:00:00Z");
+    const sop = structuredClone(SOP);
+    sop.stages.find((s) => s.id === "address")!.timeout = "2m";
+    const denied = { tool: "Read", input: { file_path: "/tmp/outside/t.log" } };
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] }, deps: { sop, now: () => new Date(clock) },
+      script: async (a) => {
+        if (a.agent !== "factory-pr-addresser") return;
+        clock += 2 * 60_000 + 1;
+        await new Promise<void>((done) => {
+          const t = setTimeout(done, 2_000);
+          a.signal.addEventListener("abort", () => { clearTimeout(t); done(); }, { once: true });
+        });
+        return { ok: false, text: "Reading the code", deniedTools: [denied] };
+      } });
+    await h.run();
+    const r = closing(h, "address")[0];
+    assert.equal(r.status, "failed");
+    assert.equal(r.failureReason, "timed out: the attempt was still running at its time limit of 2 minutes");
+    assert.equal(r.finished, false);
+    assert.deepEqual(r.deniedTools, [denied]);
+  });
+
   test("an error the engine didn't expect gives its text as the reason", async () => {
     const h = harness({ nextStage: "red", script: (_a, stage) => { if (stage === "red") throw new Error("feature file could not be parsed"); } });
     await assert.rejects(h.run(), /feature file could not be parsed/);
@@ -5228,7 +5338,7 @@ describe("a failed attempt's reason (#756)", () => {
     let greens = 0;
     const h = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "T1", path: "app.txt", line: 1, author: "owner", body: "why?" }] },
       script: (a, stage) => {
-        if (a.agent === "factory-pr-addresser") return { ok: true, text: "Kept it and said why" };
+        if (a.agent === "factory-pr-addresser") return { ok: true, text: `Kept it and said why\n${ADDRESS_DONE}` };
         if (stage === "green" && ++greens === 1) commitWork(a.cwd, "app.txt", "fixed for CI\n");
       } });
     h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });

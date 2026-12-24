@@ -735,6 +735,27 @@ A task that touches one of them follows this section and does not restate it.
    A re-run check `/ci-checks` doesn't list yet counts as still running (#1053).
    A re-run is rare, so the worker's `main` prints `CI_RERUN_LINE` from `src/core/ci-wait.ts` once as it starts,
    as #974's live evidence (PBI 960), and `CI_RERUN_UNLISTED_LINE` from the same file as #1053's.
+   Since #1065 a re-run check that passed names its first run's failing tests and files them as flaky.
+   `rerunOnce` takes each re-run check's first run from `ciChecks` before the re-run with `firstRuns`,
+   and `ciPending.rerun` carries to the next claim the tests of each check whose log named any, in `failingTests`,
+   and the checks whose first run's log couldn't be read, in `logUnread`.
+   Once the re-run has finished, `passedReruns` picks the checks that passed, each with its first run's URL and its re-run's,
+   and `firstRunNotes` adds a sentence per check naming the tests its first run failed, or saying its log named none or couldn't be read.
+   The cell sends the checks that named tests in one `fileFlaky` call to the cell API, `POST /flaky`,
+   so a test several checks on one commit name is one occurrence, with one issue or one comment listing each check.
+   `flakyNotes` adds a sentence per test saying which issue was filed or commented on, or why filing failed.
+   A failed call is a note too, and the stage goes on as after a pass.
+   The route refuses a commit that isn't the run's own, a check the `ci_rerun` row for the run and sha doesn't list as re-run,
+   or a check `ciChecksOnSha` doesn't read as passed, each with a 400, and takes the re-run's URL from the repo host, not the cell.
+   It files at most `MAX_FLAKY_TESTS` tests of each check run, and each test past them answers an error saying so.
+   It runs `fileFlaky` from `src/control/flaky-filing.ts` over `githubFlakyTracker`, in the run's repo, naming the item as `#<external_id>`,
+   under an advisory lock per repo, so two runs that hit one flake at once file one issue.
+   That reads every issue labelled `flaky`, and for each test comments on the oldest open one naming it, or files a new one labelled `flaky`,
+   creating the label first in a repo that lacks it.
+   GitHub failing throws, so the route answers 503 and the cell tries again.
+   Each issue and comment carries a hidden `flakyMarker` for each check run and test, by the first run's URL or else the check on the commit,
+   so a check run found in any flaky issue naming the test, open or closed, or in one of its comments, files nothing again.
+   The worker prints `FLAKY_RERUN_LINE` as it starts, from `src/worker/start-lines/1065.ts`, as #1065's live evidence.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -1324,8 +1345,25 @@ A task that touches one of them follows this section and does not restate it.
       A run whose `ctx.fixesBreak` is true reads no CI on the base (PBI 564),
       so its CI failure goes back to Green as its own,
       counted against Green's retries.
-      Address takes its head before the addresser's call.
-      When CI fails on a fix the addresser committed,
+      Since #545 address passes an attempt only when the addresser's call succeeded
+      and the last line of its last message is `ADDRESS DONE` (`addressEnd` in `src/cell/address-end.ts`).
+      Any other end fails the attempt before its push,
+      with a finding that gives the agent's last message and its denied tool calls.
+      `foldMessages` reads `permission_denials` into `deniedTools` and the last assistant text into `lastMessage`,
+      and `ask` gathers the denials of each call it makes, leaving out the background test runs the cell took.
+      A background test run the cell refused, as one the command itself also sends to the background with `&` or `nohup`,
+      ran nowhere, so it stays on the record as a denial.
+      The attempt's report carries `finished`, `deniedTools` and, when it failed, `failureReason`.
+      An attempt stopped at its time limit never gets its call's result,
+      so it reports `finished: false` and the denials its call streamed before it stopped,
+      which `TimedOut` carries out of `ask`, with the time limit as its `failureReason`.
+      Address takes its head when it starts and keeps it as `judgedFrom`, the tip it last pushed (not the engine-wide `pushedTip`).
+      Whether the addresser changed what CI ran on is judged against `judgedFrom`, not against the attempt's own start,
+      and each push moves `judgedFrom` to the head it pushed.
+      An unfinished attempt's commits aren't pushed,
+      so a later attempt that adds nothing still pushes them,
+      and they count as the addresser's fix (#545).
+      When CI fails on a fix the addresser committed, in this attempt or an earlier unfinished one,
       address retries with the findings,
       as before.
       When the addresser committed nothing,
@@ -1669,6 +1707,33 @@ A task that touches one of them follows this section and does not restate it.
       and the cell retries.
       Without the limit a hung GitHub fails only after undici's 300 seconds,
       so the cell gives up on the call first and the hung handler holds the run's row lock.
+    - **Asking again with the ETag (#1106).**
+      `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
+      over one `GITHUB_ETAG_CACHE` per process.
+      A GET sends `If-None-Match` with the ETag of the 200 answer remembered for the same Authorization header, URL and `Accept` header,
+      and a 304 to it is answered from that remembered answer as a 200,
+      so a read of unchanged CI doesn't count against the API limit.
+      A 200 with an ETag replaces the remembered answer.
+      The cache keys on a hash of the Authorization header,
+      so no token is held and no answer crosses tokens;
+      a 304 to a read that sent no remembered ETag passes through as GitHub sent it.
+      It holds `ETAG_ANSWERS`,
+      500,
+      answers and drops the one used longest ago past that.
+      It never remembers an answer over `ETAG_ANSWER_BYTES`,
+      256 KiB,
+      by its `Content-Length` or its body,
+      nor one that came through a redirect, such as a job log on blob storage:
+      either passes through as it came.
+      The remembered bodies together hold at most `ETAG_TOTAL_BYTES`,
+      32 MiB,
+      and past that the cache drops the answer used longest ago too.
+      Any other method,
+      GraphQL's POST included,
+      and a GET that already carries `If-None-Match`,
+      go out unchanged.
+      The worker's `main` prints `ETAG_LINE` as it starts (`src/worker/start-lines/1106.ts`).
+      `githubOctokit` builds the same client pointed at another `baseUrl` with its own cache, for the BDD stand-in.
 
 ---
 
@@ -1878,6 +1943,17 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Some of those change `process.env` while they run,
   as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
   So every script started ahead takes the environment as it was when the first of them started.
+  #726 adds `npm run coverage` (`scripts/coverage.ts`, with its logic in `src/coverage/run.ts`).
+  It runs `scripts/bdd.ts` with `--tags "not @local"`, as CI does, and any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
+  Once the suite ends it reads the coverage each process wrote of the files under `src/`, and writes `reports/coverage-summary.json` in istanbul's json-summary shape: an entry per source file under `src/`, keyed `src/a.ts`, unit tests left out, and the totals as `total`.
+  `src/coverage/summarize.ts` turns V8's block ranges into figures with no coverage library.
+  A line is covered when some process ran the innermost range around its first character, and a blank line, a comment, a line of types or closing punctuation alone isn't counted.
+  A file's branches come from its parsed source (rolldown's `parseAst`, which vite already brings), so a file has the same branch total in every summary and a run that covers more never shows as a drop: each side of an if, its implicit else too, each side of a ternary, each operand of `&&`, `||` and `??`, and each `case`.
+  A side is covered when some process ran the innermost range around its start, and an implicit else when some process ran the if more often than its then side, so a function that took one side of its one if is at 50%.
+  A file no process loaded has its lines and branches uncovered.
+  `npm run coverage:compare -- <baseline> <new>` (`src/coverage/compare.ts`) exits 1 naming each file whose line or branch percentage fell, with both figures, and 2 when a summary can't be read, naming its path.
+  It compares only files both summaries list, and not the totals, since a new file with little coverage lowers those though no file dropped.
+  It names each file the baseline lists and the new summary doesn't as no longer in the summary, without changing the exit code.
 
 - [ ] **Step 1:
   Write `package.json`** with `"type": "module"`,
@@ -2417,7 +2493,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "stalled"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "stalled" | "ci_finished"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2439,6 +2515,8 @@ Azure comes in Task 19.
     `feature_change_decided` moves a FeatureChangeRequest item to Queued once the Product Owner approves or turns down its request,
     and the run resumes at the stage that asked,
     or for pr-review at the open-pr or address stage it ran under (PBI 365).
+    `ci_finished` moves a NeedsInput item to Queued once the poller answers its pending-CI question itself,
+    after CI on the commit the question names passed or failed (#964).
   - `function next(from: ItemState, event: ItemEvent): ItemState | null`,
     which returns null for an edge the diagram doesn't draw.
   - `function overrideTo(from: ItemState, to: ItemState): ItemState`,
@@ -2466,6 +2544,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
   ["InProgress", "attempt_failed", "Queued"],
+  ["NeedsInput", "ci_finished", "Queued"],
   ["InProgress", "cell_died", "Failed"],
   ["InProgress", "stalled", "Queued"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
@@ -3104,10 +3183,18 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   - **Claim order.**
     `claimNext` picks the bug item of a `main_break` that still stands before anything else (PBI 255).
     With `bugOnly`, it picks nothing else (PBI 562).
-    Then it picks an item with an active `start_now` override,
+    Then it picks an item that counts as Start now,
     then every item whose own `bug_label` is set,
     or that is a `main_break`'s `bug_item_id`, standing or cleared (#1058),
     then the rest (PBI 514).
+    PBI 1080: `CLAIM_KEYS` follows a wider reach than the one that lends priority and the final-stage group, `reach_open`,
+    which passes through a Failed dependency too, since a Failed item is still an open dependency.
+    So an item that an item with an active `start_now` override depends on, directly or down a chain of open dependencies, counts as Start now (`sn`),
+    with `sn_from` naming each such item,
+    and an item that an unfinished bug item, a Failed one included, depends on the same way sorts among the bug items (`bug_first`),
+    though its own `bug` stays false.
+    `openDependencies` lists an item's open dependencies down the chain, each with its state, hold, answer and own open dependencies,
+    which Run detail of an item marked Start now shows under "Open dependencies".
     Among the bug items,
     and among the rest,
     it picks the final-stage group first,
@@ -3998,6 +4085,41 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so the first poll after its release answers it.
     A question with no `base_failure` waits for a person,
     as before.
+  - **Pending CI finished (#964).**
+    After the base-passed step,
+    a NeedsInput item that isn't held,
+    whose newest open question is the pending-CI question,
+    gets that question answered once CI on the commit it names has finished.
+    The commit is `question.pending_ci.sha`,
+    or for a question asked before #941 the one `pendingCiShaOf` in `src/core/questions.ts` reads from its body,
+    which `pendingCiQuestion` wrote under the flat 60-minute cap or the repo's `ci_pending_minutes`.
+    `pendingCiOutcome` reads `checksOnSha` on it:
+    `success` is a pass,
+    and `failure` is a failure only when `pendingChecksOnSha` names no check still running.
+    When `pending_ci.rerun` names a re-run,
+    neither counts until `ciChecksOnSha` lists each re-run check as finished and none still shows its old run (#974, #1053).
+    Anything else,
+    still running,
+    only cancelled checks unpassed,
+    or a read that throws,
+    leaves the question for the next poll.
+    The poller then re-reads the item and question under a lock,
+    answers with `pendingCiAnswer(sha, outcome)`,
+    which names the commit and says CI passed or failed on it,
+    with `decision` `answer` and `answered_by` null,
+    and moves the item to Queued through `ci_finished`,
+    a system transition whose payload holds `{ questionId, sha, outcome, pendingCi }`.
+    A question with no `pending_ci` gets `{ stageId, sha }` from the run's `next_stage`,
+    so `/context` hands the next claim the wait as its `ciWait` as for a newer question,
+    and `claimNext` reads the wait off `ci_finished` as it does off `blocked`.
+    That claim goes on as after a pass on the commit,
+    or back to green with its failed checks,
+    charging no retry for the wait.
+    A person's answer, a Hold or another poll that came first wins,
+    a held item is answered on the first poll after its release,
+    and the item leaves Floor's "Waiting on you" once it's Queued.
+    The worker prints `PENDING_CI_ANSWER_LINE` as it starts,
+    and the poller logs a line naming the item, the commit and how CI ended each time it answers.
   - **No review text (PBI 305).**
     In step 2,
     a NeedsInput item that isn't held,
@@ -4581,6 +4703,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The engine passing the rules line (PBI 414) is an engine rule too,
     so `READINESS_VERSION` is 5,
     and each raise re-checks every NotReady item under the new rules.
+    This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
+    It's policy text, not engine logic,
+    so `READINESS_VERSION` stays as it is,
+    and the new text changes the readiness sha, which re-checks the repo's NotReady items.
   - **Oversized items (PBI 143).**
     The judge's last line is `{"flags":[...],"oversized":true|false}`.
     The gate reads `oversized` from the last flags line,
@@ -4866,9 +4992,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the clause doesn't find it testable,
     and the criterion isn't only part of a longer criterion the clause names,
     then `## Notes` with the model's own notes and a line for each criterion moved there with the judge's reason.
+    PBI 880: `rulesHold` runs `checkRuleChanges` over the proposal's "Changes the factory's rules" section with `ctx.factoryRules`,
+    as `ruleVerdicts` does for the item's own section,
+    and a proposal with any entry that has a problem is dropped,
+    logging `readiness: the rewrite proposed for item <id> quotes a rule that doesn't hold against main, so it isn't kept`,
+    and the worker prints `readiness: a proposed rewrite is kept only when its rules section holds against main (#880)` (`RULES_HOLD_LINE`) as it starts, beside the other live evidence lines, so no module prints on import.
     `ctx.rewrites.keep` inserts it into `item_rewrite`,
-    with a null body when the reply carried none,
-    and the readiness comment gets `PROPOSED_NOTE`.
+    with a null body when the reply carried none or the proposal was dropped,
+    so the text asks the coding model nothing again.
+    Only a kept proposal adds `PROPOSED_NOTE` to the readiness comment.
     The issue isn't edited.
     In step 4 the poller moves a NotReady item through `item_edited` and,
     in the same transaction,
@@ -5745,6 +5877,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A `failed` report carries `failureReason`,
     which `/stage` stores in `stage_run.failure_reason`, from migration 033,
     cut to its first 2000 characters (#756).
+    An address attempt's report also carries `finished` and `deniedTools` (#545),
+    which `/stage` stores in `stage_run.finished` and `stage_run.denied_tools`, from migration 035.
+    `finished` must be a boolean, and `deniedTools` a list of `{ tool, input }` with `input` an object,
+    or `/stage` answers 400 and stores nothing (`deniedToolsOf` in `src/control/cell-api.ts`).
+    It keeps at most 50 calls, cuts each tool name to 200 characters,
+    and each string in an input, keys included, to 1,000, keeping at most 50 items of any list,
+    so a denied `Write` never stores its whole file.
+    Each NUL and each unpaired surrogate becomes U+FFFD, since Postgres refuses both in `jsonb` and one denied call would otherwise fail the whole report.
+    Another stage's report sends neither, and stores null in both.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
     Any other status stores null.
@@ -6787,7 +6928,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which `tick` sets for every lent slot,
     it passes over an item marked Start now (PBI 735).
     With `startNowOnly`,
-    only an item with an active `start_now` override counts (PBI 712).
+    only an item that counts as Start now does (PBI 712):
+    one with an active `start_now` override,
+    or one that such an item depends on, directly or down a chain of open dependencies, a Failed one included (PBI 1080).
 
 - [ ] **Step 1:
   Write failing tests** with `fakeLauncher` and the test DB:
@@ -6807,7 +6950,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `tick` fills free slots first,
     the standing break's bug item, then the slots kept for PR work (PBI 711), then the claim order,
     so a standing break's bug item still comes before a Start now item.
-    Then it claims every item with an active `start_now` that's still claimable through `claimNext` with `startNowOnly`,
+    PBI 1080: an item that counts as Start now because an item marked Start now depends on it takes a free slot ahead of the slots kept for PR work, its own kept slot when it keeps one, though never a lent one.
+    An item with only its own Start now leaves a PR item its kept slot.
+    Then it claims every item that counts as Start now and is still claimable through `claimNext` with `startNowOnly`,
     each in its own cell over `current_wip`,
     also with the open factory PRs at `review_capacity`.
     A lease renewal at review capacity doesn't tell a Start now item's cell to hand back.

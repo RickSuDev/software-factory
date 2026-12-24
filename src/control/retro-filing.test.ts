@@ -439,6 +439,37 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(u.issues[0].comments.length, 0);
   });
 
+  test("comments on the newest covering closed retro issue when it was closed as not planned, and files nothing (PBI 1028)", async () => {
+    const closedAs = (number: number, reason?: "completed" | "not_planned") => ({ ...issue(number, false), ...(reason ? { closedAs: reason } : {}), comments: [] });
+    const run = async (issues: ReturnType<typeof closedAs>[], covers: number[]) => {
+      await db.pool.query("truncate item cascade");
+      const id = await recorded([imp]);
+      const t = fake();
+      t.issues.push(...issues);
+      const d = deps(t, covers);
+      await fileDueRetros(d);
+      await fileRetro(d, id);
+      return t;
+    };
+    // The newest not planned: it gets one comment, with the link back, and stays closed.
+    const a = await run([closedAs(230, "completed"), closedAs(250, "not_planned")], [230, 250]);
+    assert.equal(a.issues.length, 2, "nothing filed");
+    assert.deepEqual(a.issues.map((i) => i.comments.length), [0, 1]);
+    assert.ok(a.issues[1].comments[0].includes("https://github.com/acme/shop/issues/120"));
+    assert.equal(a.issues[1].open, false);
+    assert.equal(a.labels.size, 0, "no retro label");
+    // The newest completed, or with no recorded reason: a new retro PBI linking each.
+    for (const newest of [closedAs(250, "completed"), closedAs(250)]) {
+      const b = await run([closedAs(230, "not_planned"), newest], [230, 250]);
+      assert.equal(b.issues.length, 3);
+      assert.ok(b.issues[2].body.includes("https://github.com/acme/shop/issues/230") && b.issues[2].body.includes("https://github.com/acme/shop/issues/250"));
+      assert.deepEqual(b.issues.map((i) => i.comments.length), [0, 0, 0]);
+    }
+    // An open covering issue wins over a not-planned one.
+    const c = await run([closedAs(250, "not_planned"), { ...issue(301), labels: ["bug"], comments: [] }], [250, 301]);
+    assert.deepEqual(c.issues.map((i) => i.comments.length), [0, 1]);
+  });
+
   test("comments on an open ordinary PBI that covers the problem, never counts a closed one, and makes no label (PBI 547)", async () => {
     await recorded([imp]);
     const t = fake();

@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, startApi, type Api } from "./main.ts";
+import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, startApi, viewerApi, type Api } from "./main.ts";
 
 describe("the API at startup", () => {
   test("names every setting it lacks, before it connects or listens", async () => {
@@ -74,6 +74,31 @@ describe("the API", dbTest, () => {
     await api?.stop();
     await new Promise<void>((r) => issuerServer.close(() => r()));
     await db?.stop();
+  });
+
+  test("viewerApi answers a GET with no token as a viewer, a BFF path as /v1, and refuses blobs and events", async () => {
+    const ask = viewerApi({ pool: db.pool, readBlob: async () => "a transcript", env: { GITHUB_APP_KEY: "app-key-canary" } });
+    const floor = await ask("/v1/floor");
+    assert.equal(floor.status, 200);
+    assert.equal(JSON.parse(floor.body).canOperate, false);
+    assert.equal((await ask("/bff/v1/activity")).status, 200);
+    const config = await ask("/v1/configuration");
+    assert.equal(config.status, 200);
+    assert.doesNotMatch(config.body, /app-key-canary/);
+    for (const path of ["/v1/blobs/transcripts/x.jsonl", "/v1/events"]) assert.equal((await ask(path)).status, 403, path);
+    assert.equal((await ask("/webhooks/github")).status, 404);
+  });
+
+  test("viewerApi refuses a path whose dot segments or escapes would reach blobs or events", async () => {
+    const ask = viewerApi({ pool: db.pool, readBlob: async () => "a transcript", env: {} });
+    for (const path of [
+      "/v1/x/../blobs/transcripts/x.jsonl", "/bff/v1/a/../blobs/transcripts/x.jsonl", "/v1/x/../events", "/v1/./events",
+      "/v1/%62lobs/transcripts/x.jsonl", "/v1/x/%2e%2e/blobs/x.jsonl", "/v1/x%2f..%2fblobs/x.jsonl", "/v1/x/%2E%2E/events",
+    ]) {
+      const r = await ask(path);
+      assert.equal(r.status, 400, path);
+      assert.doesNotMatch(r.body, /a transcript/, path);
+    }
   });
 
   const token = (sub: string) => {

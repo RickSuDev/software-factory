@@ -1,5 +1,5 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
-import { query, type AgentDefinition, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type AgentDefinition, type Options, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
@@ -349,8 +349,64 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   return r;
 }
 
-/** The SDK's `query`, which sends the call to the model. Tests pass one that records each request instead (PBI 319). */
-export type Send = (q: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+/**
+ * The SDK's `query`, which sends the call to the model. Tests pass one that records each request instead (PBI 319).
+ * #842: a cell's call passes its brief as an async iterable that stays open while the session runs.
+ */
+export type Send = (q: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
+
+/** #842: the worker prints this once as it starts, the live evidence that a cell session's later turns reach the cell. */
+export const SESSION_INPUT_LINE = "worker: a cell's agent session keeps its input open until no background task is left, so a later turn's tool calls reach the cell's PreToolUse hook (#842)";
+
+/**
+ * #842: a cell session's input. The SDK closes a string prompt's input at the first result, and a tool call in a later
+ * turn, such as one a background task's notification starts, then never reaches the cell's PreToolUse hook: Claude Code
+ * cancels it as if a user declined it. So the brief goes as the one message of an iterable that stays open until
+ * `close`, which runAgent calls once the session is done: at a result with no background task left, after an
+ * interrupt's result, or when the session ends.
+ */
+export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage>; close: () => void } {
+  let close = () => {};
+  const closed = new Promise<void>((res) => { close = res; });
+  const input = (async function* (): AsyncGenerator<SDKUserMessage> {
+    yield { type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null };
+    await closed;
+  })();
+  return { input, close };
+}
+
+/**
+ * #842: tells, as a session's messages pass, when the session is done: a result with no background task of the session
+ * still running, or the first result after an interrupt. A background task runs from its task_started, or the
+ * task_updated that moves it to the background, to its task_notification or end; background_tasks_changed, when it
+ * comes, replaces the set.
+ */
+export function sessionDone(): { see: (m: SDKMessage) => boolean; interrupted: () => void } {
+  const running = new Set<string>();
+  let interrupted = false;
+  const see = (m: SDKMessage): boolean => {
+    if (m.type === "result") return interrupted || running.size === 0;
+    if (m.type !== "system") return false;
+    if (m.subtype === "task_started") { if (m.is_backgrounded === true) running.add(m.task_id); }
+    else if (m.subtype === "task_updated") {
+      if (m.patch.status && ["completed", "failed", "killed"].includes(m.patch.status)) running.delete(m.task_id);
+      else if (m.patch.is_backgrounded === true) running.add(m.task_id);
+    } else if (m.subtype === "task_notification") running.delete(m.task_id);
+    else if (m.subtype === "background_tasks_changed") {
+      running.clear();
+      for (const t of m.tasks) if (!t.ambient) running.add(t.task_id);
+    }
+    return false;
+  };
+  return { see, interrupted: () => { interrupted = true; } };
+}
+
+/** The messages of a session, telling `done` of each before they are folded, and calling `close` when the session ends. */
+async function* watched(msgs: AsyncIterable<SDKMessage>, done: (m: SDKMessage) => void, close: () => void): AsyncGenerator<SDKMessage> {
+  try {
+    for await (const m of msgs) { done(m); yield m; }
+  } finally { close(); }
+}
 
 /**
  * Sends the call and folds its messages. Its transcript starts with the brief line (PBI 326), which onMessage hears
@@ -360,11 +416,20 @@ export async function runAgent(a: AgentArgs, send: Send = query): Promise<AgentR
   assertNamed(a);
   const brief = briefLine(a.prompt);
   a.onMessage?.(brief);
-  const q = send({ prompt: a.prompt, options: agentOptions(a) }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
-  const interrupt = () => void q.interrupt?.().catch((e) => console.error("interrupting the call failed:", e));
+  // #842: a cell's session keeps its input open after its first result, so a later turn's tool calls reach the cell.
+  // The judge answers in one turn, so its brief stays a string.
+  const input = a.mode === "cell" ? openInput(a.prompt) : null;
+  const done = sessionDone();
+  const q = send({ prompt: input?.input ?? a.prompt, options: agentOptions(a) }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
+  const interrupt = () => {
+    done.interrupted();
+    void q.interrupt?.().catch((e) => console.error("interrupting the call failed:", e));
+  };
   if (a.interrupt?.aborted) interrupt();
   else a.interrupt?.addEventListener("abort", interrupt, { once: true });
-  const r = await foldMessages(q, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
+  const close = () => input?.close();
+  const msgs = input ? watched(q, (m) => { if (done.see(m)) close(); }, close) : q;
+  const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model };
 }
 

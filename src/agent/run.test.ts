@@ -530,3 +530,77 @@ test("a call that said nothing has no last message", async () => {
   const r = await fold(result("success", false, {}));
   assert.equal(r.lastMessage, undefined);
 });
+
+describe("a cell session's input after its first result (#842)", () => {
+  const DECLINED = "The user doesn't want to take this action right now";
+  /**
+   * A session as Claude Code plays it: a string prompt's input closes at the first result, an iterable's when it ends.
+   * Its first turn starts a background task and ends with a result; the task's notification starts a second turn that
+   * makes each Bash call in `second`, through the PreToolUse hooks while the input is open, cancelled as declined after.
+   */
+  function session(second: string[], seen: { hook: string[]; ran: string[]; told: string[]; closedAfter: number | null }): Send {
+    return ({ prompt, options }) => (async function* () {
+      let open = true;
+      let results = 0;
+      let closed = Promise.resolve();
+      if (typeof prompt !== "string") {
+        const it = prompt[Symbol.asyncIterator]();
+        await it.next();
+        closed = (async () => { while (!(await it.next()).done); open = false; seen.closedAfter = results; })();
+      }
+      const bash = async (command: string, background = false) => {
+        if (!open) { seen.told.push(DECLINED); return; }
+        for (const m of options.hooks?.PreToolUse ?? []) for (const h of m.hooks) {
+          seen.hook.push(command);
+          const out = await h({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, run_in_background: background }, tool_use_id: "t",
+            session_id: "s1", transcript_path: "", cwd: "." } as never, "t", { signal: new AbortController().signal }) as any;
+          if (out?.hookSpecificOutput?.permissionDecision === "deny") { seen.told.push(out.hookSpecificOutput.permissionDecisionReason); return; }
+        }
+        seen.ran.push(command);
+        seen.told.push(`ran ${command}`);
+      };
+      await bash("npm run build", true);
+      yield { type: "system", subtype: "task_started", task_id: "b1", description: "npm run build", is_backgrounded: true, ...ids };
+      results++;
+      yield result("success", false, {}, { result: "turn 1" });
+      if (typeof prompt === "string") { open = false; seen.closedAfter = results; }
+      await new Promise<void>((res) => setImmediate(res));
+      yield { type: "system", subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "done", ...ids };
+      for (const c of second) await bash(c);
+      results++;
+      yield result("success", false, {}, { result: "turn 2" });
+      await closed;
+    })() as never;
+  }
+
+  test("a session's second turn makes a Bash call after the first result, and it runs and the cell's PreToolUse hook sees it", async () => {
+    const seen = { hook: [] as string[], ran: [] as string[], told: [] as string[], closedAfter: null as number | null };
+    const r = await runAgent({ ...base, mode: "cell", backgroundRun: () => {} }, session(["npm test"], seen));
+    assert.ok(seen.hook.includes("npm test"), "the cell's PreToolUse hook didn't see the second turn's Bash call");
+    assert.ok(seen.ran.includes("npm test"), "the second turn's Bash call didn't run");
+    assert.ok(!seen.told.includes(DECLINED), "a tool call was cancelled as declined by the user");
+    assert.equal(r.ok, true);
+    assert.equal(r.text, "turn 2");
+    assert.equal(seen.closedAfter, 2, "the session's input closes only after the last turn's result");
+  });
+
+  test("a session whose only turn starts no background task closes its input at that result", async () => {
+    let closedAt: string | null = null;
+    const send: Send = ({ prompt }) => (async function* () {
+      const it = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+      await it.next();
+      yield result("success", false, {}, { result: "only" });
+      await it.next();
+      closedAt = "after the result";
+    })() as never;
+    const r = await runAgent({ ...base, mode: "cell" }, send);
+    assert.equal(r.text, "only");
+    assert.equal(closedAt, "after the result");
+  });
+
+  test("a judge's call still sends its brief as a string", async () => {
+    let got: unknown;
+    await runAgent({ ...base, mode: "judge" }, ({ prompt }) => { got = prompt; return stream(result("success", false, {})) as never; });
+    assert.equal(got, "p");
+  });
+});

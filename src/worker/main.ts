@@ -30,7 +30,7 @@ import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
 import { DOD_MERGE_HOLD_LINE, pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
-import { CI_RERUN_LINE } from "../core/ci-wait.ts";
+import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
 import { CAUSE_STANDS_LINE } from "../scheduler/main-break.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
@@ -674,6 +674,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // #985 and #974: live evidence for rare events, each line printed once as the worker starts.
   console.log(DOD_MERGE_HOLD_LINE);
   console.log(CI_RERUN_LINE);
+  // #1053: the live evidence for a re-run check the repo host doesn't list yet (CI_RERUN_UNLISTED_LINE).
+  console.log(CI_RERUN_UNLISTED_LINE);
   // #827: the live evidence for agent test runs, which act only when an agent runs a test command (TEST_RUN_LINE).
   console.log(TEST_RUN_LINE);
   // #1028: the live evidence for a comment on a closed not-planned retro issue (RETRO_NOT_PLANNED_LINE).

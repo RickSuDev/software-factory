@@ -10,11 +10,21 @@ import { CACHE_VOLUME_PREFIX, cacheVolume, type CacheFill } from "../scheduler/l
 /** The files whose change on main makes a refill. */
 export const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"] as const;
 
-/** Live evidence (DoD): the worker prints this once as it starts, so a running factory shows the keeper is wired. */
-export const SETUP_CACHE_LINE = "setup cache: the worker keeps a package cache for each repo that sets commands.setup_cache, and refills it when a lockfile changes on main";
+/**
+ * Live evidence (DoD): the line the worker prints once as it starts, naming each repo that sets
+ * `commands.setup_cache` with its folder, or saying that none does.
+ */
+export function setupCacheLine(repos: { repo: string; folder: string }[]): string {
+  if (repos.length === 0) return "setup cache: no repo sets commands.setup_cache, so every cell starts without a package cache";
+  const named = repos.map((r) => `${r.repo} (~/${r.folder})`).join(", ");
+  return `setup cache: the worker keeps a package cache for ${named}, and refills it when a lockfile changes on main`;
+}
 
-/** A repo that sets `commands.setup_cache`, with its `commands.setup`. */
-export type CacheRepo = { repo: string; folder: string; setup: string };
+/**
+ * A repo that sets `commands.setup_cache`, with its `commands.setup` and its `command_timeout_minutes`, the limit its
+ * fill gives setup as a cell does.
+ */
+export type CacheRepo = { repo: string; folder: string; setup: string; minutes?: number };
 
 /**
  * The fill a repo's cells mount now: the volume it's on, and the newest commit on main whose lockfiles match it, the
@@ -26,12 +36,20 @@ export type CacheStore = {
   get(repo: string): Promise<FilledCache | null>;
   set(repo: string, filled: FilledCache): Promise<void>;
   delete(repo: string): Promise<void>;
+  /** The volume of every repo the store holds, so a volume isn't removed while the store still names it. */
+  volumes?(): Promise<string[]>;
 };
 
-/** A store that lives as long as the worker. After a restart each repo's cache is filled afresh at the first poll. */
+/**
+ * A store that lives as long as the keeper, for tests. The worker keeps its store in the database (pgCacheStore), so a
+ * restart keeps each repo's filled cache.
+ */
 export function memoryCacheStore(): CacheStore {
   const m = new Map<string, FilledCache>();
-  return { get: async (repo) => m.get(repo) ?? null, set: async (repo, filled) => void m.set(repo, filled), delete: async (repo) => void m.delete(repo) };
+  return {
+    get: async (repo) => m.get(repo) ?? null, set: async (repo, filled) => void m.set(repo, filled), delete: async (repo) => void m.delete(repo),
+    volumes: async () => [...m.values()].map((f) => f.volume),
+  };
 }
 
 export type SetupCacheDeps = {
@@ -86,7 +104,7 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
     filling.add(r.repo);
     writing.add(volume);
     d.log(`setup cache: ${what} of ${r.repo}'s cache from main at ${sha} started`);
-    void d.fill({ repo: r.repo, sha, setup: r.setup, folder: r.folder, volume })
+    void d.fill({ repo: r.repo, sha, setup: r.setup, folder: r.folder, volume, ...(r.minutes ? { minutes: r.minutes } : {}) })
       .then(async () => {
         await d.store.set(r.repo, { sha, volume });
         d.log(`setup cache: ${what} of ${r.repo}'s cache from main at ${sha} finished; its cells now start from ${volume}`);
@@ -139,21 +157,26 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
         }
       }
       if (d.remove) {
+        const all = d.listVolumes
+          ? await d.listVolumes().catch((e) => {
+            d.log(`setup cache: the cache volumes couldn't be listed, so stale ones are looked for again at the next poll: ${reasonOf(e)}`);
+            return [] as string[];
+          })
+          : [];
+        // Read after the list and before the store: a fill records its volume in the store before it leaves `writing`,
+        // so a fill that finishes while the volumes are listed is in one or the other.
+        const busy = new Set(writing);
         const inUse = new Set<string>();
         for (const r of repos) {
           const v = (await d.store.get(r.repo).catch(() => null))?.volume;
           if (v) inUse.add(v);
         }
-        if (d.listVolumes) {
-          const all = await d.listVolumes().catch((e) => {
-            d.log(`setup cache: the cache volumes couldn't be listed, so stale ones are looked for again at the next poll: ${reasonOf(e)}`);
-            return [] as string[];
-          });
-          for (const v of all) if (v.startsWith(CACHE_VOLUME_PREFIX) && !inUse.has(v) && !writing.has(v)) retired.add(v);
-        }
+        // A repo whose config couldn't be read this poll isn't listed, but the store still names its volume.
+        for (const v of (await d.store.volumes?.().catch(() => [] as string[])) ?? []) inUse.add(v);
+        for (const v of all) if (v.startsWith(CACHE_VOLUME_PREFIX) && !inUse.has(v) && !busy.has(v)) retired.add(v);
         for (const v of [...retired]) {
           if (inUse.has(v)) { retired.delete(v); continue; }
-          if (writing.has(v)) continue;
+          if (busy.has(v)) continue;
           await d.remove(v).then(() => retired.delete(v), () => {});
         }
       }
@@ -167,40 +190,64 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
 
 /**
  * PBI 1076: `repos`, `mainHead` and `changedFiles` read through the repo host. The repos are those whose config on main
- * sets both `commands.setup` and `commands.setup_cache`. A commit's lockfiles are compared by reading each at both
- * commits, at the repo's root, so only those count as changed. Each config is read once per commit of main.
+ * sets both `commands.setup` and `commands.setup_cache`. Each config is read once per commit of main. A repo that can't
+ * be read is logged and keeps the entry its last read gave, so it neither stops the other repos' caches nor counts as
+ * one that dropped `setup_cache`. The changed files are those the host's compare of the two commits lists, in any
+ * folder. A host with no compare has each lockfile read at both commits, at the repo's root.
  */
 export function repoHostCacheSource(d: {
   /** Every configured repo, as owner/name. */
   repoNames(): Promise<string[]>;
-  repoHost: Pick<RepoHost, "defaultBranchSha" | "readFile">;
+  repoHost: Pick<RepoHost, "defaultBranchSha" | "readFile" | "changedPaths">;
+  log?: (line: string) => void;
 }): Pick<SetupCacheDeps, "repos" | "mainHead" | "changedFiles"> {
   const configs = new Map<string, CacheRepo | null>();
+  const lastOf = (repo: string) => {
+    for (const [k, v] of configs) if (k.startsWith(`${repo}@`)) return v;
+    return null;
+  };
+  const read = async (repo: string): Promise<CacheRepo | null> => {
+    const sha = await d.repoHost.defaultBranchSha(repo);
+    const key = `${repo}@${sha}`;
+    if (!configs.has(key)) {
+      let found: CacheRepo | null = null;
+      try {
+        const config = parseRepoConfig(await d.repoHost.readFile(repo, sha, ".factory/config.yml"));
+        const { commands } = config;
+        if (commands.setupCache && commands.setup) {
+          found = { repo, folder: commands.setupCache, setup: commands.setup, ...(config.commandTimeoutMinutes ? { minutes: config.commandTimeoutMinutes } : {}) };
+        }
+      } catch (e) {
+        // A repo with no config, or a wrong one, gets no cache; the readiness check reports the config itself.
+        if (!(e instanceof ConfigError)) throw e;
+      }
+      for (const k of configs.keys()) if (k.startsWith(`${repo}@`)) configs.delete(k);
+      configs.set(key, found);
+    }
+    return configs.get(key) ?? null;
+  };
   return {
     async repos() {
       const out: CacheRepo[] = [];
       for (const repo of await d.repoNames()) {
-        const sha = await d.repoHost.defaultBranchSha(repo);
-        const key = `${repo}@${sha}`;
-        if (!configs.has(key)) {
-          let found: CacheRepo | null = null;
-          try {
-            const { commands } = parseRepoConfig(await d.repoHost.readFile(repo, sha, ".factory/config.yml"));
-            if (commands.setupCache && commands.setup) found = { repo, folder: commands.setupCache, setup: commands.setup };
-          } catch (e) {
-            // A repo with no config, or a wrong one, gets no cache; the readiness check reports the config itself.
-            if (!(e instanceof ConfigError)) throw e;
-          }
-          for (const k of configs.keys()) if (k.startsWith(`${repo}@`)) configs.delete(k);
-          configs.set(key, found);
+        let found: CacheRepo | null;
+        try {
+          found = await read(repo);
+        } catch (e) {
+          found = lastOf(repo);
+          (d.log ?? console.log)(`setup cache: ${repo}'s config on main couldn't be read, so its cache is kept as it was and checked again at the next poll: ${reasonOf(e)}`);
         }
-        const found = configs.get(key);
         if (found) out.push(found);
       }
       return out;
     },
     mainHead: (repo) => d.repoHost.defaultBranchSha(repo),
     async changedFiles(repo, from, to) {
+      if (d.repoHost.changedPaths) {
+        const { paths, complete } = await d.repoHost.changedPaths(repo, from, to);
+        // A list cut short may leave out a lockfile that changed, so it counts as changing them all.
+        return complete ? paths : [...paths, ...LOCKFILES];
+      }
       const changed: string[] = [];
       for (const f of LOCKFILES) {
         const [a, b] = await Promise.all([d.repoHost.readFile(repo, from, f), d.repoHost.readFile(repo, to, f)]);

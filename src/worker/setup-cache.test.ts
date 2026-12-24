@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { CacheFillJob } from "../scheduler/launcher.ts";
-import { memoryCacheStore, repoHostCacheSource, setupCacheKeeper, type SetupCacheDeps } from "./setup-cache.ts";
+import { memoryCacheStore, repoHostCacheSource, setupCacheKeeper, setupCacheLine, type SetupCacheDeps } from "./setup-cache.ts";
 
 const repo = { repo: "acme/app", folder: ".npm-cache", setup: "npm ci" };
 
@@ -103,6 +103,30 @@ describe("setupCacheKeeper (PBI 1076)", () => {
     assert.deepEqual(w.removed, ["factory-cache-acme-app-old000", "factory-cache-acme-app-old000"], "the filled volume stays");
   });
 
+  test("a fill that finishes while the poll lists volumes keeps its volume", async () => {
+    const removed: string[] = [];
+    let finish = () => {};
+    let onList = async () => {};
+    const keeper = setupCacheKeeper({
+      repos: async () => [repo], mainHead: async () => "aaa111", changedFiles: async () => [], store: memoryCacheStore(),
+      fill: () => new Promise<void>((r) => { finish = r; }),
+      remove: async (v) => void removed.push(v),
+      listVolumes: async () => { await onList(); return ["factory-cache-acme-app-aaa111"]; },
+      log: () => {},
+    });
+    await keeper.poll();
+    onList = async () => { finish(); await new Promise((r) => setImmediate(r)); };
+    await keeper.poll();
+    assert.equal(await keeper.volumeFor("acme/app"), "factory-cache-acme-app-aaa111");
+    assert.deepEqual(removed, []);
+  });
+
+  test("a fill gives setup the repo's command limit", async () => {
+    const w = world({ repos: async () => [{ ...repo, minutes: 90 }] });
+    await w.keeper.poll();
+    assert.equal(w.jobs[0]!.minutes, 90);
+  });
+
   test("a main that can't be read is logged and the poll still resolves", async () => {
     const w = world({ mainHead: async () => { throw new Error("502 Bad Gateway"); } });
     await w.keeper.poll();
@@ -126,9 +150,45 @@ describe("repoHostCacheSource (PBI 1076)", () => {
       repoNames: async () => Object.keys(heads),
       repoHost: { defaultBranchSha: async (r) => heads[r]!, readFile: async (r, ref, p) => { reads.push(`${r}@${ref}:${p}`); return files[`${r}@${ref}:${p}`] ?? null; } },
     });
-    assert.deepEqual(await source.repos(), [{ repo: "acme/app", folder: ".npm-cache", setup: "npm ci" }]);
+    assert.deepEqual(await source.repos(), [{ repo: "acme/app", folder: ".npm-cache", setup: "npm ci", minutes: 15 }]);
     await source.repos();
     assert.equal(reads.length, 4, "each config is read once per commit");
+  });
+
+  test("one repo that can't be read leaves the other repos' caches kept, and keeps its own last entry", async () => {
+    const lines: string[] = [];
+    let gone = false;
+    const source = repoHostCacheSource({
+      repoNames: async () => ["acme/gone", "acme/app"],
+      repoHost: {
+        defaultBranchSha: async (r) => { if (r === "acme/gone" && gone) throw new Error("404 Not Found"); return "a1"; },
+        readFile: async () => config("  setup_cache: .npm\n"),
+      },
+      log: (l) => void lines.push(l),
+    });
+    assert.deepEqual((await source.repos()).map((r) => r.repo), ["acme/gone", "acme/app"]);
+    gone = true;
+    assert.deepEqual((await source.repos()).map((r) => r.repo), ["acme/gone", "acme/app"]);
+    assert.ok(lines.some((l) => l.includes("acme/gone") && l.includes("404 Not Found")), lines.join("\n"));
+    const jobs: string[] = [];
+    const fresh = repoHostCacheSource({
+      repoNames: async () => ["acme/gone", "acme/app"],
+      repoHost: { defaultBranchSha: async (r) => { if (r === "acme/gone") throw new Error("404 Not Found"); return "a1"; }, readFile: async () => config("  setup_cache: .npm\n") },
+      log: () => {},
+    });
+    await setupCacheKeeper({ ...fresh, store: memoryCacheStore(), fill: async (j) => void jobs.push(j.repo), log: () => {} }).poll();
+    assert.deepEqual(jobs, ["acme/app"]);
+  });
+
+  test("the changed files are those the host's compare lists, in any folder, and a list cut short changes every lockfile", async () => {
+    let complete = true;
+    const source = repoHostCacheSource({
+      repoNames: async () => [],
+      repoHost: { defaultBranchSha: async () => "b", readFile: async () => null, changedPaths: async () => ({ paths: ["web/package-lock.json"], complete }) },
+    });
+    assert.deepEqual(await source.changedFiles("acme/app", "a", "b"), ["web/package-lock.json"]);
+    complete = false;
+    assert.ok((await source.changedFiles("acme/app", "a", "b")).includes("package-lock.json"));
   });
 
   test("a lockfile counts as changed when it reads differently at the two commits", async () => {
@@ -138,5 +198,13 @@ describe("repoHostCacheSource (PBI 1076)", () => {
       repoHost: { defaultBranchSha: async () => "b", readFile: async (_r, ref, p) => files[`${ref}:${p}`] ?? null },
     });
     assert.deepEqual(await source.changedFiles("acme/app", "a", "b"), ["package-lock.json"]);
+  });
+});
+
+describe("setupCacheLine (#1076)", () => {
+  test("names each repo that sets setup_cache with its folder, or says none does", () => {
+    assert.equal(setupCacheLine([{ repo: "acme/app", folder: ".npm" }]),
+      "setup cache: the worker keeps a package cache for acme/app (~/.npm), and refills it when a lockfile changes on main");
+    assert.match(setupCacheLine([]), /no repo sets commands\.setup_cache/);
   });
 });

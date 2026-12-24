@@ -87,36 +87,47 @@ export function cacheVolume(repo: string, sha: string): string {
   return `${CACHE_VOLUME_PREFIX}${`${repo}-${sha}`.replace(/[^A-Za-z0-9_.-]/g, "-")}`;
 }
 
-/** PBI 1076: one fill of a repo's cache: `commands.setup` at `sha`, run so its cache lands on the fresh volume `volume`. */
-export type CacheFillJob = { repo: string; sha: string; setup: string; folder: string; volume: string };
+/**
+ * PBI 1076: one fill of a repo's cache: `commands.setup` at `sha`, run so its cache lands on the fresh volume `volume`.
+ * `minutes` is the repo's `command_timeout_minutes`, the limit its cells give the same command.
+ */
+export type CacheFillJob = { repo: string; sha: string; setup: string; folder: string; volume: string; minutes?: number };
 /** Resolves once the fill's container exited 0, and rejects with its reason otherwise. */
 export type CacheFill = (job: CacheFillJob) => Promise<void>;
 
-/** PBI 1076: the most minutes a fill's `commands.setup` may run before the container stops it. */
-export const CACHE_FILL_MINUTES = 30;
+/**
+ * PBI 1076: the most minutes a fill's `commands.setup` may run before the container stops it, when the job gives none.
+ * It's well above the 41 minutes #1076 measured `npm ci` taking on a slow connection: a fill stopped short starts from
+ * an empty cache again at the next poll, so it would never finish while the connection stays slow.
+ */
+export const CACHE_FILL_MINUTES = 120;
+/** PBI 1076: the most minutes a fill's clone may take, so a clone that hangs can't hold the repo's fills for good. */
+export const CACHE_CLONE_MINUTES = 15;
 /** How many of a failed fill's last output lines its reason keeps. */
 const FILL_REASON_LINES = 20;
 
 /**
- * PBI 1076: what a fill container runs, under `sh`: it clones the repo at the job's commit, runs `commands.setup` in the
- * clone under a time limit, and copies the folder `commands.setup_cache` names onto the cache volume. A setup that
- * leaves no such folder fails the fill, since the cells would get nothing from it.
+ * PBI 1076: what a fill container runs, under `sh`: it clones the repo at the job's commit under a time limit, runs
+ * `commands.setup` in the clone under the job's, and copies the folder under the home folder that
+ * `commands.setup_cache` names onto the cache volume. A setup that leaves no such folder fails the fill, since the cells
+ * would get nothing from it. As in a cell (Run contract 11), setup gets no token: the clone reads GH_TOKEN through a
+ * credential helper given on the command line, so it never lands in .git/config, and GH_TOKEN is unset before setup.
  */
-const FILL_SCRIPT = [
+export const FILL_SCRIPT = [
   "set -eu",
-  'if [ -n "${GH_TOKEN:-}" ]; then url="https://x-access-token:${GH_TOKEN}@github.com/${FILL_REPO}.git"; else url="https://github.com/${FILL_REPO}.git"; fi',
-  'git clone --quiet --no-checkout "$url" /tmp/fill',
+  `timeout ${CACHE_CLONE_MINUTES * 60} git -c credential.helper= -c 'credential.helper=!f() { [ -n "\${GH_TOKEN:-}" ] || exit 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' clone --quiet --no-checkout "https://github.com/\${FILL_REPO}.git" /tmp/fill`,
+  "unset GH_TOKEN",
   "cd /tmp/fill",
   'git checkout --quiet "$FILL_SHA"',
-  `timeout ${CACHE_FILL_MINUTES * 60} sh -c "$FILL_SETUP"`,
-  'if [ ! -d "$FILL_FOLDER" ]; then echo "commands.setup left no $FILL_FOLDER folder to fill the cache from" >&2; exit 1; fi',
-  `cp -a "$FILL_FOLDER"/. ${CELL_CACHE_MOUNT}/`,
+  'timeout "$FILL_SECONDS" sh -c "$FILL_SETUP"',
+  'if [ ! -d "$HOME/$FILL_FOLDER" ]; then echo "commands.setup left no $HOME/$FILL_FOLDER folder to fill the cache from" >&2; exit 1; fi',
+  `cp -a "$HOME/$FILL_FOLDER"/. ${CELL_CACHE_MOUNT}/`,
 ].join("\n");
 
 /**
  * PBI 1076: runs a fill in a container of its own, on the cells' network under CELL_CAPS as a cell is, and the only
  * container that mounts a cache volume for writing. `token`, when given, is a GitHub token the container clones the
- * repo with. It reaches `docker run` through the environment `run` is given, never its arguments, so no process list
+ * repo with, one that can only read: a fill never pushes. It reaches `docker run` through the environment `run` is given, never its arguments, so no process list
  * shows it. The fill's reason for failing is the last lines its container printed, never the `docker run` line.
  */
 export function dockerCacheFill(cfg: {
@@ -128,7 +139,8 @@ export function dockerCacheFill(cfg: {
   const run = cfg.run ?? ((file, args, env) => execFileAsync(file, args, { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } }));
   return async (job) => {
     const token = cfg.token ? await cfg.token(job.repo) : null;
-    const vars = { ...egressEnv, FILL_REPO: job.repo, FILL_SHA: job.sha, FILL_SETUP: job.setup, FILL_FOLDER: job.folder };
+    const minutes = job.minutes && job.minutes > 0 ? job.minutes : CACHE_FILL_MINUTES;
+    const vars = { ...egressEnv, FILL_REPO: job.repo, FILL_SHA: job.sha, FILL_SETUP: job.setup, FILL_FOLDER: job.folder, FILL_SECONDS: String(Math.round(minutes * 60)) };
     try {
       await run("docker", [
         "run", "--rm", "--network", CELL_NETWORK, "--label", `${CACHE_FILL_LABEL}=1`, ...capArgs,

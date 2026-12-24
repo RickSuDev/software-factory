@@ -26,7 +26,8 @@ import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
 import { CACHE_VOLUME_PREFIX, dockerCacheFill, dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
-import { memoryCacheStore, repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
+import { repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
+import { pgCacheStore } from "../store/setup-cache.ts";
 import { repoName } from "../store/runs.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
@@ -737,12 +738,13 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
       },
     }
     : undefined;
-  // PBI 1076: each repo's package cache is filled in a container of its own from the cell image, cloning with the repo's
-  // installation token, and a volume a refill replaced is removed once no running cell mounts it.
+  // PBI 1076: each repo's package cache is filled in a container of its own from the cell image, cloning with a token
+  // that can only read the repo, and a volume a refill replaced is removed once no running cell mounts it. The filled
+  // caches are recorded in the database, so a restart keeps them.
   const setupCache = installationId === null ? undefined : setupCacheKeeper({
     ...repoHostCacheSource({ repoNames: async () => (await pool.query<{ url: string }>("select url from repo")).rows.map((r) => repoName(r.url)), repoHost }),
-    store: memoryCacheStore(),
-    fill: dockerCacheFill({ image, token: async (repo) => (await repoHost.cellToken(repo)).token }),
+    store: pgCacheStore(pool),
+    fill: dockerCacheFill({ image, ...(repoHost.readToken ? { token: async (repo: string) => (await repoHost.readToken!(repo)).token } : {}) }),
     remove: async (volume) => void (await execFileAsync("docker", ["volume", "rm", volume])),
     listVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `name=${CACHE_VOLUME_PREFIX}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
     log: (line) => console.log(line),

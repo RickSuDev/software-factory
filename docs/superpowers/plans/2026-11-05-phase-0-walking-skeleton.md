@@ -1119,28 +1119,34 @@ A task that touches one of them follows this section and does not restate it.
       `setupCacheKeeper` in `src/worker/setup-cache.ts` keeps one filled cache per such repo,
       and the worker polls it on the board poll's interval as "polling main for package caches".
       Each poll reads each repo's config on `main` through `repoHostCacheSource`.
+      A repo whose config can't be read is logged and keeps its last entry, so the other repos go on.
       It fills an empty cache from `main`'s head,
-      and refills one when a root lockfile (`LOCKFILES`) reads differently at `main`'s head than at the cache's commit.
+      and refills one when the repo host's compare of the cache's commit and `main`'s head lists a lockfile (`LOCKFILES`) in any folder.
       A poll starts each fill without waiting for it,
       and starts no second fill for a repo while one runs.
       `dockerCacheFill` in `src/scheduler/launcher.ts` runs a fill as `docker run --rm` from the cell image,
       on `factory-cells` under `CELL_CAPS` with the egress variables,
       labelled `factory.cache-fill` rather than `factory.cell`.
-      The container clones the repo at the commit with the installation token,
-      which reaches `docker` through its environment rather than its arguments.
-      It then runs `commands.setup` under a 30-minute limit and copies the folder onto the fresh volume `cacheVolume(repo, sha)`,
+      The container clones the repo at the commit, under a 15-minute limit, with a token from `readToken` that can only read contents.
+      The token reaches `docker` through its environment rather than its arguments,
+      and the clone reads it through a credential helper given with `git -c`, so it never lands in `.git/config`.
+      The script unsets `GH_TOKEN`, then runs `commands.setup` under the repo's `command_timeout_minutes` (120 when unset),
+      and copies `$HOME/<setup_cache>` onto the fresh volume `cacheVolume(repo, sha)`,
       mounted writable at `/factory-cache`.
       The keeper records the new volume in its store only once the fill exits 0,
       and removes the volume it replaced once no running cell mounts it.
       A failed fill keeps the old volume, is logged with the last lines the container printed,
       and is tried again at the next poll.
-      The store lives in the worker's memory, so after a restart the first poll fills each cache afresh.
-      The worker prints `SETUP_CACHE_LINE` as it starts.
+      The store is the `setup_cache` table (`pgCacheStore`), so a restart keeps each repo's filled cache,
+      and a poll removes no volume the table still names.
+      A poll lists the cache volumes before it reads the store, so a fill that finishes meanwhile keeps its volume.
+      The worker prints `setupCacheLine` as it starts (`src/worker/start-lines/1076.ts`),
+      naming the folder the checkout's own config caches, or saying no repo sets one.
       The scheduler asks `cacheVolumeFor(repo)` as it starts a claimed cell,
       and `dockerLauncher.start` mounts a volume it answers read-only at `/factory-cache` and sets `FACTORY_SETUP_CACHE` to that path.
       A lookup that fails starts the cell without a cache.
       In the cell, `startFromCache` in `src/cell/setup-cache.ts` runs just before `commands.setup`.
-      It copies the volume into the folder and logs the copy,
+      It copies the volume into the folder under the cell user's home and logs the copy,
       or logs that the cache is empty or that the copy failed and why,
       and never throws,
       so `commands.setup` runs either way.
@@ -4403,7 +4409,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `commands.setup` may be left out,
     and an empty one throws `ConfigError` naming `commands.setup`.
     `commands.setupCache` is the YAML key `commands.setup_cache`, and may be left out (PBI 1076).
-    A present one must name a folder inside the clone,
+    A present one must name a folder under the cell user's home, such as `.npm`,
     relative and with no `..`,
     or it throws `ConfigError` naming `commands.setup_cache`.
     `failedRecheckHours` is the YAML key `failed_recheck_hours`,

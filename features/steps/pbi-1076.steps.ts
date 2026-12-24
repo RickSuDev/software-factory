@@ -7,7 +7,8 @@
 //   puts a write under no mount in the container's own filesystem;
 // - its engine, run by PBI 18's harness (runTheCell) in a real temporary clone, with the repo's commands parsed from a
 //   real `.factory/config.yml`, a shell that records each command it runs, a log the steps read, and the cache volume's
-//   folder on the host where FACTORY_SETUP_CACHE would point.
+//   folder on the host where FACTORY_SETUP_CACHE would point. Each cell gets a home folder of its own, outside its
+//   clone, which `commands.setup_cache` is relative to as it is to the cell user's home in the factory.
 // A volume is a folder under the scenario's root named after the volume. The worker's cache keeper runs with a fake
 // main (heads and changed files the scenario sets), an in-memory store, and a fill that writes the package files the
 // lockfile names at the fill's commit onto the fill's volume. Fills wait on a gate the steps open, so a cell can start
@@ -74,7 +75,7 @@ type C = {
   /** How many package files the registry had served when the cell started. */
   servedBefore: number;
   /** The cells started, oldest first. */
-  cells: { cell: CellCtx; log: Logged[]; runs: ShellRun[]; dockerArgs: string[] }[];
+  cells: { cell: CellCtx; home: string; log: Logged[]; runs: ShellRun[]; dockerArgs: string[] }[];
   roots: string[];
   writes: WriteTry[];
   newFile?: string;
@@ -171,7 +172,7 @@ async function registry(c: C): Promise<Registry> {
 }
 
 /** The app's package.json, package-lock.json naming left-pad and chalk from the local registry, and its .npmrc. */
-function npmProject(c: C, dir: string): void {
+function npmProject(c: C, dir: string, home: string): void {
   const r = c.registry!;
   const deps = { "left-pad": "1.0.0", chalk: "1.0.0" };
   const packages: Record<string, unknown> = { "": { name: "app", version: "1.0.0", dependencies: deps } };
@@ -181,7 +182,7 @@ function npmProject(c: C, dir: string): void {
   }
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "app", version: "1.0.0", dependencies: deps }, null, 2));
   writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "app", version: "1.0.0", lockfileVersion: 3, requires: true, packages }, null, 2));
-  writeFileSync(join(dir, ".npmrc"), `cache=${c.folder ?? ".npm-cache"}\nregistry=${r.url}\naudit=false\nfund=false\nupdate-notifier=false\n`);
+  writeFileSync(join(dir, ".npmrc"), `cache=${join(home, c.folder ?? ".npm-cache")}\nregistry=${r.url}\naudit=false\nfund=false\nupdate-notifier=false\n`);
 }
 
 // --- A cell ------------------------------------------------------------------------------------------------------
@@ -200,9 +201,11 @@ async function startCell(world: object, opts: { volume?: string | null } = {}): 
   // The engine, in a fresh clone.
   const cell = setUp(world, "red", true);
   c.roots.push(cell.root);
-  appendFileSync(join(cell.dir, ".git/info/exclude"), "node_modules/\n.npm-cache/\npackage.json\npackage-lock.json\n.npmrc\n");
-  if (c.folder) appendFileSync(join(cell.dir, ".git/info/exclude"), `${c.folder}/\n`);
-  if (c.npm) npmProject(c, cell.dir);
+  // The cache folder lies under the cell's home, outside the clone, so nothing here keeps it out of a commit.
+  appendFileSync(join(cell.dir, ".git/info/exclude"), "node_modules/\npackage.json\npackage-lock.json\n.npmrc\n");
+  const home = join(cell.root, "home");
+  mkdirSync(home, { recursive: true });
+  if (c.npm) npmProject(c, cell.dir, home);
   if (c.registry) c.servedBefore = c.registry.served.length;
   const parsed = parseRepoConfig(configYaml(c));
   const log: Logged[] = [];
@@ -210,11 +213,12 @@ async function startCell(world: object, opts: { volume?: string | null } = {}): 
   const folder = c.folder ?? ".npm-cache";
   cell.editConfig = (config) => { config.commands = parsed.commands; };
   cell.deps = {
+    home,
     ...(volume ? { setupCache: volumeDir(c, volume) } : {}),
     ...(c.copyFails !== null ? { copyCache: async () => { throw new Error(c.copyFails!); } } : {}),
     log: (line: string) => log.push({ seq: ++c.seq, line }),
     shell: async (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => {
-      const run: ShellRun = { seq: ++c.seq, command, cwd, folder: command === c.setup ? listing(join(cwd, folder)) : null };
+      const run: ShellRun = { seq: ++c.seq, command, cwd, folder: command === c.setup ? listing(join(home, folder)) : null };
       runs.push(run);
       run.result = await sh(command, cwd, limitMs, signal);
       run.endSeq = ++c.seq;
@@ -222,7 +226,7 @@ async function startCell(world: object, opts: { volume?: string | null } = {}): 
     },
   };
   await runTheCell(world);
-  const started = { cell, log, runs, dockerArgs };
+  const started = { cell, home, log, runs, dockerArgs };
   c.cells.push(started);
   return started;
 }
@@ -555,7 +559,7 @@ Given("a process in that cell tried to add, change and delete files on the cache
 });
 
 function nextCellFolder(c: C, folder: string): string[] {
-  const held = listing(join(lastCell(c).cell.dir, folder));
+  const held = listing(join(lastCell(c).home, folder));
   assert.ok(held, `the next cell has no ${folder} folder`);
   return held;
 }
@@ -567,7 +571,7 @@ Then("the next cell's cache folder holds exactly the files the worker filled the
 
 Given("a process in that cell wrote the file {string} into its {string} folder", function (file: string, folder: string) {
   const c = ctx(this);
-  const dir = join(lastCell(c).cell.dir, folder);
+  const dir = join(lastCell(c).home, folder);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, file), "stray\n");
 });
@@ -639,8 +643,8 @@ Then("the cell has no cache mount", function () {
 Then("the cell's clone holds no file from the other repo's cache", function () {
   const c = ctx(this);
   const theirs = new Set((listing(volumeDir(c, c.otherVolume!)) ?? []).map((f) => f.split("/").at(-1)!));
-  const dir = lastCell(c).cell.dir;
-  const clone = (listing(dir) ?? []).filter((f) => !f.startsWith(".git/"));
+  const { cell, home } = lastCell(c);
+  const clone = [...(listing(cell.dir) ?? []).filter((f) => !f.startsWith(".git/")), ...(listing(home) ?? [])];
   const leaked = clone.filter((f) => theirs.has(f.split("/").at(-1)!));
   assert.deepEqual(leaked, [], `the clone holds the other repo's ${leaked.join(", ")}`);
 });
@@ -703,7 +707,7 @@ Given("a cell for that repo is running", SLOW, async function () {
   const launched: string[][] = [];
   const launcher = dockerLauncher({ image: "factory-cell", run: async (_file, args) => { if (args[0] === "run") launched.push(args); return { stdout: "cell-1076\n" }; } });
   await launcher.start({ ...CELL_ENV }, { cacheVolume: c.volume! });
-  c.cells.push({ cell: undefined as unknown as CellCtx, log: [], runs: [], dockerArgs: launched.at(-1) ?? [] });
+  c.cells.push({ cell: undefined as unknown as CellCtx, home: "", log: [], runs: [], dockerArgs: launched.at(-1) ?? [] });
 });
 
 When("the worker next polls", SLOW, async function () {

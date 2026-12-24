@@ -14,9 +14,9 @@ export type RepoConfig = {
   commands: {
     test: string; lint: string; setup?: string;
     /**
-     * PBI 1076: `setup_cache`, the folder, relative to the clone, the repo's package manager keeps its cache in. A
-     * starting cell copies the worker's filled cache for the repo into it before `setup` runs. Left out, the cell has
-     * no cache mount and starts as before.
+     * PBI 1076: `setup_cache`, the folder, relative to the cell user's home, the repo's package manager keeps its
+     * cache in, such as `.npm`. A starting cell copies the worker's filled cache for the repo into it before `setup`
+     * runs. Left out, the cell has no cache mount and starts as before.
      */
     setupCache?: string;
   };
@@ -97,15 +97,16 @@ function setup(doc: Record<string, unknown>): { setup?: string } {
 }
 
 /**
- * PBI 1076: `commands.setup_cache` may be left out, but a present one must name a folder inside the clone: relative, with
- * no `..`, so a cell's copy of the cache can't land outside its clone.
+ * PBI 1076: `commands.setup_cache` may be left out, but a present one must name a folder under the cell user's home, such
+ * as `.npm`: relative, with no `..`, so neither a cell's copy of the cache nor a fill's read of it can leave the home
+ * folder. It lies outside the clone, so a stage's commit never picks the copy up.
  */
 function setupCache(doc: Record<string, unknown>): { setupCache?: string } {
   const v = (doc.commands as Record<string, unknown> | undefined)?.setup_cache;
   if (v === undefined) return {};
   const parts = typeof v === "string" ? v.trim().split(/[\\/]+/).filter((p) => p !== "" && p !== ".") : [];
   if (typeof v !== "string" || parts.length === 0 || /^([\\/]|[A-Za-z]:)/.test(v.trim()) || parts.includes("..")) {
-    throw new ConfigError("commands.setup_cache", "commands.setup_cache must name a folder inside the repo, such as .npm-cache");
+    throw new ConfigError("commands.setup_cache", "commands.setup_cache must name a folder under the cell user's home, relative and with no .., such as .npm");
   }
   return { setupCache: parts.join("/") };
 }

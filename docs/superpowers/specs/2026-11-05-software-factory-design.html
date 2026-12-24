@@ -6270,7 +6270,7 @@ bdd:                            # this repo's own runner commands
   report: reports/bdd.ndjson    # Cucumber Messages, written by run
 commands:                       # what the SOP's cmd checks call
   setup: npm ci                 # optional: installs dependencies in each fresh checkout
-  setup_cache: .npm-cache       # optional: the folder the package manager keeps its cache in
+  setup_cache: .npm # optional: the folder under the cell user's home that setup reads downloaded packages from
   test: npm test
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
@@ -6364,11 +6364,21 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
 
     when set,
 
-    names the folder inside the clone where the repo's package manager keeps its cache,
+    names a folder under the cell user's home.
 
-    such as <code>.npm-cache</code> for an <code>.npmrc</code> that sets <code>cache=.npm-cache</code>.
+    This repo sets it to <code>.npm</code>,
 
-    A folder outside the clone makes the config invalid.
+    the folder npm keeps its cache in.
+
+    The folder lies outside the clone,
+
+    so a stage's commit never picks up the copy.
+
+    An absolute folder,
+
+    or one with <code>..</code>,
+
+    makes the config invalid.
 
     The worker keeps one filled cache for each repo that sets it,
 
@@ -6404,7 +6414,17 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
 
     on the cells' network under a cell's caps,
 
+    under the repo's <code>command_timeout_minutes</code>,
+
     and copies the folder onto a fresh volume.
+
+    Its clone uses a token that can only read the repo,
+
+    which never lands in the clone's <code>.git/config</code>,
+
+    and <code>commands.setup</code> gets no token,
+
+    as in a cell.
 
     That container is the only one that mounts a cache volume for writing.
 
@@ -6415,6 +6435,10 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     and a refill that fails leaves the old cache whole.
 
     The worker logs a failed fill with its reason and tries it again at the next poll.
+
+    The worker records each repo's filled cache in the database,
+
+    so a restart keeps it.
 
     A repo that doesn't set the key gets no cache mount (PBI 1076).
 

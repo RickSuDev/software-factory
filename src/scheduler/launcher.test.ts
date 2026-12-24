@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ContainerAppsAPIClient } from "@azure/arm-appcontainers";
-import { cacheVolume, containerAppsLauncher, dockerCacheFill, dockerLauncher, ensureEgress, fakeLauncher, mergeLogs, watchCell, type CellExit, type Follow, type JobsClient, type Run } from "./launcher.ts";
+import { cacheVolume, containerAppsLauncher, dockerCacheFill, dockerLauncher, ensureEgress, fakeLauncher, mergeLogs, watchCell, type CacheFillJob, type CellExit, type Follow, type JobsClient, type Run } from "./launcher.ts";
 
 const token = "a".repeat(64);
 const runId = "00000000-0000-4000-8000-000000000001";
@@ -80,7 +80,7 @@ describe("dockerLauncher", () => {
 });
 
 describe("a repo's package cache (PBI 1076)", () => {
-  const job = { repo: "acme/app", sha: "bbb222", setup: "npm ci", folder: ".npm-cache", volume: "factory-cache-acme-app-bbb222" };
+  const job: CacheFillJob = { repo: "acme/app", sha: "bbb222", setup: "npm ci", folder: ".npm-cache", volume: "factory-cache-acme-app-bbb222" };
 
   test("a cell started with a cache volume mounts it read-only and is told where; one without has no mount", async () => {
     const { calls, run } = stub(() => "abc\n");
@@ -117,6 +117,30 @@ describe("a repo's package cache (PBI 1076)", () => {
     assert.ok(calls[0]!.args.every((a) => !a.includes("ghs_TOKEN")));
     assert.ok(calls[0]!.args.includes("GH_TOKEN"));
     assert.deepEqual(calls[0]!.env, { GH_TOKEN: "ghs_TOKEN" });
+  });
+
+  test("a fill gives setup the job's limit, or 120 minutes, and its clone a limit of its own", async () => {
+    const seconds = async (j: typeof job) => {
+      let args: string[] = [];
+      await dockerCacheFill({ image: "i", run: async (_f, a) => { args = a; return { stdout: "" }; } })(j);
+      return { env: args.find((a) => a.startsWith("FILL_SECONDS=")), script: args.at(-1)! };
+    };
+    assert.equal((await seconds({ ...job, minutes: 90 })).env, "FILL_SECONDS=5400");
+    const { env, script } = await seconds(job);
+    assert.equal(env, "FILL_SECONDS=7200");
+    assert.match(script, /timeout "\$FILL_SECONDS" sh -c "\$FILL_SETUP"/);
+    assert.match(script, /^timeout \d+ git .* clone /m);
+  });
+
+  test("a fill's setup gets no token, and the token never lands in the clone's .git/config", async () => {
+    let script = "";
+    await dockerCacheFill({ image: "i", token: async () => "ghs_TOKEN", run: async (_f, a) => { script = a.at(-1)!; return { stdout: "" }; } })(job);
+    const lines = script.split("\n");
+    const clone = lines.findIndex((l) => l.includes(" clone "));
+    assert.ok(!lines[clone]!.includes("@github.com"), "the clone URL carries no credentials");
+    assert.match(lines[clone]!, /credential\.helper=/);
+    assert.ok(lines.indexOf("unset GH_TOKEN") > clone && lines.indexOf("unset GH_TOKEN") < lines.findIndex((l) => l.includes("$FILL_SETUP")));
+    assert.match(script, /"\$HOME\/\$FILL_FOLDER"/, "the cache folder is under the home folder");
   });
 
   test("a failed fill rejects with the last lines its container printed, the token hidden", async () => {

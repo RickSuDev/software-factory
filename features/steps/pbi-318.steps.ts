@@ -453,10 +453,9 @@ function roundOf(body: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-function anyThread(c: PrCtx, body: string): string {
-  const t = c.threads.find((x) => x.body === body) ?? c.personThreads.find((x) => x.body === body);
-  assert.ok(t, `no thread "${body}" on the PR`);
-  return t.threadId;
+/** The thread with that text, or null when it's no thread's, such as a PR body PBI 838 puts in the brief. */
+function threadOf(c: PrCtx, body: string): string | null {
+  return (c.threads.find((x) => x.body === body) ?? c.personThreads.find((x) => x.body === body))?.threadId ?? null;
 }
 
 /** The brief's JSON entry for the factory's thread, by its id. */
@@ -524,7 +523,7 @@ Then(new RegExp(`^the PR reviewer's (first|second) brief doesn't hold "([^"]*)"$
   const r = reviewerCall(c, ordinal(which));
   // A reply inside a thread has no thread of its own (PBI 328): only its text can be in the brief.
   const id = comments(c).some((x) => x.body === body && !c.threads.some((t) => t.threadId === x.threadId && t.body === body)
-    && !c.personThreads.some((t) => t.threadId === x.threadId && t.body === body)) ? null : anyThread(c, body);
+    && !c.personThreads.some((t) => t.threadId === x.threadId && t.body === body)) ? null : threadOf(c, body);
   assert.ok(!(id !== null && r.prompt.includes(id)) && !r.prompt.includes(body), `the PR reviewer's ${which} brief holds "${body}"`);
 });
 

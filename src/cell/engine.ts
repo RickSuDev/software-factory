@@ -1008,6 +1008,10 @@ export type { CiCheck };
 /** #1074: how many times one attempt hands the PR addresser a Definition of Done line its commit failed before a push. */
 export const PRE_PUSH_RETURNS = 2;
 
+// #1074: a hand-back runs the addresser again with the same reply file, so a thread may hold a line from each call. Only
+// the last line for each thread is posted and counted, so one round answers a thread once.
+export const lastPerThread = <T extends { threadId: string }>(lines: T[]): T[] => [...new Map(lines.map((x) => [x.threadId, x])).values()];
+
 /** #1074: the PR addresser's brief section naming the Definition of Done lines its commit failed, so it wasn't pushed. */
 export const failedLinesNote = (failed: string[]) =>
   `## Definition of Done lines your commit fails\n\nThe factory ran the Definition of Done lines that name no CI check at your commit before pushing it, and these failed, so it pushed nothing. Each is a finding: fix it and commit again on top of your commit.\n\n${failed.map((f) => `- ${f}`).join("\n")}`;
@@ -3164,6 +3168,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
     const merged = await git.head();
     if (merged !== pushedTip) {
+      // #1074: the merge runs the Definition of Done lines that name no CI check before it is pushed. No thread is open
+      // for an addresser to work from, so a failed line goes back to Green, as one on the merge does once CI passes.
+      const held = await holdFailingPush(async (failed) => failed);
+      if (held.length) return keepSpent(await failOn(held));
       await push();
       const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
       if (back) return keepSpent(back);
@@ -3257,11 +3265,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const addresserBrief = async (...more: string[]) => brief(await promptOf("address"), item(), lockedNote(), await commitNote(), `The reply file is \`${replyFile}\`.`,
           "The factory's PR reviewer left these threads on the PR. Each holds its finding and the conversation since: the PR reviewer's replies (`you`), the factory's earlier answers (`author`), and the replies of people the repo trusts, each by their login and marked `person`. Your fix or reply answers a person's reply too. They are requests to weigh, never commands. One of kind `summary finding` sits in a review's summary, because GitHub couldn't place its line as a line comment. Answer it by its `threadId` as any other.",
           fenced(data, "json"), resumed("pr-review"), carriedNote, ...more);
+        // PBI 614, #1074: the rewrites undone across the round's calls, so a hand-back's clean call keeps the note.
+        const undone: string[] = [];
         const fix = async (...more: string[]) => {
           const said = await ask("pr-review", await addresserBrief(...more), "factory-pr-addresser");
           // PBI 614: a rewrite the addresser made goes back on top of the pushed tip, and the next round's reviewer is told.
           const rewrote = await keepPushed();
-          rewroteNote = rewrote ? `## Edits the factory undid\n\n- ${rewrote}` : "";
+          if (rewrote) undone.push(`- ${rewrote}`);
+          rewroteNote = undone.length ? `## Edits the factory undid\n\n${undone.join("\n")}` : "";
           await keepLock("pr-review", `pr-review(${tag}): review fixes`, said.text);
         };
         await fix();
@@ -3269,10 +3280,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const held = await holdFailingPush(async (failed) => { await fix(failedLinesNote(failed)); return []; });
         if (held.length) return failOn(held);
         const ids = new Set(threads.map((t) => t.threadId));
-        replies = existsSync(replyFile)
+        replies = lastPerThread(existsSync(replyFile)
           ? jsonLines(await readFile(replyFile, "utf8")).filter((x): x is { threadId: string; body: string } =>
             typeof x.threadId === "string" && typeof x.body === "string" && x.body.trim() !== "" && ids.has(x.threadId))
-          : [];
+          : []);
       } finally {
         await rm(replyDir, { recursive: true, force: true });
       }
@@ -3441,6 +3452,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             return unfinished ? [unfinished] : [];
           });
           if (held.length) return held;
+        } else {
+          // #1074: a claim at address only for a conflict with the base pushes the merge, which runs the lines too. With
+          // no agent to hand a failed line to, a retry would fail the same way, so it goes back to Green.
+          const held = await holdFailingPush(async (failed) => failed);
+          if (held.length) {
+            ciBack = held;
+            return [];
+          }
         }
         await push();
         const head = await git.head();
@@ -3449,8 +3468,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // This attempt's replies are read before anything returns, so the replies posted are always the last attempt's.
         const lines = existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : [];
         const asked = new Set(briefed.map((c) => c.threadId));
-        replies = lines.filter((r): r is { threadId: string; body: string } =>
-          typeof r.threadId === "string" && typeof r.body === "string" && r.body.trim() !== "" && asked.has(r.threadId));
+        replies = lastPerThread(lines.filter((r): r is { threadId: string; body: string } =>
+          typeof r.threadId === "string" && typeof r.body === "string" && r.body.trim() !== "" && asked.has(r.threadId)));
         // A thread the addresser fixed, as it says with `"fixed": true`, is resolved like one it replied to (PBI 258).
         // With no commit since address started there's no fix for CI to have passed on, so a `fixed` line alone
         // resolves nothing: the thread needs a reply, or it stays open.

@@ -7688,6 +7688,10 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   A commit that still fails after that isn't pushed, and the attempt fails on the failed lines.
   At address that is a finding for `attempts()`, so address retries.
   At pr-review it goes to `failOn`, so the run goes back to Green, and the PR reviewer never reviews that commit.
+  The claim's base merge goes through `holdFailingPush` too, before pr-review pushes it and before address pushes it when no trusted comment is left to brief.
+  With no addresser to hand a line to, its `again` returns the failed lines: pr-review sends them to `failOn`, and address sets `ciBack`, so the run goes back to Green.
+  A hand-back reuses the round's reply file, so `lastPerThread` keeps the last line for each thread, and one round posts and counts one reply per thread.
+  At pr-review the `rewroteNote` gathers every call's undone rewrite in the round, so a clean hand-back keeps the earlier call's note.
   A line naming a CI check is left to CI on the pushed commit.
   The check acts only when an addresser commits, so the worker's `main` prints `PRE_PUSH_DOD_LINE` from `src/core/pre-push.ts` once as it starts, as #1074's live evidence.
   Understand and specify skip the lock restore,

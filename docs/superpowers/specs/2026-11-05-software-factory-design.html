@@ -3253,6 +3253,10 @@ stateDiagram-v2
 
       and a standing break's bug item fails the attempt and retries, running nothing on the base (PBI 564).
 
+      The claim's merge of the base runs the same lines before either stage pushes it,
+
+      and a failed line there goes back to Green, since no thread is open for the addresser to work from.
+
       A line naming a CI check isn't run before the push: CI judges it on the pushed commit (#1074).
 
       The stage passes when a review brings no new finding and none of the factory's threads is open,
@@ -3636,6 +3640,18 @@ stateDiagram-v2
       lists the item under Waiting on you.
 
       The cell recorded its <code>dod.md</code> verdicts before the PR opened.
+
+      After the PR opens, address and PR review run each <code>dod.md</code> line that names no CI check on a commit before they push it,
+
+      the addresser's fix and the claim's merge of the base alike.
+
+      A failed line holds that commit back:
+
+      on a fix it goes back to the addresser as a finding in the same attempt,
+
+      and on a merge with no thread for an addresser to work from it goes back to Green.
+
+      A line that names a CI check is left to CI, which judges it on the pushed commit (#1074).
 
       A person ticks the lines left for them in the PR body.
 

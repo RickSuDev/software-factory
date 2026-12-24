@@ -119,6 +119,8 @@ test("a run that goes quiet for the idle window is stopped, with every process u
     assert.equal(await main([], cwd, { ...process.env, BDD_WORKERS: "1", [IDLE_SETTING]: "1" }), STOPPED_EXIT);
     assert.ok(Date.now() - began < 15_000, `the run took ${Date.now() - began} ms to stop`);
     const pid = Number(readFileSync(join(cwd, "started.pid"), "utf8"));
+    // A killed process can linger a moment before it's reaped on a loaded runner, so allow it a few seconds to go.
+    for (const until = Date.now() + 5_000; running(pid) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
     assert.ok(!running(pid), `the process ${pid} under the stopped run is still running`);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

@@ -11,6 +11,8 @@
     "build": "node scripts/build-spa.ts",
     "bdd": "node scripts/bdd.ts",
     "bdd:repeat": "node scripts/bdd-repeat.ts",
+    "coverage": "node scripts/coverage.ts",
+    "coverage:compare": "node scripts/coverage-compare.ts",
     "start:cell": "node src/cell/main.ts",
     "aspire:start": "npm --prefix aspire-apphost run aspire:start",
     "aspire:build": "npm --prefix aspire-apphost run aspire:build",

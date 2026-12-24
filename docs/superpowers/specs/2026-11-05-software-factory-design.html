@@ -3300,6 +3300,18 @@ stateDiagram-v2
 
       and this stage hands the PR back once its review passes (PBI 258).
 
+      An address run whose agent runs passes only when the agent ends with the stage's completion result.
+
+      When the agent ends any other way,
+
+      such as by stopping to ask for instructions, stopping after a tool call was denied, running out of turns or ending with no completion result,
+
+      the attempt fails.
+
+      The failed attempt keeps the agent's last message as its reason.
+
+      Each tool call denied during an address attempt goes on that attempt's record (#545).
+
       The webhook can't see a review's line comments,
 
       so it leaves a review with no summary to the poller.
@@ -5436,11 +5448,31 @@ Feature: Export invoices to CSV
 
     So a cell run that names one of the factory's agents passes the factory's own definition in the run's options.
 
+    In the address stage, the addresser may read the output of the test command it runs:
+
+    its stdout and stderr, and the test result and log files that command writes in the work tree.
+
+    That is the only access the stage gains, so writes outside the work tree and network access stay as they are (#545).
+
     The Agent SDK ranks a definition passed that way above any <code>.claude/agents/</code> file of the same name (<a href="https://code.claude.com/docs/en/agent-sdk/subagents" target="_blank" rel="noopener">Agent SDK subagents</a>,
 
     "Filesystem-based definition"),
 
     so the self-review and address stages run the factory's reviewer and addresser whatever the checkout holds (PBI 96).</li>
+
+    <li><b>How an address attempt's addresser says it finished.</b>
+
+    The stage's completion result is the line <code>ADDRESS DONE</code>, last in the addresser's last message, once it has worked every comment and committed.
+
+    An unfinished attempt's commits stay in the checkout unpushed, so the next attempt carries on from them.
+
+    They count as the addresser's fix: whether the addresser changed what CI runs on is judged against the tip address last pushed, not the attempt's start, so CI failing on commits an unfinished attempt left is retried in address, not sent back to Green.
+
+    The denied tool calls on the attempt's record come from the result message's <code>permission_denials</code>,
+
+    or, for a call stopped before its result, as at the stage's time limit, from the <code>permission_denied</code> messages it streamed.
+
+    A background test run the cell took over for the agent isn't one of them; one the cell refused is (#545).</li>
 
     <li><b>The PR reviewer only comments.</b>
 
@@ -8566,6 +8598,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
+    Its acceptance criteria ask for each failed check,
+
+    and each failing test its log names,
+
+    to pass on every run,
+
+    so the same cause can't break <code>main</code> again,
+
+    and say that a CI run passing on a re-run doesn't meet them (#1058).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
@@ -8605,6 +8647,32 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and the scheduler claims items under the WIP limit again,
 
     the bug item's cell counting as running.
+
+    A re-run of the broken commit that passes clears the break too,
+
+    as when a flaky test broke <code>main</code>.
+
+    When the break clears with no change of the bug item merged,
+
+    the bug item stays open and where it is in the queue,
+
+    and the factory comments once on its issue,
+
+    naming the commit <code>main</code> is green at and saying the cause still stands (#1058).
+
+    A bug item that was withdrawn gets no comment unless it's re-queued.
+
+    From then on the bug item is ordered as any bug item is,
+
+    as if it carried the "bug" label,
+
+    and other items are claimed beside it.
+
+    When the break clears because the bug item's own change merged and CI passed on it,
+
+    the bug item moves on as any merged item does,
+
+    with no comment.
 
     A break recorded with no item charged gets no bug item,
 
@@ -10617,11 +10685,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       message,
 
-      failure_reason.
+      failure_reason,
+
+      finished,
+
+      denied_tools.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
-      Any other attempt's is null.</td></tr>
+      Any other attempt's is null.
+
+      An address attempt's <code>finished</code> says whether its addresser ended with the stage's completion result,
+
+      and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL or unpaired surrogate replaced by U+FFFD.
+
+      Both are null for any other stage's attempt (#545).</td></tr>
 
       <tr><td>readiness_check</td>
 

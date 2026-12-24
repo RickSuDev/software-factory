@@ -31,6 +31,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
+import type { PushEvent } from "./push.ts";
 
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
@@ -50,6 +51,12 @@ export type CellContext = {
   effort?: Effort;
   /** The last passed self-review's scenario notes, for a PR body written in a later claim (PBI 152). */
   scenarioNotes?: string[];
+  /**
+   * #713: the review of the run's last self-review attempt whose reviewer answered APPROVED but which didn't pass, as
+   * when its push failed, as that attempt reported it with `passedReview`. A retry at the same commit reuses it and asks
+   * the self-reviewer nothing. Absent or null when no such attempt stands.
+   */
+  passedReview?: PassedReview | null;
   trustedComments: ReviewComment[];
   /** Each open thread's comment count at the claim, every author's, so address can tell a comment that came later (PBI 258). */
   threadCommentCounts?: Record<string, number>;
@@ -109,6 +116,9 @@ export type CellContext = {
   fixesBreak?: boolean;
 };
 
+/** #713: a self-review whose reviewer answered APPROVED: the attempt it was in, the commit reviewed, its scenario notes. */
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[] };
+
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
 export type RetryCarry = { stageId: string; tried: number; findings: string[] };
 
@@ -141,6 +151,13 @@ export type CellDeps = {
    * before PBI 515. The factory's cells never set it. PBI 234's scenarios, which tell the cap within one claim, do.
    */
   holdClaimOnPendingCi?: boolean;
+  /** #713: told each push and integration attempt the shared push step makes, in order. Tests pass one to watch it. */
+  onPush?: (e: PushEvent) => void;
+  /**
+   * #713: false turns off the shared push step's integration of a moved remote branch, so each push is made once, as
+   * the cell did for #680. Defaults to on. The factory's cells never set it; the replay of #680 does.
+   */
+  pushIntegration?: boolean;
 };
 
 /** What a command the cell ran ended with. `stopped` is true when the cell stopped it at its time limit (PBI 399). */

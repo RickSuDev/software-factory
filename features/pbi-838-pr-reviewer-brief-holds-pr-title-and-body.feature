@@ -206,7 +206,8 @@ Feature: The PR reviewer's brief holds the PR's title and body, so it can check 
       Given run "run-838" for item 838 has open PR 57
       And PR 58 on the fake repo host belongs to another item's run
       When the cell for "run-838" asks the cell API for PR 58's title and body with its run token
-      Then the cell API turns the request down with a 4xx status
+      Then the response status is 400
+      And the response's error says PR 58 isn't this run's PR
       And the response holds neither PR 58's title nor its body
       And the fake repo host was not asked for PR 58
 
@@ -215,32 +216,34 @@ Feature: The PR reviewer's brief holds the PR's title and body, so it can check 
       Given run "run-838" for item 838 has open PR 57
       And PR 99 on the fake repo host was opened by a person, not by the factory
       When the cell for "run-838" asks the cell API for PR 99's title and body with its run token
-      Then the cell API turns the request down with a 4xx status
+      Then the response status is 400
+      And the response's error says PR 99 isn't this run's PR
       And the response holds neither PR 99's title nor its body
 
     @ac-5 @db
     Scenario: A run with no PR yet is turned down
       Given run "run-838" for item 838 has no PR
       When the cell for "run-838" asks the cell API for PR 57's title and body with its run token
-      Then the cell API turns the request down with a 4xx status
+      Then the response status is 400
+      And the response's error says the run has no PR
 
     @ac-5 @db
     Scenario: Another run's token can't read this run's PR
       Given run "run-838" for item 838 has open PR 57
       And run "run-900" for item 900 has open PR 60
       When a cell asks the cell API for PR 57's title and body under run "run-838" with the run token of "run-900"
-      Then the cell API turns the request down with a 4xx status
+      Then the response status is 409
       And the response holds neither PR 57's title nor its body
 
   Rule: The design spec's §6 says how the PR reviewer gets the PR's title and body
 
     @ac-6
     Scenario: §6 says the PR reviewer gets the PR's title and body in its brief through the cell API
-      When I read the design spec's §6 text for the PR reviewer at the PR's head
+      When I read the design spec's §6 text for the PR reviewer
       Then it says the PR reviewer gets the PR's title and body in its brief
       And it says the cell reads them through the cell API
 
     @ac-6
     Scenario: §6 says a round whose title and body can't be read fails its attempt
-      When I read the design spec's §6 text for the PR reviewer at the PR's head
+      When I read the design spec's §6 text for the PR reviewer
       Then it says a PR review round whose PR title and body can't be read fails its attempt

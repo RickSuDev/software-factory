@@ -4004,6 +4004,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `pendingCiOutcome` reads `checksOnSha` on it:
     `success` is a pass,
     and `failure` is a failure only when `pendingChecksOnSha` names no check still running.
+    When `pending_ci.rerun` names a re-run,
+    neither counts until `ciChecksOnSha` lists each re-run check as finished and none still shows its old run (#974, #1053).
     Anything else,
     still running,
     only cancelled checks unpassed,

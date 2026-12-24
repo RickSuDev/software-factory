@@ -23,6 +23,10 @@
 //   application_name included, so Postgres ending the lock session ends neither the claim nor its row lock. PBI 582's
 //   pause, which keys on that application_name, still holds the claim.
 // A named session carries its name as its application_name. An unnamed one is "pbi775-row-lock-holder".
+// Under any fault, the second worker's tries for the worker lock find it taken until the scenario reaches "the second
+// worker takes the lock". Its standby retry runs on a clock of its own, which moves on while the first worker's tick is
+// paused, so on a slow machine it could otherwise take the lock Postgres freed and claim before the first worker's tick
+// has gone on: the first worker's claim then finds nothing, and a scenario under "claim-after-loss" passes.
 //
 // What the run says. Each run under a fault prints these bdd:repeat notes (src/bdd/repeat.ts's NOTE), which the
 // script's report shows under the run, passed or failed:
@@ -120,6 +124,8 @@ type Run = {
   /** Whether a holder held each item's row lock when the second worker took the worker lock. */
   atTakeover: Map<string, boolean>;
   timers: NodeJS.Timeout[];
+  /** Whether the second worker has taken the worker lock at the takeover. */
+  took?: boolean;
 };
 
 let patched: { query: Query; ours: Query; emit: pg.Client["emit"]; ourEmit: pg.Client["emit"] } | undefined;
@@ -226,12 +232,21 @@ function patch(world: object, r: Run): void {
     const lower = text.toLowerCase();
     const app = appOf(this);
     const second = workerOf(world, "second")?.app;
+    // The second worker's try for the worker lock before the scenario has come to its takeover finds it taken. Its
+    // standby retry runs on its own clock, which moves on while the first worker's tick is paused, so on a slow machine
+    // it could take the freed lock and claim before the first worker's tick has gone on, and before the faults act.
+    if (!r.armed && !r.took && app && app === second && lower.includes("pg_try_advisory_lock")) {
+      return Promise.resolve({ command: "SELECT", rowCount: 1, rows: [{ locked: false }], fields: [] });
+    }
     // The second worker's try for the worker lock, once the scenario has come to its takeover.
     if (r.armed && app && app === second && lower.includes("pg_try_advisory_lock")) {
       r.armed = false;
       return beforeTake(world, r).then(async () => {
         const res = (await before.apply(this, args)) as { rows: { locked: boolean }[] };
-        if (res.rows[0]?.locked) await afterTake(world, r, second);
+        if (res.rows[0]?.locked) {
+          r.took = true;
+          await afterTake(world, r, second);
+        }
         else {
           await Promise.all(r.holders.splice(0).map((h) => h.release()));
           r.armed = true;

@@ -7,17 +7,33 @@
 // The After hook:
 // - ends the scenario's nested runs, killing any still running, which fails the scenario, naming each;
 // - fails a scenario that started a nested run and grew the test process's resident memory by more than the harness's
-//   threshold, naming the threshold, the increase and the scenario;
+//   threshold, naming the threshold, the increase and the scenario. The other worker threads' scenarios grow the same
+//   process at the same time, so the increase leaves out what their own isolates grew by over the scenario: each
+//   thread tells the others its isolate's size every second, on a BroadcastChannel, and this hook reads what it last
+//   heard from each just before the scenario and just after it (othersGrowth in src/bdd/memory.ts);
 // - writes what it recorded of the scenario to the run's directory, which `npm run bdd` names in RUN_MEMORY, for the
 //   run's memory record.
 import { After, Before } from "@cucumber/cucumber";
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
-import { grewTooMuch, runMemoryDir, SCENARIO_LINES, type ScenarioLine } from "../../src/bdd/memory.ts";
+import { BroadcastChannel, threadId } from "node:worker_threads";
+import { grewTooMuch, isolateBytes, othersGrowth, runMemoryDir, SCENARIO_LINES, type ScenarioLine } from "../../src/bdd/memory.ts";
 import { beginScenario, endScenario } from "../../src/bdd/nested-runs.ts";
 
-type Open = { id: string; name: string; startedAt: number; rssBeforeBytes: number };
+type Open = { id: string; name: string; startedAt: number; rssBeforeBytes: number; othersBefore: Map<number, number> };
 let open: Open | undefined;
+
+/** What each other worker thread last said its isolate holds, by thread id. */
+const others = new Map<number, number>();
+const channel = new BroadcastChannel("bdd-memory-isolates");
+channel.onmessage = (e) => {
+  const { thread, bytes } = (e as MessageEvent<{ thread: number; bytes: number }>).data;
+  others.set(thread, bytes);
+};
+channel.unref();
+const tell = () => channel.postMessage({ thread: threadId, bytes: isolateBytes() });
+setInterval(tell, 1_000).unref();
+tell();
 
 function write(line: ScenarioLine): void {
   const dir = runMemoryDir(process.env);
@@ -30,7 +46,7 @@ function write(line: ScenarioLine): void {
 }
 
 Before(function ({ pickle, testCaseStartedId }) {
-  open = { id: testCaseStartedId, name: pickle.name, startedAt: Date.now(), rssBeforeBytes: process.memoryUsage.rss() };
+  open = { id: testCaseStartedId, name: pickle.name, startedAt: Date.now(), rssBeforeBytes: process.memoryUsage.rss(), othersBefore: new Map(others) };
   beginScenario(pickle.name);
   write({ event: "start", id: open.id, name: open.name, startedAt: open.startedAt });
 });
@@ -41,13 +57,18 @@ After({ timeout: 30_000 }, async function () {
   const ended = await endScenario();
   if (!o) return;
   const rssAfterBytes = process.memoryUsage.rss();
+  const othersGrowthBytes = othersGrowth(o.othersBefore, others);
   const finishedAt = Date.now();
   write({
     event: "finish",
     id: o.id,
-    scenario: { name: o.name, startedAt: o.startedAt, finishedAt, rssBeforeBytes: o.rssBeforeBytes, rssAfterBytes, nestedRuns: ended.nestedRuns },
+    scenario: {
+      name: o.name, startedAt: o.startedAt, finishedAt, rssBeforeBytes: o.rssBeforeBytes, rssAfterBytes,
+      ...(othersGrowthBytes > 0 ? { othersGrowthBytes } : {}), nestedRuns: ended.nestedRuns,
+    },
     oomKills: ended.oomKills,
   });
-  const failures = [ended.failure, ended.nestedRuns.length ? grewTooMuch(o.name, o.rssBeforeBytes, rssAfterBytes) : undefined].filter(Boolean);
+  const grew = ended.nestedRuns.length ? grewTooMuch(o.name, o.rssBeforeBytes, rssAfterBytes, undefined, othersGrowthBytes) : undefined;
+  const failures = [ended.failure, grew].filter(Boolean);
   if (failures.length) throw new Error(failures.join("\n"));
 });

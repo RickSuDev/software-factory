@@ -973,10 +973,16 @@ Then("its message names the scenario", function () {
 
 // ---- Thens: the run and its budget ----
 
-Then("the run exits non-zero", function () {
-  const run = lastRun(this);
+/**
+ * "the run exits non-zero" for a scenario that ran a practice run, which features/steps/pbi-726.steps.ts's one
+ * definition of that step hands over to. False when the scenario ran no practice run, so the step is #726's to judge.
+ */
+export function practiceRunExitedNonZero(world: object): boolean {
+  if (!(world as { pbi661?: Ctx }).pbi661?.run) return false;
+  const run = lastRun(world);
   assert.ok(run.status !== 0, `the run exited ${run.status}:\n${tail(run.out)}`);
-});
+  return true;
+}
 
 /**
  * "the run exits 0" for a scenario that ran a practice run, which features/steps/pbi-1072.steps.ts's one definition of

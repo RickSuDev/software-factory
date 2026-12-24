@@ -38,8 +38,12 @@ export const MEMORY_BUDGET_ENV = "BDD_MEMORY_BUDGET_MIB";
  * src/bdd/nested-runs.ts. The threshold measures how far that scenario grows the test process's resident memory, from
  * just before the scenario to just after it. A nested-run scenario that grows it by more fails, naming the threshold,
  * the increase it measured and the scenario. A nested run's memory belongs in its own child process, so the test
- * process should grow by little more than its own bookkeeping. The threshold leaves room for the other scenarios
- * cucumber-js's worker threads run in the same process at the same time, whose growth lands in the same measure.
+ * process should grow by little more than its own bookkeeping. cucumber-js's worker threads run other scenarios in the
+ * same process at the same time, and their growth lands in the same measure: over a scenario that runs for minutes on a
+ * CI runner, the other threads' warm-up alone took the test process past the threshold (#661). So the increase leaves
+ * out what the other worker threads' own V8 isolates, their heaps and what their objects own outside them, grew by
+ * over the scenario, as each thread tells the others every second (features/support/memory.ts). What the scenario's
+ * own thread keeps, as of a nested run whose output it holds, still counts in full.
  */
 export const NESTED_GROWTH_THRESHOLD_MIB: number = 384;
 
@@ -161,6 +165,8 @@ export type ScenarioMemory = {
   /** The test process's resident memory just before the scenario and just after it. */
   rssBeforeBytes: number;
   rssAfterBytes: number;
+  /** How far the other worker threads' own isolates grew while the scenario ran (othersGrowth), when any did. */
+  othersGrowthBytes?: number;
   nestedRuns: NestedRunRecord[];
 };
 
@@ -378,8 +384,31 @@ export function underBudget(record: MemoryRecord): string {
  * Why a nested-run scenario fails on its growth of the test process's resident memory, or undefined when it grew by no
  * more than the threshold.
  */
-export function grewTooMuch(name: string, beforeBytes: number, afterBytes: number, thresholdMiB = NESTED_GROWTH_THRESHOLD_MIB): string | undefined {
-  const grew = afterBytes - beforeBytes;
+export function grewTooMuch(
+  name: string,
+  beforeBytes: number,
+  afterBytes: number,
+  thresholdMiB = NESTED_GROWTH_THRESHOLD_MIB,
+  othersBytes = 0,
+): string | undefined {
+  const grew = afterBytes - beforeBytes - othersBytes;
   if (grew <= thresholdMiB * MIB) return undefined;
-  return `the nested-run scenario "${name}" grew the test process's resident memory by ${size(grew)}, from ${size(beforeBytes)} to ${size(afterBytes)}, more than the harness's threshold of ${thresholdMiB} MiB (NESTED_GROWTH_THRESHOLD_MIB in src/bdd/memory.ts)`;
+  const others = othersBytes > 0 ? `, ${size(afterBytes - beforeBytes)} less the ${size(othersBytes)} the other worker threads' own isolates grew by in that time` : "";
+  return `the nested-run scenario "${name}" grew the test process's resident memory by ${size(grew)}, from ${size(beforeBytes)} to ${size(afterBytes)}${others}, more than the harness's threshold of ${thresholdMiB} MiB (NESTED_GROWTH_THRESHOLD_MIB in src/bdd/memory.ts)`;
+}
+
+/** The memory the calling thread's own V8 isolate holds: its heap, and what its objects own outside it, such as Buffers. */
+export function isolateBytes(m: NodeJS.MemoryUsage = process.memoryUsage()): number {
+  return m.heapTotal + m.external;
+}
+
+/**
+ * How far the other worker threads' isolates grew between two readings of them, each a map from thread id to
+ * isolateBytes: a thread's growth counts and its shrinking doesn't, since the process keeps pages a heap gives back,
+ * and a thread first read after the scenario started counts in full.
+ */
+export function othersGrowth(before: ReadonlyMap<number, number>, after: ReadonlyMap<number, number>): number {
+  let sum = 0;
+  for (const [thread, bytes] of after) sum += Math.max(0, bytes - (before.get(thread) ?? 0));
+  return sum;
 }

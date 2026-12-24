@@ -1869,6 +1869,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and fails the scenario, saying the nested run was still running when the scenario finished and naming its process id.
   It then reads the resident memory again, and fails a scenario that started a nested run and grew it by more than `NESTED_GROWTH_THRESHOLD_MIB` (384),
   naming the threshold, the increase and the scenario.
+  cucumber-js's worker threads share the test process, so each thread tells the others the size of its own isolate, its heap and its external memory, every second on a `BroadcastChannel`.
+  The increase leaves out what the other threads' isolates grew by between the two reads, as `othersGrowth` in `src/bdd/memory.ts` counts it,
+  and the memory record keeps that amount as the scenario's `othersGrowthBytes`.
   PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
   Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.
   Each worker's fake clock in the test process is a stand-in that moves the host's clock on, then its own timers.

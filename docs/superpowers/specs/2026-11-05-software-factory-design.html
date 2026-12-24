@@ -4574,6 +4574,9 @@ Feature: Export invoices to CSV
 
     and a scenario that started a nested run and grew it by more than 384 MiB fails, naming the threshold, the increase and the scenario.
 
+    The increase leaves out what the other worker threads' own isolates grew by over the scenario, since their scenarios grow the same process at the same time,
+    and over a scenario that ran for minutes on a CI runner their growth alone went past the threshold.
+
     The run samples the resident memory of the test process and its child processes together while it runs,
 
     each child counted by its share of the pages it shares with other processes, as a cell's memory limit counts each page once,

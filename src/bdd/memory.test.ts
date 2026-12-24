@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  budgetFrom, enforcesBudget, grewTooMuch, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
+  budgetFrom, enforcesBudget, grewTooMuch, othersGrowth, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
   NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, pssOf, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
   type ScenarioLine,
 } from "./memory.ts";
@@ -148,4 +148,21 @@ test("a nested-run scenario that grows the test process by more than the thresho
   assert.match(why, new RegExp(`\\b${NESTED_GROWTH_THRESHOLD_MIB} MiB\\b`));
   assert.match(why, /\b512 MiB\b/);
   assert.match(why, /"Keeps 512"/);
+});
+
+test("the other worker threads' growth over the scenario is left out of its increase, and named", () => {
+  // The test process grew by 900 MiB while the scenario ran, 700 MiB of it the other worker threads' own isolates.
+  assert.equal(grewTooMuch("Long", 1000 * MIB, 1900 * MIB, NESTED_GROWTH_THRESHOLD_MIB, 700 * MIB), undefined);
+  const why = grewTooMuch("Long", 1000 * MIB, 1900 * MIB, NESTED_GROWTH_THRESHOLD_MIB, 300 * MIB);
+  assert.ok(why);
+  assert.match(why, /\b600 MiB\b/);
+  assert.match(why, /\b900 MiB\b/);
+  assert.match(why, /other worker threads/);
+});
+
+test("the other worker threads' growth counts each thread's growth, not its shrinking, and a thread that started in full", () => {
+  const before = new Map([[1, 100 * MIB], [2, 500 * MIB]]);
+  const after = new Map([[1, 300 * MIB], [2, 200 * MIB], [3, 50 * MIB]]);
+  assert.equal(othersGrowth(before, after), 250 * MIB);
+  assert.equal(othersGrowth(new Map(), new Map()), 0);
 });

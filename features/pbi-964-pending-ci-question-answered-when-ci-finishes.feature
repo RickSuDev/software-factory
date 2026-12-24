@@ -115,6 +115,7 @@ Feature: The factory answers the pending-CI question itself once CI on the commi
         | is still running                                                          |
         | has the check "ci" passed and the check "lint" cancelled                   |
         | has only the check "ci", which was cancelled                              |
+        | has the check "lint" failed and the check "ci" still running              |
         | can't be read, because the repo host answers with an error                |
 
     @ac-3 @db

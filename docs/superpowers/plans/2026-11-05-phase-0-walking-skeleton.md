@@ -7514,6 +7514,19 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and the next claim merges the newer base (PBI 331).
   The engine looks for conflict markers in those paths before it calls `commitAll`,
   which would otherwise commit the markers as the resolution.
+  After the check, when the run has a lock,
+  the engine reads each locked file at the merge's head and runs `restoreLock`,
+  committing any file it put back as `merge(<tag>): restore the locked feature files` (PBI 840).
+  Each restored file whose merged text differs from the branch's before the merge is one the merge agent changed to fit the base.
+  For those it ends the `merge` attempt failed,
+  with a message that says the merge of the base asks to change them,
+  pushes the rest of the merge,
+  posts `feature_change_requested` with each file's text at the lock commit as `before`,
+  the merge's as `after`, empty for a file it deleted,
+  and a `reason` that names the base,
+  and returns `waiting`,
+  as a stage's request does.
+  A merge that changed no locked file passes as before.
   From red onward,
   that is red,
   green,

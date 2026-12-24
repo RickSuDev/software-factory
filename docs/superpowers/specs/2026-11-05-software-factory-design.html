@@ -855,7 +855,7 @@ stateDiagram-v2
   InProgress --> SignOff: scenarios written
   SignOff --> InProgress: approved, or changes asked
   InProgress --> NeedsInput: agent blocked
-  InProgress --> FeatureChangeRequest: a stage after sign-off asks to change a locked feature file
+  InProgress --> FeatureChangeRequest: a stage after sign-off, or a merge of the base, asks to change a locked feature file
   FeatureChangeRequest --> Accepted: PR merged by a person while waiting
   FeatureChangeRequest --> Abandoned: label removed, item closed, or PR closed unmerged
   FeatureChangeRequest --> Queued: acceptance criteria changed
@@ -3883,6 +3883,24 @@ Feature: Export invoices to CSV
 
     The request holds each file's text at the lock commit and the version the stage proposed.
 
+    A merge of the base asks the same way, with no line to write (PBI 840).
+
+    When the merge agent, resolving a conflict, changes a locked feature file to fit the base,
+
+    as when the base renamed a step the item's scenarios use,
+
+    the factory restores the file, pushes the rest of the merge
+
+    and moves the item to FeatureChangeRequest.
+
+    The request holds each locked file the merge changed, with its text at the lock commit, the merge's version
+
+    and a reason that says the merge of the base changed it.
+
+    Restoring the file quietly would leave the item's own scenarios failing on the base.
+
+    A merge that changes no locked feature file goes on to the stage as before.
+
     The item page shows it under "Feature change request":
 
     each file's path,
@@ -3919,7 +3937,9 @@ Feature: Export invoices to CSV
 
     Either way the item goes back to Queued,
 
-    and the run resumes at the stage that asked.
+    and the run resumes at the stage that asked,
+
+    or, for a merge's request, at the stage the merge came before.
 
     While it waits, the item waits on a person as one in SignOff does,
 

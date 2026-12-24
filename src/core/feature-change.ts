@@ -93,3 +93,6 @@ export function featureChangeComment(files: FeatureChangeFile[]): string {
     ...parts,
   ].join("\n\n");
 }
+
+/** #840: the line the worker prints as it starts, the live evidence that a merge's change to a locked file asks the owner. */
+export const MERGE_FEATURE_CHANGE_LINE = "worker: a merge of the base that changes a locked feature file asks for the feature change, keeping the signed-off file on the branch (#840)";

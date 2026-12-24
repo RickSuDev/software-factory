@@ -248,8 +248,8 @@ class HistoryRewritten extends Error {
  */
 class FeatureChange extends Error {
   readonly files: FeatureChangeFile[];
-  constructor(files: FeatureChangeFile[]) {
-    super(`The stage asks to change ${files.map((f) => f.path).join(", ")}`);
+  constructor(files: FeatureChangeFile[], message = `The stage asks to change ${files.map((f) => f.path).join(", ")}`) {
+    super(message);
     this.files = files;
   }
 }
@@ -3341,6 +3341,31 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // still holds its older base, so onBase runs a failing command there (PBI 754), not at the fetched `origin/<base>`.
   // PBI 928: `mergeable` "if-clean", for a claim with no PR that GitHub could ask, asks git instead whether the fetched
   // base merges cleanly into the branch, and leaves it unmerged as for `true` when it does. A conflict merges it.
+  // PBI 840: a merge agent may change a locked feature file to fit the base, as when the base renamed a step the item's
+  // scenarios use. Restoring it silently at the next stage would leave the item's own scenarios failing on the base, so
+  // the merge asks for the feature change instead. Each locked file the merge changed, against the branch before it, is
+  // put in the request with its text at the lock commit and the merge's (empty for a file it deleted). Every locked file
+  // that differs from the lock is restored in a commit of its own, so the branch keeps the signed-off files until the
+  // owner accepts, and the rest of the merge is pushed when FeatureChange ends the claim. A merge that changed none goes on.
+  const askMergedLock = async (before: string): Promise<void> => {
+    if (!ctx.lockSha || !ctx.lockedFiles.length) return;
+    const merged = new Map<string, string>();
+    for (const path of ctx.lockedFiles) merged.set(path, await showAt(dir, "HEAD", path));
+    const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
+    if (!restored.length) return;
+    await git.commitAll(`merge(${tag}): restore the locked feature files`);
+    const asked: FeatureChangeFile[] = [];
+    for (const path of restored) {
+      if (merged.get(path) === await showAt(dir, before, path)) continue;
+      asked.push({ path, reason: `The merge of ${ctx.base} changed it to fit the base, where the agent resolved the conflict.`,
+        before: await showAt(dir, ctx.lockSha, path), after: merged.get(path)! });
+    }
+    const note = asked.length
+      ? `The merge of ${ctx.base} asks to change ${asked.map((f) => f.path).join(", ")}. The factory restored ${restored.join(", ")} to the lock commit ${ctx.lockSha.slice(0, 7)}, pushed the rest of the merge and put the request before the owner.`
+      : `The factory undid an edit to ${restored.join(", ")} and restored it to the lock commit ${ctx.lockSha.slice(0, 7)}: the feature files are locked since the owner signed off the scenarios, so any change to one is undone.`;
+    if (current) current.message = current.message ? `${current.message}\n\n${note}` : note;
+    if (asked.length) throw new FeatureChange(asked, note);
+  };
   let baseMerged = false;
   let baseMergedIn = false;
   const mergeBase = async (stage: string, mergeable: boolean | "if-clean" | null = null): Promise<boolean> => {
@@ -3377,6 +3402,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await git.commitAll(`merge ${ctx.base}`);
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
+      await askMergedLock(before);
       await end("passed");
     }
     return (await git.head()) !== before;

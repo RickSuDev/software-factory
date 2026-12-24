@@ -27,6 +27,7 @@ import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
+import { answerForBrief } from "../core/answered-question.ts";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
 export function runToken(secret: string, runId: string, generation: number): string {
@@ -65,6 +66,14 @@ const BACK_TO_GREEN_FROM = new Set(["open-pr", "pr-review", "address"]);
 const USAGE_PAUSE_MS = 5 * 3_600_000;
 /** Floor shows a stage's last agent message cut to 500 characters, counted by code point so no emoji is split. */
 const cut = (s: string | null) => (s === null ? null : Array.from(s).slice(0, 500).join(""));
+/** #1102: a `/stage` report's `answeredAt`, when the owner answered the question its agent was briefed with. Null when
+ * absent; anything but an ISO time is turned down. */
+export function answeredAtOf(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || Number.isNaN(Date.parse(v))) throw new BadRequest("answeredAt must be an ISO time");
+  return new Date(v).toISOString();
+}
+
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550): the tries its
  * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
  * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
@@ -762,6 +771,19 @@ const routes: Record<string, Route> = {
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
+    // #1102: the question Green or the PR addresser stopped at and the owner's answer, for the brief of the claim's first
+    // agent, until an attempt briefed with it passes. Of two unused answers, only the newer.
+    const answered = answerForBrief(
+      (await c.query<{ kind: string; body: string; asked_at: Date; answer: string; answered_at: Date }>(
+        `select kind, body, asked_at, answer, answered_at from question
+         where item_id = $1 and asked_at >= $2 and answer is not null and answered_at is not null`,
+        [run.item_id, run.started_at],
+      )).rows.map((q) => ({ kind: q.kind, body: q.body, askedAt: q.asked_at.toISOString(), answer: q.answer, answeredAt: q.answered_at.toISOString() })),
+      (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null }>(
+        "select stage_id, attempt, status, answered_at from stage_run where run_id = $1 and answered_at is not null",
+        [run.run_id],
+      )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null })),
+    );
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
     // reads the threads again and leaves open one that gained a comment it never read (PBI 258).
@@ -803,6 +825,7 @@ const routes: Record<string, Route> = {
       resume,
       retry,
       ...(ciWait ? { ciWait } : {}),
+      ...(answered ? { answered } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
     };
@@ -948,19 +971,22 @@ const routes: Record<string, Route> = {
       // #756: a failed attempt is never stored without a reason. A failed report that gives none gets the fallback.
       storedFailureReason(status, body.failureReason),
       // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
-      status === "started" ? now : null];
+      status === "started" ? now : null,
+      // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
+      answeredAtOf(body.answeredAt)];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
-         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18
+         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
+         answered_at = coalesce($20, answered_at)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20)`,
         values,
       );
     }

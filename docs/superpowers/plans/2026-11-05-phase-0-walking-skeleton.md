@@ -711,6 +711,17 @@ A task that touches one of them follows this section and does not restate it.
    it reads CI on the waited commit, a failure goes back to green with that commit's failed checks,
    and with `mergeable: true` it merges no base and pushes nothing first (#809).
    An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
+   Since #1102 `/context` also carries `answered`, `{ question, answer, at }`:
+   the run's newest answered `needs_input` question, its answer and when it was answered,
+   which `answerForBrief` in `src/core/answered-question.ts` picks.
+   The engine puts it in the brief of Green's agent and the PR addresser's, at address and at PR review,
+   in every attempt whose agent runs, until one passes, and then in no later one of the claim.
+   Such an attempt sends the answer's time as `answeredAt` on its ended `/stage` report,
+   which `/stage` stores in `stage_run.answered_at` (migration 035),
+   and its message starts with a line saying its brief carried the owner's answer, with that time.
+   `/context` stops handing the answer on once an attempt that carried it has passed,
+   so a claim that runs no agent, a cancelled CI run and a failed attempt leave it for the next agent,
+   and of two unused answers it hands on only the newer.
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
    Since #974 a re-run ends the claim the same way.
@@ -2892,6 +2903,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on every other.
     A question asked before PBI 260 has no `base`,
     and the poller reads it as `main`.
+  - `stage_run.answered_at timestamptz`,
+    added by `db/migrations/035_stage_run_answered_at.sql` (#1102),
+    when the owner answered the question the attempt's agent was briefed with,
+    and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
     `{ stageId, sha, fixed?, seen? }` on the pending-CI question,

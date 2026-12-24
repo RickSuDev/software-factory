@@ -5,6 +5,10 @@
 // `answeredAt`. Until then each claim's context hands it on, so a claim that only waits on CI, a push that cancels CI
 // on the commit the item waited on and a failed attempt's retry don't drop it. Of two unused answers, only the newer
 // one is handed on.
+import { fenced } from "./fence.ts";
+
+/** The line the worker prints as it starts, the live evidence that this code runs (src/worker/start-lines/1102.ts). */
+export const ANSWERED_BRIEF_LINE = "cell API: hands the owner's newest unused answer to the next agent's brief, until an attempt briefed with it passes";
 
 /** One of the run's questions, as the item's event log holds it: its kind, its text and, once answered, the answer. */
 export type RunQuestion = {
@@ -26,10 +30,37 @@ export type RunAttempt = {
 /** The question and the owner's answer a claim's agent is briefed with, and when the owner answered. */
 export type AnsweredQuestion = { question: string; answer: string; at: string };
 
+/** An ISO time as milliseconds, so "…:00Z" and "…:00.000Z" name the same answer. NaN for none. */
+const ms = (t: string | null | undefined) => (t ? Date.parse(t) : Number.NaN);
+
 /**
  * The answered question the next claim's agents are briefed with: the run's newest answered Needs-input question,
- * unless an attempt briefed with its answer has passed. Null when there is none.
+ * unless an attempt briefed with its answer has passed. Null when there is none. A sign-off question's answer is
+ * Specify's decision, which reaches its brief another way.
  */
-export function answerForBrief(_questions: RunQuestion[], _attempts: RunAttempt[]): AnsweredQuestion | null {
-  return null;
+export function answerForBrief(questions: RunQuestion[], attempts: RunAttempt[]): AnsweredQuestion | null {
+  const newest = questions
+    .filter((q) => q.kind === "needs_input" && q.answer !== null && !Number.isNaN(ms(q.answeredAt)))
+    .sort((a, b) => ms(b.answeredAt) - ms(a.answeredAt))[0];
+  if (!newest) return null;
+  const at = ms(newest.answeredAt);
+  if (attempts.some((a) => a.status === "passed" && ms(a.answeredAt) === at)) return null;
+  return { question: newest.body, answer: newest.answer!, at: newest.answeredAt! };
+}
+
+/** The section of an agent's brief that carries the question and the owner's answer. */
+export function answeredBrief(a: AnsweredQuestion): string {
+  return [
+    "## The owner answered a question",
+    `Earlier in this run the factory stopped at this question, and the owner answered it at ${a.at}. Take the answer into account in what you do now: it may change what you did before the question.`,
+    "The question:",
+    fenced(a.question),
+    "The owner's answer:",
+    fenced(a.answer),
+  ].join("\n\n");
+}
+
+/** The line an attempt's recorded message gets when its agent's brief carried the owner's answer. */
+export function answeredNote(at: string): string {
+  return `This attempt's brief carried the owner's answer, given at ${at}.`;
 }

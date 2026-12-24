@@ -35,6 +35,12 @@ describe("baseQuestion", () => {
     assert.doesNotMatch(q, /is pushed/);
     assert.match(q, /couldn't push/);
   });
+
+  test("says the cell held back the latest commit when a push was held for a failed line (#1074)", () => {
+    const q = baseQuestion("main", "b4se001ffffffff", [{ criterion: "Unit tests pass.", tests: ["parses the config"] }], "held");
+    assert.doesNotMatch(q, /is pushed|couldn't push/);
+    assert.match(q, /didn't push the item's latest commit/);
+  });
 });
 
 describe("runOnBase", () => {

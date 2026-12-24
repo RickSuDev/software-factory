@@ -1,5 +1,5 @@
 // PBI 503: the stand-in agent, swapped in by preload.ts for src/agent/run.ts's runAgent. It answers each call at once,
-// as the stage it serves expects: Specify's writes the item's feature file, the PR reviewer approves, and any other
+// as the stage it serves expects: Specify's writes the item's feature file, the PR reviewer approves, the PR addresser finishes, and any other
 // call changes nothing. Then it leaves behind what PBI503_AGENT names, as a real agent's Claude Code process might:
 //   server       a server inside the cell's process that keeps listening;
 //   claude       its Claude Code process, a child of the cell's process, still running;
@@ -30,6 +30,8 @@ export async function runAgent(a: Args) {
     text = "Wrote the scenarios.";
   }
   if (a.agent === "factory-pr-reviewer") text = "APPROVED";
+  // The addresser ends with the address stage's completion result, as a finished one does (PBI 545).
+  if (a.agent === "factory-pr-addresser") text = "Replied on each thread.\nADDRESS DONE";
 
   if (leave.has("server")) createServer().listen(0, "127.0.0.1");
   if (leave.has("claude")) {

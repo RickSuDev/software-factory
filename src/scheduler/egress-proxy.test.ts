@@ -166,3 +166,21 @@ describe("egress proxy", () => {
     assert.fail("every free port the proxy was given was taken");
   });
 });
+
+// #726: the proxy exits on a signal, so a coverage run gets the coverage of the code it ran. A process the signal kills
+// outright writes none, and no scenario notices.
+describe("the egress proxy process", () => {
+  const skip = process.platform === "win32" ? "Windows can't deliver a SIGTERM the process catches" : false;
+  test("exits with code 0 when it gets SIGTERM", { skip }, async () => {
+    const [proxy] = await startProxy({ EGRESS_ALLOW: "" });
+    const exited = new Promise<number | null>((resolve) => proxy.once("exit", (code) => resolve(code)));
+    try {
+      proxy.kill("SIGTERM");
+      const code = await Promise.race([exited, new Promise<string>((resolve) =>
+        setTimeout(() => resolve("still running 10 s later"), 10_000).unref())]);
+      assert.equal(code, 0);
+    } finally {
+      if (proxy.exitCode === null && proxy.signalCode === null) proxy.kill("SIGKILL");
+    }
+  });
+});

@@ -70,6 +70,36 @@ describe("scheduler", dbTest, () => {
     setOverride(db.pool, { scope: targetId ? "item" : "factory", targetId, kind, reason: "unit", createdBy: operator, expiresAt: null });
   const state = async (id: string) => (await db.pool.query("select state, held from item where id = $1", [id])).rows[0];
 
+  const atAddress = async (st: string, pr: { open: boolean; merged: boolean }, set = "") => {
+    const id = await item("57", st, set);
+    const { number } = await repoHost.openOrUpdatePr({ repo: REPO, branch: "b57", base: "main", title: "t", body: "" });
+    Object.assign(repoHost.prs.find((p) => p.number === number)!, pr);
+    await openRun(id, `next_stage = 'address', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0', pr_number = ${number}`);
+    return id;
+  };
+
+  test("an answered NeedsInput item at address whose PR merged starts no cell (#596)", async () => {
+    const id = await atAddress("NeedsInput", { open: false, merged: true });
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_at) values ($1, 'needs_input', 'Which way?', 'This way', 'answer', now())", [id]);
+    await run();
+    assert.deepEqual(started.map((e) => e.RESUME_FROM), []);
+  });
+
+  test("a passed-over item logs its PR's state once (#596)", async (t) => {
+    await atAddress("Queued", { open: false, merged: true });
+    const lines = [t.mock.method(console, "log"), t.mock.method(console, "error")];
+    await run();
+    assert.equal(lines.flatMap((m) => m.mock.calls).filter((c) => /passing over .* merged/.test(String(c.arguments[0]))).length, 1);
+  });
+
+  test("a held item's PR isn't read (#596)", async (t) => {
+    await atAddress("Queued", { open: true, merged: false }, "held = true");
+    const reads = t.mock.method(repoHost, "prState");
+    for (let n = 0; n < 4; n++) await run();
+    assert.equal(reads.mock.callCount(), 0);
+  });
+
+
   for (const kind of ["drain", "pause"] as const) {
     test(`a factory ${kind} starts nothing, and resume lifts it`, async () => {
       await item("1", "Queued");

@@ -370,26 +370,27 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
     if (conclusion !== "pending" && c.completed_at) check.completedAt = c.completed_at;
     if (conclusion === "failure" && c.app?.slug === "github-actions") {
       const tests = await failingTestsOfJob(gh, r, c.id);
-      if (tests.length) check.failingTests = tests;
-    }
+      if (tests === null) check.logUnread = true;
+      else if (tests.length) check.failingTests = tests;
+    } else if (conclusion === "failure") check.logUnread = true;
     return check;
   }));
 }
 
 /**
  * PBI 292: the tests a failed GitHub Actions job's log names as failing. An Actions check run's id is its job's id. The
- * log needs the App's `actions: read`; a log the factory can't read, or one naming no test, gives none, so the check
- * still goes back to Green with its name and URL.
+ * log needs the App's `actions: read`; a log naming no test gives none, and one the factory can't read gives null
+ * (#1065), so the check still goes back to Green with its name and URL.
  */
-async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined): Promise<string[]> {
-  if (typeof jobId !== "number") return [];
+async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined): Promise<string[] | null> {
+  if (typeof jobId !== "number") return null;
   try {
     const { data } = await gh.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { ...r, job_id: jobId });
     return failingTests(logText(data) ?? "");
   } catch (e) {
     const why = (e as { status?: unknown })?.status === 403 ? " (the App needs `actions: read`; grant it and accept the new permission on the installation)" : "";
     console.error(`reading the log of job ${jobId} failed${why}, so its check names no failing test:`, e);
-    return [];
+    return null;
   }
 }
 

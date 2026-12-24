@@ -6,6 +6,7 @@
 // answering "" as if GitHub had sent nothing, so a body that stalled or was cut off read as an empty answer. timedFetch
 // reads the whole body itself, under the same limit, so a body that doesn't finish fails the fetch, as a hung GitHub does.
 import { Octokit } from "@octokit/core";
+import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
 
 /** How long one request to GitHub may take before it's dropped as GitHub failing; well under the cell's 90 seconds. */
 export const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
@@ -26,12 +27,29 @@ export function timedFetch(ms: number, base: typeof fetch = fetch, timeout: (ms:
     const res = await base(input, { ...init, signal });
     const body = NULL_BODY.has(res.status) ? null : await res.arrayBuffer();
     const whole = new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
-    // Octokit reports the answer's url, and a Response built here has none of its own.
+    // Octokit reports the answer's url, and etagFetch asks whether it was redirected. A Response built here has neither.
     Object.defineProperty(whole, "url", { value: res.url });
+    Object.defineProperty(whole, "redirected", { value: res.redirected });
     return whole;
   };
   return wrapped as typeof fetch;
 }
 
-/** Octokit whose every request, and every installation client an App builds from it, has the time limit. */
-export const TimedOctokit = Octokit.defaults({ request: { fetch: timedFetch(GITHUB_REQUEST_TIMEOUT_MS) } });
+/** #1106: the answers every GitHub client in this process remembers, keyed by token, URL and Accept header. */
+export const GITHUB_ETAG_CACHE = etagCache();
+
+/**
+ * Octokit whose every request, and every installation client an App builds from it, has the time limit, and whose plain
+ * reads ask again with the ETag of the answer GITHUB_ETAG_CACHE remembers for the same token, URL and Accept header
+ * (#1106).
+ */
+export const TimedOctokit = Octokit.defaults({ request: { fetch: etagFetch(GITHUB_ETAG_CACHE, timedFetch(GITHUB_REQUEST_TIMEOUT_MS)) } });
+
+/**
+ * #1106: Octokit with the time limit whose plain reads ask again with the ETag of the answer `cache` remembers for the
+ * same token, URL and Accept header. `baseUrl` points it at a GitHub other than api.github.com, as the BDD stand-in is.
+ */
+export function githubOctokit(opts: { baseUrl?: string; cache?: EtagCache } = {}) {
+  const fetch = etagFetch(opts.cache ?? etagCache(), timedFetch(GITHUB_REQUEST_TIMEOUT_MS));
+  return Octokit.defaults({ ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}), request: { fetch } });
+}

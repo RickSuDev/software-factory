@@ -20,7 +20,8 @@
 // A refusal's hold goes to the hold store as well, when the tracker has one, so the worker, the API and the cell API
 // each keep to a hold GitHub announced to any of them. Each learns the remaining count from its own answers.
 import { Octokit } from "@octokit/core";
-import { GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
+import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
+import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
 
 /** One of GitHub's answers, as the tracker reads it: its status, its headers and, for a refusal, its message. */
 export type RateLimitAnswer = {
@@ -290,12 +291,16 @@ type HookRequest = ((options: Record<string, unknown>) => Promise<{ status: numb
  * goes to GitHub under the GITHUB_REQUEST_TIMEOUT_MS limit, and the tracker records GitHub's answer. A refusal is thrown
  * as RateLimited. `fetch` is what reaches GitHub, and `timeout` makes the signal for the limit, AbortSignal.timeout by
  * default; a test passes ones on its own clock.
+ * #1106: a plain read asks again with the ETag of the answer `cache` remembers, GITHUB_ETAG_CACHE by default, or a cache
+ * of its own when the test passes `fetch`. The ETag is asked outside the pacing, so the tracker records GitHub's 304 and
+ * its rate-limit headers, not the remembered answer's.
  */
 export function githubOctokit(opts: {
   limits: GitHubRateLimits;
   installation: string;
   fetch?: typeof fetch;
   timeout?: (ms: number) => AbortSignal;
+  cache?: EtagCache;
 }): typeof Octokit {
   const timed = timedFetch(GITHUB_REQUEST_TIMEOUT_MS, opts.fetch ?? fetch, opts.timeout);
   const { limits, installation } = opts;
@@ -323,7 +328,8 @@ export function githubOctokit(opts: {
     const hold = limits.limitReached(installation);
     return hold ? new RateLimited(hold) : null;
   };
-  const Base = Octokit.defaults({ request: { fetch: paced as typeof fetch } });
+  const cache = opts.cache ?? (opts.fetch ? etagCache() : GITHUB_ETAG_CACHE);
+  const Base = Octokit.defaults({ request: { fetch: etagFetch(cache, paced as typeof fetch) } });
   return class PacedOctokit extends Base {
     constructor(...args: any[]) {
       super(...args);

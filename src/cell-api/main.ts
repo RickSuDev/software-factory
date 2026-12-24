@@ -9,7 +9,9 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
 import type { Server } from "node:http";
 import type pg from "pg";
-import { githubRepoHost } from "../adapters/github/repo-host.ts";
+import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
+import { githubFlakyTracker } from "../adapters/github/retro-tracker.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { parseRepoConfig } from "../config/repo-config.ts";
 import { stageAfter } from "../config/sop.ts";
@@ -38,6 +40,8 @@ export type CellApiDeps = {
   local?: boolean;
   /** #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. */
   rateLimits?: RateLimitScope;
+  /** #1065: the issue host flaky-test issues are filed through, the App's installation on GitHub. */
+  flakyTracker?: FlakyTracker;
 };
 
 /** The cell routes and the model gateway as one handler. Anything else falls through, so the server answers 404. */
@@ -50,6 +54,7 @@ export function cellApiHandler(d: CellApiDeps): Handler {
     gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken },
     webToolsOf: (text) => parseRepoConfig(text).webTools,
     ...(d.rateLimits ? { rateLimits: d.rateLimits } : {}),
+    ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
   });
 }
 
@@ -90,8 +95,11 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     const appFor = pacedApps(limits, appId, appKey);
     const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
+    // #1065: flaky-test issues are filed through the same paced installation.
+    const flakyTracker = installationId === null ? undefined
+      : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
     const served = await serveCellApi({
-      pool, sources, repoHost, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
+      pool, sources, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
       ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);

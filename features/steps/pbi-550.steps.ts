@@ -57,6 +57,7 @@ import { runTheCell } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
+import { pbi1065 } from "./pbi-1065.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
 
@@ -402,6 +403,8 @@ Given("the check {string} is still running on {string} {int} minutes after Green
 // ---- Givens: Green ----
 
 Given("Green's fix is the commit {string}", function (label: string) {
+  // #1065's runs are PBI 292's, whose CI gives Green's fix its label.
+  if (pbi1065.active(this)) return pbi1065.greenFixIs(this, label);
   mine(this).fixLabel = label;
 });
 

@@ -8,10 +8,12 @@ Feature: A commit message that quotes GitHub's skip-CI marker no longer stops CI
   With this item, the cell takes the markers out of the messages of the commits it is about to push,
   keeping each commit's files and the rest of its message as they were. A bracketed marker loses its
   brackets, so "[skip ci]" reads "skip ci"; a "skip-checks" trailer is dropped. Commits already on
-  GitHub's copy of the branch are never rewritten, so the push stays a fast-forward. When a PR the
-  factory merges has a commit whose message holds a marker, the factory sends its own squash commit
-  message: each commit's message, with no marker. A PR with no marker in any commit's message is merged
-  with no commit message of the factory's own, as today.
+  GitHub's copy of the branch are never rewritten, so the push stays a fast-forward; that includes
+  commits of main that the claim took in by merging origin/main. Since a rewritten commit has a new SHA,
+  the cell reads CI on the commit it actually pushed. When a PR the factory merges has a commit whose
+  message holds a marker, or a title that holds one, the factory sends its own squash commit subject or
+  message: the PR's title and each commit's message, with no marker. A PR with no marker in its title or
+  in any commit's message is merged with no commit message of the factory's own, as today.
   The push scenarios run the cell engine against a fake control plane and agent and a real git repo
   standing in for GitHub; item 482's branch on GitHub already holds the commit "Add order scenarios".
   The merge scenarios run the poller against a fake GitHub.
@@ -50,6 +52,15 @@ Feature: A commit message that quotes GitHub's skip-CI marker no longer stops CI
       And red's agent commits with the message "Add failing order tests [skip ci]"
       When the cell pushes red's work
       Then the newest commit on the branch on GitHub reads "Add failing order tests skip ci"
+
+    @ac-1
+    Scenario: The cell reads CI on the commit it pushed
+      Given CI runs green's gate
+      And a run for item 482 that resumes at green
+      And green's agent commits with the message "Make order tests pass [skip ci]"
+      When the cell pushes green's work
+      Then the newest commit on the branch on GitHub reads "Make order tests pass skip ci"
+      And the commit the cell asks CI about is the newest commit on the branch on GitHub
 
   Rule: Each of GitHub's other markers, in lower or upper case, is taken out of a commit the cell pushes
 
@@ -129,7 +140,18 @@ Feature: A commit message that quotes GitHub's skip-CI marker no longer stops CI
       And the earlier commit with the "skip-checks" trailer keeps its SHA
       And the newest commit on the branch on GitHub has no "skip-checks" trailer
 
-  Rule: The factory's squash merge of a PR whose commits hold a marker sends a commit message with no marker
+    @ac-4
+    Scenario: main's commits taken in by the claim's merge keep their SHAs
+      Given origin/main holds the commit "Add refund rules [skip ci]" that item 482's branch doesn't
+      And a run for item 482 that resumes at green
+      And the claim merges origin/main into the branch
+      And green's agent commits with the message "Make order tests pass [skip ci]"
+      When the cell pushes green's work
+      Then "Add refund rules [skip ci]" is on the branch on GitHub with the SHA it has on main
+      And the merge commit on the branch on GitHub still has both its parents
+      And the newest commit on the branch on GitHub reads "Make order tests pass skip ci"
+
+  Rule: The factory's squash merge of a PR whose title or commits hold a marker sends a commit message with no marker
 
     @ac-5
     Scenario: A PR with a "[skip ci]" commit is merged with a message that holds every commit's message and no marker
@@ -169,7 +191,17 @@ Feature: A commit message that quotes GitHub's skip-CI marker no longer stops CI
       And the merge commit's message has no "skip-checks" trailer
       And the merge commit's message holds "Refs #482"
 
-  Rule: The factory merges a PR with no marker in any commit's message with no commit message of its own, as today
+    @ac-5
+    Scenario: A marker in the PR's title doesn't reach main
+      Given the factory holds an item in state "InReview" whose open run has PR 57 in "acme/widgets"
+      And PR 57 is ready for the factory to merge
+      And PR 57's title is "Say what [skip ci] does"
+      And PR 57's commits have the messages "Add order scenarios" and "Make order tests pass"
+      When the poller runs once
+      Then the factory has merged PR 57 with a squash merge
+      And the merge commit's whole message, its subject included, holds no marker
+
+  Rule: The factory merges a PR with no marker in its title or any commit's message with no commit message of its own, as today
 
     @ac-6 @regression
     Scenario: A PR whose commits hold no marker is merged without a commit message from the factory

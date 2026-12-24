@@ -5225,10 +5225,11 @@ describe("a failed attempt's reason (#756)", () => {
 
   // #1005: a pass back to Green records the findings it hands Green as the reason, not the PR body or the agent's reply.
   test("open-pr that finds CI failed on its head gives the failed check as the reason, not the PR body", async () => {
-    let checks = 0;
     let greens = 0;
     const h = harness({ script: (a, stage) => { if (stage === "green" && ++greens === 2) commitWork(a.cwd, "app.txt", "fixed for CI\n"); } });
-    h.deps.api.checks = async () => (++checks === 1 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: null }] } : { status: "success", failedChecks: [] });
+    // CI fails until Green's second pass fixes it. #701's read before open-pr's session reads it too, so it's keyed to
+    // Green's fix rather than counted.
+    h.deps.api.checks = async () => (greens < 2 ? { status: "failure", failedChecks: [{ name: "unit", url: "https://ci/unit", log: null }] } : { status: "success", failedChecks: [] });
     h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }];
     assert.equal(await h.run(), "done");
     const r = closing(h, "open-pr").find((x) => x.status === "failed")!;

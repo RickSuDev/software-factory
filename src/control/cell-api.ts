@@ -802,6 +802,20 @@ const routes: Record<string, Route> = {
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
+    // #1073: a merge check that failed twice sent the item back to Queued at green. Green's first attempt in the next
+    // claim is briefed with the failure, until a Green attempt has started since.
+    if (!retry && run.next_stage === "green") {
+      const failed = await c.query<{ findings: string[] }>(
+        `select e.payload->'findings' as findings from event e
+         where e.item_id = $1 and e.kind = 'transition' and e.payload->>'event' = 'changes_requested'
+           and e.payload->'cause'->>'kind' = 'merge_check_failed'
+           and not exists (select from stage_run s where s.run_id = $2 and s.stage_id = 'green' and s.started_at >= e.at)
+         order by e.at desc limit 1`,
+        [run.item_id, run.run_id],
+      );
+      const findings = failed.rows[0]?.findings;
+      if (Array.isArray(findings) && findings.length) retry = { stageId: "green", tried: 0, findings };
+    }
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
     // reads the threads again and leaves open one that gained a comment it never read (PBI 258).

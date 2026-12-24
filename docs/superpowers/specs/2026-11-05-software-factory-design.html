@@ -863,7 +863,7 @@ stateDiagram-v2
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
   NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed
   InProgress --> InReview: PR open, CI green
-  InReview --> Queued: changes requested, or a conflict
+  InReview --> Queued: changes requested, a conflict, or a failed merge check
   InReview --> Accepted: approvals met, or merged by the factory or a person
   InProgress --> Accepted: merged during address
   NeedsInput --> Accepted: merged by the factory or a person while waiting
@@ -3030,7 +3030,9 @@ stateDiagram-v2
 
       A claim that resumes such a wait, at any stage, merges the base only when GitHub reports that the PR conflicts with it,
 
-      or can't yet say whether it does (PBI 809).
+      or can't yet say whether it does (PBI 809),
+
+      or when a failed merge check sent the item back (#1073).
 
       When GitHub reports that the PR merges cleanly,
 
@@ -3728,7 +3730,93 @@ stateDiagram-v2
 
       logs GitHub's message as a system event,
 
-      and the next poll tries again (PBI 181).</td>
+      and the next poll tries again (PBI 181).
+
+      When the repo's config names a merge check,
+
+      the poller merges a PR whose head doesn't hold the tip of its base only once that check has passed on the merged result,
+
+      so two PRs that each pass CI alone can't leave the base red together (#1073).
+
+      The merge check is the name of a GitHub check, not a command, and the factory runs nothing for it.
+
+      For a PR that meets every other merge condition and is behind its base,
+
+      the poller has GitHub merge the PR's head into the base's tip on the temporary branch <code>merge-check/pr-&lt;number&gt;</code>, through GitHub's API,
+
+      and reads the named check on that merge commit as it reads any other check.
+
+      The temporary branch is never pushed at the base's tip or at the PR's head,
+
+      since GitHub runs CI on each push and a workflow that cancels a branch's older run would leave a cancelled run on that commit,
+
+      which would stop the base's tip from reading as green.
+
+      So it first takes a commit of the factory's own with the base's tree, GitHub merges the head into that,
+
+      and the branch ends on a commit with the merge's tree whose parents are the base's tip and the PR's head.
+
+      No process of the factory checks out or runs the PR's code for this,
+
+      and the PR's own branch is left as it is.
+
+      A pass on the merge of the PR's current head and the base's current tip lets the poller merge the PR,
+
+      with no full CI run on the branch first.
+
+      A pass for an older head or an older base doesn't count,
+
+      and the pair as it is now is merged and checked instead.
+
+      A failed check is re-run once on GitHub.
+
+      A cancelled run proves nothing, so the poller has GitHub merge the same pair again, and the check runs on the new commit.
+
+      When it fails again,
+
+      an In review item goes back to Queued at Green,
+
+      and its next claim merges the base and gives Green the failure as a finding naming the check,
+
+      its output,
+
+      the PR's head and the base's tip.
+
+      The poller deletes the temporary branch once the check failed for good,
+
+      or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
+
+      It also deletes a temporary branch an earlier check left once the PR's head holds the base's tip, before that PR merges.
+
+      When a person merges or closes the PR, or the factory closes it, the factory deletes the temporary branch too.
+
+      It also deletes the branch when GitHub can't merge the pair, such as on a conflict, and the next poll reads the PR again.
+
+      Only the last commit on the branch runs CI, since the commits before it carry <code>[skip ci]</code>.
+
+      While GitHub lists no check by that name on the merge commit, the poller logs at each poll which check it waits for,
+
+      so a wrong name in the config shows.
+
+      A PR whose head holds the base's tip,
+
+      or one in a repo whose config names no merge check,
+
+      merges as before.
+
+      In this repo, <code>npm run merge-check</code> is the quick check for it:
+
+      a cucumber-js dry run of every feature file that fails on a step two step files define,
+
+      naming the step and both files,
+
+      on a step no step file defines, naming the feature files that use it,
+
+      and on a feature file cucumber-js can't load,
+
+      then the type check and the unit tests.
+
+      It fails when any of the three does.</td>
       
       <td>Item moves to Failed,
 
@@ -6426,7 +6514,8 @@ commands:                       # what the SOP's cmd checks call
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
 command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
 live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence
-ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks</pre>
+ci_pending_minutes: 60          # optional: the minutes the factory waits on CI still running before it asks
+merge_check: merge-check        # optional: the GitHub check that must pass on the merged result of a PR behind its base</pre>
 
   <ul>
 
@@ -6650,6 +6739,22 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
     As with <code>command_timeout_minutes</code>, a value that isn't a whole number above zero makes the config invalid,
 
     and the readiness check's failed line names <code>live_evidence_hours</code> (PBI 960).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Merge check.</b>
+
+    <code>merge_check</code> names the GitHub check that must pass on GitHub's merge of a PR's head into its base's tip
+
+    before the poller merges a PR that is behind its base, as the poller's merge in this section describes.
+
+    The poller reads it from the config at the base's tip.
+
+    With no key, a PR behind its base merges as before.
+
+    A value that isn't a check's name makes the config invalid,
+
+    and the readiness check's failed line names <code>merge_check</code> (#1073).
 
     <span class="tag call">My call</span></li>
 
@@ -8701,7 +8806,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     or a claim at address,
 
-    skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809).
+    skips that merge when GitHub reports that the PR merges cleanly with its base (PBI 809),
+
+    unless a failed merge check sent the item back (#1073).
 
     A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
 

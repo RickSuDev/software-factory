@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, parseRepoConfig } from "./repo-config.ts";
+import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, mergeCheckName, parseRepoConfig } from "./repo-config.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -62,6 +62,26 @@ describe("parseRepoConfig", () => {
       assert.throws(() => parseRepoConfig(`${valid}command_timeout_minutes: ${bad}\n`),
         (e: unknown) => e instanceof ConfigError && e.key === "command_timeout_minutes" && e.message.includes("missing or invalid command_timeout_minutes"), bad);
     }
+  });
+
+  test("merge_check names a GitHub check, and is unset when it's missing (#1073)", () => {
+    assert.equal(parseRepoConfig(valid).mergeCheck, undefined);
+    assert.equal(parseRepoConfig(`${valid}merge_check: merge-check\n`).mergeCheck, "merge-check");
+  });
+
+  test("a merge_check that isn't a check's name makes the config invalid, naming it (#1073)", () => {
+    for (const bad of ["''", "'  '", "3", "[merge-check]", "null"]) {
+      assert.throws(() => parseRepoConfig(`${valid}merge_check: ${bad}\n`), (e: unknown) => e instanceof ConfigError && e.key === "merge_check", bad);
+    }
+  });
+
+  test("mergeCheckName reads merge_check alone, null when it's missing or wrong or there's no config (#1073)", () => {
+    assert.equal(mergeCheckName(null), null);
+    assert.equal(mergeCheckName("merge_check: merge-check\n"), "merge-check");
+    assert.equal(mergeCheckName("merge_check:  ci \n"), "ci");
+    assert.equal(mergeCheckName("merge_check: ''\n"), null);
+    assert.equal(mergeCheckName("merge_check: [\n"), null);
+    assert.equal(mergeCheckName("commands:\n  test: npm test\n"), null);
   });
 
   test("ci_pending_minutes is 60 when it's missing, and reads through when set (PBI 853)", () => {

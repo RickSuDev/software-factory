@@ -4155,7 +4155,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so a run still in pr-review or address finishes first (PBI 181).
     When the repo's config at the base's tip names a `merge_check`,
     `mergeIfReady` first asks `mergeCheck` (`src/watcher/merge-check.ts`) whether the PR may merge (#1073).
-    A head `holdsCommit` says holds the base's tip merges as before, and so does every PR on a host without the merge check's calls.
+    A head `holdsCommit` says holds the base's tip merges as before, once `deleteBranch` has removed any `merge-check/pr-<number>` an earlier check left there,
+    and so does every PR on a host without the merge check's calls.
     Otherwise `branchMerge` reads `merge-check/pr-<number>`,
     and when its tip isn't the merge of the PR's current head into the base's current tip,
     `mergeIntoBranch` has GitHub make that merge there through its API,

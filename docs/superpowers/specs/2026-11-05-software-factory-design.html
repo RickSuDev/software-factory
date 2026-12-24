@@ -3590,6 +3590,8 @@ stateDiagram-v2
 
       or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
 
+      It also deletes a temporary branch an earlier check left once the PR's head holds the base's tip, before that PR merges.
+
       While GitHub lists no check by that name on the merge commit, the poller logs at each poll which check it waits for,
 
       so a wrong name in the config shows.

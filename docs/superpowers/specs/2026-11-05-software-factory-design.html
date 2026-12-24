@@ -2622,6 +2622,20 @@ stateDiagram-v2
 
       and the cell doesn't run the line's command (#807).
 
+      A failed <code>dod.md</code> line about the PR body stays at Open PR, since Green changes the branch and can't fix a PR body (#1075).
+
+      When every line about the branch passes, the attempt fails, and the next attempt's agent gets the line's finding and writes the body again on the same commit.
+
+      That attempt checks only the lines about the PR body again, so CI doesn't run again, and a body that passes opens the PR at that commit.
+
+      When the retries are spent and the body still fails, the item goes to Needs input with the finding and the body, not to Failed.
+
+      A failed line about the branch beside it still sends the item to Green, with the branch's findings alone, and Open PR's next brief holds the body's finding.
+
+      A PR review whose Definition of Done check fails only lines about the PR body, as when the addresser's fix renames the log line the body names, sends the item back to Open PR with the finding, not to Green.
+
+      Each Open PR attempt stores the body's findings its brief holds, so a claim that ends before Open PR runs again keeps them.
+
       CI still running on that commit ends the claim through <code>ci_pending</code>,
 
       as for any stage that pushed a commit (PBI 515).
@@ -8922,7 +8936,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     One with the section goes to the judge with the summary.
 
-    Before Open PR the cell holds no summary, so the line passes there, saying Open PR checks it.
+    A failed line about the PR body stays at Open PR, which writes the body again, as §6's Open PR row says (#1075).
+
+    Green never judges a line about the PR body: its Definition of Done check stores no verdict for one, and its judge never sees a PR body.
+
+    PR review and Address check such a line against the body the PR opened with, or pass it, saying Open PR checks it, when the cell holds no summary.
+    A PR review that fails only such lines goes back to Open PR, not to Green.
 
     The "Live evidence" section names a worker log line in backticks, or a route as <code>GET /route</code> in backticks followed by what its answer holds in backticks.
 

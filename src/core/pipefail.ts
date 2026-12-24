@@ -8,9 +8,26 @@ export const TEST_RUN_LINE = "worker: an agent's test run reports the suite's ow
  * `bash -o pipefail -c "..."`, `bash -euo pipefail -c "..."`, `bash +O extglob --noprofile -c "..."`, `bash --rcfile x -c "..."`. An option is a cluster
  * such as `-l` or `+e`, one ending in `o` or `O`, such as `-o`, `+O` or `-euo`, with the option name it takes, a long option such as `--login`, or
  * `--rcfile` or `--init-file` with the file it takes. Group 1 is the shell's program, group 2 its quoted string.
+ * #841: the quoted string may follow a `--` that ends the shell's options, `bash -c -- "..."`, and may be quoted as
+ * `$'...'`, whose backslash escapes, `\'` among them, the shell reads as ANSI-C escapes (`quotedBody`).
  */
-export const SHELL_CALL = /((?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh)\s+(?:(?:[-+][A-Za-z]*[oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+("(?:\\.|[^"\\])*"|'[^']*')/y;
+export const SHELL_CALL = /((?:[^\s'";&|()]*\/)?(?:ba|z|da|k)?sh)\s+(?:(?:[-+][A-Za-z]*[oO]\s+[^\s'";&|()-][^\s'";&|()]*|--(?:rcfile|init-file)\s+[^\s'";&|()]+|--[A-Za-z][A-Za-z-]*|[-+][A-Za-z]+)\s+)*?-[A-Za-z]*c[A-Za-z]*\s+(?:--\s+)?("(?:\\.|[^"\\])*"|'[^']*'|\$'(?:\\.|[^'\\])*')/y;
 const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
+/** #841: a `SHELL_CALL` quoted string's opening quote, `"`, `'` or `$'`. */
+const openingQuote = (q: string) => (q.startsWith("$") ? "$'" : q[0]!);
+
+const ANSI_C: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v" };
+
+/**
+ * #841: the command a `SHELL_CALL` quoted string holds, as the shell reads it: a double-quoted string with `\"`, `\\`,
+ * `\$` and `` \` `` unescaped, a single-quoted one as it is, and a `$'...'` one with its ANSI-C escapes, such as `\'`,
+ * `\\` and `\n`, read. An escape it doesn't know, such as an octal or hex one, stays as it is.
+ */
+export function quotedBody(q: string): string {
+  if (q.startsWith("'")) return q.slice(1, -1);
+  if (q.startsWith('"')) return q.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
+  return q.slice(2, -1).replace(/\\(.)/gs, (all, c: string) => ("'\"\\?".includes(c) ? c : ANSI_C[c] ?? all));
+}
 /** A shell that takes `-o pipefail`. `sh` and `dash` may not, and stop on an option they lack. */
 const HAS_PIPEFAIL = /(?:^|\/)(?:ba|z|k)sh$/;
 /** The long options at the start of a call's options. bash takes a long option only before the short ones. */
@@ -39,7 +56,8 @@ export function withShellPipefail(command: string): string {
         // After the call's long options, since bash rejects a long option that follows a short one: `bash --noprofile -o pipefail -c`.
         const longs = HAS_PIPEFAIL.test(program) ? LEADING_LONG_OPTIONS.exec(head)![0] : head;
         const options = longs === head ? head : `${longs} -o pipefail${head.slice(longs.length)}`;
-        out += program + options + q[0] + withShellPipefail(q.slice(1, -1)) + q[q.length - 1];
+        const open = openingQuote(q);
+        out += program + options + open + withShellPipefail(q.slice(open.length, -1)) + q[q.length - 1];
         i = end;
         continue;
       }

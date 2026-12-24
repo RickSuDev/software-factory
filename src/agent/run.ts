@@ -10,7 +10,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
-import { pipefailed, SHELL_CALL } from "../core/pipefail.ts";
+import { pipefailed, quotedBody, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
   ok: boolean; text: string; costUsd: number; tokensIn: number; tokensOut: number;
@@ -71,6 +71,9 @@ const PM_VALUE_OPTIONS = new Set(["--prefix", "-C", "--dir", "--cwd", "--filter"
 /** Shell words that start a loop or a test of a condition: a command holding one is the agent's own wait, not a run. */
 const LOOPS = new Set(["until", "while", "for", "do", "done", "then", "if", "fi", "elif", "else"]);
 
+/** #841's live evidence, printed once as the worker starts: the change acts only when an agent runs a wrapped test command. */
+export const WRAPPED_TEST_RUN_LINE = "worker: a test run inside a shell's -c, quoted as $'...' or after --, counts as a test run, so the cell refuses it sent to the background with & and runs it within command_timeout_minutes with run_in_background (#841)";
+
 /** A shell run with `-c` and the quoted string it runs (`SHELL_CALL`, in `src/core/pipefail.ts`). */
 const WRAPPER = SHELL_CALL;
 const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
@@ -78,7 +81,8 @@ const DOUBLE_QUOTED = /"(?:\\.|[^"\\])*"?/y;
 /**
  * PBI 509: a command with each `bash -c`, `sh -c` or `zsh -c` call in it, outside quotes, put as its quoted string in
  * parentheses, so `bash -c "npm run bdd &"` reads as `( npm run bdd & )`: the program and any `&` or `nohup` the shell
- * runs are the command's own. A shell call inside the quoted string is unwrapped too.
+ * runs are the command's own. A shell call inside the quoted string is unwrapped too. #841: so is one whose quoted
+ * string is written `$'...'` or after `--`, as in `bash -c $'npm test'` or `bash -c -- "npm test"`.
  */
 export function unwrapShells(command: string): string {
   let out = "";
@@ -91,9 +95,7 @@ export function unwrapShells(command: string): string {
       if (m) {
         // Taken before the call inside, which moves WRAPPER's lastIndex.
         i = WRAPPER.lastIndex;
-        const q = m[2]!;
-        const inner = q.startsWith("'") ? q.slice(1, -1) : q.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
-        out += `( ${unwrapShells(inner)} )`;
+        out += `( ${unwrapShells(quotedBody(m[2]!))} )`;
         continue;
       }
     }

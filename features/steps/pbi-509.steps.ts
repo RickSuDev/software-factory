@@ -73,12 +73,15 @@ function hookOf(a: any): ((input: unknown, cwd: string) => Promise<any>) | null 
 
 // `sh` in place of bash and zsh, a login flag and any other option left out: `bash -lc "..."` and the cell's own
 // `bash -o pipefail -c "..."` (#827, #998) run as `sh -c "..."`, since dash, the cell's `sh`, has no `pipefail` and stops on it.
+// #841: a script holding a `$'...'` string, which dash doesn't read, runs in a real bash, where there is one, with no
+// profile or rc file, so the stand-ins stay first on its PATH.
 const FAKE_SHELL = `#!/bin/sh
+run() { if [ -x /bin/bash ]; then exec /bin/bash --noprofile --norc -c "$@"; fi; exec /bin/sh -c "$@"; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --rcfile|--init-file) shift 2 ;;
     --*) shift ;;
-    -*c|-*c?*) shift; exec /bin/sh -c "$@" ;;
+    -*c|-*c?*) shift; [ "$1" = -- ] && shift; case "$1" in *"$'"*) run "$@" ;; esac; exec /bin/sh -c "$@" ;;
     -*o|+*o|-*O|+*O) shift 2 ;;
     -?*|+?*) shift ;;
     *) break ;;

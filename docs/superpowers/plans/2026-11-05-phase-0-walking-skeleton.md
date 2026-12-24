@@ -5348,6 +5348,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since PBI 509 it first puts each `bash -c`, `sh -c`, `zsh -c` (or `dash`, `ksh`) call outside quotes,
     its shell named by a path such as `/bin/sh` or given options such as `-l` in `bash -lc`,
     as its quoted string in parentheses (`unwrapShells`, recursively),
+    a string that follows a `--` after `-c` or is quoted as `$'...'`, with its ANSI-C escapes such as `\'` read, among them (#841),
     so the quoted command's program, and any `&` or `nohup` in it, are read as the command's own;
     it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
     skips leading variable assignments and words such as `nohup`, `env` or `time`,

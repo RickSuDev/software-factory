@@ -487,6 +487,27 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     assert.deepEqual(runs, [command]);
   });
 
+  test("a test run quoted as $'...' or after -- in a shell's -c is read by its quoted command's program (#841)", async () => {
+    const runs = [`bash -c $'npm test'`, `bash -c -- "npm test"`, `bash -c -- 'npm test'`, `bash -c -- $'npm test'`, `sh -c $'npm test'`,
+      `zsh -lc -- "npm run bdd"`, `bash -c $'npm run bdd -- --tags \\'@ac-1\\''`, `bash -c $'cd web && npm test'`, `bash -c $'npm run bdd > /tmp/bdd.log 2>&1'`];
+    for (const c of runs) assert.ok(isTestRun(c), c);
+    for (const c of [`bash -c $'tail -f /tmp/bdd.log'`, `bash -c -- "tail -f /tmp/bdd.log"`, `bash -c $'until grep -q scenarios /tmp/bdd.log; do sleep 10; done'`, `bash -c $'echo npm test'`])
+      assert.ok(!isTestRun(c), c);
+    const taken: string[] = [];
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => taken.push(c) }));
+    for (const command of [...runs.map((c) => `${c} &`), `bash -c $'npm test > /tmp/test.log 2>&1 &'`, `bash -c -- "nohup npm test > /tmp/test.log &"`]) {
+      const out = await hook({ command }) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecisionReason, SHELL_BACKGROUND_REFUSED(command), command);
+    }
+    assert.deepEqual(taken, []);
+    for (const command of [`bash -c $'npm test'`, `bash -c -- "npm test"`]) {
+      const out = await hook({ command, run_in_background: true }) as any;
+      assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN(command), command);
+    }
+    assert.deepEqual(taken, [`bash -c $'npm test'`, `bash -c -- "npm test"`]);
+    for (const command of [`bash -c $'tail -f /tmp/bdd.log' &`, `bash -c -- "tail -f /tmp/bdd.log" &`]) assert.deepEqual(await hook({ command }), {}, command);
+  });
+
   test("a call given no hand, and a judge, get no hook", () => {
     assert.equal(agentOptions({ ...base, mode: "cell" }).hooks, undefined);
     assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);

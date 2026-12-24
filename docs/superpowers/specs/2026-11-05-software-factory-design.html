@@ -6505,6 +6505,8 @@ ci_pending_minutes: 60          # optional: the minutes the factory waits on CI 
 
     so a wrapped run sent to the background with <code>&amp;</code> or <code>nohup</code>, outside or inside the quotes, is refused too, and a wrapped <code>tail -f</code> stays with the agent (PBI 509).
 
+    The quoted command counts too when the shell's <code>-c</code> is followed by a <code>--</code> or the command is quoted as <code>$'...'</code>, as in <code>bash -c -- "npm test"</code> or <code>bash -c $'npm test'</code> (#841).
+
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
     so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.

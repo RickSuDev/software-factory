@@ -1,5 +1,6 @@
 // Step definitions for features/pbi-562-red-main-drains-to-bug-item.feature. Its BeforeStep and AfterStep also run
-// for #735's scenarios, so a standing break there links the bug item a later step sets up.
+// for #735's scenarios, so a standing break there links the bug item a later step sets up. All its hooks run for
+// #1058's scenarios, which build on this harness.
 //
 // Every scenario runs PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host, and
 // builds on the harnesses of the features it reuses steps from:
@@ -97,7 +98,7 @@ const now = (world: object) => p17(world).now ?? new Date();
 
 // ---- hooks ----
 
-Before({ tags: "@pbi-562", ...long }, async function ({ pickle }) {
+Before({ tags: "@pbi-562 or @pbi-1058", ...long }, async function ({ pickle }) {
   const c = ctx(this);
   c.steps = pickle.steps.map((s) => s.text);
   const d = await testDb();
@@ -112,13 +113,13 @@ Before({ tags: "@pbi-562", ...long }, async function ({ pickle }) {
   (this as { resumesAt?: (name: string, stage: string) => Promise<void> }).resumesAt = (name, stage) => resumesBeforeClaim(this, name, stage);
 });
 
-BeforeStep({ tags: "@pbi-562 or @pbi-735" }, function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-562 or @pbi-735 or @pbi-1058" }, function ({ pickleStep }) {
   const c = ctx(this);
   c.at = c.steps.indexOf(pickleStep.text, c.at);
 });
 
 // The bug item a break names becomes the break's once a step sets it up.
-AfterStep({ tags: "@pbi-562 or @pbi-735", ...long }, async function () {
+AfterStep({ tags: "@pbi-562 or @pbi-735 or @pbi-1058", ...long }, async function () {
   const c = ctx(this);
   if (c.pendingBug && p17(this).items[c.pendingBug]) await linkBug(this);
   // A cell engine run's context is kept by the cell that ran, for Thens that read it after another cell has run.
@@ -130,7 +131,7 @@ AfterStep({ tags: "@pbi-562 or @pbi-735", ...long }, async function () {
   }
 });
 
-After({ tags: "@pbi-562", ...long }, async function () {
+After({ tags: "@pbi-562 or @pbi-1058", ...long }, async function () {
   const c = ctx(this);
   mock.timers.reset();
   for (const r of c.restore.reverse()) r();
@@ -255,7 +256,7 @@ async function breaks(world: object, sha: string, branch: string, name: string):
   const c = ctx(world);
   c.breakId = await recordBreak(world, sha, name);
   c.pendingBug = name;
-  const later = c.steps.slice(c.at + 1).some((t) => t.startsWith(`item "${name}" is `) && /^item "[^"]+" is (Queued|running in cell|at \S+ in cell)/.test(t));
+  const later = c.steps.slice(c.at + 1).some((t) => t.startsWith(`item "${name}" is `) && /^item "[^"]+" is (Queued|running in cell|at \S+ in cell|Accepted after)/.test(t));
   if (later) return;
   if (!p17(world).items[name]) await runningItem(p17(world), name, "Eligible");
   await linkBug(world);

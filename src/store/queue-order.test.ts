@@ -641,6 +641,30 @@ describe("claim keys (PBI 320)", dbTest, () => {
     assert.deepEqual(await order(), ["B", "Q", "N", "A", "M", "P"]);
   });
 
+  /** Makes `id` the bug item of a break on main, cleared at `cleared` or standing when null (PBI 255). */
+  async function bugOfBreak(id: string, cleared: Date | null): Promise<void> {
+    const repo = (await db.pool.query<{ id: string }>(
+      "insert into repo (host_adapter, url) values ('fake', $1) returning id", [`https://github.com/acme/w-${id}`])).rows[0].id;
+    await db.pool.query(
+      "insert into main_break (repo_id, branch, merge_sha, bug_item_id, cleared_at, cleared_sha) values ($1, 'main', $2, $3, $4, $5)",
+      [repo, `m-${id}`, id, cleared, cleared ? "g" : null]);
+  }
+
+  test("#1058: a cleared break's bug item is ordered as a bug item: after a higher-priority bug item, before items without the label", async () => {
+    await item("A", "Queued", 1, 3);
+    await bug(await item("P1", "Queued", 2, 1));
+    const b = await item("BUG", "Queued", 3, 3);
+    await bugOfBreak(b, new Date());
+    assert.deepEqual(await order(), ["P1", "BUG", "A"]);
+    assert.equal((await claimKeys(db.pool, [b])).get(b)?.bug, true);
+  });
+
+  test("#1058: a standing break's bug item still comes before every bug item", async () => {
+    await bug(await item("P1", "Queued", 1, 1));
+    await bugOfBreak(await item("BUG", "Queued", 2, 3), null);
+    assert.deepEqual(await order(), ["BUG", "P1"]);
+  });
+
   test("PBI 514: bug items at priorities 3 to 5 come before every item without the label", async () => {
     for (const p of [3, 4, 5]) {
       await item(`A${p}`, "Queued", p * 10, p);

@@ -2124,6 +2124,28 @@ stateDiagram-v2
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Issue references in the judge-mode writers' text.</b>
+
+    The retro PBI writer, the Retro, the split and the readiness rewrite write text that ends up on GitHub,
+
+    but they run in judge mode, so they never load the repo's <code>CLAUDE.md</code>, where the rule on issue references lives (PBI 568).
+
+    So each of their prompts carries that rule itself, in one line of the factory's own words:
+
+    reference an issue or PR as <code>#N</code>, or as <code>owner/repo#N</code> when it is in another repo, never as "PBI N", so GitHub links it,
+
+    and put no closing word, such as fix, close or resolve, in any tense, right before <code>#N</code>, since a merge would close that issue.
+
+    Text the agent quotes, such as a rule change's Before, stays word for word even where it says "PBI N", since the Before must match <code>main</code>.
+
+    The line stands outside the data the prompt hands over,
+
+    so it appears whatever that data says,
+
+    and it is the same line, word for word, in all four prompts.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Retro on the item page.</b>
 
     An item's Run detail has a Retro section (PBI 453).
@@ -3339,6 +3361,18 @@ stateDiagram-v2
       it passes,
 
       and this stage hands the PR back once its review passes (PBI 258).
+
+      An address run whose agent runs passes only when the agent ends with the stage's completion result.
+
+      When the agent ends any other way,
+
+      such as by stopping to ask for instructions, stopping after a tool call was denied, running out of turns or ending with no completion result,
+
+      the attempt fails.
+
+      The failed attempt keeps the agent's last message as its reason.
+
+      Each tool call denied during an address attempt goes on that attempt's record (#545).
 
       The webhook can't see a review's line comments,
 
@@ -5434,11 +5468,31 @@ Feature: Export invoices to CSV
 
     So a cell run that names one of the factory's agents passes the factory's own definition in the run's options.
 
+    In the address stage, the addresser may read the output of the test command it runs:
+
+    its stdout and stderr, and the test result and log files that command writes in the work tree.
+
+    That is the only access the stage gains, so writes outside the work tree and network access stay as they are (#545).
+
     The Agent SDK ranks a definition passed that way above any <code>.claude/agents/</code> file of the same name (<a href="https://code.claude.com/docs/en/agent-sdk/subagents" target="_blank" rel="noopener">Agent SDK subagents</a>,
 
     "Filesystem-based definition"),
 
     so the self-review and address stages run the factory's reviewer and addresser whatever the checkout holds (PBI 96).</li>
+
+    <li><b>How an address attempt's addresser says it finished.</b>
+
+    The stage's completion result is the line <code>ADDRESS DONE</code>, last in the addresser's last message, once it has worked every comment and committed.
+
+    An unfinished attempt's commits stay in the checkout unpushed, so the next attempt carries on from them.
+
+    They count as the addresser's fix: whether the addresser changed what CI runs on is judged against the tip address last pushed, not the attempt's start, so CI failing on commits an unfinished attempt left is retried in address, not sent back to Green.
+
+    The denied tool calls on the attempt's record come from the result message's <code>permission_denials</code>,
+
+    or, for a call stopped before its result, as at the stage's time limit, from the <code>permission_denied</code> messages it streamed.
+
+    A background test run the cell took over for the agent isn't one of them; one the cell refused is (#545).</li>
 
     <li><b>The PR reviewer only comments.</b>
 
@@ -8570,6 +8624,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
+    Its acceptance criteria ask for each failed check,
+
+    and each failing test its log names,
+
+    to pass on every run,
+
+    so the same cause can't break <code>main</code> again,
+
+    and say that a CI run passing on a re-run doesn't meet them (#1058).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
@@ -8609,6 +8673,32 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and the scheduler claims items under the WIP limit again,
 
     the bug item's cell counting as running.
+
+    A re-run of the broken commit that passes clears the break too,
+
+    as when a flaky test broke <code>main</code>.
+
+    When the break clears with no change of the bug item merged,
+
+    the bug item stays open and where it is in the queue,
+
+    and the factory comments once on its issue,
+
+    naming the commit <code>main</code> is green at and saying the cause still stands (#1058).
+
+    A bug item that was withdrawn gets no comment unless it's re-queued.
+
+    From then on the bug item is ordered as any bug item is,
+
+    as if it carried the "bug" label,
+
+    and other items are claimed beside it.
+
+    When the break clears because the bug item's own change merged and CI passed on it,
+
+    the bug item moves on as any merged item does,
+
+    with no comment.
 
     A break recorded with no item charged gets no bug item,
 
@@ -8773,6 +8863,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and Floor lists it under Waiting on you, naming the check, what the factory found and the commit it runs.
 
     A PR body with no such section, one naming nothing in backticks, or one the factory can't read moves the item to Done when CI passes, as before (PBI 960).
+
+    A change that acts only on a rare event has the worker print a line as it starts, and each such line lives in its own file in <code>src/worker/start-lines/</code>, so two items that each add one never edit the same lines (#1083).
+
+    The worker prints the line of every file it finds there; a file that gives no line, or fails as it gives one, is logged by name with the reason, and the worker prints the rest and goes on starting.
+
+    The startup lines' unit test fails when two files give the same text, naming both.
 
     <span class="tag call">My call</span></li>
 
@@ -10615,11 +10711,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       message,
 
-      failure_reason.
+      failure_reason,
+
+      finished,
+
+      denied_tools.
 
       A failed attempt's <code>failure_reason</code> says why it failed and is never empty (#756).
 
-      Any other attempt's is null.</td></tr>
+      Any other attempt's is null.
+
+      An address attempt's <code>finished</code> says whether its addresser ended with the stage's completion result,
+
+      and its <code>denied_tools</code> lists each tool call its addresser was denied, at most 50 calls, each string in a call's input cut to 1,000 characters and each NUL or unpaired surrogate replaced by U+FFFD.
+
+      Both are null for any other stage's attempt (#545).</td></tr>
 
       <tr><td>readiness_check</td>
 

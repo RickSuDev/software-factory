@@ -8524,6 +8524,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
+    Its acceptance criteria ask for each failed check,
+
+    and each failing test its log names,
+
+    to pass on every run,
+
+    so the same cause can't break <code>main</code> again,
+
+    and say that a CI run passing on a re-run doesn't meet them (#1058).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
@@ -8563,6 +8573,32 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and the scheduler claims items under the WIP limit again,
 
     the bug item's cell counting as running.
+
+    A re-run of the broken commit that passes clears the break too,
+
+    as when a flaky test broke <code>main</code>.
+
+    When the break clears with no change of the bug item merged,
+
+    the bug item stays open and where it is in the queue,
+
+    and the factory comments once on its issue,
+
+    naming the commit <code>main</code> is green at and saying the cause still stands (#1058).
+
+    A bug item that was withdrawn gets no comment unless it's re-queued.
+
+    From then on the bug item is ordered as any bug item is,
+
+    as if it carried the "bug" label,
+
+    and other items are claimed beside it.
+
+    When the break clears because the bug item's own change merged and CI passed on it,
+
+    the bug item moves on as any merged item does,
+
+    with no comment.
 
     A break recorded with no item charged gets no bug item,
 

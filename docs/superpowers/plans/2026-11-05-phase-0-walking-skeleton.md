@@ -4242,8 +4242,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Otherwise `branchMerge` reads `merge-check/pr-<number>`,
     and when its tip isn't the merge of the PR's current head into the base's current tip,
     `mergeIntoBranch` has GitHub make that merge there through its API,
-    never pushing the branch at the base's tip or the head, so a run that `ci.yml`'s `concurrency` rule cancels on the branch's next push lands only on a commit `mergeIntoBranch` made and never reads `cancelled` on main's tip,
-    logging `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.
+    never pushing the branch at the base's tip or the head.
+    Its scratch commit and GitHub's merge carry `[skip ci]`, so only the last commit, the one with the pair as parents, runs CI,
+    and a run that `ci.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
+    When GitHub can't merge the pair, as on a conflict, `mergeIntoBranch` deletes the branch before it rethrows, and the next poll reads the PR again.
+    Once the merge is made, the poller logs
+    `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.
     The check is read on the merge commit with `ciChecksOnSha`,
     and while it lists no check by that name the poller logs, at each poll, the PR, the merge commit and the check it waits for.
     A pass merges the PR at the head the view read, and `mergeIfReady` deletes the branch once `mergePr` answers `merged: true`,

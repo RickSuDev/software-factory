@@ -3707,6 +3707,10 @@ stateDiagram-v2
 
       When a person merges or closes the PR, or the factory closes it, the factory deletes the temporary branch too.
 
+      It also deletes the branch when GitHub can't merge the pair, such as on a conflict, and the next poll reads the PR again.
+
+      Only the last commit on the branch runs CI, since the commits before it carry <code>[skip ci]</code>.
+
       While GitHub lists no check by that name on the merge commit, the poller logs at each poll which check it waits for,
 
       so a wrong name in the config shows.

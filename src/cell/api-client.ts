@@ -9,6 +9,7 @@ import type { CellContext, GateRun } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
+import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -165,6 +166,12 @@ export type CellApi = {
    * why; no answer means every named check was re-run. The checks' new results come from `checks` as before.
    */
   rerunFailedChecks?(sha: string, checks: string[]): Promise<RerunAnswer | void>;
+  /**
+   * #1065: a check that failed on `rerun.sha` passed when it was re-run, so each test its first run named is filed as
+   * flaky in the item's repo, or commented on in the open flaky issue naming it (src/control/flaky-filing.ts). Answers
+   * what became of each test.
+   */
+  fileFlaky?(rerun: FlakyRerun): Promise<FlakyOutcome[]>;
   /**
    * Ends the claim of a cell a restart stopped with no attempt open (PBI 140), or of one that ended at a stage boundary
    * while a restart was being prepared (PBI 301). Outside a restart it changes nothing.

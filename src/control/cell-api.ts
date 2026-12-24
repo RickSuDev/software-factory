@@ -66,15 +66,15 @@ const USAGE_PAUSE_MS = 5 * 3_600_000;
 /** Floor shows a stage's last agent message cut to 500 characters, counted by code point so no emoji is split. */
 const cut = (s: string | null) => (s === null ? null : Array.from(s).slice(0, 500).join(""));
 /** #545: an address attempt's `deniedTools`, each tool call its addresser was denied, at most 50, with every string in a
- * call's input cut to 1,000 characters, so a denied Write doesn't store its whole file, and each NUL replaced by U+FFFD.
+ * call's input cut to 1,000 characters, so a denied Write doesn't store its whole file, and each NUL or unpaired surrogate replaced by U+FFFD.
  * Anything else is turned down. */
 export function deniedToolsOf(v: unknown): { tool: string; input: Record<string, unknown> }[] {
   const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
   if (!Array.isArray(v) || !v.every((d) => isObject(d) && typeof d.tool === "string" && isObject(d.input))) {
     throw new BadRequest("deniedTools must be a list of { tool, input }");
   }
-  // Postgres refuses NUL in jsonb, so each one becomes U+FFFD: a denied call never fails the whole report.
-  const text = (x: string, n: number) => Array.from(x.replaceAll("\0", "\uFFFD")).slice(0, n).join("");
+  // Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD: a denied call never fails the whole report.
+  const text = (x: string, n: number) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, n).join("");
   const capped = (x: unknown): unknown => typeof x === "string" ? text(x, 1000)
     : Array.isArray(x) ? x.slice(0, 50).map(capped)
     : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [text(k, 1000), capped(y)])) : x;

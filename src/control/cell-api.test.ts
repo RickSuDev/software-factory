@@ -417,6 +417,15 @@ describe("cell API", dbTest, () => {
     assert.equal(row.denied_tools[0].input.command, "printf 'a\uFFFDb'");
   });
 
+  test("a denied call whose input holds an unpaired surrogate is still recorded (#545)", async () => {
+    const cell = await claimed("address");
+    const deniedTools = [{ tool: "Bash", input: { command: "a\ud800b" } }];
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "address", attempt: 1, status: "passed", finished: true, deniedTools });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const row = (await db.pool.query("select denied_tools from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.equal(row.denied_tools[0].input.command, "a\uFFFDb");
+  });
+
   test("context after an approved sign-off hands red the lock", async () => {
     const cell = await claimed("red");
     await db.pool.query("update run set features_lock_sha = '5c3a1f0', locked_files = '{features/a.feature}', config_sha = 'cfg1' where id = $1", [cell.runId]);

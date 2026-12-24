@@ -46,3 +46,9 @@ export type CarriedRerun = {
  * process that only imports one, such as cucumber's dry run, keeps a clean stdout.
  */
 export const CI_RERUN_LINE = "worker: a stage that re-runs failed CI checks ends its claim through ci_pending, and its next claim reads the re-run (#974)";
+
+/**
+ * #1053: a re-run check the repo host doesn't list yet is just as rare, so the worker prints this line as main() starts
+ * too, as that item's live evidence, to show the factory it runs reads such a check as still running, not as passed.
+ */
+export const CI_RERUN_UNLISTED_LINE = "worker: a re-run CI check the repo host doesn't list yet hasn't finished, so its stage ends its claim through ci_pending instead of passing it (#1053)";

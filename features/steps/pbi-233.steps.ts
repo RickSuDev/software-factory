@@ -33,6 +33,7 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pollCtx, polled } from "./pbi-12.steps.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { pbi974 } from "./pbi-974.steps.ts";
+import { pbi1053 } from "./pbi-1053.steps.ts";
 import {
   brief, checksAt, ctx as ci292, ended, install as install292, keyOf, namesWord, saysFailedOn, settled, shaOf, tddPrompt,
 } from "./pbi-292.steps.ts";
@@ -219,7 +220,8 @@ function reruns(world: object, label: string, check: string): number {
   settled(run);
   const sha = shaOf(world, label);
   // #974: a re-run asked for in an earlier claim of the run counts too, since a commit's checks are re-run once at most.
-  const calls = pbi974.active(world) ? [...(run.earlierCalls ?? []), ...run.calls] : run.calls;
+  // #1053's runs count them the same way.
+  const calls = pbi974.active(world) || pbi1053.active(world) ? [...(run.earlierCalls ?? []), ...run.calls] : run.calls;
   return calls.filter((x) => x.route === RERUN && x.body.sha === sha && !x.body.refused && (x.body.checks as string[]).includes(check)).length;
 }
 

@@ -576,7 +576,13 @@ flowchart LR
 
       and is withdrawn only if that issue is closed or has lost the opt-in label.
 
-      If the issue can't be read, the item stays put, the poll logs the failed read and the next poll looks again.
+      An issue that was deleted counts as closed, so its item is withdrawn as a closed issue's is, its PR closed and its WIP slot freed (PBI 579).
+
+      An issue read that answers 410 Gone means the issue was deleted, when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 410 for every issue in a repo with Issues turned off.
+
+      An issue read that answers 404 means the issue was deleted only when a read of its repo succeeds and says Issues are turned on, since GitHub also answers 404 for an issue in a repo the App can't see.
+
+      If the issue can't be read, its repo answering 404 too or the read failing any other way, the item stays put, the poll logs the failed read and the next poll looks again.
 
       A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
 
@@ -587,6 +593,20 @@ flowchart LR
       The source keeps each read's count, a short one's included,
 
       so a board that really shrank is read in full by the next poll and held to that count.
+
+      A short read can leave out a page whose changes the cursor then moves past, on a later read just as short,
+
+      so the source keeps the cursor from before the first short read and the count of the last read in full.
+
+      Once a read holds 90% or more of that count, the board reads in full again, and the poll also lists each opted-in item changed since the cursor kept from before the short reads, even one whose change is older than the cursor it reads from (PBI 578).
+
+      A board that really shrank stays under 90% of that count, so a read that holds more than 110% of the last read's count also lists what changed since the kept cursor, and keeps it until a read reaches 90% of the count again.
+
+      That read's count is saved with its cursor, so a poll that fails to list one of the missed items leaves the next read growing again, and that read lists it again.
+
+      A board that shrank and holds its new size lists only the items changed since each poll's cursor and never the whole board again.
+
+      A read within 10% of the last read's count lists from its cursor.
 
       Each backlog system gets its own adapter,
 
@@ -2932,6 +2952,11 @@ stateDiagram-v2
       charging nothing,
 
       and the repo's <code>ci_pending_minutes</code> run from when the re-run was asked for.
+
+      A re-run check the repo host doesn't list yet counts as still running too, since its old run is gone and its new one isn't there (#1053).
+      CI then answers <code>none</code>, or a pass on the other checks, and neither is a pass of the re-run.
+      So the attempt's message says the re-run hadn't finished, never that it passed, and Green's gate doesn't run in the cell on that read.
+      A Green attempt that goes on from that wait runs no agent, so when it finds the re-run failed again, its message is the CI failure it's charged for.
 
       The stopped attempt's wait names the checks re-run, their old runs and what the factory said about the re-run,
 
@@ -6492,6 +6517,16 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   what the attempt's gate found,
 
   or the agent's last reply.
+
+  An attempt that hands findings to its retry, at any stage, gives those findings as its reason (#1005).
+
+  So an open-pr attempt whose head fails CI, or fails a Definition of Done line, names the failed check and its URL, or the line,
+
+  and never the PR body its agent drafted.
+
+  The same holds for a PR review or an address attempt that sends a CI failure back to Green.
+
+  Such a failure is rare, so the worker prints one line naming this rule as it starts, as the change's live evidence.
 
   With none of them, and for a failed report that gives no reason, the reason is <code>unknown: no message captured</code>.
 

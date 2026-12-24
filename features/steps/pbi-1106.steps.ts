@@ -34,7 +34,8 @@
 //
 // "The factory reads <url>" sends a GET of the URL on the installation "acme-install"'s client, and "the factory reads
 // the check runs on <commit>" reads them through the repo host's ciChecksOnSha. "It" in "GitHub answered N to it" is the
-// read the step before named. Given and When only set up and record; every assertion is in a Then.
+// read the step before named. Given and When set up and record; a Given that states a fact about CI or about GitHub's
+// answer asserts it holds, and every assertion about what the factory did is in a Then.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import { App } from "@octokit/app";
 import assert from "node:assert/strict";
@@ -63,7 +64,7 @@ type Run = { name: string; status: "in_progress" | "completed"; conclusion: stri
 type Req = { method: string; url: string; who: string; ifNoneMatch: string | null; status: number; etag: string | null };
 type Span = { start: number; end: number };
 type ShaRead = { status?: string; checks?: CiCheck[] | null; error?: unknown };
-type SchedulerRead = Span & { held: Set<string>; bySha: Map<string, ShaRead> };
+type SchedulerRead = Span & { held: Set<string>; bySha: Map<string, ShaRead>; ci: Map<string, string> };
 type Outcome = Span & { who: string; url: string; checks?: CiCheck[] | null; error?: unknown };
 
 type Ctx = {
@@ -293,7 +294,9 @@ async function schedulerRead(c: Ctx, waits: CiWait[] = c.waits): Promise<Schedul
       of(w.sha).error = e;
     }
   }
-  const read = { start, end: c.requests.length, held, bySha };
+  // What CI on each commit was as this read ended, so a later step can check it hasn't changed since.
+  const ci = new Map(waits.map((w) => [w.sha, JSON.stringify(runsFor(c, "acme-install", w.sha))]));
+  const read = { start, end: c.requests.length, held, bySha, ci };
   c.reads.push(read);
   return read;
 }
@@ -312,8 +315,13 @@ When(re(`the scheduler reads CI on "([^"]+)" (again|a third time)`), async funct
   await schedulerRead(ctx(this));
 });
 
-Given(re(`CI on "([^"]+)" hasn't changed since( the first read)?`), function (_sha: string, _since: string | undefined) {
-  // Nothing changes on the stand-in.
+Given(re(`CI on "([^"]+)" hasn't changed since( the first read)?`), function (sha: string, since: string | undefined) {
+  const c = ctx(this);
+  const read = since ? c.reads[0] : c.reads.at(-1);
+  assert.ok(read, "the scheduler hasn't read CI yet");
+  const then = read.ci.get(sha);
+  assert.ok(then, `the scheduler's${since ? " first" : " last"} read didn't read CI on ${sha}`);
+  assert.equal(JSON.stringify(runsFor(c, "acme-install", sha)), then, `CI on ${sha} has changed since the scheduler's${since ? " first" : " last"} read`);
 });
 
 Given("the check {string} on {string} has since passed", function (check: string, sha: string) {
@@ -415,7 +423,13 @@ Given("10 items wait on CI, each on its own commit in the repo {string}", functi
 });
 
 Given("CI on none of those commits changes", function () {
-  // Nothing changes on the stand-in.
+  const c = ctx(this);
+  assert.equal(c.changeAfterTick, null, `CI on ${c.changeAfterTick?.sha} is set to change after tick ${c.changeAfterTick?.tick}`);
+  assert.equal(new Set(c.waits.map((w) => w.sha)).size, 10, `${c.waits.length} items wait on CI, not 10 on their own commits`);
+  for (const w of c.waits) {
+    const runs = c.ci.get(w.sha);
+    assert.deepEqual(runs?.map((r) => [r.name, r.status, r.conclusion]), [["ci", "in_progress", null]], `CI on ${w.sha} isn't the pending check "ci" the steps before set: ${JSON.stringify(runs)}`);
+  }
 });
 
 Given(re(`CI on none of those commits changes, except item (\\d+)'s check "([^"]+)" on "([^"]+)" passes after the (\\d+)th tick`), function (_item: string, check: string, sha: string, tick: string) {
@@ -502,7 +516,10 @@ When(re(`the factory reads a new URL "([^"]+)"`), async function (url: string) {
 });
 
 Given(re(`the factory has read "([^"]+)" again and GitHub answered 304`), async function (url: string) {
-  await factoryRead(ctx(this), url);
+  const c = ctx(this);
+  const r = await factoryRead(c, url);
+  assert.ok(r, `the factory sent GitHub no read of ${url}`);
+  assert.equal(r.status, 304, `GitHub answered ${r.status} to the read of ${url}, not 304`);
 });
 
 When(re(`the factory reads the second of the (\\d+) URLs again`), async function (_n: string) {

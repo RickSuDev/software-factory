@@ -9085,6 +9085,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     and never reads as an empty answer or a diff with no lines.
     Either way a hung GitHub answers the cell 503 well inside its 90 seconds rather than leaving the call to time out.
 
+    A plain read of GitHub asks again with the ETag of the last answer to the same URL on the same installation or token, in <code>If-None-Match</code> (#1106).
+    GitHub answers 304 when nothing changed, which doesn't count against the hourly API limit, and the factory uses the answer it remembered.
+    So items waiting on CI that doesn't change cost one full answer per URL, however many ticks pass.
+    The factory remembers at most 500 answers, and reading a new URL past that drops the one used longest ago.
+    An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
+
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 
     The lease fences the retries of a push or fetch:

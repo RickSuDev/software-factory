@@ -1669,6 +1669,25 @@ A task that touches one of them follows this section and does not restate it.
       and the cell retries.
       Without the limit a hung GitHub fails only after undici's 300 seconds,
       so the cell gives up on the call first and the hung handler holds the run's row lock.
+    - **Asking again with the ETag (#1106).**
+      `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
+      over one `GITHUB_ETAG_CACHE` per process.
+      A GET sends `If-None-Match` with the ETag of the 200 answer remembered for the same Authorization header and URL,
+      and a 304 to it is answered from that remembered answer as a 200,
+      so a read of unchanged CI doesn't count against the API limit.
+      A 200 with an ETag replaces the remembered answer.
+      The cache keys on a hash of the Authorization header,
+      so no token is held and no answer crosses tokens;
+      a 304 to a read that sent no remembered ETag passes through as GitHub sent it.
+      It holds `ETAG_ANSWERS`,
+      500,
+      answers and drops the one used longest ago past that.
+      Any other method,
+      GraphQL's POST included,
+      and a GET that already carries `If-None-Match`,
+      go out unchanged.
+      The worker's `main` prints `ETAG_LINE` as it starts (`src/worker/start-lines/1106.ts`).
+      `githubOctokit` builds the same client pointed at another `baseUrl` with its own cache, for the BDD stand-in.
 
 ---
 

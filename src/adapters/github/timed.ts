@@ -32,8 +32,14 @@ export function timedFetch(ms: number, base: typeof fetch = fetch): typeof fetch
   return wrapped as typeof fetch;
 }
 
-/** Octokit whose every request, and every installation client an App builds from it, has the time limit. */
-export const TimedOctokit = Octokit.defaults({ request: { fetch: timedFetch(GITHUB_REQUEST_TIMEOUT_MS) } });
+/** #1106: the answers every GitHub client in this process remembers, keyed by token and URL. */
+export const GITHUB_ETAG_CACHE = etagCache();
+
+/**
+ * Octokit whose every request, and every installation client an App builds from it, has the time limit, and whose plain
+ * reads ask again with the ETag of the answer GITHUB_ETAG_CACHE remembers for the same token and URL (#1106).
+ */
+export const TimedOctokit = Octokit.defaults({ request: { fetch: etagFetch(GITHUB_ETAG_CACHE, timedFetch(GITHUB_REQUEST_TIMEOUT_MS)) } });
 
 /**
  * #1106: Octokit with the time limit whose plain reads ask again with the ETag of the answer `cache` remembers for the

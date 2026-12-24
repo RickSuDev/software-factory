@@ -29,6 +29,7 @@ import { ctx as p376 } from "./pbi-376.steps.ts";
 import { ctx as p468, FAKE_BFF, portCheck, readRecords, recordsIn, running, type BffRecord } from "./pbi-468.steps.ts";
 import { freePort } from "../../src/bdd/ports.ts";
 import { livenessCheckFailed, livenessCheckPassed, madeLivenessCheck } from "./pbi-993.steps.ts";
+import { madeRepeatCheck, repeatCheckPassed } from "./pbi-681.steps.ts";
 
 const repo = process.cwd();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -199,9 +200,11 @@ function checkResult(world: object): { failure: string | undefined } {
   return r;
 }
 
-// #993's liveness check scenarios share these two step texts, so a scenario that made that check goes to its file.
+// #993's liveness check scenarios share these two step texts, so a scenario that made that check goes to its file, and
+// #681's check on repeats shares "the check passes", so a scenario that ran that check goes to #681's file.
 Then("the check passes", function () {
   if (madeLivenessCheck(this)) return livenessCheckPassed(this);
+  if (madeRepeatCheck(this)) return repeatCheckPassed(this);
   const { failure } = checkResult(this);
   assert.equal(failure, undefined, `the check fails: ${failure}`);
 });

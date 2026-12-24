@@ -1440,6 +1440,8 @@ stateDiagram-v2
 
     Before it claims a Queued item whose run resumes at address or PR review,
 
+    or a Sign-off or Needs input item there whose question was answered,
+
     the scheduler reads the item's PR.
 
     One that has merged,
@@ -1456,7 +1458,11 @@ stateDiagram-v2
 
     and it keeps no slot,
 
+    and the scheduler logs one line naming the item, the PR and its state,
+
     so a free slot goes to the next item in claim order.
+
+    A held or blocked item isn't claimed, so its PR isn't read.
 
     The poller then moves it to Accepted,
 
@@ -3453,6 +3459,12 @@ stateDiagram-v2
       before it merges the base,
 
       and leaves the item for the poller or the webhook to move to Accepted (PBI 194).
+
+      The scheduler doesn't claim an item at address or PR review whose PR it reads as merged or closed.
+
+      It starts no cell, records no attempt and leaves the item for the poller to move.
+
+      When it can't read the PR's state, it claims as before (#596).
 
       A merge or a close while the stage waits for CI on the addresser's fix ends the stage as failed,
 

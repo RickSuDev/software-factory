@@ -3030,6 +3030,8 @@ stateDiagram-v2
 
       A re-run that fails again is a real failure, so nothing is filed for it.
 
+      The control plane files only for a check it re-ran itself on one of the run's own commits, and only once that check reads as passed there, so a cell can't file a flaky issue for any other check.
+
       Filing that fails is said in the stage's message, and the stage goes on as after a pass.
 
       The worker prints a line as it starts saying it files flaky-test issues for CI re-runs that pass, as #1065's live evidence.

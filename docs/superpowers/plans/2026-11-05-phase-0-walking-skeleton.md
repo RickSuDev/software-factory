@@ -743,8 +743,8 @@ A task that touches one of them follows this section and does not restate it.
    For each such check that named tests the cell calls `fileFlaky` on the cell API, `POST /flaky`,
    and `flakyNotes` adds a sentence per test saying which issue was filed or commented on, or why filing failed.
    A failed call is a note too, and the stage goes on as after a pass.
-   The route refuses a commit that isn't the run's own, or a check `ciChecksOnSha` doesn't read as passed,
-   and takes the re-run's URL from the repo host, not the cell.
+   The route refuses a commit that isn't the run's own, a check the `ci_rerun` row for the run and sha doesn't list as re-run,
+   or a check `ciChecksOnSha` doesn't read as passed, each with a 400, and takes the re-run's URL from the repo host, not the cell.
    It runs `fileFlaky` from `src/control/flaky-filing.ts` over `githubFlakyTracker`, in the run's repo, naming the item as `#<external_id>`.
    That reads every issue labelled `flaky`, and for each test comments on the oldest open one naming it, or files a new one labelled `flaky`.
    Each issue and comment carries a hidden `flakyMarker` for the check run, its first run's URL or else the check on the commit,

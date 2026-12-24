@@ -478,6 +478,8 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     // #826: the API's GitHub calls, Floor's CI reads among them, are paced by the installation's rate limit too, and keep
     // to the holds GitHub announced to the worker and the cell API.
     const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    // The API has no loop of its own, so it reads the other processes' holds in the background.
+    const stopSharing = limits.share();
     const appFor = pacedApps(limits, appId, appKey);
     const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
     const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
@@ -496,6 +498,7 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     console.log(`The orchestrator API answers on port ${port}.`);
     return {
       async stop() {
+        stopSharing();
         await api.stop();
         await pool.end();
       },

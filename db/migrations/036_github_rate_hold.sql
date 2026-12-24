@@ -7,3 +7,4 @@ create table github_rate_hold (
   remaining integer,
   "limit" integer
 );
+grant select, insert, update on github_rate_hold to factory_app;

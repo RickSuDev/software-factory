@@ -1240,6 +1240,9 @@ export function cellApi(given: CellApiDeps): Handler {
       // The body is read before the token check but judged after it, so a fenced cell always gets 409, never 400.
       const body = await readJson(req).catch((e: unknown) => e as Error);
       try {
+        // #826: the holds other processes saved are read before the transaction opens, never inside it, so the guard in
+        // `paced` sees them and a held call gets 503 rather than waiting with a pool client held.
+        await deps.rateLimits?.limits.refresh();
         const result = await withTx(deps.pool, async (c) => {
           const run = uuid.test(m[1]) ? await lockRun(c, m[1]) : null;
           if (!current(deps.secret, run, token)) throw new Fenced();

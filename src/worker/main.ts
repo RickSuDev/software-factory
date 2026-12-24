@@ -711,6 +711,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
   const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
+  rateLimits.share();
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");

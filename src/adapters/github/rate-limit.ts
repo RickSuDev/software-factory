@@ -169,6 +169,18 @@ export class GitHubRateLimits {
     await this.refreshing;
   }
 
+  /**
+   * Refreshes from the hold store every SHARED_REFRESH_MS in the background, off every request's path, for a process
+   * with no loop of its own that refreshes. Answers the function that stops it.
+   */
+  share(): () => void {
+    if (!this.store) return () => {};
+    const timer = setInterval(() => void this.refresh(), SHARED_REFRESH_MS);
+    timer.unref();
+    void this.refresh();
+    return () => clearInterval(timer);
+  }
+
   /** Learns from one of GitHub's answers on `installation`, as of now. */
   record(installation: string, answer: RateLimitAnswer): void {
     const now = this.now();
@@ -325,8 +337,9 @@ export function githubOctokit(opts: {
           url = String(options.url ?? "");
         }
         if (appRequest(url)) return request(options);
-        // The hold comes before timedFetch, whose limit starts only as the request goes.
-        await limits.refresh();
+        // The hold comes before timedFetch, whose limit starts only as the request goes. The hook never reads the hold
+        // store: a cell API call asks GitHub inside a transaction that holds a pool client, so a read here could wait on
+        // a client that never frees. Each process refreshes outside its transactions instead (`refresh`, `share`).
         await limits.hold(installation);
         let res: Awaited<ReturnType<HookRequest>>;
         try {

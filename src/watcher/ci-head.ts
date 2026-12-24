@@ -36,10 +36,15 @@ export async function headCiFailure(
   const f: HeadCiFailure = ciFailureOf(head, checks);
   if (!f.checks.length) return null;
   // The base is only read for a failure every check of which names its tests, since only then can the base share it.
-  // A base that can't be read leaves the failure the item's, as the cell charges it.
+  // A base that can't be read leaves the failure the item's, as the cell charges it. A read GitHub's rate limit refused
+  // (#826) is thrown instead, so the poller moves nothing and reads again once the hold ends.
   if (f.checks.every((c) => c.failingTests.length)) {
-    const base = await host.defaultBranchSha(repo).catch(() => null);
-    if (base && base !== head && ciSharedWithBase(f, await host.ciChecksOnSha(repo, base).catch(() => null))) return null;
+    const unlessLimited = (e: unknown) => {
+      if (rateLimited(e)) throw e;
+      return null;
+    };
+    const base = await host.defaultBranchSha(repo).catch(unlessLimited);
+    if (base && base !== head && ciSharedWithBase(f, await host.ciChecksOnSha(repo, base).catch(unlessLimited))) return null;
   }
   if (neverRerun.length) f.neverRerun = neverRerun;
   return f;

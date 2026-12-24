@@ -27,11 +27,11 @@ import type { FakeClock } from "../../src/clock.ts";
 import type { Supervisor, SupervisedRun } from "../../src/worker/restart.ts";
 import { LOCK_CHECK_MS, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { startedWorker } from "../support/started-workers.ts";
-import { pass, passWithin, workerClock } from "../support/worker-clocks.ts";
+import { clockStats, pass, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running } from "./pbi-156.steps.ts";
-import { ctx as c157, dbUrl, handOver, lockSessions, logger, ownPool, proxied, terminate, watch, type Log, type Proxy } from "./pbi-157.steps.ts";
+import { ctx as c157, dbUrl, endWorkers, handOver, lockSessions, logger, ownPool, proxied, setUpSingle, terminate, watch, type Log, type Proxy } from "./pbi-157.steps.ts";
 
 /** One start of the worker, and its exit once it has one. Times are the fake clock's, in milliseconds. */
 type Start = {
@@ -56,6 +56,11 @@ type Ctx = {
   /** Cells started, by any worker, at each start, by its index in `starts`. */
   cellsAtStart: number[];
   missing?: string;
+  /**
+   * Intervals that a worker started from here on takes over PBI 156's 100 ms tick and outbox loop and PBI 157's
+   * 1-second poll. With `undefined` for an interval, the worker uses its default.
+   */
+  intervals?: { tickMs?: number; outboxMs?: number; pollMs?: number };
   /** When the minutes a Then counts starts in began: the database went down, or the worker resource started. */
   periodFrom?: number;
   backAt?: number;
@@ -170,7 +175,7 @@ async function startOne(world: object): Promise<SupervisedRun> {
   p17(world).ticked = true;
   let run: Running & SupervisedRun;
   try {
-    run = await mod.startWorker({ pool: s.pool, ...(await fakes(world)), ...w156(world).deps });
+    run = await mod.startWorker({ pool: s.pool, ...(await fakes(world)), ...w156(world).deps, ...c.intervals });
   } catch (e) {
     exited(1, e);
     throw e;
@@ -306,12 +311,37 @@ function logLines(world: object, from = 0): string[] {
 
 // ---- Hooks ----
 
-Before({ tags: "@pbi-377 and not @local" }, function () {
-  ctx(this);
+/**
+ * A PBI 944 scenario that runs this file's worker resource, which PBI 157's hooks don't cover, so these hooks give its
+ * worker what PBI 157's would, and stop it after the supervisor.
+ */
+const borrowed = (pickle: { tags: readonly { name: string }[]; steps: readonly { text: string }[] }) =>
+  pickle.tags.some((t) => t.name === "@pbi-944") && pickle.steps.some((s) => /^the worker resource is running under `aspire run`/.test(s.text));
+
+/**
+ * A scenario whose started worker runs with the worker lock for minutes (#976). On PBI 156's 100 ms tick and outbox loop
+ * and PBI 157's 1-second poll, its 10-minute move fired 18,720 timers, each with its work on Postgres, and took 171 real
+ * seconds on an idle machine. Beside the rest of the suite on a CI runner it outran cucumber's 300-second step limit.
+ * That scenario checks only the lock, which the lock check keeps every 5 seconds, and the starts, which the supervisor
+ * makes. So its workers run the scheduler tick and the poll at the worker's defaults, and the outbox once a minute, much
+ * as the workers started once the database is back do (below). The same move then fires 212 timers.
+ */
+const longRun = (pickle: { steps: readonly { text: string }[] }) =>
+  pickle.steps.some((s) => /^the started worker has run with the worker lock for \d+ minutes$/.test(s.text));
+
+Before({ tags: "(@pbi-377 and not @local) or (@pbi-944 and @ac-3)", ...long }, async function ({ pickle }) {
+  const c = ctx(this);
+  if (longRun(pickle)) c.intervals = { tickMs: undefined, outboxMs: 60_000, pollMs: undefined };
+  if (borrowed(pickle)) await setUpSingle(this);
 });
 
-After({ tags: "@pbi-377 and not @local", ...long }, async function () {
-  const c = ctx(this);
+After({ tags: "(@pbi-377 and not @local) or (@pbi-944 and @ac-3)", ...long }, async function ({ pickle }) {
+  await endResource(this);
+  if (borrowed(pickle)) await endWorkers(this);
+});
+
+async function endResource(world: object): Promise<void> {
+  const c = ctx(world);
   // Before PBI 157's hook, which runs after this one, stops the worker it knows and closes its pool.
   await bounded(c.supervisor?.stop());
   for (const s of c.starts) await bounded(s.run?.stop(), 2_000);
@@ -320,7 +350,7 @@ After({ tags: "@pbi-377 and not @local", ...long }, async function () {
     await c.second.proxy.close();
     await bounded(c.second.pool.end());
   }
-});
+}
 
 // ---- Given ----
 
@@ -394,9 +424,15 @@ Given("the database went down and the worker has been started again {int} times"
   assert.ok(ok, `the database went down, and the worker was started again ${restarts(c)} times, not ${n}, and then exited: ${history(c)}`);
 });
 
-// 600 s, not `long`: moving the fake clocks 20 minutes in 250 ms chunks ran past 300 s on loaded CI runners (#944).
-Given("the database came back and the worker has held the worker lock for {int} minutes since", { timeout: 600_000 }, async function (m: number) {
+// `long`: moving the fake clocks on costs real time for the timers that fall due, not for the minutes moved (#944).
+// On PBI 156's 100 ms tick and outbox loop, a timer would fall due in every chunk of the move, so 10 minutes would
+// still cost 2,400 real pauses and about 12,000 timers' work on Postgres. Nothing this step or the steps after it check
+// needs those 100 ms: they check the lock, which the lock check keeps, and the starts, which the supervisor makes. So
+// the worker started once the database is back, and any started after it, runs the scheduler tick and the outbox
+// loop at the worker's defaults, and the move jumps from one of its timers to the next.
+Given("the database came back and the worker has held the worker lock for {int} minutes since", long, async function (m: number) {
   const c = ctx(this);
+  c.intervals = { tickMs: undefined, outboxMs: undefined };
   single(this).proxy.accept();
   const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && current(c)?.exitAt === undefined, 10 * 60_000);
   assert.ok(took, `the database came back, and no worker took the worker lock within 10 minutes: ${history(c)}`);
@@ -446,7 +482,19 @@ When("the started worker has run with the worker lock for {int} minutes", long, 
   const c = ctx(this);
   const started = current(c);
   assert.ok(started && started.exitAt === undefined, `no started worker is running: ${history(c)}`);
+  // The started worker takes the lock on the real clock, with no timer of its own, and a move with no timer waiting goes
+  // to its end in one chunk (PBI 944), so the worker holds the lock before the 10 minutes start.
+  const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && started.exitAt === undefined, 60_000);
+  assert.ok(took, `the started worker didn't take the worker lock within a minute: ${history(c)}`);
+  const from = Date.now();
+  const before = clockStats(this).fired;
   await pass(this, m * 60_000);
+  const fired = clockStats(this).fired - before;
+  // In the run's report, so a move that grows slower shows there while the step still passes (#976).
+  this.log(`the ${m}-minute move took ${((Date.now() - from) / 1000).toFixed(1)} real seconds and fired ${fired} timers`);
+  // The count is the same on any machine. Should the hook above stop matching this step, the workers run their 100 ms
+  // loops again and a 10-minute move fires 18,720 timers, so this fails on every run instead of only on a busy CI runner.
+  assert.ok(fired < 200 * m, `the ${m}-minute move fired ${fired} timers, so this scenario's workers run PBI 156's 100 ms loops again (#976)`);
   assert.equal(current(c), started, `the worker was started again in those ${m} minutes: ${history(c)}`);
   assert.equal(started.exitAt, undefined, `the started worker exited in those ${m} minutes: ${history(c)}`);
   assert.ok(await lockHeld(this), `the started worker didn't hold the worker lock ${m} minutes on: ${history(c)}`);
@@ -537,10 +585,14 @@ Then("within one scheduler tick a cell starts for item {string}", long, async fu
   const id = p17(this).items[name];
   assert.ok(id, `item ${name} was never queued`);
   // PBI 156's worker ticks every 100 ms. A tick may be under way as the item is queued, so two ticks and some slack.
-  const ok = await passWithin(this, 30_000, async () => {
+  const launched = async () => {
     await rehome(this);
     return p17(this).started.some((env) => env.ITEM_ID === id);
-  }, 1_000);
+  };
+  // The fake second goes by in a few real milliseconds, and on a loaded machine the tick it fired may not have reached
+  // the database yet. The clocks then stay where they are while that tick finishes on the real clock, so no later tick
+  // can launch the cell.
+  const ok = (await passWithin(this, 30_000, launched, 1_000)) || (await within(10_000, launched));
   await learnItems(this);
   assert.ok(ok, `no cell started for item ${name} within one scheduler tick`);
 });
@@ -741,7 +793,8 @@ Then("the worker's log records that `aspire run` ended and the worker won't be s
 // ---- @local: the owner runs these on their machine, and the PR records the run ----
 
 const APPHOST = "--apphost . --non-interactive --nologo";
-const local = { timeout: 600_000 };
+/** How long the owner's `aspire start` has to show the worker's first tick, inside the step's `long` timeout. */
+const FIRST_TICK_MS = 270_000;
 
 type Local = {
   started: boolean;
@@ -866,12 +919,13 @@ After({ tags: "@pbi-377 and @local" }, function () {
   if (l.started && l.stoppedAt === undefined) sh(`aspire stop ${APPHOST}`);
 });
 
-Given("the owner has started the factory with `aspire run`", local, async function () {
+Given("the owner has started the factory with `aspire run`", long, async function () {
   const l = lc(this);
   l.started = true;
+  const began = Date.now();
   const start = sh(`aspire start --isolated ${APPHOST}`);
   assert.equal(start.status, 0, `\`aspire start\` failed with status ${start.status}: ${start.stderr.trim()}`);
-  l.ticked = await within(300_000, async () => {
+  l.ticked = await within(Math.max(began + FIRST_TICK_MS - Date.now(), 0), async () => {
     await sleep(2_000);
     return /first scheduler tick/.test(sh(`aspire logs worker --search "first scheduler tick" ${APPHOST}`).stdout);
   });
@@ -881,7 +935,7 @@ Given("the owner has started the factory with `aspire run`", local, async functi
   assert.ok(l.dbUri, "Aspire gave the worker resource no FACTORY_DB_URI");
 });
 
-Given("the dashboard shows the worker as running", local, function () {
+Given("the dashboard shows the worker as running", long, function () {
   const l = lc(this);
   assert.ok(l.ticked, "the worker resource's console never showed its first scheduler tick");
   const s = workerState();
@@ -920,7 +974,7 @@ async function logShows(ms: number, ok: (log: string) => boolean): Promise<boole
 const EXIT_LINE = /The worker exited with a non-zero code/;
 const START_LINE = /The worker resource waited [\d.]+ seconds, so it starts the worker again/;
 
-Then("the worker's log in the dashboard records the worker's exit with a non-zero code", local, async function () {
+Then("the worker's log in the dashboard records the worker's exit with a non-zero code", long, async function () {
   const l = lc(this);
   assert.ok(l.lostAt, "the worker's lock connection was never ended");
   const ok = await logShows(60_000, (log) => EXIT_LINE.test(log));
@@ -929,7 +983,7 @@ Then("the worker's log in the dashboard records the worker's exit with a non-zer
 
 Then(
   "within {int} seconds the worker's log in the dashboard records that the worker was started again, and the dashboard shows the worker resource as running",
-  local,
+  long,
   async function (s: number) {
     const l = lc(this);
     assert.ok(l.lostAt, "the worker's lock connection was never ended");
@@ -944,7 +998,7 @@ Then(
   },
 );
 
-Then("the worker's log records that it took the worker lock", local, async function () {
+Then("the worker's log records that it took the worker lock", long, async function () {
   const l = lc(this);
   assert.ok(l.lostAt, "the worker's lock connection was never ended");
   const took = await within(60_000, async () => {
@@ -954,7 +1008,7 @@ Then("the worker's log records that it took the worker lock", local, async funct
   assert.ok(took, "the worker's log doesn't show it took the worker lock again after it was started again");
 });
 
-When("the owner stops `aspire run`", local, async function () {
+When("the owner stops `aspire run`", long, async function () {
   const l = lc(this);
   l.pid ??= workerState().pid;
   // The AppHost's Postgres isn't persistent, so it goes with `aspire run`. The lock is read while the stop runs, so
@@ -965,7 +1019,7 @@ When("the owner stops `aspire run`", local, async function () {
   assert.equal(stopped.status, 0, `\`aspire stop\` failed with status ${stopped.status}`);
 });
 
-Then("no worker process is left running on the machine", local, async function () {
+Then("no worker process is left running on the machine", long, async function () {
   const l = lc(this);
   assert.ok(l.stoppedAt, "`aspire run` was never stopped");
   const gone = await within(30_000, async () => {
@@ -1006,7 +1060,7 @@ Then("the worker lock is free", long, async function () {
   assert.ok(free, `sessions ${JSON.stringify(await workerLockHolders())} still hold the worker lock`);
 });
 
-Then("no worker starts in the {int} minutes after `aspire run` ended", { timeout: 900_000 }, async function (m: number) {
+Then("no worker starts in the {int} minutes after `aspire run` ended", long, async function (m: number) {
   const l = lc(this);
   assert.ok(l.stoppedAt, "`aspire run` was never stopped");
   const seen: string[] = [];

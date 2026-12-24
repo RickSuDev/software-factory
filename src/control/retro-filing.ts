@@ -9,7 +9,9 @@
 // When an open issue in that repo already covers the problem, the factory comments on it with the new occurrence and
 // the link back instead, and files nothing. Since PBI 547 that is any open issue, whatever its labels, so a problem an
 // ordinary PBI already covers gets no duplicate. When only a closed `retro` issue covers it, the new PBI links to the
-// closed one, which stays closed; a closed issue without the `retro` label never counts. A repo without a `retro` label gets one the first time the factory
+// closed one, which stays closed; a closed issue without the `retro` label never counts. Since PBI 1028, when the newest
+// covering closed `retro` issue was closed as not planned, it gets the comment instead, stays closed, and nothing is
+// filed; one closed as completed, or with no recorded reason, still gets a new PBI. A repo without a `retro` label gets one the first time the factory
 // files there; a repo that only gets a comment gets no label.
 //
 // Each improvement handled is recorded in retro_filing, by its place in the Retro, so a Retro handled twice files and
@@ -32,6 +34,8 @@
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import type { CloseReason } from "../adapters/types.ts";
+import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
@@ -39,6 +43,13 @@ import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.
 import { currentEffort } from "../store/effort.ts";
 import { repoName } from "../store/runs.ts";
 import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
+
+/**
+ * #1028: a comment on a closed not-planned issue is rare, so the worker prints this line as main() starts, to show the
+ * factory it runs can make one. It isn't printed as this module loads, so a process that only imports it, such as
+ * cucumber's dry run, keeps a clean stdout.
+ */
+export const RETRO_NOT_PLANNED_LINE = "worker: the Retro's filing comments on the newest covering closed retro issue when it was closed as not planned (#1028)";
 
 /** The label every retro PBI carries, and that makes a closed issue count when the factory looks for one covering a problem. */
 export const RETRO_LABEL = "retro";
@@ -49,8 +60,11 @@ export const RETRO_LABEL_DEF: RepoLabel = { name: RETRO_LABEL, color: "c5def5", 
 /** Where an improvement's problem lies: the factory's own process, or the code of the PBI it came from. */
 export type RetroAbout = RetroImprovement["about"];
 
-/** An issue in a repo, as the factory reads it when it looks for one that already covers a problem. */
-export type RetroIssue = { repo: string; number: number; title: string; body: string; open: boolean; labels: string[] };
+/**
+ * An issue in a repo, as the factory reads it when it looks for one that already covers a problem. PBI 1028: a closed
+ * issue's `closedAs` is why it was closed, absent when the repo records no reason.
+ */
+export type RetroIssue = { repo: string; number: number; title: string; body: string; open: boolean; labels: string[]; closedAs?: CloseReason };
 
 /** A label in a repo. */
 export type RepoLabel = { name: string; color: string; description: string };
@@ -350,6 +364,7 @@ export function writerPrompt(p: { source: RetroSource; imp: RetroImprovement; re
     "",
     'Reply with one JSON object and nothing else, in this shape: {"title": "...", "body": "...", "acceptanceCriteria": ["...", "..."]}.',
     "The title says the change to make. The body says why, and what to change, in Markdown without an acceptance criteria section. Each acceptance criterion is one testable statement, and there is at least one.",
+    ISSUE_REFERENCE_RULE,
   ].join("\n");
 }
 
@@ -402,7 +417,10 @@ export function retroPbiBody(p: {
   ].join("\n");
 }
 
-/** The comment on an open issue that covers the problem, a retro PBI or (PBI 547) an ordinary one, for its new occurrence. */
+/**
+ * The comment on an open issue that covers the problem, a retro PBI or (PBI 547) an ordinary one, or (PBI 1028) the newest
+ * covering closed retro issue closed as not planned, for its new occurrence.
+ */
 export function retroComment(p: { imp: RetroImprovement; source: RetroSource; marker: string; diff?: string | null }): string {
   return [`This happened again, in the Retro on ${sourceLink(p.source)}:`, "", occurrence(p.imp), ...mergedQuote(p.imp, p.diff), "", p.marker].join("\n");
 }
@@ -594,6 +612,16 @@ async function fileImprovement(
   if (open) {
     await d.tracker.comment(repo, open.number, retroComment({ imp, source, marker, diff }));
     return { repo, action: "commented", number: open.number };
+  }
+  // PBI 1028: the owner closed the newest covering retro issue as not planned, so it gets the comment, stays closed, and
+  // nothing is filed. A higher number is a later issue. Closed as completed, or with no recorded reason, files as before.
+  const newestClosed = covered.find((i) => !i.open && i.labels.includes(RETRO_LABEL));
+  if (newestClosed?.closedAs === "not_planned") {
+    await d.tracker.comment(repo, newestClosed.number, retroComment({ imp, source, marker, diff }));
+    // This line holds the Retro's title and the issue's number, so no PR names it as live evidence: the worker never
+    // prints it word for word ahead of time. RETRO_NOT_PLANNED_LINE, printed as main() starts, is the one check.
+    console.log(`The Retro on ${JSON.stringify(source.title)} commented on ${repo}#${newestClosed.number}, closed as not planned, and filed nothing.`);
+    return { repo, action: "commented", number: newestClosed.number };
   }
   const closed = covered.filter((i) => !i.open).sort((a, b) => a.number - b.number);
   const dor = await loadPolicy((path) => d.tracker.readFile(repo, path), "dor", d.defaults);

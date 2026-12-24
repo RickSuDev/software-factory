@@ -8,6 +8,8 @@ Feature: A red CI has its failed jobs re-run once before it is charged to an att
   stage's message says which job was re-run. If a job still fails on the re-run, the failure is charged as before,
   and only the checks that failed on the re-run go back to Green. Passing jobs are never re-run, and a commit's
   failed jobs are re-run once at most.
+  PBI 974 ends the claim through ci_pending when the re-run is still running once CI is read again, and the item's
+  next claim acts on what the re-run left, as its own feature has it.
   These scenarios run the cell engine against a fake control plane, a fake agent and a fake repo host, so cells run
   them all.
 
@@ -60,15 +62,15 @@ Feature: A red CI has its failed jobs re-run once before it is charged to an att
       And the address attempt's message says the check "ci" was re-run on "m3rge01"
 
     @ac-1
-    Scenario: A re-run that is still running is waited for, and its pass counts as green
+    Scenario: A re-run that is still running ends the claim through ci_pending, charging nothing, as PBI 974 has it
       Given CI reports the check "ci" failed on the PR's first head "c0ffee1" at "https://github.com/acme/widgets/actions/runs/7201", failing the test "totals include VAT"
       And the check "ci" is still running on its first 2 reads after it is re-run on "c0ffee1", then passes
-      And the PR reviewer finds nothing on its first review
       When the cell runs
       Then the factory re-ran the check "ci" on "c0ffee1" 1 time
       And no attempt in the run says CI failed on "c0ffee1"
+      And the item's event log holds a "ci_pending" transition for "c0ffee1"
       And Green ran 1 time
-      And the item moves to InReview
+      And the item moves to Queued
 
   Rule: Only the failed jobs are re-run, and only once; a job that fails again is charged to the attempt as before
 

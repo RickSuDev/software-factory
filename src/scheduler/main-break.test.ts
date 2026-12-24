@@ -31,6 +31,12 @@ describe("compareWithParent (PBI 255)", () => {
     assert.equal(compareWithParent([run("test", "cancelled"), run("lint", "success")], [run("test", "failure")]).verdict, "cancelled");
   });
 
+  test("a matrix's jobs count as one check, since a test can move between them", () => {
+    assert.equal(compareWithParent([run("tests (4)", "failure"), run("ci", "failure")], [run("tests (3)", "failure"), run("tests (4)", "success"), run("ci", "failure")]).verdict, "already red");
+    assert.equal(compareWithParent([run("tests (4)", "failure")], [run("tests (3)", "success"), run("tests (4)", "success")]).verdict, "broke");
+    assert.equal(compareWithParent([run("tests (4)", "failure")], [run("tests (3)", "pending"), run("tests (4)", "success")]).verdict, "undecided");
+  });
+
   test("with no failed check run, nothing can be compared", () => {
     assert.equal(compareWithParent([run("test", "success")], []).verdict, "no checks");
   });

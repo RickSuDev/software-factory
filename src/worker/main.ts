@@ -7,6 +7,10 @@
 // Each scheduler tick records the worker's heartbeat, the time it started, in worker_heartbeat (PBI 158). It builds the
 // cell image from `main`'s fetched commit before the egress proxy, which runs from it, and then keeps it current with
 // `main` on each poll, so a merged cell-side change reaches the next cell without a restart (PBI 210).
+// PBI 960: first, so the live evidence check keeps every line printed from here on, as modules load included.
+import "./process-output.ts";
+import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
+import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
 import { loadAppKey } from "../adapters/github/app-key.ts";
@@ -17,14 +21,16 @@ import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
-import { githubSources, missing, sop, type Source } from "../sources.ts";
-import { dockerLauncher, ensureEgress, type Launcher } from "../scheduler/launcher.ts";
+import { blobReader, githubSources, missing, sop, type Source } from "../sources.ts";
+import { viewerApi } from "../api/main.ts";
+import { dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
 import { clearRestartOnStart } from "../store/overrides.ts";
 import { pollOnce, POLL_INTERVAL_MS, type PollDeps } from "../watcher/poller.ts";
 import { realClock, type Clock } from "../clock.ts";
+import { printStartLines } from "./start-lines.ts";
 import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from "./cell-image.ts";
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
@@ -75,6 +81,10 @@ export type WorkerDeps = {
   pollMs?: number;
   /** How often a standby tries for the worker lock again. LOCK_RETRY_MS by default. */
   lockRetryMs?: number;
+  /** How often the holder checks its lock connection. LOCK_CHECK_MS by default (PBI 944). */
+  lockCheckMs?: number;
+  /** PBI 960: the factory as it runs now, which the tick's live evidence check reads. Absent, none is checked. */
+  runningFactory?: RunningFactory;
   /** Where the worker's log lines go. The console by default. */
   log?: Pick<Console, "log" | "warn" | "error">;
   /**
@@ -144,7 +154,10 @@ function every(clock: Clock, ms: number, what: string, fn: () => Promise<unknown
     })();
     return Promise.race([current, gone]);
   };
+  // The first run starts at once, outside a timer, so a fake clock is told to wait for it as it waits for each run after
+  // (PBI 944): a move ends only once it has ended, and a step's next check sees what it did.
   const first = run();
+  clock.hold?.(first);
   return Object.assign(async () => {
     stopped = true;
     clock.clearTimeout(timer);
@@ -380,9 +393,9 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   // until then. Such a job claims nothing once the lock connection has closed, and isn't run again. The limit runs on
   // the worker's clock, as every other timer of the worker does. Abandoning the jobs lets a fake clock move on past a
   // run stuck on the database, as every() says, so the limit still passes as the clock moves on. A fake clock that
-  // stands still never passes it, though, and a run every() started at once, not on a timer, holds no clock back, so
-  // when a run is under way the limit also runs on the real clock. A worker that fails with no run under way has
-  // nothing to wait for and sets no timer on the real clock, as PBI 396 has a worker on a fake clock do.
+  // stands still never passes it, though, so when a run is under way the limit also runs on the real clock. A worker
+  // that fails with no run under way has nothing to wait for and sets no timer on the real clock, as PBI 396 has a
+  // worker on a fake clock do.
   let failed = false;
   const fail = (e: Error) => {
     if (state === "stopped") return;
@@ -438,6 +451,13 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
       return name;
     },
     stop: (executionName) => d.launcher.stop(executionName),
+    // PBI 719: the sweep reads how a dead cell exited, and then removes it, through the launcher the worker was given.
+    ...(d.launcher.exited ? { exited: (executionName: string) => d.launcher.exited!(executionName) } : {}),
+    ...(d.launcher.tidy ? { tidy: (keep: string[]) => d.launcher.tidy!(keep) } : {}),
+    // PBI 739: the stall check asks the launcher whether a cell exited, so the wrapper passes that through.
+    ...(d.launcher.hasExited ? { hasExited: (executionName: string) => d.launcher.hasExited!(executionName) } : {}),
+    // PBI 719: and whether its watch may still read how an exited cell ended, so the stall check waits for that exit.
+    ...(d.launcher.watching ? { watching: (executionName: string) => d.launcher.watching!(executionName) } : {}),
   };
   const fenced: WorkerDeps = { ...d, launcher };
   // Before each tick the holder asks Postgres whether its session still holds the lock, so a holder that hears of its
@@ -464,7 +484,7 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   const checkLater = () => {
     check = clock.setTimeout(() => held.check().then(() => {
       if (state === "holding") checkLater();
-    }, (e: Error) => lost(e.message, "error")), LOCK_CHECK_MS);
+    }, (e: Error) => lost(e.message, "error")), d.lockCheckMs ?? LOCK_CHECK_MS);
   };
   const tryAgain = () => {
     retry = clock.setTimeout(() => {
@@ -532,19 +552,27 @@ function jobs(
   const ciMemo: CiMemo = new Map();
   const filesMemo: FilesMemo = new Map();
   const recheckHours: RecheckHoursMemo = new Map();
+  const liveEvidence = liveEvidenceMemo();
   const slow = { clock };
   // The default policies come from the commit of `main` the cell image loop last fetched into the checkout, so a merged
   // change to one re-checks NotReady items on the next poll with no restart (PBI 261), and a retro PBI is written
   // against the current default Definition of Ready (PBI 452).
   const defaults = d.cellImage && mainDefaults(d.cellImage);
-  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", async () => {
+  // One scheduling pass at a time: the periodic tick's, or one an /approve starts from the outbox (PBI 525).
+  let passing: Promise<unknown> = Promise.resolve();
+  const serial = (fn: () => Promise<void>): Promise<void> => {
+    const p = passing.then(fn);
+    passing = p.catch(() => {});
+    return p;
+  };
+  const schedulerPass = async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
     try {
       await tick({
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
-        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours,
-        slow, claimTx,
+        secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
+        slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -556,9 +584,12 @@ function jobs(
         log.error("The worker heartbeat couldn't be written:", e);
       }
     }
+  };
+  const schedulerTick = every(clock, d.tickMs ?? TICK_MS, "scheduler tick", () => serial(async () => {
+    await schedulerPass();
     if (!ticked) log.log("The worker ran its first scheduler tick.");
     ticked = true;
-  }, runs, log);
+  }), runs, log);
   const loops: Stop[] = [schedulerTick];
   /** The jobs run by every(), which abandon() stops without waiting for a run under way. */
   const timed: { abandon(): void; busy(): boolean }[] = [schedulerTick];
@@ -580,7 +611,12 @@ function jobs(
       if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
     }, runs, log));
   }
-  loops.push(timedLoop(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({ pool: d.pool, backlogFor, repoHost: d.repoHost }), runs, log));
+  // The outbox starts the pass an /approve asks for and goes on, so a tick under way never holds up its rows. Stop
+  // waits, after every loop has stopped, for a pass under way (PBI 525).
+  loops.push(timedLoop(clock, d.outboxMs ?? OUTBOX_MS, "working through the outbox", () => workOutbox({
+    pool: d.pool, backlogFor, repoHost: d.repoHost,
+    schedulePass: async () => void serial(schedulerPass).catch((e) => log.error("The scheduling pass an /approve started failed:", e)),
+  }), runs, log));
   // Each rule an item says it changes is held to the factory's spec and policy files on that same fetched main (PBI 395).
   const factoryRepo = d.cellImage && factoryRepoAt(d.cellImage);
   // Each board files its splits as child issues on itself (PBI 144). One board's polls run one at a time, so a recheck
@@ -632,6 +668,8 @@ function jobs(
   }
   return Object.assign(async () => {
     await Promise.all(loops.map((stop) => stop()));
+    // The outbox's last run may have started a pass after the scheduler tick stopped.
+    await passing;
   }, {
     firstTick: schedulerTick.first,
     /** Stops each job from running again, without waiting for a run under way (PBI 377). */
@@ -646,6 +684,8 @@ function jobs(
 
 /** Reads the worker's settings from `env` and starts it with the real board, repo host, launcher and judge. */
 export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress): Promise<Worker> {
+  // #1083: live evidence for rare events, one line per file in src/worker/start-lines/, each printed once as the worker starts.
+  await printStartLines();
   loadAppKey(env);
   if (env.FACTORY_ENV !== "local") throw new Error("Azure mode isn't wired yet: the worker launches cells with Docker only. Run it under `aspire run`.");
   const need = (name: string) => {
@@ -681,7 +721,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     }
     : undefined;
   return startWorker({
-    pool, sources, repoHost, launcher: dockerLauncher({ image }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
@@ -695,6 +735,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
+    // PBI 960: the live evidence check reads this process's output, its checkout's HEAD, and the API's answers from the
+    // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
+    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
   });
 }
 

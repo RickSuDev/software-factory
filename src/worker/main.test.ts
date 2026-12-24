@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
@@ -8,10 +8,12 @@ import { format } from "node:util";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { createPool, withTx } from "../store/db.ts";
+import { writeOutboxRows } from "../store/outbox.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
+import { readStartLines } from "./start-lines.ts";
+import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: gitEnv, encoding: "utf8" }).trim();
@@ -149,6 +151,31 @@ describe("the worker lock", dbTest, () => {
     await clock.advance(1_000);
     assert.equal(ticks(second), 2);
     assert.deepEqual(at, ["2026-01-01T09:00:15.000Z", "2026-01-01T09:00:16.000Z"]);
+  });
+
+  // PBI 944.
+  test("a holder on a fake clock checks its lock connection every lockCheckMs it is given", async () => {
+    const one = deps("lock-check-ms");
+    const start0 = Date.parse("2026-01-01T09:00:00Z");
+    const clock = fakeClock(new Date(start0));
+    const due: number[] = [];
+    clock.onFire((t) => void due.push(t.due - start0));
+    const w = await start({ ...one.d, clock, tickMs: 3_600_000, pollMs: 3_600_000, outboxMs: 3_600_000, lockCheckMs: 60_000 });
+    await until("the worker ticks", () => ticks(w) > 0);
+    assert.equal(clock.nextDue(), start0 + 60_000, "the first timer due isn't the lock check a minute on");
+    await clock.advance(120_000);
+    assert.deepEqual(due.filter((ms) => ms % 60_000 === 0), [60_000, 120_000]);
+    assert.equal((await lockPids("lock-check-ms")).length, 1);
+  });
+
+  // PBI 944: the first runs start at once, outside a timer, so a move that fires no timer still waits for them.
+  test("a holder on a fake clock ends no move until the first runs of its jobs have ended", async () => {
+    const one = deps("first-runs-held");
+    const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
+    const w = await start({ ...one.d, clock, tickMs: 3_600_000, pollMs: 3_600_000, outboxMs: 3_600_000 });
+    await clock.advance(0);
+    assert.equal(ticks(w), 1, "the move ended before the worker's first tick did");
+    assert.equal(w.runs.get("working through the outbox"), 1, "the move ended before the worker's first outbox run did");
   });
 
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
@@ -647,6 +674,74 @@ describe("the worker heartbeat", dbTest, () => {
   });
 });
 
+// PBI 739: the stall check runs through the worker's own launcher wrapper, so it has to pass the launcher's hasExited on.
+describe("the worker's stall check", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => {
+    db = await startTestDb();
+  });
+  after(async () => {
+    await db?.stop();
+  });
+
+  test("a cell the launcher reports exited is failed by the worker's stall check", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state, lease_owner, lease_expires, lease_generation)
+       values ($1, '582', 't', 'InProgress', 'cell-a', now() + interval '6 hours', 3) returning id`, [source])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, execution_name) values ($1, 'green', 'cell-a') returning id", [item])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 3, 'started', now())", [run]);
+    const asked: string[] = [];
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [], repoHost: fakeRepoHost(),
+      launcher: { start: async () => "cell", stop: async () => {}, hasExited: async (n: string) => { asked.push(n); return true; } },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 20, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const status = async () => (await db.pool.query("select status from stage_run where run_id = $1", [run])).rows[0].status;
+      await until("the stall check fails the exited cell's attempt", async () => (await status()) === "failed");
+      assert.ok(asked.includes("cell-a"), "the stall check asked the launcher whether cell-a exited");
+    } finally {
+      await w.stop();
+    }
+  });
+
+  test("the worker's stall check waits on the launcher's watch, and gives the exit it reads (PBI 719)", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit-719') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>(
+      `insert into item (source_id, external_id, title, state, lease_owner, lease_expires, lease_generation)
+       values ($1, '719', 't', 'InProgress', 'cell-b', now() + interval '6 hours', 3) returning id`, [source])).rows[0].id;
+    const run = (await db.pool.query<{ id: string }>(
+      "insert into run (item_id, next_stage, execution_name) values ($1, 'green', 'cell-b') returning id", [item])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', now())", [run]);
+    // The watch reads the exit only after the first tick has asked, so that tick finds the watch still running.
+    let asks = 0;
+    const exit = { code: 1, output: "boom\n" };
+    const watched: string[] = [];
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [], repoHost: fakeRepoHost(),
+      launcher: {
+        start: async () => "cell", stop: async () => {}, hasExited: async () => true, exited: async () => (++asks > 1 ? exit : null),
+        watching: async (n: string) => { watched.push(n); return true; },
+      },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 20, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const row = async () => (await db.pool.query("select status, message from stage_run where run_id = $1", [run])).rows[0];
+      await until("the stall check fails the exited cell's attempt", async () => (await row()).status === "failed");
+      assert.ok(watched.includes("cell-b"), "the stall check asked the launcher whether its watch on cell-b was still running");
+      assert.match((await row()).message, /exited with code 1\. Its last line of output:\nboom$/);
+    } finally {
+      await w.stop();
+    }
+  });
+});
+
 // PBI 261.
 describe("the worker's default policies", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
@@ -738,7 +833,9 @@ describe("the worker's default policies", dbTest, () => {
       const [p] = await proposedRewrites(db.pool, itemId);
       await withTx(db.pool, (c) => acceptRewrite(c, { itemId, rewriteId: p.id, userId: owner, at: new Date(), issueBody: "old" }));
       const rechecked = async () => (await db.pool.query("select 1 from item_rewrite where id = $1 and rechecked_at is not null", [p.id])).rowCount === 1;
-      await until("the accepted rewrite is rechecked", rechecked, 5_000);
+      // Its tick and poll are 10 minutes off, so a minute still shows the acceptance woke it. A tighter bound failed
+      // under load when the BDD suite ran this file beside other workers (#990).
+      await until("the accepted rewrite is rechecked", rechecked, 60_000);
       assert.equal(lists, before + 1, "the acceptance runs one poll of its board");
       if (fails) assert.ok(lines.some((l) => /rechecking the rewrites accepted on source/.test(l) && /rate limited/.test(l)), lines.join("\n"));
       } finally {
@@ -746,4 +843,50 @@ describe("the worker's default policies", dbTest, () => {
       }
     });
   }
+
+  // PBI 525: an /approve the worker applies from the outbox starts a scheduling pass at once, well before the next tick.
+  test("an /approve applied from the outbox runs a scheduling pass at once, apart from the periodic tick", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user", worker_heartbeat cascade');
+    const board = fakeBacklog();
+    const id = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
+    const quiet = () => {};
+    const w = await startWorker({
+      pool: db.pool, sources: [{ id, adapter: board.adapter }], repoHost: fakeRepoHost(), launcher: { start: async () => "cell", stop: async () => {} },
+      egress: async () => {}, image: "i", controlUrl: "http://c", blob: "b", judge: async () => "", killFlag: false, secret: "s",
+      sopVersion: "default@1", tickMs: 600_000, pollMs: 600_000, lockRetryMs: 50, log: { log: quiet, warn: quiet, error: quiet },
+    });
+    try {
+      const beats = async () => (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows[0]?.ticked_at.getTime();
+      await until("the first tick runs", async () => (w.runs.get("scheduler tick") ?? 0) > 0 && (await beats()) !== undefined);
+      const first = await beats();
+      const ext = await board.seed({ repo: "acme/app" });
+      const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, $2, 't', 'SignOff') returning id", [id, ext])).rows[0].id;
+      await db.pool.query(`insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'pat', 'pat', 'viewer', true)`);
+      await db.pool.query("insert into run (item_id, next_stage, scenarios_sha) values ($1, 'sign-off', 'abc')", [itemId]);
+      await db.pool.query("insert into question (item_id, kind, body) values ($1, 'sign_off', 'Sign off?')", [itemId]);
+      await sleep(5);
+      await withTx(db.pool, async (c) => {
+        const e = (await c.query<{ id: string }>(
+          "insert into event (actor, actor_id, kind, payload) values ('system', 'github', 'webhook', $1) returning id",
+          [{ event: { kind: "comment", externalId: ext, repo: "acme/app", login: "pat", body: "/approve", commentId: "c1" } }],
+        )).rows[0].id;
+        await writeOutboxRows(c, "comment_commands", e, [itemId]);
+      });
+      await until("the /approve's scheduling pass runs", async () => ((await beats()) ?? 0) > (first ?? 0), 5_000);
+      assert.equal(w.runs.get("scheduler tick"), 1, "the periodic tick ran again");
+    } finally {
+      await w.stop();
+    }
+  });
+});
+
+describe("the worker's start", () => {
+  test("prints each startup line once, in file order, as main() starts, before it reads its settings", async (t) => {
+    const logged: string[] = [];
+    t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
+    await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
+    // #1083: each line comes from its own file in src/worker/start-lines/, so a new file adds a line here with no edit.
+    const lines = (await readStartLines()).flatMap((l) => "line" in l ? [l.line] : []);
+    assert.deepEqual(logged, lines);
+  });
 });

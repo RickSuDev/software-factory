@@ -44,8 +44,8 @@ function ordinal(word: string): number {
   return n;
 }
 
-type Restate = { of: number | null; resume: string; prompt: string; rec: AgentRecord };
-type Ctx = {
+export type Restate = { of: number | null; resume: string; prompt: string; rec: AgentRecord };
+export type Ctx = {
   /** Review n's answer as the scenario writes it, in place of the scripted one. */
   reviews: Map<number, string>;
   /** Every review's answer loses its last line, so each needs a restate. */
@@ -70,8 +70,8 @@ function own(world: object): Ctx {
   return w.pbi190;
 }
 
-/** PBI 128's context with this file's hooks in it. */
-function hooked(world: object): { c: PrCtx; o: Ctx } {
+/** PBI 128's context with this file's hooks in it. PBI 827's steps build on them. */
+export function hooked(world: object): { c: PrCtx; o: Ctx } {
   const c = pr128(world);
   const o = own(world);
   if (!c.reword) {

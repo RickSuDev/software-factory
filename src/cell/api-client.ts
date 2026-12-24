@@ -1,5 +1,5 @@
 // The cell's side of the cell API (plan Task 12), over HTTP with the run token. A 409 means the lease generation
-// moved on, so the cell must stop at once (Run contract 2).
+// moved on, so the cell must stop at once (Run contract 2). Any other 4xx means the call is wrong as sent (#806).
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
@@ -8,7 +8,7 @@ import type { Verdict } from "../policy/policy.ts";
 import type { CellContext, GateRun } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
-import type { CarriedPr } from "../core/ci-wait.ts";
+import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -18,16 +18,30 @@ export class LeaseLost extends Error {
 }
 
 /**
- * The cell API turned a call down with 400 (PBI 784): the call is wrong as sent, so sending it again gets the same
- * answer. `why` is the cell API's reason, its `error`, or the answer's text when it names none.
+ * #806: a report the cell API turned down with a 4xx other than 409: the report is wrong as sent, so the cell sends it
+ * no second time. `route` is the call as `POST /stage`, `status` the cell API's answer, and `why` its reason, its
+ * `error`, or the answer's text when it names none.
  */
-export class Refused extends Error {
-  override name = "Refused";
+export class Rejected extends Error {
+  override name = "Rejected";
+  readonly route: string;
+  readonly status: number;
   readonly why: string;
-  constructor(message: string, why: string) {
-    super(message);
+  constructor(route: string, status: number, why: string) {
+    super(`${route}: ${status} "${why}"`);
+    this.route = route;
+    this.status = status;
     this.why = why;
   }
+}
+
+/**
+ * #806: the shared rejected-report handler. Every report method of the client hands a 4xx answer here: a 409 is a lost
+ * lease, and any other 4xx a Rejected naming the route, the status and the cell API's reason.
+ */
+export function rejectedReport(route: string, status: number, text: string): Error {
+  if (status === 409) return new LeaseLost(`${route}: the lease generation moved on`);
+  return new Rejected(route, status, reasonOf(text));
 }
 
 /** CI's verdict on a commit, as the cell API answers it. `cancelled` neither failed nor passed (PBI 423). */
@@ -44,6 +58,13 @@ export type StageReport = {
   tokensIn: number; tokensOut: number; costUsd: number; usage?: { utilization: number; resetsAt: string | null };
   /** The text of the stage's own prompted agent call, for Floor. The cell API keeps the first 500 characters. */
   message?: string;
+  /**
+   * #756: on a failed report, why the attempt failed: the agent's last message when it said it failed, the exit code
+   * when its process died before it said anything, the time limit when the attempt timed out, or the text of the
+   * error the engine hit. Never empty: with none of those, "unknown: no message captured". Stored as
+   * stage_run.failure_reason.
+   */
+  failureReason?: string;
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
   scenarioNotes?: string[];
   /** PBI 190: each time in this attempt the PR reviewer was asked to restate an answer, by round, with why it couldn't be read. */
@@ -81,8 +102,9 @@ export type StageReport = {
    * each thread its addresser marked fixed with the thread's comment count then, for the next claim to resolve.
    * PBI 853: `capMinutes` is the `ci_pending_minutes` the cell waited under, from the run's pinned config, which the
    * scheduler then holds the item by, so both sides use one cap.
+   * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; pr?: CarriedPr };
+  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
   /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
@@ -97,7 +119,13 @@ export type { CiFailure };
 export type TransitionBody = {
   event: Extract<ItemEvent, "scenarios_written" | "blocked" | "pr_opened" | "retries_exhausted" | "usage_limited" | "feature_change_requested">;
   /** `baseFailure` marks a question that blames the base commit, with the tests that fail on it, for Floor (PBI 215), and the base branch it names, which PBI 260 re-queues on. */
-  question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string } }; scenariosSha?: string; lockedFiles?: string[];
+  /**
+   * `pendingCi` (#941) marks the pending-CI question of PBI 234: the stage that waited, the commit CI stayed pending on,
+   * and for address the threads its wait names as `fixed` and `seen` (#808). The first claim after the question is
+   * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
+   */
+  question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];
@@ -159,6 +187,8 @@ export type HttpCellApi = CellApi & {
 export type HttpDeps = {
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** #806: where each refusal is logged, one line naming its route, the run's id, the status and the reason. */
+  log?: (line: string) => void;
 };
 
 /** The `error` a cell API answer names, or its text when it names none. */
@@ -175,8 +205,10 @@ function reasonOf(text: string): string {
 export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: string; generation: number }, deps: HttpDeps = {}): HttpCellApi {
   const fetch = deps.fetch ?? globalThis.fetch;
   const base = `${cfg.controlUrl.replace(/\/$/, "")}/internal/cells/${encodeURIComponent(cfg.runId)}`;
-  // One try: a 409 is LeaseLost, a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, and any other
-  // answer that isn't ok fails as it is. Each try sends the same request.
+  const log = deps.log ?? ((line: string) => console.error(line));
+  // One try: a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, and any 4xx goes to the shared
+  // rejected-report handler (#806), which makes a 409 LeaseLost and any other 4xx Rejected, logged once with the run's
+  // id. Any other answer that isn't ok fails as it is. Each try sends the same request.
   const once = async (method: "GET" | "POST", path: string, body?: unknown): Promise<any> => {
     let res: Response;
     try {
@@ -189,11 +221,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     } catch (e) {
       throw new Transient(`${method} ${path}: ${describe(e)}`, { cause: e });
     }
-    if (res.status === 409) throw new LeaseLost(`${method} ${path}: the lease generation moved on`);
     if (res.status >= 500) throw new Transient(`${method} ${path}: ${res.status} ${await res.text().catch(() => "")}`);
-    if (res.status === 400) {
-      const text = await res.text().catch(() => "");
-      throw new Refused(`${method} ${path}: 400 ${text}`, reasonOf(text));
+    if (res.status >= 400) {
+      const e = rejectedReport(`${method} ${path.split("?")[0]}`, res.status, await res.text().catch(() => ""));
+      if (e instanceof Rejected) log(`the cell API turned down ${e.route} for run ${cfg.runId} with ${e.status} "${e.why}"`);
+      throw e;
     }
     if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${await res.text()}`);
     return res.json();

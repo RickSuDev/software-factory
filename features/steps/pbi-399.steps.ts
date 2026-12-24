@@ -35,6 +35,7 @@ import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi437 } from "./pbi-437.steps.ts";
+import { pbi960 } from "./pbi-960.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 180_000 };
@@ -54,6 +55,8 @@ type Ctx = {
   timeout: string | null;
   /** More lines of the config, as PBI 853's `ci_pending_minutes`. */
   extra: string[];
+  /** PBI 1031: the whole config.yml, as this repo's own, in place of the one built from the fields above. */
+  own: string | null;
   plans: Map<string, Behaviour[]>;
   /** The scenarios bdd.run's whole report holds, all passing, unless a step sets its runs. */
   scenarios: Row[];
@@ -143,7 +146,10 @@ const status = (r: Row, dry?: boolean) => dry || r.state === "passed" || r.state
 function fakeNpm(planFile: string, logFile: string, clockFile: string): string {
   return `#!/usr/bin/env node
 const fs = require("node:fs");
-const cmd = ["npm", ...process.argv.slice(2)].join(" ").replace(/["']/g, "").replace(/\\s+/g, " ").trim();
+// Red adds the item's tag filter to bdd.run (PBI 961). This file's scenarios all carry the item's tag, so Red's
+// scoped run plays the plan of bdd.run as the repo wrote it.
+// PBI 1031: a command that isn't npm's reaches this stand-in as \`PBI399_AS='<command>' npm\`, under its own name.
+const cmd = (process.env.PBI399_AS || ["npm", ...process.argv.slice(2)].join(" ")).replace(/["']/g, "").replace(/\\s+/g, " ").trim().replace(/ --tags @pbi-\\d+$/, "");
 const plan = JSON.parse(fs.readFileSync(${JSON.stringify(planFile)}, "utf8"));
 const log = fs.existsSync(${JSON.stringify(logFile)}) ? fs.readFileSync(${JSON.stringify(logFile)}, "utf8").split("\\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 const list = plan[cmd] || [{ minutes: 0, exit: 0 }];
@@ -209,6 +215,7 @@ function writePlan(m: Ctx): void {
 
 /** The repo's .factory/config.yml, with `command_timeout_minutes` when a step set it. */
 function configYaml(m: Ctx): string {
+  if (m.own !== null) return m.own;
   return [
     "reviewers:", "  - owner",
     "bdd:", `  parse: ${JSON.stringify(m.parse)}`, `  run: ${JSON.stringify(m.bddRun)}`, "  report: reports/bdd.ndjson",
@@ -226,7 +233,7 @@ Before({ tags: "@pbi-399" }, function () {
 function begin(world: object): void {
   const c = setUp(world, "green", true);
   const m: Ctx = {
-    parse: "npm run bdd -- --dry-run", bddRun: "npm run bdd", test: "npm test", lint: "npm run lint", timeout: null, extra: [],
+    parse: "npm run bdd -- --dry-run", bddRun: "npm run bdd", test: "npm test", lint: "npm run lint", timeout: null, extra: [], own: null,
     plans: new Map(), scenarios: c.scenarios.map((s) => ({ name: s.name, tags: s.tags, state: "passed" as State })),
     bin: join(c.root, "pbi399-bin"), planFile: join(c.root, "pbi399-plan.json"), logFile: join(c.root, "pbi399-runs.jsonl"),
     clockFile: join(c.root, "pbi399-clock"), ran: null, blocked: null, started: false, readiness: null, read: null,
@@ -364,6 +371,39 @@ export const pbi399 = {
     assert.ok(r, "the readiness check didn't run");
     return r.results.map((v) => v.reason);
   },
+  /**
+   * PBI 1031: the repo's config.yml is `yaml`, whole, and its commands are the ones it names. A command that isn't
+   * npm's reaches the fake npm under its own name, so each of the config's commands is a stand-in.
+   */
+  useOwnConfig(world: object, yaml: string) {
+    const m = mine(world);
+    const c = parseRepoConfig(yaml);
+    m.own = yaml;
+    m.parse = c.bdd.parse; m.bddRun = c.bdd.run; m.test = c.commands.test; m.lint = c.commands.lint;
+    const inner = timedShell(m);
+    cell(world).deps = { ...cell(world).deps, shell: (command: string, cwd: string, limitMs: number) =>
+      inner(/^\s*npm\s/.test(command) ? command : `PBI399_AS='${key(command)}' npm`, cwd, limitMs) };
+  },
+  /** PBI 1031: the repo's bdd.run, as the config names it. */
+  bddRun: (world: object) => mine(world).bddRun,
+  /** PBI 1031: sets the next runs of `cmd`. */
+  plan(world: object, cmd: string, ...runs: Behaviour[]) { plan(mine(world), cmd).push(...runs); },
+  /** PBI 1031: a whole report of `rows`, with its end of run, and the rows a table gives. */
+  wholeReport: (rows: Row[]) => report(rows, { end: true }),
+  rowsOf,
+  /** PBI 1031: the scenarios bdd.run's report holds unless a step sets its runs. */
+  scenarios: (world: object) => mine(world).scenarios,
+  setScenarios(world: object, rows: Row[]) { mine(world).scenarios = rows; },
+  /** PBI 1031: the findings of the first attempt of the stage the When ran, none when it passed. */
+  findings(world: object): string[] {
+    const stage = mine(world).ran;
+    assert.ok(stage, "the cell didn't run");
+    settled(cell(world));
+    return outcome(cell(world), stage, 1) === "passed" ? [] : findingsOf(world, stage, 1);
+  },
+  runsOf,
+  assertStopped,
+  didntFinish,
   /** The config the factory read, or why it's invalid. */
   read(world: object) { return mine(world).read; },
   readConfig(world: object, path: string) {
@@ -492,6 +532,8 @@ When("the cell starts the run", long, async function () {
 // The poller reads a repo's config as valid when parseRepoConfig takes it (src/watcher/poller.ts's readiness), and
 // hands that to the readiness gate.
 When("the factory checks the repo's readiness for item {int}", async function (item: number) {
+  // PBI 960's feature shares this step, for its `live_evidence_hours`.
+  if (pbi960.active(this)) return pbi960.checkReadiness(this, item);
   const m = mine(this);
   let configValid = true;
   let configError: string | undefined;
@@ -683,7 +725,7 @@ Then("the cell ran none of the repo's commands", function () {
 });
 
 Then("the readiness check reports the repo's config as invalid", function () {
-  const r = mine(this).readiness;
+  const r = pbi960.active(this) ? pbi960.readiness(this) : mine(this).readiness;
   assert.ok(r, "the readiness check didn't run");
   assert.equal(r.ready, false, "the readiness check passed the item");
   assert.ok(r.results.some((v) => /\.factory\/config\.yml/.test(v.reason) && /valid/i.test(v.reason)),

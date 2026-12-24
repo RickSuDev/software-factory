@@ -2906,7 +2906,14 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     the charged `item_id` and its `pr_number`,
     `failed_checks` as `[{ name, url, tests }]`,
     the bug item's `bug_external_id` once filed and `bug_item_id` once the poller holds it,
-    and `cleared_at` and `cleared_sha` once CI passes on a later commit.
+    and `cleared_at` and `cleared_sha` once CI passes on a later commit, or on a re-run of the broken one.
+    `cause_comment_due`, added by `db/migrations/035_main_break_cause_comment.sql`, is set as the break clears when its bug item has no run with a `merge_sha`, or isn't linked yet, so its comment waits for the link.
+    The tick then comments once on the bug item's issue with `causeStandsComment`,
+    naming the green commit and saying the cause still stands,
+    keyed `break-cleared:<break id>`,
+    and clears the flag, so a comment that fails is retried next tick (#1058).
+    The bug item stays where it is.
+    A withdrawn bug item, one in Abandoned, gets no comment, and its flag stays set, so it gets the comment if it's re-queued.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
     or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.
@@ -3099,6 +3106,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     With `bugOnly`, it picks nothing else (PBI 562).
     Then it picks an item with an active `start_now` override,
     then every item whose own `bug_label` is set,
+    or that is a `main_break`'s `bug_item_id`, standing or cleared (#1058),
     then the rest (PBI 514).
     Among the bug items,
     and among the rest,
@@ -6981,8 +6989,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the failing tests under "Failing tests",
     a line of its own that starts "Implements:" and names the spec's §10 "Red main" rule,
     so the readiness gate finds the spec section it implements (PBI 354),
-    and one acceptance criterion,
-    CI passing on main again.
+    and acceptance criteria that ask for each failed check,
+    and each failing test it lists,
+    to pass on every run,
+    so the same cause can't break main again,
+    and say a CI run passing on a re-run doesn't meet them (#1058).
     The poller takes it in like any item,
     and the tick sets `bug_item_id` once it does.
     When the first parent failed every check that failed,

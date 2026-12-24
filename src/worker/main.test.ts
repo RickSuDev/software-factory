@@ -16,6 +16,7 @@ import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
 import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
 import { TEST_RUN_LINE } from "../core/pipefail.ts";
 import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
+import { SETUP_CACHE_LINE } from "./setup-cache.ts";
 import { LIVE_EVIDENCE_READING_LINE } from "../scheduler/live-evidence.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
@@ -459,6 +460,15 @@ describe("the worker lock", dbTest, () => {
     assert.ok(ended, "the cell events stream is still open after the worker stopped");
   });
 
+  // PBI 1076: the worker polls the package cache keeper on its poll interval while it holds the lock.
+  test("a worker polls its package cache keeper while it holds the lock", async () => {
+    const one = deps("setup-cache");
+    let polls = 0;
+    const w = await startWorker({ ...one.d, setupCache: { poll: async () => void polls++, volumeFor: async () => null } });
+    await until("the keeper is polled", () => polls > 0 && (w.runs.get("polling main for package caches") ?? 0) > 0);
+    await w.stop();
+  });
+
   // PBI 582: a claim runs on the lock connection, so it holds a row lock only while the lock session lives.
   describe("a claim on the lock connection", () => {
     const table = "lock_claim_probe";
@@ -850,10 +860,10 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
-  test("prints #985's merge-hold line, #974's CI re-run line, #1053's unlisted re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line and #1005's failure-reason line as main() starts, before it reads its settings", async (t) => {
+  test("prints #985's merge-hold line, #974's CI re-run line, #1053's unlisted re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line, #1005's failure-reason line and #1076's setup cache line as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
-    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, FINDINGS_REASON_LINE]);
+    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, FINDINGS_REASON_LINE, SETUP_CACHE_LINE]);
   });
 });

@@ -97,6 +97,20 @@ function setup(doc: Record<string, unknown>): { setup?: string } {
 }
 
 /**
+ * PBI 1076: `commands.setup_cache` may be left out, but a present one must name a folder inside the clone: relative, with
+ * no `..`, so a cell's copy of the cache can't land outside its clone.
+ */
+function setupCache(doc: Record<string, unknown>): { setupCache?: string } {
+  const v = (doc.commands as Record<string, unknown> | undefined)?.setup_cache;
+  if (v === undefined) return {};
+  const parts = typeof v === "string" ? v.trim().split(/[\\/]+/).filter((p) => p !== "" && p !== ".") : [];
+  if (typeof v !== "string" || parts.length === 0 || /^([\\/]|[A-Za-z]:)/.test(v.trim()) || parts.includes("..")) {
+    throw new ConfigError("commands.setup_cache", "commands.setup_cache must name a folder inside the repo, such as .npm-cache");
+  }
+  return { setupCache: parts.join("/") };
+}
+
+/**
  * 8 when the key is missing or isn't a number above zero (spec §6). It never throws: a setting that only paces
  * re-checks of Failed items mustn't make the whole config invalid and stop the repo's pipeline.
  */
@@ -192,7 +206,7 @@ export function parseRepoConfig(yamlText: string | null): RepoConfig {
     reviewers: strings(d, "reviewers"),
     webTools: webTools(d),
     bdd: section(d, "bdd", ["parse", "run", "report"] as const),
-    commands: { ...section(d, "commands", ["test", "lint"] as const), ...setup(d) },
+    commands: { ...section(d, "commands", ["test", "lint"] as const), ...setup(d), ...setupCache(d) },
     failedRecheckHours: recheckHours(d),
     commandTimeoutMinutes: commandTimeout(d),
     liveEvidenceHours: liveEvidence(d),

@@ -38,6 +38,16 @@ describe("parseRepoConfig", () => {
       (e: unknown) => e instanceof ConfigError && e.key === "commands.setup");
   });
 
+  test("commands.setup_cache is optional, reads through as a folder inside the clone, and refuses one outside it (PBI 1076)", () => {
+    const withCache = (v: string) => parseRepoConfig(valid.replace("lint: npm run lint", `lint: npm run lint\n  setup_cache: ${v}`));
+    assert.equal(parseRepoConfig(valid).commands.setupCache, undefined);
+    assert.equal(withCache(".npm-cache").commands.setupCache, ".npm-cache");
+    assert.equal(withCache("./cache/npm/").commands.setupCache, "cache/npm");
+    for (const bad of ["''", "/var/cache", "../elsewhere", "a/../../b", "'.'", "3"]) {
+      assert.throws(() => withCache(bad), (e: unknown) => e instanceof ConfigError && e.key === "commands.setup_cache", bad);
+    }
+  });
+
   test("web_tools defaults to none, takes the two known tools, and refuses anything else", () => {
     assert.deepEqual(parseRepoConfig(valid).webTools, []);
     assert.deepEqual(parseRepoConfig(`${valid}web_tools: [WebSearch]\n`).webTools, ["WebSearch"]);

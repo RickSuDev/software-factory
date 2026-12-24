@@ -65,6 +65,11 @@ export type TickDeps = {
   claimTx?: <T>(fn: (c: pg.PoolClient) => Promise<T>) => Promise<T>;
   /** PBI 960: the factory as it runs now, which the live evidence check reads. Absent, no item's live evidence is checked. */
   factory?: RunningFactory;
+  /**
+   * PBI 1076: the volume holding the filled package cache of the repo, as owner/name, a cell mounts read-only, or null
+   * while it has none. Absent, or for a repo with none, a cell starts with no cache mount.
+   */
+  cacheVolumeFor?: (repo: string) => Promise<string | null>;
 };
 export type TickResult = { started: string[]; stopped: string[]; expired: string[] };
 
@@ -1028,10 +1033,17 @@ class PinError extends Error {
 async function claimAndStart(d: TickDeps, opts: ClaimOpts): Promise<string | null | false> {
   const claimed = await claimAndPin(d, opts);
   if (!claimed) return null;
-  const { claim, env } = claimed;
+  const { claim, env, repo } = claimed;
+  // PBI 1076: a cache that can't be looked up only costs the cell its head start, so the cell starts without one.
+  const cacheVolume = d.cacheVolumeFor && repo
+    ? await d.cacheVolumeFor(repo).catch((e) => {
+      console.error(`scheduler: the package cache of ${repo} couldn't be looked up, so item ${claim.itemId}'s cell starts without one:`, e);
+      return null;
+    })
+    : null;
   let name: string;
   try {
-    name = await d.launcher.start(env);
+    name = cacheVolume ? await d.launcher.start(env, { cacheVolume }) : await d.launcher.start(env);
   } catch (e) {
     console.error(`scheduler: starting a cell for item ${claim.itemId} failed:`, e);
     await withTx(d.pool, async (c) => {
@@ -1074,6 +1086,11 @@ async function claimAndPin(d: TickDeps, opts: ClaimOpts) {
       RUN_ID: claim.runId, ITEM_ID: claim.itemId, GENERATION: String(claim.generation),
       RUN_TOKEN: runToken(d.secret, claim.runId, claim.generation), CONTROL_URL: d.controlUrl, RESUME_FROM: run.next_stage,
     };
-    return { claim, env };
+    // PBI 1076: the run's repo, as owner/name, whose package cache the cell may start from.
+    const url = d.cacheVolumeFor
+      ? (await c.query<{ url: string }>("select p.url from run r join repo p on p.id = r.repo_id where r.id = $1", [claim.runId])).rows[0]?.url
+      : undefined;
+    const repo = url ? repoName(url) : null;
+    return { claim, env, repo };
   });
 }

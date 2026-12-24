@@ -87,7 +87,7 @@ const pool = () => need().pool;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const short = (sha: string) => sha.slice(0, 7);
 
-type Then_ = { passed: true } | { passed: false; url: string | null; failingTests: string[] | null };
+type Then_ = { passed: true; /** #1065: the URL the scenario gives the re-run that passed. */ url?: string } | { passed: false; url: string | null; failingTests: string[] | null };
 type Rule =
   | { kind: "running" }
   | { kind: "timed"; minutes: number; then: Then_ }
@@ -180,7 +180,7 @@ function overlay(world: object, sha: string, x: CiCheck): CiCheck | null {
   const s = stateAt(world, sha, x.name, now(world), claimNow(world))!;
   const url = `${x.url}/rerun`;
   if (s === "pending") return { ...x, url, conclusion: "pending", failingTests: [] };
-  if (s.passed) return { ...x, url, conclusion: "success", failingTests: [] };
+  if (s.passed) return { ...x, url: s.url ?? url, conclusion: "success", failingTests: [] };
   return { ...x, conclusion: "failure", url: s.url ?? url, failingTests: [...(s.failingTests ?? x.failingTests ?? [])] };
 }
 
@@ -272,6 +272,37 @@ BeforeStep({ tags: "@pbi-974 and not @db" }, function ({ pickleStep }) {
 
 /** #974's word in steps other features define, which read this feature's runs as it has them. */
 export const pbi974 = {
+  /** #1065: runs a scenario of another feature on this file's re-runs, claims and clock, as this file's Before does. */
+  adopt(world: object) {
+    mine(world);
+    overlayReruns(world, (sha, x) => overlay(world, sha, x));
+  },
+  /** #1065: readies the run for its first claim, as this file's BeforeStep does before "the cell runs". */
+  ready(world: object) {
+    ready(world);
+  },
+  /** #1065: readies the next claim, as this file's BeforeStep does before "the next claim's cell runs from". */
+  beginNext(world: object) {
+    const w = world as { pbi18?: CellCtx };
+    if (!w.pbi18) return;
+    mine(world).firstAgentCalls = w.pbi18.agentCalls;
+    ready(world);
+    beginNextClaim(world);
+    installMine(world);
+  },
+  /**
+   * #1065: the re-run of `check` on the commit `label` names is still running when the first claim reads CI on it, and
+   * by the next claim has passed at `url`.
+   */
+  passesByNext(world: object, label: string, check: string, url: string) {
+    setRule(world, label, check, { kind: "byNext", then: { passed: true, url } });
+  },
+  /** #1065: the re-run of `check` on the commit `label` names is still running when the first claim reads CI on it. */
+  runningInFirst(world: object, label: string, check: string) {
+    const had = mine(world).rules.get(label)?.get(check);
+    if (had?.kind === "byNext") return;
+    setRule(world, label, check, { kind: "byNext", then: null });
+  },
   active: (world: object) => (world as { pbi974?: Mine }).pbi974 !== undefined,
   /** Green's briefs across the run's claims, the first claim's first (PBI 292's brief). */
   greenBriefs(world: object): string[] {

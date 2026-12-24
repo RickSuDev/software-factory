@@ -30,7 +30,7 @@ import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } 
 import { quoted } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
-import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
+import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
 
@@ -103,6 +103,11 @@ export type CellContext = {
    * Absent or null otherwise.
    */
   retry?: RetryCarry | null;
+  /**
+   * #1075: the PR body's findings Open PR's last attempt held when it went back to Green on a failed line about the
+   * branch, for Open PR's next brief. Absent or empty when none wait.
+   */
+  heldBodyFindings?: string[];
   /**
    * PBI 564: a break stands on the run's base, and this run's item is that break's bug item (PBI 255, PBI 562). The
    * base fails the tests because main is red, and making them pass is the item's job, so the base check is skipped: a
@@ -1322,6 +1327,16 @@ export function prBodySection(line: string): string | null {
   return /["“`]([^"”`]+)["”`] section\b/i.exec(line)?.[1]?.trim() ?? null;
 }
 
+/**
+ * #1075: a PR body that fails a Definition of Done line is rare, so the worker prints this line as main() starts, to
+ * show the factory it runs sends such a body back to Open PR and keeps the line from Green. It isn't printed as this
+ * module loads, so a process that only imports it, such as cucumber's dry run, keeps a clean stdout.
+ */
+export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
+
+/** #1075: whether a Definition of Done line is about the PR body, judging the body the PR opens with, not the branch. */
+export const aboutBody = (c: Criterion): boolean => !c.run && prBodySection(c.text) !== null;
+
 /** Whether `body` has a Markdown heading named `section`, at any level. */
 export function hasSection(body: string, section: string): boolean {
   const want = section.trim().toLowerCase();
@@ -1447,6 +1462,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. PBI 550: a
      *  green attempt stopped on running CI hands them on too, so Green's budget holds across its claims. */
     retryCarry?: { tried: number; findings: string[] };
+    /** #1075: the PR body's findings this failed Open PR attempt holds for Open PR's next brief, past this claim. */
+    bodyFindings?: string[];
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
@@ -1585,6 +1602,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
       ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
+      ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
@@ -1913,11 +1931,31 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   let ciReadAt: string | null = null;
   // PBI 960: the summary Open PR's agent wrote, which the Definition of Done's PR body lines are checked against.
   let prSummary: string | undefined;
+  // #1075: the findings of failed lines about the PR body, held for Open PR's next brief while the item goes back to
+  // Green on a failed line about the branch. They're stored on the failed Open PR attempt too, so a claim that starts
+  // between that pass back to Green and Open PR reads them back from its context.
+  let heldBodyFindings: string[] = ctx.heldBodyFindings ?? [];
+  // #1075: PR review's Definition of Done check failed only lines about the PR body, as when the addresser's fix renamed
+  // the log line the body's "Live evidence" section names. Green can't fix a PR body, so the run goes back to Open PR,
+  // whose agent writes the body again on its own retry, and Green and Self-review don't run.
+  let bodyBack = false;
+  // #1075: the PR review rounds a pass spent before it went back to Open PR on a stale body. The next pass goes on from
+  // them, so `max_rounds` covers the passes on both sides of each rewrite and a fix that keeps making the body stale
+  // still ends in Needs input, as Green's spent tries ended the cycle when the run went back through Green.
+  let reviewRoundsSpent = 0;
   // Run contract 11: run: lines in the checkout, the rest judged by an agent, all stored with the commit they checked.
   // A run: line that fails is run again on the base commit (PBI 215). When every failed line's tests all fail there too,
   // the check stops with BaseFails once its verdicts are stored, so the stage asks about the base instead of retrying.
-  const checkDod = async (stageId: StageId, attempt: number): Promise<Verdict[]> => {
-    const dod = policies.dod;
+  // #1075: with `only`, the check judges just the lines it picks, at the head the last check judged, and keeps that
+  // check's verdicts on every other line. Green never judges a line about the PR body: Open PR checks those, and a
+  // change to the branch can't make one pass.
+  const checkDod = async (stageId: StageId, attempt: number, only?: (c: Criterion) => boolean): Promise<Verdict[]> => {
+    const all = policies.dod;
+    const pick = only ?? (stageId === "green" ? (c: Criterion) => !aboutBody(c) : null);
+    const dod = pick ? { ...all, criteria: all.criteria.filter(pick) } : all;
+    const picked = new Set(dod.criteria.map((c) => c.index));
+    const merged = (v: Verdict[]) => only
+      ? [...dodVerdicts.filter((x) => !picked.has(x.index)), ...v].sort((a, b) => a.index - b.index) : v;
     // PBI 229: a dod.md `ci:` check stands in for its line once a PR exists. Before then, as at Green, CI hasn't
     // judged the item's commits, and the cell API gives null for a commit the cell hasn't pushed. PBI 550: a Green
     // whose gate CI ran has pushed its commit and CI has judged it, so the check stands in for its line there too.
@@ -1928,8 +1966,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 827: what it read is kept, so the PR review's brief at the same head needn't ask CI again.
     const ciChecks = (ctx.prNumber !== null || opened !== null || gateRun?.ci || ciReadAt !== null) && api.ciChecks
       ? async (sha: string) => { const checks = await api.ciChecks!(sha); if (checks) dodChecks = { sha, checks }; return checks; } : null;
-    const prBody = prSummary ?? opened?.summary ?? undefined;
-    const { verdicts, missing, checkedSha } = await checkDefinitionOfDone({
+    const prBody = stageId === "green" ? undefined : prSummary ?? opened?.summary ?? undefined;
+    const { verdicts: own, missing, checkedSha } = await checkDefinitionOfDone({
       dir, head: await git.head(), dod, ciChecks, gate: gateRun, shell, limitMinutes, ...(prBody !== undefined ? { prBody } : {}),
       judge: async (judged, earlier) => {
         const r = await ask(stageId, brief(
@@ -1962,8 +2000,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         baseSha = b.sha;
         return `the base commit ${b.sha.slice(0, 7)} fails the same tests`;
       },
-      store: (checkedSha, verdicts) => sendPolicyResults({ file: "dod", source: dod.source, stageId, attempt, checkedSha, verdicts }),
+      store: (checkedSha, verdicts) => sendPolicyResults({ file: "dod", source: dod.source, stageId, attempt, checkedSha, verdicts: merged(verdicts) }),
     });
+    const verdicts = merged(own);
     dodVerdicts = verdicts;
     dodSha = checkedSha;
     // A missing check fails nothing, since its line fell back to its command, but the attempt's message says so, first,
@@ -1987,7 +2026,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return lines.length ? ["The team's Definition of Done requires these sections in the PR body. Add each to the summary as a section with that heading, saying what its line asks:", ...lines].join("\n") : "";
   };
   // PBI 960: Open PR checks again a line about the PR body, which an earlier check had no body for.
-  const bodyLines = () => policies.dod.criteria.some((c) => !c.run && prBodySection(c.text) !== null);
+  const bodyLines = () => policies.dod.criteria.some(aboutBody);
+  // #1075: the failed lines of the last check, split into those about the branch and those about the PR body.
+  const splitFindings = () => {
+    const body = new Set(policies.dod.criteria.filter(aboutBody).map((c) => c.index));
+    return {
+      branch: dodFindings(dodVerdicts.filter((v) => !body.has(v.index))),
+      body: dodFindings(dodVerdicts.filter((v) => body.has(v.index))),
+    };
+  };
   const freshDod = async (stageId: StageId, attempt: number) =>
     (await git.head()) === dodSha && dodFindings(dodVerdicts).length === 0 && !(stageId === "open-pr" && bodyLines())
       ? [] : dodFindings(await checkDod(stageId, attempt));
@@ -2102,7 +2149,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (asked) {
       rerunWaits.delete(sha);
       if (current && asked.notes?.length) current.notes = [...(current.notes ?? []), ...asked.notes];
-      ciNotes(rerunNotes(sha, asked.checks, ci.status === "failure" ? "failure" : "success", api.ciChecks ? await orNull(api.ciChecks(sha)) : null), sha);
+      const status = ci.status === "failure" ? "failure" : "success";
+      const after = api.ciChecks ? await orNull(api.ciChecks(sha)) : null;
+      ciNotes(rerunNotes(sha, asked.checks, status, after), sha);
+      // #1065: the first runs as the claim that asked for the re-run saw them.
+      const first = asked.checks.map((name): FirstRun => ({
+        name, url: asked.old?.find((o) => o.name === name)?.url ?? "", tests: [...(asked.failingTests?.find((f) => f.name === name)?.tests ?? [])],
+        ...(asked.logUnread?.includes(name) ? { logUnread: true } : {}),
+      }));
+      await fileFlakyReruns(passedReruns(sha, asked.checks, status, after, first), sha);
     } else if (ci.status === "failure") ci = await rerunOnce(sha, ci, endClaim);
     if (ci.status === "failure") failedLogs.set(sha, ci.failedChecks);
     return ci;
@@ -2146,6 +2201,24 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     rerunSaid.set(sha, [...(rerunSaid.get(sha) ?? []), ...lines]);
     if (current) current.notes = [...(current.notes ?? []), ...lines];
   };
+  // #1065: a check that passed on the re-run had a flaky first run. The stage's message names the tests that run's log
+  // named, or says it named none, and each named test is filed as flaky in the item's repo, or commented on in the
+  // open flaky issue naming it, through the cell API. Filing that fails is said in the message, and the stage goes on
+  // as after a pass. The control plane files each check run once at most, so a re-run result read again files nothing.
+  // The checks that passed on the commit go in one call, so a test several of them name is filed as one occurrence.
+  const fileFlakyReruns = async (passed: ReturnType<typeof passedReruns>, sha: string) => {
+    if (!passed.length) return;
+    ciNotes(firstRunNotes(passed), sha);
+    const named = passed.filter((r) => r.tests.length);
+    if (!named.length || !api.fileFlaky) return;
+    const outcomes = await api.fileFlaky(sha, named).catch((e: unknown) => {
+      if (e instanceof LeaseLost) throw e;
+      console.error(`filing the flaky tests of ${named.map((r) => `"${r.check}"`).join(", ")} on ${sha} failed:`, e);
+      const why = (e instanceof Error ? e.message : String(e)).split("\n")[0].trim();
+      return [...new Set(named.flatMap((r) => r.tests))].map((test) => ({ test, error: why }));
+    });
+    ciNotes(flakyNotes(outcomes), sha);
+  };
   const askAboutCi = () => ciQuestion(ciFailures, rerunSaid.get(ciFailures.at(-1)?.sha ?? "") ?? []);
   const rerunOnce = async (sha: string, ci: CheckAnswer, endClaim: boolean): Promise<CheckAnswer> => {
     if (!api.rerunFailedChecks || !api.ciChecks || rerunShas.has(sha)) return ci;
@@ -2182,7 +2255,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const oldRuns = new Map((before ?? [] as CiCheck[]).filter((c) => rerun.includes(c.name) && (c.url || c.completedAt)).map((c) => [c.name, c]));
     const old = [...oldRuns.values()].map((c) => ({ name: c.name, ...(c.url ? { url: c.url } : {}), ...(c.completedAt ? { completedAt: c.completedAt } : {}) }));
     const said = rerunSaid.get(sha) ?? [];
-    const asked: CarriedRerun = { checks: rerun, ...(old.length ? { old } : {}), ...(said.length ? { notes: [...said] } : {}) };
+    // #1065: each re-run check's first run, whose failing tests are filed as flaky if the re-run passes.
+    const first = firstRuns(rerun, before);
+    const firstTests = first.filter((f) => f.tests.length).map((f) => ({ name: f.name, tests: f.tests }));
+    const unread = first.filter((f) => f.logUnread).map((f) => f.name);
+    const asked: CarriedRerun = {
+      checks: rerun, ...(old.length ? { old } : {}), ...(said.length ? { notes: [...said] } : {}), ...(firstTests.length ? { failingTests: firstTests } : {}),
+      ...(unread.length ? { logUnread: unread } : {}),
+    };
     // CI that can't be read by name can't show the old runs, so it reads as it stands, as before the re-run.
     // `/checks` answers failure as soon as one check fails again, so CI is also waited on while any re-run check is
     // still pending: a check whose re-run hasn't finished must not read as passed, nor go missing from Green's logs.
@@ -2204,7 +2284,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       rerunWaits.delete(sha);
     }
     const status = again.status === "failure" ? "failure" : "success";
-    ciNotes(rerunNotes(sha, rerun, status, await orNull(api.ciChecks(sha))), sha);
+    const after = await orNull(api.ciChecks(sha));
+    ciNotes(rerunNotes(sha, rerun, status, after), sha);
+    await fileFlakyReruns(passedReruns(sha, rerun, status, after, first), sha);
     return again;
   };
 
@@ -2784,16 +2866,85 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     // PBI 216: the reply is cleaned of chatter before it reaches the PR body. One that still doesn't start with a
     // `## Problem` heading fails the attempt, and the next one is told to reply with the body alone.
+    // #1075: a body that fails a Definition of Done line about the PR body, while every line about the branch passes,
+    // fails the attempt the same way, and the next one is told the line's finding and writes the body again, on the same
+    // commit, so CI isn't read again. Once the tries are spent, the item goes to Needs input with the finding. A failed
+    // line about the branch still goes back to Green, with the branch's findings only, and the body's finding waits for
+    // Open PR's next brief.
     const tries = retriesOf("open-pr") + 1;
     let text = "";
-    for (let tried = from.spent + 1, last: string[] = from.findings; ; tried++) {
+    let ci: CheckAnswer | null = null;
+    // The head at which every line about the branch passed, so a rewritten body is checked against the body lines alone.
+    let branchHeld: string | null = null;
+    // The body's findings the next brief holds. Each attempt stores them as it begins, and the check that judges its body
+    // replaces them, so an attempt that ends before its body is judged, on a usage limit, a failed push or a block, still
+    // hands them to the next claim, which reads them back from the newest failed or passed Open PR attempt.
+    let bodyNow = heldBodyFindings;
+    heldBodyFindings = [];
+    const holdBody = (body: string[]) => {
+      bodyNow = body;
+      if (current) current.bodyFindings = body.length ? body : undefined;
+    };
+    for (let tried = from.spent + 1, last: string[] = [...new Set([...from.findings, ...bodyNow])]; ; tried++) {
+      holdBody(bodyNow);
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       const clean = summaryOf(reply);
-      if ("body" in clean) { text = clean.body; prSummary = text; break; }
-      if (current) current.message = clean.finding;
-      if (tried >= tries) throw new Blocked(`Open-pr failed after ${tries} attempt${tries === 1 ? "" : "s"}:\n- ${clean.finding}`);
-      last = [clean.finding];
+      let failed: string[];
+      if ("body" in clean) {
+        text = clean.body;
+        prSummary = text;
+        const head = await git.head();
+        if (branchHeld === head) {
+          await checkDod("open-pr", attempt, aboutBody);
+        } else {
+          // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
+          // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at,
+          // and the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI
+          // 515), and the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the
+          // check's line, as at Green, and goes back to Green with the failed checks.
+          // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
+          await push();
+          if (gateChecks.length) {
+            const pushed = await git.head();
+            // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
+            keptNote(pushed);
+            if (!(ci && ciReadAt === pushed)) ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
+            ciReadAt = pushed;
+            if (ci.status === "failure") {
+              await checkDod("open-pr", attempt);
+              const { branch, body } = splitFindings();
+              heldBodyFindings = body;
+              holdBody(body);
+              // The failed line goes first in the attempt's message, before the CI failure's findings.
+              if (current) current.notes = [...(current.notes ?? []), ...branch];
+              return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
+            }
+          }
+          // After the summary's commit, so the checklist always names the head the PR is opened at.
+          await freshDod("open-pr", attempt);
+        }
+        const { branch, body } = splitFindings();
+        holdBody(body);
+        if (branch.length) {
+          heldBodyFindings = body;
+          return failOn(branch);
+        }
+        const moved = await dodHeadHeld();
+        if (moved.length) return failOn(moved);
+        if (!body.length) break;
+        branchHeld = head;
+        failed = body;
+        if (current) current.failure = { findings: failed, ...current.failure };
+      } else {
+        failed = [clean.finding];
+      }
+      if (current) current.message = failed.join("\n");
+      // The question shows the body that failed, since no PR may be open yet for the person to read it on.
+      if (tried >= tries) throw new Blocked(brief(`Open-pr failed after ${tries} attempt${tries === 1 ? "" : "s"}:\n${failed.map((f) => `- ${f}`).join("\n")}`,
+        "body" in clean ? `The PR body it wrote last:\n\n${fenced(clean.body, "markdown")}` : ""));
+      // A reply with no body to judge leaves the body's findings standing, so the next try still has them.
+      last = "body" in clean ? failed : [...new Set([...failed, ...bodyNow])];
       // PBI 393: under a drain or a restart being prepared, open-pr's next try waits for the next claim too.
       if (await endsAtAttempt()) {
         if (current) current.retryCarry = { tried, findings: last };
@@ -2803,31 +2954,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await end("failed");
       attempt = await begin("open-pr");
     }
-    // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
-    // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at, and
-    // the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI 515), and
-    // the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the check's line,
-    // as at Green, and goes back to Green with the failed checks.
-    // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
-    let ci: CheckAnswer | null = null;
-    await push();
-    if (gateChecks.length) {
-      const pushed = await git.head();
-      // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
-      keptNote(pushed);
-      ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
-      ciReadAt = pushed;
-      if (ci.status === "failure") {
-        const dod = dodFindings(await checkDod("open-pr", attempt));
-        // The failed line goes first in the attempt's message, before the CI failure's findings.
-        if (current) current.notes = [...(current.notes ?? []), ...dod];
-        return failOn([...dod, ...backToGreen(await ciFailed(pushed))]);
-      }
-    }
-    // After the summary's commit, so the checklist always names the head the PR is opened at.
-    const stale = await freshDod("open-pr", attempt);
-    const moved = stale.length ? stale : await dodHeadHeld();
-    if (moved.length) return failOn(moved);
     // A cell resumed after green has no green report of its own, so the table lists the names and points at the evidence.
     if (!greenResults.size) {
       const parse = await bdd("parse");
@@ -2960,6 +3086,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const maxRounds = Number(stage.max_rounds ?? 5);
     const maxReplies = Number(stage.max_replies ?? 2);
     const attempt = await begin("pr-review");
+    const spent = reviewRoundsSpent;
+    reviewRoundsSpent = 0;
+    // A pass that goes back to Open PR before its first round keeps the rounds the passes before it spent.
+    const keepSpent = <T>(back: T): T => { if (bodyBack) reviewRoundsSpent = spent; return back; };
     // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
     const carriedNote = retryNote(carriedOver("pr-review").findings);
     const tookUp = await takeUpEarlierClaims(pr.number);
@@ -2969,7 +3099,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (waited) {
       const { sha, ci } = await ciAfterWait(waited);
       const back = await afterFixCi(sha, ci, attempt);
-      if (back) return back;
+      if (back) return keepSpent(back);
     }
     // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
     // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
@@ -2979,7 +3109,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (merged !== pushedTip) {
       await push();
       const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
-      if (back) return back;
+      if (back) return keepSpent(back);
     }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
@@ -2988,9 +3118,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       else await d.repoHost.replyToThread(ctx.repo, t.threadId, body);
     };
     let rewroteNote = "";
-    for (let round = 1; ; round++) {
+    const first = spent + 1;
+    for (let round = first; ; round++) {
       prRounds++;
-      if (round > 1 || !tookUp) await readPersonReplies(pr.number);
+      if (round > first || !tookUp) await readPersonReplies(pr.number);
       const head = await git.head();
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
@@ -3092,7 +3223,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       if (fixed !== head) {
         const back = await afterFixCi(fixed, await readCi(fixed), attempt);
-        if (back) return back;
+        if (back) {
+          if (bodyBack) reviewRoundsSpent = round;
+          return back;
+        }
       }
     }
   };
@@ -3106,9 +3240,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (ci.status === "failure") {
       return failOn(backToGreen(await ciFailed(fixed), what));
     }
+    // #1075: a failed line about the branch goes back to Green with the branch's findings alone, and the body's wait for
+    // Open PR's next brief. Failed lines about the PR body alone go back to Open PR. The attempt stores them either way,
+    // so a claim that ends before Open PR runs again hands them on.
     const stale = await freshDod("pr-review", attempt);
-    const moved = stale.length ? stale : await dodHeadHeld();
+    const { branch, body } = stale.length ? splitFindings() : { branch: [], body: [] };
+    heldBodyFindings = body;
+    if (current && body.length) current.bodyFindings = body;
+    if (branch.length) return failOn(branch);
+    const moved = await dodHeadHeld();
     if (moved.length) return failOn(moved);
+    if (body.length) { bodyBack = true; return failOn(body); }
     return null;
   };
 
@@ -3468,7 +3610,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 515: a run resumes at pr-review only after a claim whose PR addresser's fix still had CI running ended there.
     // The PR is open already. One the run has addressed before was handed to people then, so a clean review only hands
     // it back to them, as after address. Otherwise it's handed over as after open-pr, which asks people to look.
-    if (start === "pr-review") {
+    // #1075: an earlier claim's PR review went back to Open PR on a stale PR body, and that claim ended before Open PR
+    // wrote a body that passed: Open PR's retry was spent and the item went to Needs input, or a usage limit or a restart
+    // cut the rewrite short. The run's next stage is still pr-review, since only a passed attempt moves it. A clean review
+    // would hand the PR over with the body that failed, and only Open PR reads the held findings, so the claim starts at
+    // Open PR. Open PR checks every line, so a line about the branch that fails there still goes to Green. A pr-review
+    // CI wait is taken by PR review first, since that fix's CI decides where the run goes.
+    const staleBody = start === "pr-review" && heldBodyFindings.length > 0 && ctx.ciWait?.stageId !== "pr-review";
+    if (staleBody) {
+      if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
+      bodyBack = true;
+    } else if (start === "pr-review") {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
       const handBack = async () => { await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
@@ -3496,7 +3648,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const resumed = start === "address" || start === "pr-review";
     if (!resumed && !order.includes(start)) throw new Blocked(`a cell can't resume at ${start}`);
     if (start === "red") { await red(); await atBoundary(); }
-    let from = resumed ? 1 : Math.max(order.indexOf(start), 1);
+    // #1075: a PR review that failed only lines about the PR body goes back to Open PR, not to Green.
+    const backTo = () => { const at = bodyBack ? 3 : 1; bodyBack = false; return at; };
+    let from = resumed ? backTo() : Math.max(order.indexOf(start), 1);
     for (;;) {
       if (from <= 1) { await green(carried); await atBoundary(); }
       if (from <= 2) { await selfReview(); await atBoundary(); }
@@ -3505,7 +3659,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (!back && reviews) { await atBoundary(); back = await prReview(opened!, handOverOpened); }
       if (!back) return "done";
       carried = back;
-      from = 1;
+      from = backTo();
       // Back to green, from open-pr's or pr-review's findings: green is a further stage.
       await atBoundary();
     }

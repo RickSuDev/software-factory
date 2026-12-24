@@ -8,6 +8,8 @@ import type { FactoryItem } from "../adapters/types.ts";
 import type { Policy } from "../policy/policy.ts";
 import { fakeClock } from "../clock.ts";
 import { RERUN_DEADLINE_MS } from "./ci-head.ts";
+import { withTx } from "../store/db.ts";
+import { claimNext } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
@@ -1969,7 +1971,7 @@ describe("pollOnce", dbTest, () => {
   describe("answering the pending-CI question once CI on its commit finishes (#964)", () => {
     const BODY = (sha: string, minutes = 60) => `CI on ${sha} stayed pending for ${minutes} minutes, so the cell stopped waiting. This check is still pending: "ci". Look at why the check hasn't reported, then rerun it or answer how the run should go on.`;
     /** A NeedsInput item at open-pr whose open question is `body`, with `pendingCi` as the cell API stores it since #941. */
-    async function waiting(body: string, pendingCi: { stageId: string; sha: string } | null) {
+    async function waiting(body: string, pendingCi: { stageId: string; sha: string; rerun?: { checks: string[]; old?: { name: string; url?: string }[] } } | null) {
       const h = await held("NeedsInput");
       const q = (await db.pool.query<{ id: string }>(
         "insert into question (item_id, kind, body, pending_ci) values ($1, 'needs_input', $2, $3) returning id",
@@ -2045,6 +2047,40 @@ describe("pollOnce", dbTest, () => {
       assert.equal((await question(other.question)).answer, null);
       assert.equal(await state(other.id), "NeedsInput");
       assert.notEqual((await question(hold.question)).answer, null);
+    });
+
+    test("a question about a re-run stays open while the re-run check still shows its old failed run", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "failure");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/1" }]);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1", rerun: { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit/1" }] } });
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      assert.equal(await state(w.id), "NeedsInput");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/2" }]);
+      await poll();
+      assert.match((await question(w.question)).answer, /^CI failed on c0ffee1\b/);
+    });
+
+    test("a question about a re-run stays open while the re-run check isn't listed yet, though the others passed", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "success", url: "https://ci/lint" }]);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1", rerun: { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit/1" }] } });
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "success", url: "https://ci/lint" }, { name: "unit", conclusion: "success", url: "https://ci/unit/2" }]);
+      await poll();
+      assert.match((await question(w.question)).answer, /^CI passed on c0ffee1\b/);
+    });
+
+    test("the claim after the answer resumes address's own wait, so the run's reviews-seen mark stays put (#808)", async () => {
+      const marked = new Date(Date.now() - 3_600_000);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "address", sha: "c0ffee1" });
+      await db.pool.query("update run set next_stage = 'address', reviews_seen_at = $2 where id = $1", [w.run, marked]);
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      await poll();
+      assert.ok(await withTx(db.pool, (c) => claimNext(c, "cell-b", new Date())));
+      const seen = (await db.pool.query("select reviews_seen_at from run where id = $1", [w.run])).rows[0].reviews_seen_at;
+      assert.equal(seen.toISOString(), marked.toISOString());
     });
 
     test("a question a person already answered gets no answer from the factory", async () => {

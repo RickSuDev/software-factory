@@ -928,15 +928,18 @@ const routes: Record<string, Route> = {
 
   // #1065: a check that failed on one of the run's own commits passed when it was re-run, so each test its first run
   // named is filed as flaky in the item's repo, or commented on in the open flaky issue naming it. The check must read
-  // as passed on the commit, and the re-run's URL is the one the repo host lists for it, not the cell's. Each check
-  // run is filed once at most, so a cell that sends the same re-run again files nothing (src/control/flaky-filing.ts).
-  "POST flaky": async (deps, { run, body }) => {
+  // as passed on the commit, the factory must have re-run it there (the `ci_rerun` ledger names it), and the re-run's
+  // URL is the one the repo host lists for it, not the cell's. Each check run is filed once at most, so a cell that
+  // sends the same re-run again files nothing (src/control/flaky-filing.ts).
+  "POST flaky": async (deps, { c, run, body }) => {
     const { repo, sha } = await ownCommit(deps, run, new URLSearchParams({ sha: str(body.sha, "sha") }));
     const check = str(body.check, "check");
     const tests = strings(body.tests, "tests").filter((t) => t.trim() !== "").slice(0, 20).map((t) => cut(t)!);
     const firstRunUrl = typeof body.firstRunUrl === "string" ? body.firstRunUrl : "";
     if (firstRunUrl && !/^https:\/\/\S{1,2000}$/.test(firstRunUrl)) throw new BadRequest("firstRunUrl must be an https URL");
     if (!deps.flakyTracker) throw new BadRequest("the control plane files no flaky-test issues");
+    const ledger = (await c.query<{ checks: string[] }>("select checks from ci_rerun where run_id = $1 and sha = $2", [run.run_id, sha])).rows[0];
+    if (!ledger?.checks.includes(check)) throw new BadRequest(`the check "${check}" wasn't re-run on ${sha}`);
     const listed = (await deps.repoHost.ciChecksOnSha(repo, sha) ?? []).filter((x) => x.name === check);
     if (!listed.length || listed.some((x) => x.conclusion !== "success")) throw new BadRequest(`the check "${check}" hasn't passed on ${sha}`);
     const rerunUrl = listed.find((x) => x.url)?.url ?? "";

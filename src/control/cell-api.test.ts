@@ -1590,6 +1590,18 @@ describe("cell API", dbTest, () => {
     host.branches.set(`${repo}@main`, ["0a0a0a0"]);
     host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }]);
     const rerun = { check: "ci", sha: "abc1234", firstRunUrl: "https://github.com/acme/widgets/actions/runs/1", rerunUrl: "https://evil.test/x", tests: ["totals include VAT"] };
+    // A green check the factory never re-ran files nothing: the cell can't file flaky issues for any passing check.
+    const unrerun = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
+    assert.equal(unrerun.status, 400);
+    assert.match(JSON.stringify(unrerun.body), /wasn't re-run/);
+    assert.equal(flaky.length, 0);
+    // The check fails, the factory re-runs it, and the re-run passes.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "failure", url: "https://github.com/acme/widgets/actions/runs/1" }]);
+    assert.deepEqual((await send(cell.runId, cell.token, "POST", "/rerun-checks", { sha: "abc1234", checks: ["ci"] })).body, { ok: true, rerun: ["ci"], refused: [] });
+    // A check the re-run didn't cover files nothing either.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }, { name: "lint", conclusion: "success", url: "u" }]);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, check: "lint" })).status, 400);
+    assert.equal(flaky.length, 0);
     const first = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
     assert.deepEqual(first.body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "filed" }] });
     assert.equal(flaky.length, 1);

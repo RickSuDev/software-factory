@@ -193,8 +193,9 @@ Given("the line about the spec fails at commit {string}", function (label: strin
 });
 
 Given("every other Definition of Done line passes", function () {
-  // The judge passes every line no step said fails.
-  rows(this);
+  // The judge passes every line no step said fails. #1139's runs write their Definition of Done without a table.
+  if (!cell(this).dodRows) assert.ok(cell(this).dod.trim(), "the repo's Definition of Done has no lines");
+  else rows(this);
 });
 
 Given("every Definition of Done line about the branch passes at commit {string}", function (label: string) {

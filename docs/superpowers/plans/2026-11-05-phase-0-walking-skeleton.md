@@ -847,6 +847,9 @@ A task that touches one of them follows this section and does not restate it.
      null or empty.
      A parent moves to Split once,
      so its board status is set once and a status the owner sets after stands (PBI 227).
+     A move through `taken_off_board` writes no status,
+     since a person took the issue off the project and `setStatus` can't find it there:
+     the row would fail on each retry and hold up the item's later board rows (PBI 583).
    - It calls `claim` on every move into InProgress,
      which is idempotent,
      so a revived item gets its marker back.
@@ -6074,6 +6077,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and doesn't make `mirror` throw (PBI 362).
   The waiting comment is keyed `waiting:<event id>`,
   and quotes the question from the transition's payload.
+  A move through `taken_off_board` gets no waiting comment (`waitingNote` in `src/control/board.ts`),
+  since the poller posts the off-board question on the issue itself before the move (PBI 583).
   The cell API's `scenarios_written` and `blocked` carry it,
   the scheduler's `reopened_signoff` and `reopened_question` carry the body of the open question they revive,
   and an override into SignOff or NeedsInput carries the item's open question of that kind,
@@ -6654,7 +6659,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     - `pr_opened` calls `linkPr`;
     - Done closes the item;
     - SignOff,
-      NeedsInput and Failed also post a comment that names what the item is waiting for.
+      NeedsInput and Failed also post a comment that names what the item is waiting for;
+    - a move to NeedsInput through `taken_off_board` writes no status and posts no waiting comment,
+      since the issue is off the project and the poller already posted the off-board question on it (PBI 583),
+      while a move to NeedsInput through any other event still does both.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

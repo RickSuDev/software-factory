@@ -56,6 +56,11 @@ type ApiModule = { apiApp?: (d: object) => { app: { fetch: (req: Request) => Res
 type CellApiModule = { serveCellApi?: (d: object, port: number) => Promise<{ stop(): Promise<void> }> };
 
 export type Ctx = {
+  /**
+   * The check that exactly one cell started for an item, set by PBI 157's steps when three workers started together, so
+   * a winner still waiting on a slow database is waited for (PBI 812). Without it, the cells are counted at once.
+   */
+  oneCell?: (name: string) => Promise<void>;
   /** Deps another feature's steps add to, or put in place of, the worker's, as PBI 157's steps give it a pool of its own. */
   deps?: Record<string, unknown>;
   boards: Board[];
@@ -624,9 +629,10 @@ Then("the factory holds no item {string}", async function (ext: string) {
   assert.equal((await pool().query("select 1 from item where external_id = $1", [ext])).rowCount, 0);
 });
 
-Then("exactly one cell starts for item {string}", function (name: string) {
+Then("exactly one cell starts for item {string}", long, async function (name: string) {
   const c = ctx(this);
   started(c);
+  if (c.oneCell) return await c.oneCell(name);
   const id = p17(this).items[name];
   assert.equal(p17(this).started.filter((env) => env.ITEM_ID === id).length, 1);
 });

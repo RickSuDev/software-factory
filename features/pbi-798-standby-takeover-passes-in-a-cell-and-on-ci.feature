@@ -14,10 +14,12 @@ Feature: The #157 standby takeover scenario passes every time in a cell and on C
   limits every cell gets (#548): 2 CPUs and 6 GiB of memory, which is 6144 MiB. It runs the suite in the worker count
   the cell image sets (#559). Scenarios tagged @local and @serial need that image and a Docker daemon, so the owner
   runs them and the PR records the run.
-  CI runs `npm run bdd -- --tags "not @local"`, and no factory cell may change CI's workflow. So "CI runs it 20 times
-  in a row" means a scenario CI already selects, one not tagged @local, runs the takeover scenario 20 times back to
-  back with `npm run bdd:repeat` (#376) while the rest of the suite runs beside it, as it does on CI. Unlike #376's
-  20-run scenario, it is not tagged @local or @serial.
+  CI runs `npm run bdd -- --tags "not @local"`, and no factory cell may change CI's workflow. So "CI runs it in a
+  row" means a scenario CI already selects, one not tagged @local, runs the takeover scenario back to back with
+  `npm run bdd:repeat` (#376) while the rest of the suite runs beside it, as it does on CI. Unlike #376's 20-run
+  scenario, it is not tagged @local or @serial. No scenario CI runs repeats one of the suite's own scenarios more
+  than 3 times (#681), so CI's scenario runs it 3 times, and the 20 runs in a row are the factory cell's, which are
+  tagged @local.
   "The worker lock is still held in Postgres" means some session other than the standby's still holds the factory's
   worker lock after the first worker's lock connection is ended. "The standby makes no retry" means the standby,
   once standing by, never asks Postgres for the worker lock again. Both are faults the test sets.
@@ -61,11 +63,19 @@ Feature: The #157 standby takeover scenario passes every time in a cell and on C
       And the run reports "The standby's log has one timed line each for retrying the lock, taking it and launching the item's cell" as passed
       And `docker inspect` on the cell shows it was never stopped for running out of memory
 
-  Rule: CI runs the standby takeover scenario 20 times in a row, and every run passes
+  Rule: CI runs the standby takeover scenario 3 times in a row, the owner 20, and every run passes
 
-    # Passes at Red: the flake doesn't come on demand, and 20 of 20 runs pass on a quiet machine. The scenario guards it
+    # Passes at Red: the flake doesn't come on demand, and 3 of 3 runs pass on a quiet machine. The scenario guards it
     # on CI, where the rest of the suite runs beside it.
     @ac-2 @db @regression
+    Scenario: The standby takeover scenario passes on each of 3 runs back to back, as CI runs it
+      When the owner runs bdd:repeat 3 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
+      Then the script exits with code 0
+      And the script reports that 3 of 3 runs passed
+      And the script names no run as failed
+
+    # CI runs it 3 times, as no scenario CI runs repeats one more often (#681). The owner keeps the 20-run check.
+    @ac-2 @db @regression @local @serial
     Scenario: The standby takeover scenario passes on each of 20 runs back to back, as CI runs it
       When the owner runs bdd:repeat 20 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
       Then the script exits with code 0

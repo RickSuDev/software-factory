@@ -1791,6 +1791,26 @@ describe("pollOnce", dbTest, () => {
       assert.deepEqual(await events("factory_merged"), []);
     });
 
+    test("a failed read of the PR's commit messages logs no attempt, so a person's later merge isn't the factory's (#1132)", async () => {
+      await allow("octo");
+      const { ext, p } = await ready();
+      const prCommitMessages = host.prCommitMessages.bind(host);
+      host.prCommitMessages = async () => {
+        throw new Error("502 Bad Gateway");
+      };
+      try {
+        await poll();
+      } finally {
+        host.prCommitMessages = prCommitMessages;
+      }
+      assert.deepEqual(host.mergeCalls, []);
+      assert.deepEqual(await events("factory_merge_attempt"), []);
+      Object.assign(p, { open: false, merged: true, mergeSha: "m1" });
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.deepEqual(await events("factory_merged"), []);
+    });
+
     test("a hold that lands after the attempt is logged stops the merge and closes the attempt, so a person's merge isn't the factory's", async () => {
       await allow("octo");
       const { ext, id, pr, p } = await ready();

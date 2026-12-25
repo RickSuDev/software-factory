@@ -29,13 +29,12 @@
 // processes, through PBI396_REAL_TIMERS, so a worker of theirs that wasn't started on a fake clock shows up there.
 import { After, Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cucumberArgs, DEFAULT_WORKERS } from "../../src/bdd/run.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun } from "../../src/bdd/nested-run.ts";
+import { DEFAULT_WORKERS, SERIAL_LAST } from "../../src/bdd/run.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { realTimers, trackTimers } from "../support/real-timers.ts";
@@ -689,27 +688,24 @@ export function featureFiles(pbi: number): string[] {
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Runs cucumber-js as `npm run bdd` does, but with its message report in a temp file, and reads that report. */
+/**
+ * Runs `files` as `npm run bdd` does, in its default worker count with @serial scenarios last, through the shared
+ * helper (#681), which loads the step files they need and takes one of the suite's nested-run slots, and reads the
+ * run's report.
+ */
 export async function runSuite(world: object, files: string[], extra: string[], recordTimers: boolean): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pbi396-suite-"));
-  const report = join(dir, "report.ndjson");
   const timers = join(dir, "timers.ndjson");
-  const args = cucumberArgs(DEFAULT_WORKERS, [...files, ...extra]).map((a) => (a === "message:reports/bdd.ndjson" ? `message:${report}` : a));
-  const bin = join(process.cwd(), "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
+  const parallel = extra.some((a) => a === "--parallel" || a.startsWith("--parallel=")) ? [] : ["--parallel", String(DEFAULT_WORKERS)];
   const env = { ...process.env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
-  let out = "";
-  // Each nested run loads the whole suite, so it takes one of the suite's few nested-run slots (features/support/nested-runs.ts).
-  const code = await inNestedSlot(() => {
-    const child = spawn(process.execPath, [bin, ...args], { cwd: process.cwd(), env, stdio: ["ignore", "pipe", "pipe"] });
-    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => void (out += b.toString()));
-    return new Promise<number | null>((resolve) => child.on("close", (c) => resolve(c)));
-  });
+  const r = await nestedRun({ cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env, timeoutMs: 60 * 60_000 });
+  const { status: code, out } = r;
   const suite: Suite = { code, out, cases: [], pickles: 0 };
-  if (existsSync(report)) {
+  if (r.report) {
     const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[]; byId: Map<string, string> }>();
     const cases = new Map<string, { pickleId: string; stepIds: Set<string>; pickleStep: Map<string, string> }>();
     const started = new Map<string, Case & { stepIds: Set<string>; pickleStep: Map<string, string>; byId: Map<string, string> }>();
-    for (const line of readFileSync(report, "utf8").split("\n").filter(Boolean)) {
+    for (const line of r.report.split("\n").filter(Boolean)) {
       const m = JSON.parse(line);
       if (m.pickle) pickles.set(m.pickle.id, { name: m.pickle.name, uri: m.pickle.uri, steps: new Set(m.pickle.steps.map((s: { id: string }) => s.id)), texts: m.pickle.steps.map((s: { text: string }) => s.text), byId: new Map(m.pickle.steps.map((s: { id: string; text: string }) => [s.id, s.text])) });
       if (m.testCase) {

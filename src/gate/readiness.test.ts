@@ -819,3 +819,31 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     }
   });
 });
+
+describe("gate: an item the factory filed for a red main, its body unchanged (#1185)", () => {
+  const failAll = (n: number) => [...Array.from({ length: n }, (_, i) => JSON.stringify({ index: i + 1, status: "failed", reason: "no" })), JSON.stringify({ flags: [] })].join("\n");
+
+  test("passes every dor.md line without asking the judge, and posts no comment", async () => {
+    const s = await setup("- [ ] Has a title\n- [ ] Has a size\n");
+    const out = await gate(s.item, s.ctx(failAll(2), { filedForRedMain: true }));
+    assert.equal(out.ready, true);
+    assert.deepEqual(s.judged, []);
+    assert.deepEqual(out.results.map((r) => [r.index, r.status]), [[1, "passed"], [2, "passed"]]);
+    assert.ok(out.results.every((r) => /red main/.test(r.reason)), JSON.stringify(out.results));
+    assert.deepEqual(await s.fake.comments(s.id), []);
+  });
+
+  test("still fails an engine rule, such as no acceptance criteria, without the judge", async () => {
+    const s = await setup("- [ ] Has a title\n", { acceptanceCriteria: [] });
+    const out = await gate(s.item, s.ctx(failAll(1), { filedForRedMain: true }));
+    assert.equal(out.ready, false);
+    assert.deepEqual(s.judged, []);
+  });
+
+  test("without the flag, the judge reads the item as any other", async () => {
+    const s = await setup("- [ ] Has a title\n");
+    const out = await gate(s.item, s.ctx(failAll(1), { filedForRedMain: false }));
+    assert.equal(out.ready, false);
+    assert.deepEqual(s.judged, [s.id]);
+  });
+});

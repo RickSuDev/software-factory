@@ -19,6 +19,7 @@
 //   lets it through, and the session sends the SDK's task_started message. "The background task's notification starts
 //   a turn" is the SDK's task_notification message ahead of that turn. Each turn ends with a success result whose text
 //   is "turn N result". Between turns the fake lets runAgent read what came, before it goes on.
+// - After each result Claude Code reports `idle`, the SDK's session_state_changed message, since no turn is queued then.
 // - After its last turn, a session whose input is still open waits for it to close before it ends, as Claude Code
 //   waits on more input.
 // - "The cell interrupts the call while X runs" aborts the call's `interrupt` signal while the Bash call X runs. runAgent
@@ -180,6 +181,9 @@ function session(x: Ctx, interruptCtl: AbortController): Send {
           : { type: "result", subtype: "success", is_error: false, result: `turn ${t + 1} result`, modelUsage: {}, total_cost_usd: 0, duration_ms: 1, duration_api_ms: 1, num_turns: 1, stop_reason: null, permission_denials: [] });
         // The SDK closes a string prompt's input once the first result comes.
         if (typeof prompt === "string") close();
+        // Claude Code reports `idle` after each result here, since no turn is queued then: the next turn waits on a
+        // background task's notification, which comes after it.
+        yield msg({ type: "system", subtype: "session_state_changed", state: "idle" });
       }
       if (open) await closed;
     })();

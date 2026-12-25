@@ -282,7 +282,9 @@ export function agentOptions(a: AgentArgs): Options {
   // start under Docker Desktop, so the egress proxy enforces the allowlist locally. Azure's probe is Task 19 Step 9.
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
   const agents = factoryAgent(a.agent);
+  // #842: the CLI's `idle`, which tells runAgent when a cell's session is done, reaches the caller only with this set.
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
+    env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
     disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}),
     ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}) };
 }
@@ -368,8 +370,8 @@ export const SESSION_INPUT_LINE = "worker: a cell's agent session keeps its inpu
  * #842: a cell session's input. The SDK closes a string prompt's input at the first result, and a tool call in a later
  * turn, such as one a background task's notification starts, then never reaches the cell's PreToolUse hook: Claude Code
  * cancels it as if a user declined it. So the brief goes as the one message of an iterable that stays open until
- * `close`, which runAgent calls once the session is done: at a result with no background task left, once an
- * interrupted call has stopped the tasks its agent left (#1173), or when the session ends.
+ * `close`, which runAgent calls once the session is done: when the CLI reports `idle` after a result with no background
+ * task left, once an interrupted call has stopped the tasks its agent left (#1173), or when the session ends.
  */
 export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage>; close: () => void } {
   let close = () => {};
@@ -382,19 +384,23 @@ export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage
 }
 
 /**
- * #842: tells, as a session's messages pass, when the session is done: a result with no background task of the session
- * still running, or, once `interrupted` is called, the first result after it (runAgent doesn't call it: an interrupted
- * call's input closes when untilInterruptedTurnEnds ends its stream). A background task runs from its task_started, or the
- * task_updated that moves it to the background, to its task_notification or end; background_tasks_changed, when it
- * comes, replaces the set. An ambient task isn't activity and never holds the session open: the set leaves it out, and
- * it joins the set before its task_started, so task_started must leave it out too.
+ * #842: tells, as a session's messages pass, when the session is done: the CLI reports `idle` after a result, with no
+ * background task of the session still running. `idle` and not the result, since a task that ends while the agent
+ * writes its last message leaves the set before that result while its notification is still queued to start another
+ * turn, and the CLI doesn't report `idle` while a turn is queued: the SDK's types call it the authoritative turn-over
+ * signal. The CLI sends `session_state_changed` to the SDK's caller only with CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+ * set, which agentOptions does for a cell. A background task runs from its task_started, or the task_updated that moves
+ * it to the background, to its task_notification or end; background_tasks_changed, when it comes, replaces the set. An
+ * ambient task isn't activity and never holds the session open: the set leaves it out, and it joins the set before its
+ * task_started, so task_started must leave it out too.
  */
-export function sessionDone(): { see: (m: SDKMessage) => boolean; interrupted: () => void } {
+export function sessionDone(): (m: SDKMessage) => boolean {
   const running = new Set<string>();
-  let interrupted = false;
-  const see = (m: SDKMessage): boolean => {
-    if (m.type === "result") return interrupted || running.size === 0;
+  let resulted = false;
+  return (m: SDKMessage): boolean => {
+    if (m.type === "result") { resulted = true; return false; }
     if (m.type !== "system") return false;
+    if (m.subtype === "session_state_changed") return m.state === "idle" && resulted && running.size === 0;
     if (m.subtype === "task_started") { if (m.is_backgrounded === true && !m.ambient) running.add(m.task_id); }
     else if (m.subtype === "task_updated") {
       if (m.patch.status && ["completed", "failed", "killed"].includes(m.patch.status)) running.delete(m.task_id);
@@ -406,7 +412,6 @@ export function sessionDone(): { see: (m: SDKMessage) => boolean; interrupted: (
     }
     return false;
   };
-  return { see, interrupted: () => { interrupted = true; } };
 }
 
 /** The messages of a session, telling `done` of each before they are folded, and calling `close` when the session ends. */
@@ -609,9 +614,9 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const ending = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, async () => nameEnded(out.stopped, await endAgent(spawned, (q as TaskControls).close?.bind(q), limits)), limits) : q;
   // An interrupted call's input stays open past its result until untilInterruptedTurnEnds has stopped the tasks its agent
   // left running (#1173), since the SDK drops a stop_task request once the CLI's stdin is closed; the stream's end then
-  // closes it. Every call whose interrupt can fire goes through untilInterruptedTurnEnds, so done.interrupted() isn't used.
+  // closes it.
   const close = () => input?.close();
-  const msgs = input ? watched(ending, (m) => { if (done.see(m)) close(); }, close) : ending;
+  const msgs = input ? watched(ending, (m) => { if (done(m)) close(); }, close) : ending;
   const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
   if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;

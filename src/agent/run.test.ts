@@ -353,6 +353,11 @@ test("judge options carry none of the cell's settings", () => {
   assert.equal(cell.permissionMode, "bypassPermissions");
 });
 
+test("a cell's call hears the CLI's session state, and a judge's keeps the SDK's default environment (#842)", () => {
+  assert.equal(agentOptions({ ...base, mode: "cell" }).env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, "1");
+  assert.equal(agentOptions({ ...base, mode: "judge" }).env, undefined);
+});
+
 test("cell mode denies each web tool the repo didn't choose", () => {
   assert.deepEqual(agentOptions({ ...base, mode: "cell" }).disallowedTools, ["WebSearch", "WebFetch"]);
   assert.deepEqual(agentOptions({ ...base, mode: "cell", webTools: ["WebSearch"] }).disallowedTools, ["WebFetch"]);
@@ -682,12 +687,15 @@ test("a call that said nothing has no last message", async () => {
   assert.equal(r.lastMessage, undefined);
 });
 
+const idle = { type: "system", subtype: "session_state_changed", state: "idle", ...ids };
+
 describe("a cell session's input after its first result (#842)", () => {
   const DECLINED = "The user doesn't want to take this action right now";
   /**
    * A session as Claude Code plays it: a string prompt's input closes at the first result, an iterable's when it ends.
    * Its first turn starts a background task and ends with a result; the task's notification starts a second turn that
    * makes each Bash call in `second`, through the PreToolUse hooks while the input is open, cancelled as declined after.
+   * The CLI reports `idle` after each result, while it waits on the task and once the session has no turn left.
    */
   function session(second: string[], seen: { hook: string[]; ran: string[]; told: string[]; closedAfter: number | null }): Send {
     return ({ prompt, options }) => (async function* () {
@@ -715,14 +723,69 @@ describe("a cell session's input after its first result (#842)", () => {
       results++;
       yield result("success", false, {}, { result: "turn 1" });
       if (typeof prompt === "string") { open = false; seen.closedAfter = results; }
+      yield idle;
       await new Promise<void>((res) => setImmediate(res));
       yield { type: "system", subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "done", ...ids };
       for (const c of second) await bash(c);
       results++;
       yield result("success", false, {}, { result: "turn 2" });
+      yield idle;
       await closed;
     })() as never;
   }
+
+  test("a third turn's Bash call runs when the first turn's task ends before its result and the second turn starts another", async () => {
+    // The first task ends while the agent writes its last message, so its notification is queued at the first result,
+    // and the CLI reports no `idle` until the turn it starts has ended.
+    const seen = { hook: [] as string[], ran: [] as string[], told: [] as string[], closedAfter: null as number | null };
+    const send: Send = ({ prompt, options }) => (async function* () {
+      let open = true;
+      let results = 0;
+      const it = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+      await it.next();
+      const closed = (async () => { while (!(await it.next()).done); open = false; seen.closedAfter = results; })();
+      const bash = async (command: string) => {
+        if (!open) { seen.told.push(DECLINED); return; }
+        for (const m of options.hooks?.PreToolUse ?? []) for (const h of m.hooks) {
+          seen.hook.push(command);
+          await h({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "t", session_id: "s1", transcript_path: "", cwd: "." } as never,
+            "t", { signal: new AbortController().signal });
+        }
+        seen.ran.push(command);
+        seen.told.push(`ran ${command}`);
+      };
+      const started = (id: string) => ({ type: "system", subtype: "task_started", task_id: id, description: id, is_backgrounded: true, ...ids });
+      const over = (id: string) => [
+        { type: "system", subtype: "task_updated", task_id: id, patch: { status: "completed" }, ...ids },
+        { type: "system", subtype: "task_notification", task_id: id, status: "completed", output_file: "", summary: "done", ...ids },
+        { type: "system", subtype: "background_tasks_changed", tasks: [], ...ids },
+      ];
+      const tick = () => new Promise<void>((res) => setImmediate(res));
+      await bash("npm run build");
+      yield started("b1");
+      yield* over("b1");
+      results++;
+      yield result("success", false, {}, { result: "turn 1" });
+      await tick();
+      await bash("npm run typecheck");
+      yield started("b2");
+      results++;
+      yield result("success", false, {}, { result: "turn 2" });
+      yield idle;
+      await tick();
+      yield* over("b2");
+      await bash("git status");
+      results++;
+      yield result("success", false, {}, { result: "turn 3" });
+      yield idle;
+      await closed;
+    })() as never;
+    const r = await runAgent({ ...base, mode: "cell", backgroundRun: () => {} }, send);
+    assert.deepEqual(seen.told, ["ran npm run build", "ran npm run typecheck", "ran git status"]);
+    assert.ok(seen.hook.includes("git status"), "the cell's PreToolUse hook didn't see the third turn's Bash call");
+    assert.equal(r.text, "turn 3");
+    assert.equal(seen.closedAfter, 3, "the session's input closes only after the last turn's result");
+  });
 
   test("a session's second turn makes a Bash call after the first result, and it runs and the cell's PreToolUse hook sees it", async () => {
     const seen = { hook: [] as string[], ran: [] as string[], told: [] as string[], closedAfter: null as number | null };
@@ -741,6 +804,7 @@ describe("a cell session's input after its first result (#842)", () => {
       const it = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
       await it.next();
       yield result("success", false, {}, { result: "only" });
+      yield idle;
       await it.next();
       closedAt = "after the result";
     })() as never;
@@ -759,40 +823,52 @@ describe("a cell session's input after its first result (#842)", () => {
 describe("when a cell session is done (#842)", () => {
   const sys = (m: object) => ({ type: "system", ...ids, ...m }) as never;
   const res = result("success", false, {}) as never;
+  const idleM = idle as never;
+
+  test("the session is done at the CLI's idle after a result, not at the result", () => {
+    const see = sessionDone();
+    assert.equal(see(idleM), false, "no result has come yet");
+    assert.equal(see(res), false);
+    assert.equal(see(sys({ subtype: "session_state_changed", state: "running" })), false);
+    assert.equal(see(idleM), true);
+  });
 
   test("a background task holds the session open until its notification", () => {
-    const d = sessionDone();
-    d.see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
-    assert.equal(d.see(res), false);
-    d.see(sys({ subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "" }));
-    assert.equal(d.see(res), true);
+    const see = sessionDone();
+    see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
+    see(res);
+    assert.equal(see(idleM), false);
+    see(sys({ subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "" }));
+    see(res);
+    assert.equal(see(idleM), true);
   });
 
   test("a task moved to the background holds it, and its end as a task_updated lets it go", () => {
-    const d = sessionDone();
-    d.see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: false }));
-    assert.equal(d.see(res), true);
-    d.see(sys({ subtype: "task_updated", task_id: "b1", patch: { is_backgrounded: true } }));
-    assert.equal(d.see(res), false);
-    d.see(sys({ subtype: "task_updated", task_id: "b1", patch: { status: "killed" } }));
-    assert.equal(d.see(res), true);
+    const see = sessionDone();
+    see(res);
+    see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: false }));
+    assert.equal(see(idleM), true);
+    see(sys({ subtype: "task_updated", task_id: "b1", patch: { is_backgrounded: true } }));
+    assert.equal(see(idleM), false);
+    see(sys({ subtype: "task_updated", task_id: "b1", patch: { status: "killed" } }));
+    assert.equal(see(idleM), true);
   });
 
   test("an ambient task never holds the session open, though it joins the set before its task_started", () => {
-    const d = sessionDone();
-    d.see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "w1", description: "watch", ambient: true }] }));
-    d.see(sys({ subtype: "task_started", task_id: "w1", description: "watch", is_backgrounded: true, ambient: true }));
-    assert.equal(d.see(res), true);
+    const see = sessionDone();
+    see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "w1", description: "watch", ambient: true }] }));
+    see(sys({ subtype: "task_started", task_id: "w1", description: "watch", is_backgrounded: true, ambient: true }));
+    see(res);
+    assert.equal(see(idleM), true);
   });
 
-  test("background_tasks_changed replaces the set, and an interrupt ends the session at its result", () => {
-    const d = sessionDone();
-    d.see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
-    d.see(sys({ subtype: "background_tasks_changed", tasks: [] }));
-    assert.equal(d.see(res), true);
-    d.see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "b2", description: "y" }] }));
-    assert.equal(d.see(res), false);
-    d.interrupted();
-    assert.equal(d.see(res), true);
+  test("background_tasks_changed replaces the set", () => {
+    const see = sessionDone();
+    see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
+    see(sys({ subtype: "background_tasks_changed", tasks: [] }));
+    see(res);
+    assert.equal(see(idleM), true);
+    see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "b2", description: "y" }] }));
+    assert.equal(see(idleM), false);
   });
 });

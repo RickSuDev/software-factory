@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nestedRun } from "../../src/bdd/nested-run.ts";
+import { NestedRunUnfinished, nestedRunToEnd, suiteRunMs, type NestedRun } from "../../src/bdd/nested-run.ts";
 import { DEFAULT_WORKERS, SERIAL_LAST } from "../../src/bdd/run.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
@@ -58,7 +58,8 @@ export type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boa
 /** `stepTimes` holds each of the scenario's steps, by its text, with its status and how long it took (PBI 944). */
 export type StepTime = { text: string; status: string; ms: number };
 export type Case = { name: string; uri: string; statuses: string[]; stepMs: number; pickleId: string; steps: string[]; stepTimes: StepTime[] };
-export type Suite = { code: number | null; out: string; cases: Case[]; pickles: number; timers?: string[] };
+/** `finished` is whether the run's report holds a `testRunFinished` (#695). */
+export type Suite = { code: number | null; out: string; cases: Case[]; pickles: number; timers?: string[]; finished: boolean };
 
 type Ctx = {
   workers: W[];
@@ -665,22 +666,32 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**
  * Runs `files` as `npm run bdd` does, in its default worker count with @serial scenarios last, through the shared
  * helper (#681), which loads the step files they need and takes one of the suite's nested-run slots, and reads the
- * run's report.
+ * run's report. It fails, naming the run, when its coordinator outlives its workers, or when the run is still going
+ * at suiteRunMs (#695). `env` is added to this
+ * process's environment for the run.
  */
-export async function runSuite(world: object, files: string[], extra: string[], recordTimers: boolean): Promise<void> {
+export async function runSuite(world: object, files: string[], extra: string[], recordTimers: boolean, env: NodeJS.ProcessEnv = {}): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pbi396-suite-"));
   const timers = join(dir, "timers.ndjson");
   const parallel = extra.some((a) => a === "--parallel" || a.startsWith("--parallel=")) ? [] : ["--parallel", String(DEFAULT_WORKERS)];
-  const env = { ...process.env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
-  const r = await nestedRun({ cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env, timeoutMs: 60 * 60_000 });
+  const runEnv = { ...process.env, ...env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
+  // A run that fails still has its report read and kept, so a scenario can read what it reported before it failed.
+  let failure: { error: unknown } | undefined;
+  const options = { cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env: runEnv, timeoutMs: suiteRunMs() };
+  // Worker threads that block never exit, so only the run's own time limit ends it; nestedRunToEnd then fails naming it.
+  const r: NestedRun = await nestedRunToEnd(options).catch((error: unknown) => {
+    failure = { error };
+    return error instanceof NestedRunUnfinished ? error.result : { status: null, signal: null, stopped: false, out: "", report: "", stepFiles: [] };
+  });
   const { status: code, out } = r;
-  const suite: Suite = { code, out, cases: [], pickles: 0 };
+  const suite: Suite = { code, out, cases: [], pickles: 0, finished: false };
   if (r.report) {
     const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[]; byId: Map<string, string> }>();
     const cases = new Map<string, { pickleId: string; stepIds: Set<string>; pickleStep: Map<string, string> }>();
     const started = new Map<string, Case & { stepIds: Set<string>; pickleStep: Map<string, string>; byId: Map<string, string> }>();
     for (const line of r.report.split("\n").filter(Boolean)) {
       const m = JSON.parse(line);
+      if (m.testRunFinished) suite.finished = true;
       if (m.pickle) pickles.set(m.pickle.id, { name: m.pickle.name, uri: m.pickle.uri, steps: new Set(m.pickle.steps.map((s: { id: string }) => s.id)), texts: m.pickle.steps.map((s: { text: string }) => s.text), byId: new Map(m.pickle.steps.map((s: { id: string; text: string }) => [s.id, s.text])) });
       if (m.testCase) {
         cases.set(m.testCase.id, {
@@ -718,6 +729,7 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   if (recordTimers) suite.timers = existsSync(timers) ? readFileSync(timers, "utf8").split("\n").filter(Boolean) : [];
   rmSync(dir, { recursive: true, force: true });
   ctx(world).suite = suite;
+  if (failure) throw failure.error;
 }
 
 const failed = (k: Case) => k.statuses.some((s) => s !== "PASSED");

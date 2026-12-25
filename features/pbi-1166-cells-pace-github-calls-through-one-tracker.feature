@@ -9,11 +9,14 @@ Feature: Cells pace their GitHub calls through the factory's one rate-limit trac
   installation while a hold GitHub announced to any part of the factory stands, and a refusal GitHub gives a cell
   becomes a hold the worker keeps to as well.
   Item 482 is an issue in the repo "acme/widgets" of installation "acme", and its run is in progress at pr-review
-  with open PR 57. The worker and the cell run as separate processes that share only the database. GitHub, the
-  board, the cell's agent and the clock are fakes the test controls, and the fake GitHub counts the requests that
-  reach it, by who sent them. Scenarios tagged @db need Postgres, which each test starts for itself.
+  with open PR 57. The worker and the cell run as separate processes. A cell can't reach the database: it learns of
+  a hold, and reports one, only through the cell API, so the steps drive the cell API's real routes and never a store
+  the two share. A cell runs an agent's code, so the factory doesn't trust the reset a cell reports: as for a cell's
+  own item since #1167, a hold a cell reports lasts at most an hour from its report. GitHub, the board, the cell's
+  agent and the clock are fakes the test controls, and the fake GitHub counts the requests that reach it, by who
+  sent them. Scenarios tagged @db need Postgres, which each test starts for itself.
 
-  Rule: A running cell sends no request to GitHub for its PR's state while a hold GitHub announced to the worker stands
+  Rule: A running cell sends no request to GitHub, to read its PR or to write to it, while a hold GitHub announced to the worker stands
 
     @ac-1 @db
     Scenario: After the worker was refused with a reset 10 minutes away, the cell's read of its PR's state sends GitHub nothing
@@ -47,7 +50,16 @@ Feature: Cells pace their GitHub calls through the factory's one rate-limit trac
       Then the cell's request for the state of PR 57 reaches GitHub
       And the cell reads PR 57 as open
 
-  Rule: A refusal GitHub gives a cell holds the worker's board poll back until the refusal's retry-after has passed
+    @ac-1 @db
+    Scenario: The cell's review waits out the worker's hold and is posted once after the reset
+      Given the time is 14:20
+      And GitHub answered the worker's request for installation "acme" with 403, x-ratelimit-remaining 0 and a reset at 14:30
+      When the cell for item 482 goes to post its review on PR 57 at 14:22
+      Then no request from the cell reaches GitHub
+      When the time reaches 14:31
+      Then the cell's review is posted on PR 57 exactly once
+
+  Rule: A refusal GitHub gives a cell holds the worker's board poll back until the refusal's retry-after or reset has passed, and an hour at most
 
     @ac-2 @db
     Scenario: After GitHub refuses the cell with a retry-after of 5 minutes, the worker's next board poll sends GitHub nothing
@@ -81,4 +93,13 @@ Feature: Cells pace their GitHub calls through the factory's one rate-limit trac
       When the worker polls the board for installation "acme" at 14:22
       Then no request from the worker reaches GitHub
       When the worker polls the board for installation "acme" at 14:26
+      Then the worker's board poll request for installation "acme" reaches GitHub
+
+    @ac-2 @db
+    Scenario: A reset a cell reports 24 hours away holds the worker's board poll back for an hour at most
+      Given the time is 14:20
+      And the cell for item 482 reports through the cell API that GitHub refused its request for installation "acme" with x-ratelimit-remaining 0 and a reset at 14:20 the next day
+      When the worker polls the board for installation "acme" at 14:21, at 14:50 and at 15:19
+      Then no request from the worker reaches GitHub before 15:20
+      When the worker polls the board for installation "acme" at 15:21
       Then the worker's board poll request for installation "acme" reaches GitHub

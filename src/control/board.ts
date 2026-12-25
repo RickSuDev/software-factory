@@ -2,11 +2,13 @@
 // (src/worker/outbox.ts), so the watcher, the scheduler, the cell API and the dashboard all mirror the same way, and
 // only once the transition has committed.
 import type pg from "pg";
+import { RateLimited, rateLimited, type RateLimitHold } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { featureChangeComment, type FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { effectsDone, recordEffect } from "../store/outbox.ts";
 import { repoName, runBranch } from "../store/runs.ts";
+import { dropMergeCheckBranch } from "../watcher/merge-check.ts";
 
 export type BoardDeps = { pool: pg.Pool; backlogFor: (sourceId: string) => BacklogAdapter; repoHost: RepoHost };
 
@@ -75,6 +77,8 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
   const board = deps.backlogFor(row.source_id);
   const id = row.external_id;
   const failed: string[] = [];
+  // #1167: the latest hold of the calls GitHub's rate limit refused, and how many of the failed calls they were.
+  const refusals: { hold: RateLimitHold | null; count: number } = { hold: null, count: 0 };
   const done = await effectsDone(deps.pool, e.seq);
   const attempt = async (what: string, fn: () => Promise<unknown>) => {
     if (done.has(what)) return;
@@ -82,6 +86,10 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
       await fn();
     } catch (err) {
       failed.push(what);
+      if (rateLimited(err)) {
+        refusals.count++;
+        if (!refusals.hold || err.hold.until > refusals.hold.until) refusals.hold = err.hold;
+      }
       console.error(`board mirroring: ${what} failed for item ${itemId}:`, err);
       return;
     }
@@ -113,8 +121,13 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
       if ((await deps.repoHost.prState(repo, pr, [])).open) {
         await deps.repoHost.closePr(repo, pr, `The item was withdrawn, so the factory closed this PR. The branch \`${branch}\` is kept.`);
       }
+      // #1073: a merge check running on the PR leaves a branch nothing later deletes.
+      await dropMergeCheckBranch(deps.repoHost, repo, pr, "closed");
     });
   }
+  // #1167: when GitHub's rate limit refused every call that failed, the row throws the refusal, so the worker waits for
+  // the reset rather than counting a failed attempt.
+  if (failed.length && refusals.hold && refusals.count === failed.length) throw new RateLimited(refusals.hold);
   if (failed.length) throw new Error(`board mirroring failed for item ${itemId}: ${failed.join(", ")}`);
 }
 

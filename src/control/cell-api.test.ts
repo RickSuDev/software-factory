@@ -1,3 +1,4 @@
+import { FLAKY_LABEL, type FlakyTracker } from "./flaky-filing.ts";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -6,6 +7,7 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
@@ -32,6 +34,22 @@ describe("cell API", dbTest, () => {
   /** Runs after each wait the API asks for, so a test can put a commit on a branch partway through. */
   let onSleep: (() => void) | null = null;
 
+  /** #1065: the issues the cell API's flaky-test filing filed or commented on, in a fake issue host. */
+  const flaky: { repo: string; number: number; title: string; body: string; comments: string[] }[] = [];
+  const flakyTracker: FlakyTracker = {
+    async issuesWithLabel(repo) {
+      return flaky.filter((i) => i.repo === repo).map((i) => ({ repo, number: i.number, title: i.title, body: i.body, open: true, labels: [FLAKY_LABEL] }));
+    },
+    async comments(repo, n) { return flaky.find((i) => i.repo === repo && i.number === n)?.comments ?? []; },
+    async fileIssue(repo, p) {
+      flaky.push({ repo, number: 1001 + flaky.length, title: p.title, body: p.body, comments: [] });
+      return 1000 + flaky.length;
+    },
+    async comment(repo, n, body) { flaky.find((i) => i.repo === repo && i.number === n)?.comments.push(body); },
+    async label(_repo, name) { return { name, color: "fbca04", description: "" }; },
+    async createLabel() {},
+  };
+
   before(async () => {
     db = await startTestDb();
     upstream = createServer((req, res) => {
@@ -51,6 +69,7 @@ describe("cell API", dbTest, () => {
         return text.includes("WebSearch") ? ["WebSearch"] : [];
       },
       killSwitch: () => killed,
+      flakyTracker,
       now: () => clock,
       sleep: async (ms) => {
         slept.push(ms);
@@ -631,6 +650,66 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.retry, null);
   });
 
+  // #1167: a call GitHub's rate limit still refused after all of the cell's tries.
+  test("a stopped attempt refused for GitHub's rate limit ends the claim through rate_limited, at its own stage, and counts against no retries", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    const until = "2026-11-06T10:30:00.000Z";
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: until, message: "GET /checks was refused" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    assert.equal((await runRow(cell.runId)).next_stage, "pr-review");
+    const s = (await db.pool.query("select status, retry_carry from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.deepEqual([s.status, s.retry_carry], ["stopped", null]);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => [r.payload.stageId, r.payload.attempt, r.payload.until, r.payload.to]), [["pr-review", 1, until, "Queued"]]);
+  });
+
+  for (const workPushed of [true, false]) {
+    test(`the next claim ${workPushed ? "resumes" : "doesn't resume"} an attempt GitHub's rate limit stopped when its work ${workPushed ? "was" : "wasn't"} pushed (#1167)`, async () => {
+      const cell = await claimed("open-pr");
+      const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+      assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+      assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed, message: "GET /checks was refused" })).status, 200);
+      const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+        "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+      assert.deepEqual(e.rows.map((r) => r.payload.pushed), [workPushed]);
+      const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+      assert.ok(next);
+      const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+      assert.equal(ctx.nextStage, "pr-review");
+      assert.deepEqual(ctx.resume, workPushed ? { stageId: "pr-review", attempt: 1 } : null);
+    });
+  }
+
+  test("a stopped report whose workPushed isn't true or false is turned down (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed: "no" })).status, 400);
+  });
+
+  test("a stopped report can't hold its item past an hour after now with a far-off reset (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "9999-01-01T00:00:00.000Z", message: "GET /checks was refused" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => r.payload.until), [new Date(at.getTime() + 60 * 60_000).toISOString()]);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(at.getTime() + 59 * 60_000))).has(cell.itemId), true);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(at.getTime() + 61 * 60_000))).has(cell.itemId), false);
+  });
+
+  test("a stopped report whose rateLimitedUntil isn't a time is turned down (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "soon" })).status, 400);
+  });
+
   // PBI 853: the cell is untrusted, so the cap it names isn't the one the item is held by.
   test("a stopped attempt's ci_pending records the pinned config's ci_pending_minutes, not the cell's capMinutes", async () => {
     const cell = await claimed("open-pr");
@@ -728,7 +807,7 @@ describe("cell API", dbTest, () => {
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
     const since = "2026-11-06T09:55:00.000Z";
-    const rerun = { checks: ["ci"], old: [{ name: "ci", url: "https://ci/1", completedAt: "2026-11-06T09:50:00Z" }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
+    const rerun = { checks: ["ci"], old: [{ name: "ci", url: "https://ci/1", completedAt: "2026-11-06T09:50:00Z" }], failingTests: [{ name: "ci", tests: ["totals include VAT"] }], notes: ["The check \"e2e\" failed on f1x0001, and the factory couldn't re-run it (GitHub answered 403), so the failure stands."] };
     assert.equal((await post("/stage", { stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, rerun }, message: "The factory re-ran \"ci\"" })).status, 200);
     const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
     assert.ok(next);
@@ -740,7 +819,7 @@ describe("cell API", dbTest, () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
     assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
-    for (const rerun of [{}, { checks: "ci" }, { checks: ["ci"], old: [{ url: "u" }] }, { checks: ["ci"], notes: [1] }, null]) {
+    for (const rerun of [{}, { checks: "ci" }, { checks: ["ci"], old: [{ url: "u" }] }, { checks: ["ci"], notes: [1] }, { checks: ["ci"], failingTests: [{ name: "ci", tests: "t" }] }, null]) {
       const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", rerun } });
       assert.equal(r.status, 400, JSON.stringify(rerun));
     }
@@ -1186,6 +1265,121 @@ describe("cell API", dbTest, () => {
     assert.equal((await context()).ciWait, undefined);
   });
 
+  // #1102: the person who answers a question; the poller's own answers leave answered_by null.
+  const person = async () => (await db.pool.query(
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('test', 'rick', 'rick', 'owner', true)
+     on conflict do nothing returning id`)).rows[0]?.id
+    ?? (await db.pool.query(`select id from "user" where issuer = 'test' and subject = 'rick'`)).rows[0].id;
+  const answer = async (itemId: string) => db.pool.query(
+    "insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values ($1, 'needs_input', 'Which?', 'This one.', 'answer', $2, '2099-01-01T12:30:00Z')",
+    [itemId, await person()]);
+
+  // #1102: the question and the owner's answer reach each claim's context until an attempt briefed with them passes.
+  test("the newest answered question rides in the context's answered until an attempt that carried its answer passes (#1102)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    const answered = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.answered;
+    assert.equal(await answered(), undefined);
+    await db.pool.query(
+      `insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values
+         ($1, 'needs_input', 'Older?', 'No.', 'answer', $2, '2099-01-01T10:15:00Z'),
+         ($1, 'needs_input', 'Newer?', 'Yes.', 'answer', $2, '2099-01-01T12:30:00Z')`,
+      [cell.itemId, await person()],
+    );
+    const want = { question: "Newer?", answer: "Yes.", at: "2099-01-01T12:30:00.000Z" };
+    assert.deepEqual(await answered(), want);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "failed", answeredAt: "2099-01-01T12:30:00Z" })).status, 200);
+    assert.deepEqual(await answered(), want, "a failed attempt leaves the answer for its retry");
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 2, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 2, status: "passed", answeredAt: "2099-01-01T12:30:00Z" })).status, 200);
+    assert.equal(await answered(), undefined, "a passed attempt used it");
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 3, status: "passed", answeredAt: "not a time" })).status, 400);
+  });
+
+  // #1102: Green's work usually passes only in the claim that takes over its CI wait, with no agent and no answeredAt.
+  test("a briefed attempt that stopped on running CI uses the answer once the claim that takes over its wait passes (#1102)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    await answer(cell.itemId);
+    const want = { question: "Which?", answer: "This one.", at: "2099-01-01T12:30:00.000Z" };
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2099-01-01T12:30:00Z",
+      ciPending: { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" }, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const send2 = (method: string, route: string, body?: unknown) => send(next.runId, runToken(secret, next.runId, next.generation), method, route, body);
+    const ctx = (await send2("GET", "/context")).body;
+    assert.deepEqual(ctx.answered, want, "the claim that only waits on CI still carries the answer");
+    assert.equal(ctx.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "the wait names the answer its commit's attempt was briefed with");
+    assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" })).status, 200);
+    assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "passed" })).status, 200);
+    assert.equal((await send2("GET", "/context")).body.answered, undefined, "the pass that took over the briefed attempt's wait used the answer");
+  });
+
+  test("two CI-only claims after a briefed attempt: the second wait still names the answer (#1102)", async () => {
+    const cell = await claimed("green");
+    await answer(cell.itemId);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    const wait = { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" };
+    const as = (n: { runId: string; generation: number }) => (method: string, route: string, body?: unknown) => send(n.runId, runToken(secret, n.runId, n.generation), method, route, body);
+    let go = as(cell);
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2099-01-01T12:30:00Z", ciPending: wait, message: "CI is still running" });
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!);
+    assert.equal((await go("GET", "/context")).body.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "claim 2");
+    // Claim 2 runs no agent, so its engine reports no answeredAt.
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "stopped", ciPending: wait, message: "CI is still running" });
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-c", at)))!);
+    assert.equal((await go("GET", "/context")).body.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "claim 3");
+  });
+
+  test("a wait taken up after the pending-CI question still names the answer its commit was briefed with (#1102)", async () => {
+    const cell = await claimed("green");
+    await answer(cell.itemId);
+    // Dated before the poller's answer below, as a real one would be.
+    await db.pool.query("update question set answered_at = '2026-12-20T12:30:00Z' where item_id = $1", [cell.itemId]);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    const as = (n: { runId: string; generation: number }) => (method: string, route: string, body?: unknown) => send(n.runId, runToken(secret, n.runId, n.generation), method, route, body);
+    let go = as(cell);
+    // Claim 1: Green's agent is briefed with the answer, pushes f1x0001 and stops while CI on it runs.
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2026-12-20T12:30:00Z", ciPending: { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" }, message: "CI is still running" });
+    // Claim 2: no agent runs, the wait reaches the cap, and Green asks the pending-CI question.
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!);
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "failed", message: "CI on f1x0001 stayed pending" });
+    await go("POST", "/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending", pendingCi: { stageId: "green", sha: "f1x0001" } } });
+    // The poller answers it once CI passed.
+    await db.pool.query("update question set answer = 'CI passed on f1x0001.', decision = 'answer', answered_at = now() where item_id = $1 and answer is null", [cell.itemId]);
+    await db.pool.query("update item set state = 'Queued' where id = $1", [cell.itemId]);
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-c", at)))!);
+    const ctx = (await go("GET", "/context")).body;
+    assert.equal(ctx.ciWait.sha, "f1x0001");
+    assert.equal(ctx.ciWait.answeredAt, "2026-12-20T12:30:00.000Z", "claim 3's wait");
+  });
+
+  test("the poller's own answer doesn't replace the owner's unused one (#1102)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query(
+      `insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values
+         ($1, 'needs_input', 'Round half up or half to even?', 'Half to even.', 'answer', $2, '2099-01-01T10:15:00Z'),
+         ($1, 'needs_input', 'CI is still pending on f1x0001', 'CI failed on f1x0001.', 'answer', null, '2099-01-01T12:30:00Z')`, [cell.itemId, await person()]);
+    const ctx = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(ctx.answered?.answer, "Half to even.");
+  });
+
+  test("an answer to a question asked before sign-off isn't handed to Green (#1102)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_by, asked_at, answered_at) values ($1, 'needs_input', 'Understand asks: which report?', 'The PDF one.', 'answer', $2, '2099-01-01T08:00:00Z', '2099-01-01T08:30:00Z')", [cell.itemId, await person()]);
+    await db.pool.query("update run set signed_off_at = '2099-01-01T09:00:00Z' where id = $1", [cell.runId]);
+    const ctx = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(ctx.answered, undefined);
+  });
+
   test("a claim at address after the pending-CI question was answered keeps the reviews-seen mark and gets address's threads back (#941, #808)", async () => {
     const cell = await claimed("address");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
@@ -1298,6 +1492,36 @@ describe("cell API", dbTest, () => {
     await report(2, "started");
     await report(2, "failed");
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.retry, null);
+  });
+
+  test("context hands a claim the PR body's findings Open PR's last attempt held while it went back to Green (#1075)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["Definition of Done line 2 failed: the PR body has no \"Live evidence\" section"];
+    await report("open-pr", 1, "started");
+    assert.equal((await report("open-pr", 1, "failed", { bodyFindings: held })).status, 200);
+    // Green's pass back runs after it, and a claim may end there, while CI on Green's fix still runs.
+    await report("green", 1, "started");
+    await report("green", 1, "failed");
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
+    assert.equal((await report("open-pr", 2, "failed", { bodyFindings: [1] })).status, 400);
+    // Open PR's next attempt had them in its brief, so once it ends they're no longer held.
+    await report("open-pr", 2, "started");
+    await report("open-pr", 2, "passed");
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, undefined);
+  });
+
+  test("context hands a claim the PR body's findings PR review held when it went back to Open PR (#1075)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const held = ["Definition of Done line 2 failed: the named log line is no longer printed"];
+    await report("open-pr", 1, "started");
+    await report("open-pr", 1, "passed");
+    await report("pr-review", 1, "started");
+    assert.equal((await report("pr-review", 1, "failed", { bodyFindings: held })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
   });
 
   test("context hands a claim at open-pr green's carry when a pass back to green ended its claim at a failed attempt (PBI 393)", async () => {
@@ -1615,6 +1839,49 @@ describe("cell API", dbTest, () => {
     assert.equal(again.status, 400);
     assert.match(JSON.stringify(again.body), /already re-run once/);
     assert.equal(host.reruns.length, 1);
+  });
+
+  test("flaky: files each test of a check that passed on the run's own commit once, naming the item and the host's re-run URL (#1065)", async (t) => {
+    t.mock.method(console, "log", () => {});
+    flaky.length = 0;
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["0a0a0a0", "abc1234"]);
+    host.branches.set(`${repo}@main`, ["0a0a0a0"]);
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }]);
+    const one = { check: "ci", firstRunUrl: "https://github.com/acme/widgets/actions/runs/1", rerunUrl: "https://evil.test/x", tests: ["totals include VAT"] };
+    const rerun = { sha: "abc1234", reruns: [one] };
+    // A green check the factory never re-ran files nothing: the cell can't file flaky issues for any passing check.
+    const unrerun = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
+    assert.equal(unrerun.status, 400);
+    assert.match(JSON.stringify(unrerun.body), /wasn't re-run/);
+    assert.equal(flaky.length, 0);
+    // The check fails, the factory re-runs it, and the re-run passes.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "failure", url: "https://github.com/acme/widgets/actions/runs/1" }]);
+    assert.deepEqual((await send(cell.runId, cell.token, "POST", "/rerun-checks", { sha: "abc1234", checks: ["ci"] })).body, { ok: true, rerun: ["ci"], refused: [] });
+    // A check the re-run didn't cover files nothing either.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/2" }, { name: "lint", conclusion: "success", url: "u" }]);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [{ ...one, check: "lint" }] })).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [] })).status, 400);
+    assert.equal(flaky.length, 0);
+    const first = await send(cell.runId, cell.token, "POST", "/flaky", rerun);
+    assert.deepEqual(first.body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "filed" }] });
+    assert.equal(flaky.length, 1);
+    assert.ok(flaky[0].body.includes("#7") && flaky[0].body.includes("actions/runs/2") && !flaky[0].body.includes("evil.test"), flaky[0].body);
+    assert.deepEqual((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).body, { outcomes: [{ test: "totals include VAT", issue: 1001, action: "already" }] });
+    assert.equal(flaky.length, 1);
+    // Past the cap of tests filed per check run, each test answers why it wasn't filed, so none is dropped unsaid.
+    t.mock.method(console, "error", () => {});
+    const many = Array.from({ length: 25 }, (_, n) => `t${n + 1}`);
+    const capped = (await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, reruns: [{ ...one, firstRunUrl: "https://github.com/acme/widgets/actions/runs/3", tests: many }] })).body as { outcomes: { test: string; error?: string }[] };
+    assert.equal(capped.outcomes.length, 25);
+    assert.deepEqual(capped.outcomes.filter((o) => o.error).map((o) => o.test), many.slice(20));
+    assert.match(capped.outcomes[24].error!, /at most 20 tests per check run/);
+    flaky.length = 1;
+    // A check that hasn't passed, or a commit off the branch, files nothing.
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "failure", url: "u" }]);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", rerun)).status, 400);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/flaky", { ...rerun, sha: "0ff0ff0" })).status, 400);
+    assert.equal(flaky.length, 1);
   });
 
   test("rerun-checks: a re-run the host refuses isn't recorded, so it can be asked for again (PBI 233)", async (t) => {

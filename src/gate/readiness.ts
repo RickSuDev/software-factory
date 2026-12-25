@@ -63,6 +63,12 @@ export type GateContext = {
    * Without it, no rewrite is proposed.
    */
   rewrites?: { fresh: boolean; asked: (item: FactoryItem) => Promise<"standing" | "spent" | null>; keep: (item: FactoryItem, body: string | null) => Promise<void> };
+  /**
+   * #1185: true when the factory filed the item for a red main and its body is still the one it filed. The engine's
+   * rules still apply, and then every dor.md line passes without the judge, so the factory can start on the fix by
+   * itself. A person's edit to the body leaves it false, and the judge reads the item as any other.
+   */
+  filedForRedMain?: boolean;
 };
 
 /**
@@ -80,6 +86,9 @@ export type GateResult = {
   /** True when a rewrite of the item's text is proposed for the owner to accept (PBI 439). */
   proposed?: boolean;
 };
+
+/** #1185: why each dor.md line of a red main's bug item, as the factory filed it, passed without the judge. */
+export const FILED_FOR_RED_MAIN = "The factory filed this item for a red main and its body is unchanged, so it passes without the judge (#1185).";
 
 const engine = (reason: string): Verdict => ({ index: 0, criterion: "engine rule", status: "failed", reason });
 
@@ -354,9 +363,23 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   if (asked !== null || !ctx.rewrites.fresh) return asked === "standing";
   const heading = deps.file?.criteriaHeading ?? "Acceptance criteria";
   const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, ctx.dor, ctx, deps, "item");
-  const body = text === null ? null : proposedBody(item.body, item.acceptanceCriteria, text, failed);
+  const proposed = text === null ? null : proposedBody(item.body, item.acceptanceCriteria, text, failed);
+  // PBI 880: the proposed body's rules section is held to main as the item's own is. One entry that fails keeps no
+  // proposal, so the owner is never offered a rules section to approve with one click that doesn't hold. The attempt
+  // is still kept, so this version of the text doesn't ask the coding model again.
+  const body = proposed !== null && (await rulesHold(proposed, ctx)) ? proposed : null;
+  if (proposed !== null && body === null) (ctx.log ?? console.error)(`readiness: the rewrite proposed for item ${item.externalId} quotes a rule that doesn't hold against main, so it isn't kept`);
   await ctx.rewrites.keep(item, body);
   return body !== null;
+}
+
+/** #880: the live evidence for proposed rewrites whose rules section doesn't hold, which are rare; the worker prints it as it starts. */
+export const RULES_HOLD_LINE = "readiness: a proposed rewrite is kept only when its rules section holds against main (#880)";
+
+/** PBI 880: true when every entry of `body`'s rules section holds against main, or it has none. */
+async function rulesHold(body: string, ctx: GateContext): Promise<boolean> {
+  const changes = await checkRuleChanges(parseRuleChanges(body), ctx.factoryRules);
+  return changes.every((c) => !c.problem);
 }
 
 /** The readiness comment's paragraph when a rewrite is proposed for the owner to accept (PBI 439). */
@@ -378,7 +401,9 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
   let oversized = false;
   let ruleChanges: RuleChangeRead[] = [];
   let rulesApproved = false;
-  if (results.length === 0 && ctx.dor) {
+  if (results.length === 0 && ctx.dor && ctx.filedForRedMain) {
+    results = ctx.dor.criteria.map((cr) => ({ index: cr.index, criterion: cr.text, status: "passed" as const, reason: FILED_FOR_RED_MAIN }));
+  } else if (results.length === 0 && ctx.dor) {
     let found: string[];
     let readable: boolean;
     ({ results, oversized, rules: found, readable } = await judgement(item, item, ctx.dor, ctx));

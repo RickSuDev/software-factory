@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { checkDefinitionOfDone, hasSection, prBodySection } from "./engine.ts";
+import { aboutBody, checkDefinitionOfDone, hasSection, liveEvidenceNote, prBodySection } from "./engine.ts";
 import type { Policy } from "../policy/policy.ts";
 
 const LINE = `The PR body's "Live evidence" section names a log line or an API answer that proves the change in the running factory.`;
@@ -13,6 +13,17 @@ describe("prBodySection (PBI 960)", () => {
   test("null for a line that isn't about the PR body", () => {
     assert.equal(prBodySection(`The "Live evidence" section of the spec is current.`), null);
     assert.equal(prBodySection("Typecheck passes."), null);
+  });
+});
+
+describe("aboutBody (#1075)", () => {
+  test("a judged line requiring a section of the PR body is about the PR body", () => {
+    assert.equal(aboutBody({ index: 1, text: LINE, run: null }), true);
+  });
+
+  test("a line about the branch, or one with a command, isn't", () => {
+    assert.equal(aboutBody({ index: 1, text: "The spec describes any behaviour this change adds or alters.", run: null }), false);
+    assert.equal(aboutBody({ index: 1, text: LINE, run: "npm test" }), false);
   });
 });
 
@@ -43,7 +54,27 @@ describe("checkDefinitionOfDone with a PR body line", () => {
   });
 
   test("a body with the section goes to the judge", async () => {
-    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\n`a line`");
+    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\nNone. The change touches only docs.");
+    assert.equal(v.status, "passed");
+    assert.equal(judged, 1);
+  });
+
+  test("#1139: live evidence the factory couldn't find fails the line with the check's problem, and asks no judge", async () => {
+    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\nOnce `main()` starts.");
+    assert.equal(v.status, "failed");
+    assert.match(v.reason, /would look for the log line `main\(\)`/);
+    assert.equal(judged, 0);
+  });
+
+  test("#1139: the finding for live evidence the factory couldn't find names the section, and doesn't call it missing", async () => {
+    const { v } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\nThe worker prints `outbox drained 0 rows`.");
+    assert.equal(v.status, "failed");
+    assert.match(v.reason, /"Live evidence" section/);
+    assert.doesNotMatch(v.reason, /missing|lacks|without/i);
+  });
+
+  test("#1139: live evidence the factory can find goes to the judge", async () => {
+    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\n`GET /v1/floor` answers with a body that holds `startNowFrom`.");
     assert.equal(v.status, "passed");
     assert.equal(judged, 1);
   });
@@ -53,5 +84,16 @@ describe("checkDefinitionOfDone with a PR body line", () => {
     assert.equal(v.status, "passed");
     assert.match(v.reason, /Open PR checks/);
     assert.equal(judged, 0);
+  });
+});
+
+describe("liveEvidenceNote (#1139)", () => {
+  test("names the check the factory will wait for, in Floor's words", () => {
+    const note = liveEvidenceNote("## Live evidence\n\n`GET /v1/floor` answers with a body that holds `startNowFrom`.");
+    assert.ok(note.includes("`GET /v1/floor` answering with a body that holds `startNowFrom`"), note);
+  });
+
+  test("is empty for a section that names nothing in backticks", () => {
+    assert.equal(liveEvidenceNote("## Live evidence\n\nNone."), "");
   });
 });

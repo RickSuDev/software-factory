@@ -310,8 +310,13 @@ When("the owner runs the {word} {int} scenarios that start the AppHost", { timeo
   s.out = `${r.stdout ?? ""}${r.stderr ?? ""}`.slice(-4000);
 });
 
-Then("every one of them passes", function () {
-  const s = (this as { pbi208suites?: Suites }).pbi208suites!;
+// "Every one of them passes" is one step for this feature and PBI 283's, defined in pbi-283.steps.ts, since two
+// definitions of it made it ambiguous (#1073). It calls this for a scenario that ran one of this feature's suites.
+/** Checks the suite this feature's scenario ran passed, and answers false when the scenario ran none of them. */
+export function pbi208SuitePassed(world: object): boolean {
+  const s = (world as { pbi208suites?: Suites }).pbi208suites;
+  if (!s) return false;
   assert.ok(s.ok, `the machine lacks ${s.missing.join(" and ")}`);
   assert.equal(s.status, 0, `the suite failed:\n${s.out}`);
-});
+  return true;
+}

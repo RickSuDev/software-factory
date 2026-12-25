@@ -114,6 +114,13 @@ export type CellContext = {
    */
   heldBodyFindings?: string[];
   /**
+   * #1202: what the factory last wrote the PR's description from: the summary, the shadow risk tier and its reasons, the
+   * self-review rounds and each scenario's results. Address writes a new summary the PR addresser gives above the
+   * factory's own parts written from it, and a passing PR review tells a person's edit to the summary on GitHub from
+   * the summary the factory wrote. Absent while the run's PR has no description the factory wrote.
+   */
+  prWrittenFrom?: CarriedPr;
+  /**
    * PBI 564: a break stands on the run's base, and this run's item is that break's bug item (PBI 255, PBI 562). The
    * base fails the tests because main is red, and making them pass is the item's job, so the base check is skipped: a
    * failure the base shares is charged to the item and its stage retries. Absent or false for any other run.

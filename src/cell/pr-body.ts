@@ -1,3 +1,9 @@
+/**
+ * #1202: the key of the reply file's line that gives the PR addresser's new summary for the PR's description,
+ * `{"prSummary":"## Problem\n\n..."}`. The cell checks it as it checks Open PR's summary before it goes on the PR.
+ */
+export const NEW_SUMMARY_KEY = "prSummary";
+
 const ALONE = "Reply with the PR body alone, with nothing before or after it: no note to the reader and no fenced block around it.";
 
 /**

@@ -550,6 +550,7 @@ function gitProcesses(world: object, name: string): number {
 
 function atMost(world: object, name: string, n: number): void {
   const count = gitProcesses(world, name);
+  assert.ok(count > 0, `no git process was counted for "${name}", so the stand-in git recorded nothing`);
   assert.ok(count <= n, `"${name}"'s setup and the cell engine together started ${count} git processes, more than ${n}`);
 }
 

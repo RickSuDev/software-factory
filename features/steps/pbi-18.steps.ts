@@ -183,7 +183,12 @@ export function setUp(world: object, nextStage: string, signedOff: boolean): Ctx
   // The checkout's and the seed's origin is the copy's own, not the starting repo's. Other items' steps push to it
   // from the seed, as someone else would.
   for (const config of [join(dir, ".git", "config"), join(root, "seed", ".git", "config")]) {
-    writeFileSync(config, readFileSync(config, "utf8").split(join(start.root, "origin.git")).join(origin));
+    // git doubles a Windows path's backslashes in its config.
+    const asGitWrites = (path: string): string => path.replaceAll("\\", "\\\\");
+    const from = asGitWrites(join(start.root, "origin.git"));
+    const parts: string[] = readFileSync(config, "utf8").split(from);
+    assert.ok(parts.length > 1, `${config} doesn't name the starting repo's origin ${from}`);
+    writeFileSync(config, parts.join(asGitWrites(origin)));
   }
   const scenarios = scenariosFor(3, null);
   const lockSha = start.lockSha;

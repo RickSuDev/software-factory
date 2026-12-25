@@ -1838,7 +1838,8 @@ A task that touches one of them follows this section and does not restate it.
       The worker prints the line in `src/worker/start-lines/1166.ts` as it starts.
     - **Every GitHub API client comes from the tracker's module (#1168).**
       `src/adapters/github/rate-limit.ts`, the module that holds `GitHubRateLimits`, is the one module that builds a GitHub API client: `githubOctokit`, `cellOctokit`, `TimedOctokit` and `timedOctokit`.
-      Only `githubOctokit` and `cellOctokit` keep to the tracker's holds. `TimedOctokit` and `timedOctokit` keep to none: other modules may name them only as an App's `Octokit` option, the class it mints its JWT on.
+      Only `githubOctokit` and `cellOctokit` keep to the tracker's holds.
+      `TimedOctokit` and `timedOctokit` keep to none: other modules may name them only as an App's `Octokit` option, the class it mints its JWT on.
       The unpaced fallbacks live in the module too: `boardOctokit(login, limits?)` gives the board token's class, `TimedOctokit` when no tracker is given, and `cellClient(getToken, pacing?)` gives a cell's client, on `TimedOctokit` when no pacing is given.
       The unit test `src/adapters/github/own-clients.test.ts` runs `ownClients` from `src/adapters/github/own-clients.ts` over the `src/` folder it sits in, and fails naming, as `src/<path>`, each other module that makes its own client.
       A module makes its own client when it imports a value from `@octokit/core`, `@octokit/rest`, `@octokit/graphql`, `@octokit/request` or `octokit`, or builds an `@octokit/app` App whose `Octokit` option is not a name it imports from the tracker's module, or that has no `Octokit` option, or uses `TimedOctokit` or `timedOctokit` anywhere but as an App's `Octokit` option, or re-exports one.

@@ -4671,6 +4671,12 @@ Feature: Export invoices to CSV
 
     PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
 
+    The stand-in a taken-port scenario of PBI 466, PBI 418 or PBI 876 starts to hold the port its program is about to start on takes a port of its own the same way:
+
+    when another worker's server takes the stand-in's pick first, the stand-in picks another free port, and the program under test is offered the port the stand-in holds (PBI 815).
+
+    A stand-in that can't take any port fails the scenario as a failed setup, so the failure doesn't read as the start step or the Before hook under test failing.
+
     A check over the step definitions names any step that breaks this rule, by file and line.
 
     Each cucumber worker runs its scenarios one after another,

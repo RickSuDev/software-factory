@@ -10128,7 +10128,8 @@ from spec §6 rows 1 to 7:
 - The sweep claims each due Retro by moving `filing_due_at` past the filing, as the Retro sweep does.
   `fileRetro` handles one item's Retros at once, and files nothing an earlier handling did.
 - `repoFor` sends a `process` improvement to the factory's repo and a `code` one to the item's.
-  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less those this Retro filed for its other improvements and the issue of the item the Retro is on.
+  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less the issue of the item the Retro is on.
+  Since #666 a retro PBI this Retro filed for an earlier improvement stays a candidate, so a later improvement with the same problem gets `retroComment` on it, naming its own stage and record, and nothing is filed; the marker still finds an improvement's own filed but unrecorded PBI first.
   `agentCovering` asks about every candidate in one call, and an ordinary open issue gets 200 characters of body in the prompt, a `retro` one 800.
   A closed issue without `retro` is never a candidate.
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.

@@ -1945,6 +1945,15 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
   A step that sets its own limit keeps it,
   and a step that never ends still fails after 60 seconds, saying it timed out.
+  A step or test that waits for something real waits through `waitFor` in `src/testing/wait.ts` (#1211),
+  which checks again every 25 ms and gives up only after at least 60 real seconds,
+  refusing a limit under that at once.
+  Its message names what it waited for.
+  Its `fake` option keeps a limit in a worker's own fake time,
+  and `features/support/worker-clocks.ts`'s `passWithin` and `passUntil` wait through it while they move the workers' fake clocks on.
+  `checkWaits` in `src/testing/wait-check.ts` reads a file for a wait that gives up under 60 real seconds,
+  a wait helper of its own,
+  or a polling loop or timed race that doesn't go through the helper.
   `elapsedGuard` in `src/bdd/elapsed-guard.ts`, run by `src/bdd/elapsed-guard.test.ts` over the repo (#783),
   fails on a step in a `.feature` file that bounds elapsed time, such as "in under 1.5 seconds",
   and on a line of a step definition under `features/steps/` that asserts a `Date.now()` or `performance.now()` difference against a limit,

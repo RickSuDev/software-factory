@@ -70,6 +70,11 @@ type Ctx = {
   write?: (prompt: string, repo: string) => string;
   /** PBI 917: the item's merged diff, when a scenario gives it one. */
   mergedDiff?: RetroFilingDeps["mergedDiff"];
+  /**
+   * #1167: runs as each call reaches a repo, before the fake answers it, with the repo and the tracker method. It throws
+   * to refuse the call, as GitHub refusing it for the rate limit.
+   */
+  gate?: (repo: string, method: string) => void;
   /** PBI 666: improvement text to the texts a scenario says are the same problem; an issue describing one covers the others. */
   same: Map<string, Set<string>>;
   /** PBI 666: each coverage question the factory asked, the improvement's text with the candidates it weighed. */
@@ -101,7 +106,7 @@ export function tracker(world: object): RetroTracker {
   const stoppedGuard = () => {
     if (c.stopped) throw new Error("the worker stopped");
   };
-  return {
+  const t: RetroTracker = {
     async issuesWithLabel(name, label) {
       stoppedGuard();
       return [...repo(world, name).issues.values()]
@@ -158,6 +163,17 @@ export function tracker(world: object): RetroTracker {
       return ["# Definition of Ready", "", ...r.dor.map((t) => `- [ ] ${t}`), ""].join("\n");
     },
   };
+  // #1167: every call goes through the scenario's gate first, which may refuse it.
+  return new Proxy(t, {
+    get(target, k) {
+      const v = Reflect.get(target, k) as unknown;
+      if (typeof v !== "function") return v;
+      return (name: string, ...rest: unknown[]) => {
+        c.gate?.(name, String(k));
+        return (v as (...a: unknown[]) => unknown).call(target, name, ...rest);
+      };
+    },
+  });
 }
 
 function writer(world: object): RetroFilingDeps["writer"] {
@@ -173,7 +189,8 @@ function writer(world: object): RetroFilingDeps["writer"] {
   };
 }
 
-function deps(world: object): RetroFilingDeps {
+/** The filing's deps over this file's fakes. #1167 reuses them. */
+export function deps(world: object): RetroFilingDeps {
   const c = ctx(world);
   return {
     pool: need().pool, now: () => now(world), factoryRepo: c.factoryRepo, optInLabel: c.optInLabel,
@@ -199,7 +216,7 @@ onSweep.push(async (world) => {
   await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666 or (@pbi-1167 and @ac-3)" }, function () {
   ctx(this);
 });
 

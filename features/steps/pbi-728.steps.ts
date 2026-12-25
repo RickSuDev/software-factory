@@ -20,6 +20,12 @@
 // - CI on a commit is the fake's `checks`, `ciChecks` and `pendingChecks`: a check still running is pending, and a
 //   commit with a failed check answers failure even while another runs, as GitHub's does.
 // - The Floor's data arrives when PBI 215's "opens the Floor" step has read the Floor from the API, timed around it.
+// - #783: once a scenario says the repo host holds every read of CI open until it is released, `gate` is set, and a
+//   read of CI waits in `gate.held` until a step releases it, with no delay and no timer: features/steps/pbi-783.steps.ts
+//   counts and releases them. A nested run with PBI783_SERIAL set makes the reads of CI one at a time, each waiting
+//   for the one before to be answered, as a Floor that reads one item at a time would ask them. One with PBI783_READS
+//   set appends each read of CI the host answers to that file, one JSON line each.
+import { appendFileSync } from "node:fs";
 import { After, AfterStep, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { performance } from "node:perf_hooks";
@@ -44,6 +50,19 @@ const pool = () => need().pool;
 
 type Call = { method: string; repo: string | null; sha: string | null };
 
+/** #783: a read of CI the repo host holds open until a step releases it. */
+export type Held = { method: string; repo: string | null; sha: string | null; release: () => void };
+
+/** #783: the reads of CI the repo host holds, and how many of each kind it has released. */
+export type Gate = {
+  held: Held[];
+  /** The most reads of each kind held at once since the last release. */
+  peak: Map<string, number>;
+  released: Map<string, number>;
+  /** The reads of CI that fail when released, as `<method> <repo>@<sha>`. */
+  fails: Set<string>;
+};
+
 type Ctx = {
   /** Each item set up waiting on CI, by name, with its commit, in the order set up. */
   items: Map<string, { repo: string; sha: string }>;
@@ -66,18 +85,37 @@ type Ctx = {
   floorMs?: number;
   /** The other items of "N other items wait on CI". */
   others: string[];
+  /** #783: set once the repo host holds every read of CI open until it is released. */
+  gate?: Gate;
+  /** #783: the last read of CI, under PBI783_SERIAL, which the next one waits for. */
+  serial?: Promise<void>;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi728?: Ctx };
   w.pbi728 ??= { items: new Map(), those: [], delay: 0, failures: new Map(), calls: [], wrapped: false, others: [] };
   return w.pbi728;
 }
 
-const CI_READS = new Set(["checksOnSha", "ciChecksOnSha"]);
+export const CI_READS = new Set(["checksOnSha", "ciChecksOnSha"]);
 
-/** PBI 89's fake repo host, with every method wrapped in place to count its calls and delay or fail the reads of CI. */
-function host(world: object) {
+/** #783: a read of CI the host answered, to the file PBI783_READS names. */
+function recordRead(entry: { method: string; repo: string | null; sha: string | null; released: boolean; timer: boolean; delayMs: number }): void {
+  const file = process.env.PBI783_READS;
+  if (file) appendFileSync(file, `${JSON.stringify(entry)}\n`);
+}
+
+/** #783: a read of CI held in `g` until a step releases it. */
+function heldRead(g: Gate, method: string, repo: string | null, sha: string | null): Promise<void> {
+  return new Promise<void>((release) => {
+    g.held.push({ method, repo, sha, release });
+    const now = g.held.filter((x) => x.method === method).length;
+    g.peak.set(method, Math.max(g.peak.get(method) ?? 0, now));
+  });
+}
+
+/** PBI 89's fake repo host, with every method wrapped in place to count its calls and delay, hold or fail the reads of CI. */
+export function host(world: object) {
   const h = p89(world).host;
   assert.ok(h, "the control plane isn't running");
   const m = ctx(world);
@@ -92,16 +130,31 @@ function host(world: object) {
       const sha = typeof args[1] === "string" ? args[1] : null;
       m.calls.push({ method: key, repo, sha });
       if (!CI_READS.has(key)) return fn.apply(h, args);
-      const failsAfter = m.failures.get(`${key} ${repo}@${sha}`);
-      await new Promise((resolve) => setTimeout(resolve, failsAfter ?? m.delay));
-      if (failsAfter !== undefined) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
-      return fn.apply(h, args);
+      const read = async () => {
+        const g = m.gate;
+        if (g) {
+          await heldRead(g, key, repo, sha);
+          recordRead({ method: key, repo, sha, released: true, timer: false, delayMs: 0 });
+          if (g.fails.has(`${key} ${repo}@${sha}`)) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
+          return fn.apply(h, args);
+        }
+        const failsAfter = m.failures.get(`${key} ${repo}@${sha}`);
+        await new Promise((resolve) => setTimeout(resolve, failsAfter ?? m.delay));
+        recordRead({ method: key, repo, sha, released: false, timer: true, delayMs: failsAfter ?? m.delay });
+        if (failsAfter !== undefined) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
+        return fn.apply(h, args);
+      };
+      if (!process.env.PBI783_SERIAL) return read();
+      const before = m.serial ?? Promise.resolve();
+      const answered = before.then(read);
+      m.serial = answered.then(() => undefined, () => undefined);
+      return answered;
     };
   }
   return h;
 }
 
-Before({ tags: "@pbi-728 and @db", ...long }, async function () {
+Before({ tags: "(@pbi-728 or @pbi-783) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -123,7 +176,7 @@ Before({ tags: "@pbi-728 and @db", ...long }, async function () {
   p17(this).ticked = true;
 });
 
-After({ tags: "@pbi-728 and @db", ...long }, async function () {
+After({ tags: "(@pbi-728 or @pbi-783) and @db", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -157,10 +210,10 @@ AfterStep({ tags: "@pbi-728" }, function ({ pickleStep }) {
 const ago = (minutes: number) => new Date(Date.now() - minutes * MIN);
 
 /** The commit an item waits on when it waits on its own. */
-const ownSha = (name: string) => `c0de${/^\d+$/.test(name) ? name : Buffer.from(name).toString("hex")}`.padEnd(12, "0");
+export const ownSha = (name: string) => `c0de${/^\d+$/.test(name) ? name : Buffer.from(name).toString("hex")}`.padEnd(12, "0");
 
 /** An item that waits on CI on `sha` in `repo`, from `since`, as `ciWaits` reads it. */
-async function waits(world: object, named: string | number, sha: string, repo = SHOP, since = ago(5)): Promise<string> {
+export async function waits(world: object, named: string | number, sha: string, repo = SHOP, since = ago(5)): Promise<string> {
   // Cucumber gives a `(\d+)` capture as a number, and items are named by string.
   const name = String(named);
   host(world);
@@ -191,14 +244,14 @@ async function waits(world: object, named: string | number, sha: string, repo = 
   return id;
 }
 
-async function group(world: object, names: string[], sha: (name: string) => string, repo = SHOP): Promise<void> {
+export async function group(world: object, names: string[], sha: (name: string) => string, repo = SHOP): Promise<void> {
   for (const n of names) await waits(world, n, sha(n), repo);
   ctx(world).those = names;
 }
 
-const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
+export const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
 /** "701, 702 and 703" or "701 and 702" or "701" as the names they list. */
-const list = (s: string) => s.split(/, | and | or /).map((x) => x.trim());
+export const list = (s: string) => s.split(/, | and | or /).map((x) => x.trim());
 /** Minutes from "5 minutes ago". */
 const minutesAgo = (s: string) => {
   const m = /^(\d+) minutes? ago$/.exec(s.trim());
@@ -271,7 +324,7 @@ Given(re(`no item waits on CI`), long, async function () {
 // ---- CI ----
 
 /** Sets CI on `repo@sha` to these checks, answering as GitHub's does: failure if any failed, then pending, then the rest. */
-function setChecks(world: object, repo: string, sha: string, checks: { name: string; conclusion: CiCheck["conclusion"] }[]): void {
+export function setChecks(world: object, repo: string, sha: string, checks: { name: string; conclusion: CiCheck["conclusion"] }[]): void {
   const h = host(world);
   const key = `${repo}@${sha}`;
   if (checks.length === 0) {
@@ -296,13 +349,13 @@ const CI: Record<string, { name: string; conclusion: CiCheck["conclusion"] }[]> 
   'the check "ci" was cancelled': [{ name: "ci", conclusion: "cancelled" }],
 };
 
-function ciIs(world: object, repo: string, sha: string, phrase: string): void {
+export function ciIs(world: object, repo: string, sha: string, phrase: string): void {
   const checks = CI[phrase.trim()];
   assert.ok(checks, `no CI result "${phrase}"`);
   setChecks(world, repo, sha, checks);
 }
 
-const thoseCommits = (world: object) => {
+export const thoseCommits = (world: object) => {
   const m = ctx(world);
   assert.ok(m.those.length > 0, "no items were set up waiting on CI");
   return [...new Map(m.those.map((n) => m.items.get(n)!).map((x) => [`${x.repo}@${x.sha}`, x])).values()];

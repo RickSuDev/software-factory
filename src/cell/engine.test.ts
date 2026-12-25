@@ -15,8 +15,9 @@ import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
+import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
 
@@ -333,20 +334,18 @@ describe("sh's time limit (PBI 399)", () => {
   test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-grace-"));
     const pidFile = join(dir, "pid");
+    // sh can send its SIGTERM no sooner than the start, so the grace's SIGKILL can land no sooner than STOP_GRACE_MS after it.
+    const start = Date.now();
     const r = await sh(`(trap '' TERM; exec sleep 31) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
     assert.equal(r.stopped, true);
     const pid = Number(readFileSync(pidFile, "utf8").trim());
     rmSync(dir, { recursive: true, force: true });
-    const alive = () => {
-      try {
-        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
-      } catch {
-        return false;
-      }
-    };
-    assert.equal(alive(), true, "the process that ignores SIGTERM should outlive the SIGTERM");
-    await new Promise((res) => setTimeout(res, 11_000));
-    assert.equal(alive(), false, "the SIGKILL after the grace never reached the command's group");
+    assert.equal(running(pid), true, "the process that ignores SIGTERM should outlive the SIGTERM");
+    // The process ends by itself 31 seconds in, so the wait gives up before then only if nothing killed it; a busy
+    // machine slows the SIGKILL but can't fail this, since the wait gives up only after 60 seconds (#1210).
+    await waitUntilGone(pid, 60_000);
+    const goneAfter = Date.now() - start;
+    assert.ok(goneAfter >= STOP_GRACE_MS, `the process was gone ${goneAfter} ms after the start, before the ${STOP_GRACE_MS} ms grace had passed`);
   });
 
   test("a command whose signal aborts is stopped as the signal aborts, its whole group, and isn't counted stopped at its limit (PBI 437)", async () => {

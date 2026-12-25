@@ -620,6 +620,40 @@ describe("the worker lock", dbTest, () => {
     });
   });
 
+  // #1184: a worker that left these reads running printed their errors into other scenarios in CI, and turned main red.
+  describe("reading the shared rate-limit holds", () => {
+    /** Stands in for the tracker, counting the times the worker starts and stops its reads. */
+    function shared() {
+      const n = { started: 0, stopped: 0 };
+      const rateLimits = { share: () => (n.started++, () => void n.stopped++) } as unknown as NonNullable<WorkerDeps["rateLimits"]>;
+      return { n, rateLimits };
+    }
+
+    test("goes on while the worker runs and ends when it stops", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-stop").d, rateLimits });
+      await until("the worker ticks", () => ticks(w) > 0);
+      assert.deepEqual(n, { started: 1, stopped: 0 });
+      await w.stop();
+      assert.equal(n.stopped, 1);
+    });
+
+    test("ends when the worker's start fails", async () => {
+      const { n, rateLimits } = shared();
+      await assert.rejects(startWorker({ ...deps("share-fail").d, rateLimits, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
+      assert.deepEqual(n, { started: 1, stopped: 1 });
+    });
+
+    test("ends when the worker loses its lock", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-lost").d, rateLimits });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("share-lost")]);
+      await assert.rejects(w.done, /lost the worker lock/);
+      assert.equal(n.stopped, 1);
+    });
+  });
+
   test("a worker whose egress proxy fails throws and gives the lock back", async () => {
     const one = deps("noegress");
     await assert.rejects(startWorker({ ...one.d, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);

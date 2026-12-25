@@ -377,12 +377,15 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   let check: unknown;
   let pending = Promise.resolve();
   let lock: Awaited<ReturnType<typeof lockConnection>> | undefined;
+  let stopSharing: (() => void) | undefined;
 
   // A prepared restart holds back the tick, which runs here, so a worker restarted on its own clears it too (PBI 140).
   // A standby clears it as well: the restart was meant to end once the worker process came back.
   await clearRestartOnStart(d.pool);
   // A takeover under way finishes first, so the timers it sets are cleared after it.
   const halt = async () => {
+    // First, so a worker that stopped, lost its lock or failed to start reads the shared holds no more (#1184).
+    stopSharing?.();
     clock.clearTimeout(retry);
     await pending;
     clock.clearTimeout(retry);
@@ -521,6 +524,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     }, d.lockRetryMs ?? LOCK_RETRY_MS);
   };
 
+  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
+  stopSharing = d.rateLimits?.share();
   try {
     if (await held.tryLock()) {
       state = "holding";
@@ -736,8 +741,6 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
   const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
-  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
-  rateLimits.share();
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");

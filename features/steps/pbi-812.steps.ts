@@ -6,7 +6,8 @@
 //
 // "The check" is exactlyOneCell, in src/bdd/one-cell-check.ts. It is handed each worker's name, the cells it launched,
 // whether it has ticked (its scheduler tick has run at least once) and whether its session holds the worker lock in
-// Postgres, read from pg_locks. Its limit is LIMIT_MS of the workers' time: it lets them run on by moving every fake
+// Postgres, read from pg_locks. It first waits in real time for the lock holder's first tick to end, for a tick the
+// fake clock doesn't hold. Its limit is LIMIT_MS of the workers' time: it lets them run on by moving every fake
 // clock of the scenario on together. A real guard of GUARD_MS ends a check that hangs before the step's own timeout, so
 // "it fails with its own message, not with the step's timeout" can tell the two apart.
 //
@@ -15,8 +16,9 @@
 // The faults:
 // - "Postgres answers the winner's queries late": from that "true" on, the winner's proxy holds every answer Postgres
 //   sends it LATE_MS (1 second) before passing it on, the "true" itself included. The others' answers come on time.
-//   Every worker then ticks, polls and works through the outbox every SLOW_TICK_MS, so the scenario's run of longer than
-//   one scheduler tick holds a few of the winner's ticks, each made of late answers, and not a run every 300 ms.
+//   Every worker then ticks every SLOW_TICK_MS, so the scenario's run of longer than one scheduler tick holds a few of
+//   the winner's ticks, each made of late answers, and not a run every 300 ms. It polls and works through the outbox
+//   every SLOW_POLL_MS, so each of those runs once, at start, and their late answers don't add minutes to the run.
 // - "Every worker's scheduler is kept from claiming item A": item A is held once it's queued, as PBI 581 holds its item.
 // - "The winner's first scheduler tick is held back": just after the winner's "true" has passed, its proxy stalls, so
 //   its first tick never gets an answer and never ends. Every worker's clock waits for no work started outside a timer
@@ -50,8 +52,13 @@ import { clockTimeout, pass } from "../support/worker-clocks.ts";
 
 /** How late Postgres answers the winner. */
 const LATE_MS = 1_000;
-/** Every worker's tick, poll and outbox interval under the late-answer fault. */
+/** Every worker's tick interval under the late-answer fault. */
 const SLOW_TICK_MS = 3_000;
+/**
+ * Every worker's poll and outbox interval under the late-answer fault: longer than the scenario's whole run of the
+ * workers' time, so each runs once, at start, and not every few seconds on late answers.
+ */
+const SLOW_POLL_MS = 600_000;
 /** The longest of PBI 157's tick intervals, which "longer than one scheduler tick" outlasts by a second. */
 const SLOWEST_TICK_MS = 3_000;
 /** How long the check waits for a cell, in the workers' time. */
@@ -131,7 +138,7 @@ function deps(world: object, name: string): Record<string, unknown> {
   const c = ctx(world);
   const w = p157(world).workers.find((x) => x.name === name);
   const out: Record<string, unknown> = {};
-  if (c.late) Object.assign(out, { tickMs: SLOW_TICK_MS, pollMs: SLOW_TICK_MS, outboxMs: SLOW_TICK_MS });
+  if (c.late) Object.assign(out, { tickMs: SLOW_TICK_MS, pollMs: SLOW_POLL_MS, outboxMs: SLOW_POLL_MS });
   if (c.holdBack && w?.clock) {
     const clock: FakeClock = w.clock;
     Object.assign(out, { clock: { ...clock, hold() {} }, lockCheckMs: 3_600_000 });

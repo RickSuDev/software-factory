@@ -3,15 +3,18 @@ import { test } from "node:test";
 import { exactlyOneCell, type CheckedWorker, type OneCellCheck } from "./one-cell-check.ts";
 
 // A fake of the workers on a clock of the test's own: `at` maps a time on that clock to what happens then.
-type Fake = { name: string; lock?: boolean; tickedAt?: number; launches?: [at: number, item: string][] };
+// `tickEndsAtReal` is when, in the test's real time, the worker's first tick ends, however far its clock has moved:
+// a tick waiting on a slow Postgres.
+type Fake = { name: string; lock?: boolean; tickedAt?: number; tickEndsAtReal?: number; launches?: [at: number, item: string][] };
 
 function check(fakes: Fake[], over: Partial<OneCellCheck> = {}) {
   let now = 0;
   let waited = 0;
+  let real = 0;
   const workers: CheckedWorker[] = fakes.map((f) => ({
     name: f.name,
     launched: () => (f.launches ?? []).filter(([at]) => at <= now).map(([, item]) => item),
-    ticked: () => f.tickedAt !== undefined && f.tickedAt <= now,
+    ticked: () => (f.tickedAt !== undefined && f.tickedAt <= now) || (f.tickEndsAtReal !== undefined && f.tickEndsAtReal <= real),
     holdsLock: async () => f.lock ?? false,
   }));
   const c: OneCellCheck = {
@@ -20,9 +23,13 @@ function check(fakes: Fake[], over: Partial<OneCellCheck> = {}) {
       now += ms;
       waited += ms;
     },
+    async pause(ms) {
+      real += ms;
+    },
+    tickWaitMs: 10_000,
     ...over,
   };
-  return { c, waited: () => waited };
+  return { c, waited: () => waited, real: () => real };
 }
 
 const three = (first: Partial<Fake>, second: Partial<Fake> = {}, third: Partial<Fake> = {}): Fake[] => [
@@ -92,4 +99,37 @@ test("a limit that isn't a whole number of seconds is given in milliseconds", as
   const { c, waited } = check(three({ lock: true }), { limitMs: 2_500 });
   await assert.rejects(exactlyOneCell(c), /2500 ms/);
   assert.equal(waited(), 2_500);
+});
+
+test("one worker launching two cells for the item fails it", async () => {
+  const { c } = check(three({ lock: true, tickedAt: 0, launches: [[0, "id-a"], [0, "id-a"]] }));
+  await assert.rejects(exactlyOneCell(c), (e: Error) => {
+    assert.match(e.message, /two cells started for item "A"/);
+    assert.match(e.message, /the first worker launched two cells for item "A"/);
+    return true;
+  });
+});
+
+test("a lock holder whose first tick is still waiting on Postgres is waited for in real time before the limit counts down", async () => {
+  // Its cell starts only once its first tick has ended, a while after the check began, and moving its clock doesn't hurry that.
+  const fakes = three({ lock: true, tickEndsAtReal: 4_000 });
+  const { c, waited, real } = check(fakes);
+  const first = c.workers[0];
+  c.workers = [{ ...first, launched: () => (first.ticked() ? ["id-a"] : []) }, ...c.workers.slice(1)];
+  assert.deepEqual(await exactlyOneCell(c), { by: "first" });
+  assert.equal(real(), 4_000);
+  assert.ok(waited() < c.limitMs, `it waited ${waited()} ms of the workers' time`);
+});
+
+test("the wait for a first tick is bounded, and the check then fails at its limit", async () => {
+  const { c, waited, real } = check(three({ lock: true }), { tickWaitMs: 3_000 });
+  await assert.rejects(exactlyOneCell(c), /the first worker had not ticked/);
+  assert.equal(real(), 3_000);
+  assert.equal(waited(), 30_000);
+});
+
+test("with no worker holding the lock the check doesn't wait for a first tick", async () => {
+  const { c, real } = check(three({}), { limitMs: 2_000 });
+  await assert.rejects(exactlyOneCell(c), /none of the three workers held the worker lock/);
+  assert.equal(real(), 0);
 });

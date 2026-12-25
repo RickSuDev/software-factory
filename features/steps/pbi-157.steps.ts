@@ -502,6 +502,11 @@ async function runFor(world: object, ms: number): Promise<void> {
 
 /** How long the check that exactly one cell started waits for it, in the workers' time (PBI 812). */
 export const ONE_CELL_LIMIT_MS = 30_000;
+/**
+ * How long, in real time, the check waits for the lock holder's first tick to end before it counts down its limit, for
+ * a first tick the fake clock doesn't hold (PBI 812). Since #1009 the clock holds it, so this wait ends at once.
+ */
+export const ONE_CELL_TICK_WAIT_MS = 30_000;
 
 /**
  * The check that exactly one cell started for item `label` among the workers started together: each worker's name, its
@@ -518,7 +523,8 @@ export async function oneCellCheck(world: object, label: string, limitMs = ONE_C
     ticked: () => (w.running?.runs.get("scheduler tick") ?? 0) > 0,
     holdsLock: async () => (await lockSessions(w.app)).length > 0,
   }));
-  return { item, label, workers, limitMs, wait: (ms) => runFor(world, ms) };
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  return { item, label, workers, limitMs, wait: (ms) => runFor(world, ms), pause, tickWaitMs: ONE_CELL_TICK_WAIT_MS };
 }
 
 /** Fails when the worker module is missing, or when any worker threw at start, so a crashed worker never passes for an idle standby. */
@@ -688,7 +694,7 @@ When("three workers start at the same time", long, async function () {
     return;
   }
   await Promise.all([startOne(this), startOne(this), startOne(this)]);
-  // The winner may still be waiting on a slow database when the scenario looks for its cell, so the check waits (PBI 812).
+  // The check waits for the winner's first tick in real time and for its cell in the workers' time (PBI 812).
   w156(this).oneCell = async (name) => {
     started(c);
     await exactlyOneCell(await oneCellCheck(this, name));

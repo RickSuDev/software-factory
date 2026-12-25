@@ -6621,13 +6621,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   3 times since #681, which lets no scenario CI runs repeat one of the suite's own more than 3 times.
   #812 has the check in #157's scenario "Three workers started together leave exactly one working" wait for the winner's cell.
   The winner is the worker that took the worker lock.
-  The check moves the workers' fake clocks on a second at a time, for up to 30 seconds, and once it finds a cell it watches 5 seconds more,
+  It used to count the cells at once, and until #1009 the fake clock didn't wait for a worker's first scheduler tick,
+  so on a slow CI runner the winner could still be waiting on Postgres when the count ran.
+  #1009's `clock.hold` closed that race. The check guards it again for a first tick the clock doesn't hold:
+  it first waits in real time, for up to 30 seconds, until the worker holding the worker lock has ended a scheduler tick,
+  because moving the fake clocks on doesn't hurry a tick waiting on Postgres.
+  Then it moves the workers' fake clocks on a second at a time, for up to 30 seconds, and once it finds a cell it watches 5 seconds more,
   so a second worker's cell a scheduler tick later still fails it.
-  Before, it counted the cells at once, and on a slow CI runner the winner could still be waiting on Postgres.
-  It fails when more than one worker launched a cell for the item, naming each.
+  It counts cells, not workers, so it fails when more than one cell started for the item, by one worker or by several, naming each worker.
   It also fails when no cell had started by its limit, saying how long it waited, which worker held the worker lock in `pg_locks` or that none did, and whether that worker had ticked.
   `exactlyOneCell` in `src/bdd/one-cell-check.ts` holds it, and `src/bdd/one-cell-check.test.ts` covers it.
   #812's steps put a fault on the winner's proxy, so every answer Postgres sends it comes 1 second late.
+  Under that fault the workers tick every 3 seconds but poll and work through the outbox every 10 minutes, so each of those runs once and the scenarios stay short.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.

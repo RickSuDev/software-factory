@@ -9983,7 +9983,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
     The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
-    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
+    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).

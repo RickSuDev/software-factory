@@ -4813,6 +4813,30 @@ Feature: Export invoices to CSV
 
     and a server another scenario starts beside the run may take it (PBI 829).
 
+    A scenario that runs the cell engine runs it in a real git repo:
+
+    a bare origin holding main, for a signed-off run the run's branch with its feature file, and a checkout cloned from it.
+
+    Each cucumber worker builds that starting repo once,
+
+    the first time a scenario asks for it,
+
+    and every such scenario runs in a copy of its own, origin and checkout both,
+
+    so a commit, a branch or an edit one scenario makes never reaches the next, even when it failed (PBI 1136).
+
+    The copy is made with file copies, so it starts no git process.
+
+    The cell's git reads HEAD from the checkout's files rather than starting <code>git rev-parse HEAD</code>,
+
+    and asks git only when the files don't say it plainly.
+
+    It skips the history check before a push, and the check before a stage's commit, when HEAD is already the branch's tip on origin.
+
+    So a scenario that resumes at Green, whose agent makes one commit, and goes on to open its PR,
+
+    starts 27 git processes between its setup and the engine, where it started 66 on main at b668862.
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.

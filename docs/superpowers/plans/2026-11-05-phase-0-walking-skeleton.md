@@ -6599,6 +6599,16 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A port a BFF freed that another process took afterwards doesn't fail it,
   since a server another scenario starts beside the run may land there (PBI 829).
   `src/bdd/run-end-check.test.ts` covers it.
+  PBI 1136 has each cucumber worker build PBI 18's starting repo once.
+  `setUp` in `features/steps/pbi-18.steps.ts` builds it the first time a scenario asks for one, signed-off or fresh,
+  in a `pbi18-start-` temp directory the worker removes when it exits.
+  Each scenario gets a copy made with `cpSync`, origin, seed, checkout and fixtures,
+  with the checkout's and the seed's remote rewritten to the copy's own origin, so the copy starts no git process.
+  `recordStartingRepoBuild` in `features/support/starting-repo.ts` writes each build to `PBI1136_RECORDS` when that's set.
+  `headFromFiles` in `src/cell/git.ts` reads HEAD from `.git/HEAD` and the branch's loose ref or `packed-refs`,
+  and returns null for a `.git` file, an unborn branch, a symbolic ref or a reftable, so `shellGit` asks `git rev-parse HEAD` then.
+  `shellGit`'s `head` and `commitAll` use it, and `onTopOf` and `historyFrom` return at once when HEAD is already the tip they're given.
+  `src/cell/git.test.ts` covers it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,

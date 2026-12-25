@@ -11,6 +11,7 @@ import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuesti
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
+import { filedAsIs } from "../scheduler/main-break.ts";
 import { itemTextHash, splitUnanswered, type SplitDeps } from "../gate/split.ts";
 import { splitDoneComment, splitDoneKey, type DoneChild } from "../gate/split-done.ts";
 import { parentFinal } from "../core/final-stage.ts";
@@ -29,6 +30,7 @@ import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
 import { acceptanceUnfinished, keepRewrite, rewriteAsked, withdrawRewrites } from "../store/rewrites.ts";
+import { squashMessage } from "../core/skip-ci.ts";
 
 export const POLL_INTERVAL_MS = 300_000;
 
@@ -628,7 +630,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     const r = await readinessOf(fi);
     const out = await gate(fi, {
       readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
-      missingPermissions: r.missingPermissions,
+      missingPermissions: r.missingPermissions, filedForRedMain: await filedForRedMain(pool, sourceId, fi),
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
       recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),
@@ -704,6 +706,19 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // What short reads missed is listed, so the next poll lists from its cursor alone again.
   if (caughtUp !== undefined) await pool.query("update backlog_source set short_cursor = null, full_count = $2 where id = $1", [sourceId, caughtUp]);
   return { seen: listed.items.length, cursor: listed.cursor };
+}
+
+/**
+ * #1185: whether the factory filed `fi` as the bug item of a break on main, on this board, and its body is still the one
+ * it filed. An issue a person filed with the same body isn't a break's bug item, so it never holds.
+ */
+async function filedForRedMain(pool: pg.Pool, sourceId: string, fi: FactoryItem): Promise<boolean> {
+  const r = await pool.query<{ bug_body: string }>(
+    `select b.bug_body from main_break b join item charged on charged.id = b.item_id
+     where b.bug_external_id = $1 and charged.source_id = $2 and b.bug_body is not null`,
+    [fi.externalId, sourceId],
+  );
+  return r.rows.some((row) => filedAsIs(row.bug_body, fi.body));
 }
 
 /** The kind of the event that logs a re-queue after CI passed on the base (PBI 260). */
@@ -964,6 +979,12 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   const checked = await mergeChecked(pool, host, repo, prNumber, row, view.headSha, blocker === null, clock);
   if (!checked.merge) return;
   if (blocker !== null) return;
+  // #1132: a skip-CI marker in the PR's title or a commit's message would stop CI on main's squash commit, so the
+  // factory then sends that commit's subject and body itself, with no marker. The commits are read only once a merge is
+  // about to go ahead, so a poll of a PR that isn't ready costs no extra request. They're read before the attempt is
+  // logged and outside the row lock, so a failed read leaves no open attempt and holds no lock, and the next poll
+  // tries again.
+  const message = squashMessage(view.title ?? "", prNumber, await host.prCommitMessages(repo, prNumber));
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
     return !!cur && cur.state === row.state && !cur.held;
@@ -985,7 +1006,8 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: "the item was held or moved before the merge" } });
       return false;
     }
-    const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha });
+    if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker`);
+    const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha, ...(message ?? {}) });
     if (!res.merged) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: res.reason } });
       return false;

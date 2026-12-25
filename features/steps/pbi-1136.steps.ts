@@ -5,7 +5,8 @@
 //   features/support   a link to the suite's own, so its hooks, and features/support/starting-repo.ts, are the suite's.
 //   features/steps     the practice step file, PRACTICE_STEPS below, alone. It imports PBI 18's step file.
 //   node_modules, src, sop, policy, config, scripts   links to the repo's.
-// cucumber-js runs there with --parallel 1: one cucumber worker, the scenarios one after another.
+// cucumber-js runs there through the shared helper, src/bdd/nested-run.ts, with --parallel 1: one cucumber worker, the
+// scenarios one after another.
 //
 // What the test reads, all from the file PBI1136_RECORDS names:
 // - "build": each build of the starting repo, written by features/support/starting-repo.ts's recordStartingRepoBuild,
@@ -24,13 +25,13 @@
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, relative, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun } from "../../src/bdd/nested-run.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -261,29 +262,7 @@ async function runInOneWorker(world: object): Promise<Run> {
   env.PBI1136_RECORDS = records;
   env.PBI1136_GIT_LOG = gitLog;
   env.PATH = `${bin}${delimiter}${env.PATH ?? ""}`;
-  const report = join(dir, "report.ndjson");
-  const args = [
-    join(dir, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js"),
-    "--import", "features/support/**/*.ts",
-    "--import", "features/steps/**/*.ts",
-    "--format", `message:${report}`,
-    "--format", "progress",
-    "--parallel", "1",
-    "--force-exit",
-    feature,
-  ];
-  const { status, out } = await inNestedSlot(() => new Promise<{ status: number | null; out: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: string[] = [];
-    for (const s of [child.stdout!, child.stderr!]) s.on("data", (b: Buffer) => chunks.push(b.toString()));
-    const timer = setTimeout(() => child.kill("SIGKILL"), RUN_TIMEOUT_MS);
-    child.on("error", reject);
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ status: code, out: chunks.join("") });
-    });
-  }));
-  const text = existsSync(report) ? readFileSync(report, "utf8") : "";
+  const { status, out, report: text } = await nestedRun({ cwd: dir, paths: ["features/practice.feature"], env, timeoutMs: RUN_TIMEOUT_MS });
   const run: Run = {
     status,
     out,

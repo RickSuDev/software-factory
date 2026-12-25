@@ -12,6 +12,7 @@ import { httpCellApi } from "./api-client.ts";
 import { loadInputs, runCell } from "./engine.ts";
 import { fail, finish } from "./exit.ts";
 import { cloneRun, shellGit } from "./git.ts";
+import { RateLimitedCall, rateLimitedLine } from "./retry.ts";
 import { block, resumeOnImageSop } from "./sop-move.ts";
 import { SETUP_CACHE_ENV } from "./setup-cache.ts";
 
@@ -75,6 +76,8 @@ if (import.meta.main) {
   if (process.argv[2] === "credential") {
     credential(process.argv[3]).catch((e) => {
       console.error(e);
+      // #1167: git's stderr is all the cell sees of this process, so a rate-limit refusal goes there as one fixed line.
+      if (e instanceof RateLimitedCall) console.error(rateLimitedLine(e));
       process.exit(1);
     });
   } else {

@@ -18,21 +18,20 @@
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
 import { freePort } from "../../src/bdd/ports.ts";
 import type { StartedPg } from "../../src/bdd/pg-container.ts";
 import { standInDocker, type StandInContainer, type StandInDocker } from "../support/stand-in-docker.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun, type NestedRun as HelperRun } from "../../src/bdd/nested-run.ts";
 import { probe } from "../support/pbi-815-probe.ts";
 import { ownPostgres } from "./pbi-133.steps.ts";
-import { cleanEnv, run } from "./pbi-390.steps.ts";
+import { cleanEnv } from "./pbi-390.steps.ts";
 import { SetupError, takePort } from "./start-step.steps.ts";
 
-type Output = Awaited<ReturnType<typeof run>>;
+type Output = HelperRun;
 import { long } from "./pbi-8.steps.ts";
 
 const repo = process.cwd();
@@ -337,30 +336,13 @@ When("the PBI 133 scenario {string} runs", nested, async function (name: string)
   for (let i = 0; i < c.take; i++) {
     first.push(await takePort(c, await freePort(), tcpOther));
   }
-  const dir = mkdtempSync(join(tmpdir(), "pbi876-nested-"));
-  const report = join(dir, "report.ndjson");
-  const bin = join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const args = [
-    bin,
-    "--import", "features/support/**/*.ts",
-    "--import", "features/steps/**/*.ts",
-    "--format", `message:${report}`,
-    "--format", "progress",
-    "--parallel", "1",
-    "--force-exit",
-    "--name", `^${escape(name)}$`,
-    PBI133_FEATURE,
-  ];
   const env = { ...cleanEnv(null), PBI876_STAND_IN_DOCKER: "1", PBI876_FIRST_PICKS: first.join(",") };
-  try {
-    const out = await inNestedSlot(() => run(process.execPath, args, repo, env, NESTED_LIMIT_MS));
-    const r = readNested(existsSync(report) ? readFileSync(report, "utf8") : "", name);
-    console.log(`[pbi-876] "${name}": ${out.stopped ? "killed at its time limit" : `exit ${out.status}`}, ${r.verdict ?? "not run"}${r.failure ? `: ${r.failure.split("\n")[0]}` : ""}`);
-    assert.equal(r.count, 1, `the nested run ran "${name}" ${r.count} times:\n${tail(out.out)}`);
-    c.nested = { name, out, verdict: r.verdict, failure: r.failure };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // The shared helper (#681) loads the step files the scenario needs and takes one of the suite's nested-run slots.
+  const out = await nestedRun({ cwd: repo, paths: [PBI133_FEATURE], args: ["--name", `^${escape(name)}$`], env, timeoutMs: NESTED_LIMIT_MS });
+  const r = readNested(out.report, name);
+  console.log(`[pbi-876] "${name}": ${out.stopped ? "killed at its time limit" : `exit ${out.status}`}, ${r.verdict ?? "not run"}${r.failure ? `: ${r.failure.split("\n")[0]}` : ""}`);
+  assert.equal(r.count, 1, `the nested run ran "${name}" ${r.count} times:\n${tail(out.out)}`);
+  c.nested = { name, out, verdict: r.verdict, failure: r.failure };
   // "That scenario passes" is PBI 990's step too, worded alike; it hands over to this scenario's nested run.
   (this as { thatScenarioPasses?: () => void }).thatScenarioPasses = () => {
     const n = c.nested;

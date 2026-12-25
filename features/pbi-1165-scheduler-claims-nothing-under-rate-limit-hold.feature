@@ -6,7 +6,7 @@ Feature: The scheduler claims no item while GitHub's rate limit is short
   item. A new cell spends the very budget that is running out, on the board and on its PR, so the factory walks
   into GitHub's limit with fresh work.
   With this item, the scheduler claims nothing while a hold lasts on the installation it works for or on the owner's
-  board token: it starts no cell and changes no item, a Start now item included, and it logs one line naming the time
+  board token: it starts no cell and changes no item, a Start now item and the bug item of a red main included, and it logs one line naming the time
   the hold ends. Once that time has passed, it claims items in the usual order again.
   GitHub, the board, the cells and the clock are fakes the test controls, and the factory has one free WIP slot
   unless a scenario says otherwise. Scenarios tagged @db need Postgres, which each test starts for itself.
@@ -25,6 +25,16 @@ Feature: The scheduler claims no item while GitHub's rate limit is short
       And item "B" still has Start now set
       And no item was charged
       And the factory logs exactly one line about the hold, naming the reset at 14:30
+
+    @ac-1 @db
+    Scenario: While main is red, the scheduler does not claim the break's bug item under the hold either
+      Given commit "m3rg001" broke "main" and the factory filed bug item "BUG" for it
+      And item "BUG" of installation "acme" is Queued
+      And GitHub's last answer for installation "acme" reported a limit of 5000, 400 remaining and a reset at 14:30
+      And the time is 14:10
+      When the scheduler ticks once
+      Then no cell has started
+      And item "BUG" is "Queued"
 
     @ac-1 @db
     Scenario: At exactly 10% of the limit, the scheduler still claims nothing

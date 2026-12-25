@@ -45,6 +45,8 @@ export async function transitionItem(
   await clearBoardMiss(c, itemId, from, to);
   // A withdrawal fences the InProgress item's cell, so its attempts still started are stopped with it (PBI 574).
   if (from === "InProgress" && event === "withdrawn") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_WITHDRAWN);
+  // Taking an InProgress item off the board fences its cell the same way, so its started attempts stop too (PBI 583).
+  if (from === "InProgress" && event === "taken_off_board") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_TAKEN_OFF_BOARD);
   // A merge answers whatever the item waited on, so its open question closes unanswered and nobody is asked any more (PBI 194).
   if (from === "NeedsInput" && to === "Accepted") {
     await c.query("update question set closed_at = now() where item_id = $1 and answer is null and closed_at is null", [itemId]);
@@ -768,6 +770,12 @@ export async function closeStartedAttempts(
 
 /** The message on an attempt that was still started when its InProgress item was withdrawn to Abandoned (PBI 574). */
 export const ITEM_WITHDRAWN = "The item was withdrawn while this attempt ran, so the factory stopped it.";
+
+/**
+ * The message on an attempt that was still started when its InProgress item was taken off the board to NeedsInput
+ * (PBI 583). Its cell was fenced mid-attempt, so a later claim starts that stage afresh, as after ITEM_WITHDRAWN.
+ */
+export const ITEM_TAKEN_OFF_BOARD = "The item was taken off the board while this attempt ran, so the factory stopped it.";
 
 /** PBI 549: the number of times in a row an item's cell may die at one stage. The last sends the item to Failed. */
 export const CELL_DEATHS_TO_FAIL = 3;

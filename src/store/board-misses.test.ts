@@ -5,7 +5,8 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { BACK_ON_BOARD } from "../core/questions.ts";
 import { heldAgain, firstMiss, moveOffBoard, recordMiss } from "./board-misses.ts";
 import { withTx } from "./db.ts";
-import { claimNext, prWork, transitionItem } from "./items.ts";
+import { checkStalls, STALL_TIMEOUT_MS } from "../scheduler/stall.ts";
+import { claimNext, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, transitionItem } from "./items.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const system = { actor: "system", actorId: "unit" } as const;
@@ -87,6 +88,25 @@ describe("board misses", dbTest, () => {
     assert.equal(await state(id), "NeedsInput");
     assert.equal(await offBoard(id), null);
     assert.equal((await claim())?.itemId, id);
+  });
+
+  test("taking an InProgress item off the board stops its started attempts, so the stall check leaves its next claim alone", async () => {
+    const id = await item("1", "InProgress");
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const old = new Date(NOW.getTime() - 60 * 60_000);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, progress_at) values ($1, 'green', 1, 'started', $2)", [run, old]);
+    await moved(id);
+    const a = (await db.pool.query("select status, message from stage_run where run_id = $1", [run])).rows;
+    assert.deepEqual(a, [{ status: "stopped", message: ITEM_TAKEN_OFF_BOARD }]);
+    assert.notEqual(ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN);
+    assert.notEqual(ITEM_TAKEN_OFF_BOARD, LEASE_RAN_OUT);
+    assert.equal(await heldAgain(db.pool, id, system), true);
+    assert.equal((await claim())?.itemId, id);
+    const stalled = await checkStalls({ pool: db.pool, now: NOW, stallTimeoutMs: STALL_TIMEOUT_MS, exited: async () => false });
+    assert.deepEqual(stalled, []);
+    assert.equal(await state(id), "InProgress", "the fresh claim keeps its cell");
+    const tries = (await db.pool.query("select count(*)::int as n from stage_run where run_id = $1 and status = 'failed'", [run])).rows[0].n;
+    assert.equal(tries, 0, "no try is spent");
   });
 
   test("an item moved from InReview, held again, goes back to InReview", async () => {

@@ -3141,6 +3141,16 @@ describe("runCell", () => {
     assert.doesNotMatch(String(passed.message ?? ""), /went unread|no agent ran/);
   });
 
+  test("a carried Definition of Done line stays in address's carry when the claim ends for a restart (#980)", async () => {
+    const line = 'Definition of Done line 3 failed: The spec describes any behaviour this change adds.: judged, not run: the judge answered "failed": "the spec omits the retry"';
+    const h = harness({ nextStage: "address", lease: async () => ({ stop: false, restarting: true }), ctx: { prNumber: 7, retry: { stageId: "address", tried: 0, findings: [line] } },
+      script: (a) => (a.agent === "factory-pr-addresser" ? { text: "I'll wait for instructions." } : undefined) });
+    assert.equal(await h.run(), "restarting");
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address").at(-1)!.body;
+    assert.ok(failed.retryCarry.findings.includes(line), "the next claim's carry lost the line");
+    assert.ok(failed.retryCarry.findings.some((f: string) => /didn't finish/.test(f)), "the carry keeps the attempt's own finding");
+  });
+
   test("an address with no trusted review text that carries a failed Definition of Done line runs the PR addresser on it, and posts nothing (#980)", async () => {
     const line = "Definition of Done line 3 failed: The spec describes any behaviour this change adds.: judged, not run: the judge answered \"failed\": \"the spec omits the retry\"";
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, retry: { stageId: "address", tried: 1, findings: [line] } } });

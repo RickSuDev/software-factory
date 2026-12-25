@@ -1963,6 +1963,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // reported failed, with the tries spent and its findings, and the next claim runs the stage's next attempt. That holds
   // for a pass back to green from open-pr, pr-review or address too: the run stays at that stage, and `/context` hands
   // the next claim green's carry when green's failed attempt is the run's last.
+  // #980: the failed Definition of Done lines address's last check left, kept for the addresser's brief until a newer
+  // check replaces them, so an attempt that fails for another reason doesn't drop them, nor does a claim that ends
+  // for a drain or a restart: they go into address's carry with the attempt's own findings.
+  let owed: string[] = [];
   const attempts = async (stageId: StageId, tries: number, body: (attempt: number, findings: string[]) => Promise<string[]>,
     from = carriedOver(stageId)) => {
     let findings = from.findings;
@@ -1977,7 +1981,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #756: what the attempt found is why it failed, unless its agent's call failed or ran out its time limit.
       if (current) current.failure = { findings, ...current.failure };
       if (i + 1 < tries && (await endsAtAttempt())) {
-        if (current) current.retryCarry = { tried: i + 1, findings };
+        if (current) current.retryCarry = { tried: i + 1, findings: stageId === "address" && !findings.some(isDodFinding) ? [...new Set([...owed, ...findings])] : findings };
         await end("failed");
         throw new Restarting("the factory drains or a restart is being prepared, so the stage's next attempt waits for the next claim");
       }
@@ -3421,9 +3425,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #808: a thread's trusted comments only. `seen` is kept in these, so a reply from someone off the allowlist inside
     // a trusted thread never counts as a comment left since, and never runs the addresser.
     const trustedCount = (id: string) => comments.filter((c) => c.threadId === id).length;
-    // #980: the failed Definition of Done lines the last check left, kept for the addresser's brief until a newer check
-    // replaces them, so an attempt that fails for another reason doesn't drop them.
-    let owed: string[] = [];
     const findings = await attempts("address", retriesOf("address") + 1, async (attempt, last) => {
       const w = waited;
       waited = null;

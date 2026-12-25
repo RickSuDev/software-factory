@@ -3530,9 +3530,9 @@ stateDiagram-v2
 
       and this stage hands the PR back once its review passes (PBI 258).
 
-      An address attempt that carries a failed Definition of Done line from the last attempt still runs the PR addresser,
+      An address attempt that carries findings from an earlier attempt, such as a failed Definition of Done line, still runs the PR addresser,
 
-      with the line's finding and the judge's answers in its brief,
+      with each finding, and the judge's answers on a failed line, in its brief,
 
       and posts nothing on the PR when no trusted comment waits.
 

@@ -53,6 +53,7 @@ export type WorkerDeps = {
   /**
    * #826: the rate-limit tracker the App's requests feed, and the installation `repoHost` goes to. Each board's poll is
    * held back by its source's installation, and the scheduler's CI reads by `installation`. Unset, nothing holds them.
+   * #1165: the scheduler claims nothing while `installation` or any source's owner's board token is held.
    */
   rateLimits?: GitHubRateLimits;
   installation?: string;
@@ -376,12 +377,15 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   let check: unknown;
   let pending = Promise.resolve();
   let lock: Awaited<ReturnType<typeof lockConnection>> | undefined;
+  let stopSharing: (() => void) | undefined;
 
   // A prepared restart holds back the tick, which runs here, so a worker restarted on its own clears it too (PBI 140).
   // A standby clears it as well: the restart was meant to end once the worker process came back.
   await clearRestartOnStart(d.pool);
   // A takeover under way finishes first, so the timers it sets are cleared after it.
   const halt = async () => {
+    // First, so a worker that stopped, lost its lock or failed to start reads the shared holds no more (#1184).
+    stopSharing?.();
     clock.clearTimeout(retry);
     await pending;
     clock.clearTimeout(retry);
@@ -520,6 +524,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     }, d.lockRetryMs ?? LOCK_RETRY_MS);
   };
 
+  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
+  stopSharing = d.rateLimits?.share();
   try {
     if (await held.tryLock()) {
       state = "holding";
@@ -573,6 +579,9 @@ function jobs(
     passing = p.catch(() => {});
     return p;
   };
+  // #1165: a new cell spends the board token of the owner of each user's board as well as the installation's budget, so
+  // a hold on any source's board token stops the tick claiming, as a hold on the installation does.
+  const boardTokens = [...new Set(d.sources.flatMap((s) => (s.board ? [s.board] : [])))];
   const schedulerPass = async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
@@ -581,7 +590,7 @@ function jobs(
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
-        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation } } : {}),
+        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation, boards: boardTokens } } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -732,8 +741,6 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
   const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
-  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
-  rateLimits.share();
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");

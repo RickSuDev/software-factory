@@ -1472,6 +1472,12 @@ stateDiagram-v2
 
     and the item is claimed as before (#596).
 
+    While the installation or the owner's board token has 10% or less of its GitHub rate limit left,
+
+    or a refusal's wait stands, the scheduler claims no item until the reset,
+
+    a Start now item and the bug item of a red main included.
+
     An item that a final-stage item depends on,
 
     directly or through other items,
@@ -2042,7 +2048,9 @@ stateDiagram-v2
 
     and a code problem goes to the PBI's repo.
 
-    There the factory reads every open issue in the repo
+    There the factory reads every open issue in the repo,
+
+    the ones this Retro filed for its earlier improvements included,
 
     and every closed issue carrying the <code>retro</code> label,
 
@@ -9644,7 +9652,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal's wait is kept in the database as well, so the worker, the API and the cell API each keep to a wait GitHub announced to any of them.
     Background reads, the board poll and the CI reads of the poller and the scheduler, are deferred while an installation is near its limit, with 10% or less of it left, until the reset, and while a refusal's wait stands.
     A deferred read sends GitHub nothing and changes no item: the board poll moves, withdraws and charges nothing, an In review item stays In review, and the scheduler passes over the items waiting on CI as it does while CI still runs.
-    The worker logs one line per hold, naming the installation, what is left and the reset time.
+    While either budget is held so, the installation's or the owner's board token's, the scheduler claims no item at all, a Start now item and a red main's bug item included, since a new cell spends the very budget that is running out (#1165).
+    It starts no cell and changes no item, and once the reset has passed it claims in the usual order.
+    The worker logs one line per hold, naming the installation or the board token, what is left and the reset time.
     A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
     Once GitHub says the installation's rate limit is reached, by a refusal with nothing left or a <code>retry-after</code>, the cell API sends GitHub nothing until the reset and answers 503 with an error that says GitHub's rate limit was reached and names the reset time.
     The cell waits and tries again, as it does for any 5xx.

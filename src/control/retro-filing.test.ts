@@ -518,6 +518,26 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(t.issues.length, 2, "a retro PBI is filed");
   });
 
+  test("a later improvement with the same problem as one this Retro filed comments on that retro PBI, and files nothing (#666)", async () => {
+    const later: RetroImprovement = { ...imp, text: "Self Review let a lint break through", stage: "Self Review", record: "Self Review round 1 findings" };
+    const id = await recorded([imp, later]);
+    await db.pool.query("update item set final_stage = 'Done' where id = $1", [id]);
+    const t = fake();
+    const seen: number[][] = [];
+    const d = deps(t, [1000]);
+    await fileDueRetros({ ...d, covering: async (i, c) => (seen.push(c.map((x) => x.number)), d.covering(i, c)) });
+    assert.deepEqual(seen, [[1000]], "the first improvement weighs nothing, and the second weighs the first's retro PBI");
+    assert.equal(t.issues.length, 1);
+    assert.equal(t.issues[0].comments.length, 1);
+    for (const s of [later.text, "Self Review stage", later.record]) assert.ok(t.issues[0].comments[0].includes(s), s);
+    const view = await retroView(db.pool, id);
+    assert.ok(view.state === "recorded");
+    assert.deepEqual(view.canBeImproved.map((x) => x.pbi && [x.pbi.action, x.pbi.number]), [["filed", 1000], ["commented", 1000]]);
+    await fileRetro(d, id);
+    assert.equal(t.issues.length, 1);
+    assert.equal(t.issues[0].comments.length, 1, "handled again, it comments nothing new");
+  });
+
   test("the coverage check asks about every candidate in one call, however many there are (PBI 547)", async () => {
     const candidates = Array.from({ length: 201 }, (_, n) => ({ ...issue(n + 1), labels: [] }));
     const calls: AgentArgs[] = [];

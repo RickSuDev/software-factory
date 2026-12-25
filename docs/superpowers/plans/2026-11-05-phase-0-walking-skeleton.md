@@ -1732,6 +1732,12 @@ A task that touches one of them follows this section and does not restate it.
       so the tracker records GitHub's 304 and its rate-limit headers, not the remembered answer's.
       `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
       The tracker logs one line per hold, naming the installation, what is left and the reset time.
+      #1165: `scopeHold` answers the hold on a `RateLimitScope`'s installation, its `board` key or any of its `boards` keys, each an owner's board token, whichever ends latest.
+      The worker's tick passes `boards`, the `board` key of every source on a user's board, so a hold on any owner's board token alone stops it claiming.
+      While it answers one, `tick` returns before `startNext`, so no item is claimed, a Start now item and a red main's bug item included, and no item changes.
+      The first tick after the reset claims in the usual order.
+      A board token's line names the owner's board token, not an installation, and every hold's line says the scheduler claims no item.
+      The worker prints `RATE_LIMIT_CLAIM_LINE` as it starts.
       A held poll returns before it lists the board, so no item moves.
       A held tick reads no CI on merged or Failed items, and passes over every item waiting on CI, as `waitingOnCi` does while CI runs.
       `limitReached` holds the cell API only once GitHub says the limit is reached:
@@ -10130,7 +10136,8 @@ from spec §6 rows 1 to 7:
 - The sweep claims each due Retro by moving `filing_due_at` past the filing, as the Retro sweep does.
   `fileRetro` handles one item's Retros at once, and files nothing an earlier handling did.
 - `repoFor` sends a `process` improvement to the factory's repo and a `code` one to the item's.
-  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less those this Retro filed for its other improvements and the issue of the item the Retro is on.
+  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less the issue of the item the Retro is on.
+  Since #666 a retro PBI this Retro filed for an earlier improvement stays a candidate, so a later improvement with the same problem gets `retroComment` on it, naming its own stage and record, and nothing is filed; the marker still finds an improvement's own filed but unrecorded PBI first.
   `agentCovering` asks about every candidate in one call, and an ordinary open issue gets 200 characters of body in the prompt, a `retro` one 800.
   A closed issue without `retro` is never a candidate.
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.

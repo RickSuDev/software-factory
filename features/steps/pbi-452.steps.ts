@@ -20,7 +20,8 @@
 //     factory's repo's spec as the spec in this checkout reads, unless a scenario sets a file's text on main (or its
 //     absence) itself, which then wins for that path.
 // - deps.covering answers, of the candidates it's given, the issues a scenario says cover the improvement's text,
-//   whatever their labels or state. deps.writer replies with one JSON object, {"title", "body", "acceptanceCriteria"},
+//   whatever their labels or state, and (PBI 666) each issue whose body holds the text of a problem a scenario says is
+//   the same problem; it records each question it is asked. deps.writer replies with one JSON object, {"title", "body", "acceptanceCriteria"},
 //   whatever it is asked, and records each request with the repo it is for.
 // - A retro PBI or a comment "describes" an improvement when its body holds the improvement's text, says its kind and
 //   stage when asked, and names its record. It "links back" or "links to" issue N in a repo when its body holds that
@@ -74,11 +75,19 @@ type Ctx = {
    * to refuse the call, as GitHub refusing it for the rate limit.
    */
   gate?: (repo: string, method: string) => void;
+  /** PBI 666: improvement text to the texts a scenario says are the same problem; an issue describing one covers the others. */
+  same: Map<string, Set<string>>;
+  /** PBI 666: each coverage question the factory asked, the improvement's text with the candidates it weighed. */
+  weighed: { text: string; candidates: RetroIssue[] }[];
+  /** PBI 666: the repo whose next filed issue the worker stops after, before it records the filing. */
+  stopAfterFiling?: string;
+  /** PBI 666: the worker stopped, so every call it makes fails until the next sweep. */
+  stopped?: boolean;
 };
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi452?: Ctx };
-  w.pbi452 ??= { factoryRepo: "", optInLabel: "", repos: new Map(), covers: new Map(), writes: [], seq: 0 };
+  w.pbi452 ??= { factoryRepo: "", optInLabel: "", repos: new Map(), covers: new Map(), writes: [], seq: 0, same: new Map(), weighed: [] };
   return w.pbi452;
 }
 
@@ -94,18 +103,24 @@ export function repo(world: object, name: string): Repo {
 
 export function tracker(world: object): RetroTracker {
   const c = ctx(world);
+  const stoppedGuard = () => {
+    if (c.stopped) throw new Error("the worker stopped");
+  };
   const t: RetroTracker = {
     async issuesWithLabel(name, label) {
+      stoppedGuard();
       return [...repo(world, name).issues.values()]
         .filter((i) => i.labels.includes(label))
         .map(({ repo: r, number, title, body, open, labels, closedAs }) => ({ repo: r, number, title, body, open, labels: [...labels], ...(closedAs ? { closedAs } : {}) }));
     },
     async openIssues(name) {
+      stoppedGuard();
       return [...repo(world, name).issues.values()]
         .filter((i) => i.open)
         .map(({ repo: r, number, title, body, open, labels, closedAs }) => ({ repo: r, number, title, body, open, labels: [...labels], ...(closedAs ? { closedAs } : {}) }));
     },
     async fileIssue(name, { title, body, labels }) {
+      stoppedGuard();
       const r = repo(world, name);
       if (r.refuse > 0) {
         r.refuse--;
@@ -113,24 +128,34 @@ export function tracker(world: object): RetroTracker {
       }
       const number = 1000 + r.issues.size;
       r.issues.set(number, { repo: name, number, title, body, open: true, labels: [...labels], comments: [], filed: true, seq: ++c.seq });
+      // PBI 666: the worker stops once the issue is on the repo, before the filing is recorded.
+      if (c.stopAfterFiling === name) {
+        c.stopAfterFiling = undefined;
+        c.stopped = true;
+        throw new Error("the worker stopped after filing the issue");
+      }
       return number;
     },
     async comment(name, number, body) {
+      stoppedGuard();
       const i = repo(world, name).issues.get(number);
       if (!i) throw new Error(`no issue ${number} in ${name}`);
       i.comments.push(body);
     },
     async label(name, label) {
+      stoppedGuard();
       const l = repo(world, name).labels.get(label);
       return l ? { ...l } : null;
     },
     async createLabel(name, label) {
+      stoppedGuard();
       const r = repo(world, name);
       if (r.labels.has(label.name)) throw new Error(`${name} already has the label ${label.name}`);
       r.labels.set(label.name, { ...label });
       r.created.push({ ...label });
     },
     async readFile(name, path) {
+      stoppedGuard();
       const r = repo(world, name);
       if (r.files.has(path)) return r.files.get(path) ?? null;
       if (path === SPEC_PATH && name === c.factoryRepo) return readFileSync(new URL(`../../${SPEC_PATH}`, import.meta.url), "utf8");
@@ -172,17 +197,26 @@ export function deps(world: object): RetroFilingDeps {
     // One board maps both repos and picks work up by the factory's opt-in label, as the factory's own board does.
     boardFor: async () => ({ optInLabel: c.optInLabel, add: async () => {} }),
     tracker: tracker(world), writer: writer(world), model: "claude-opus-5-5", mergedDiff: c.mergedDiff,
-    covering: async (imp: RetroImprovement, candidates: RetroIssue[]) =>
-      candidates.filter((i) => c.covers.get(`${i.repo}#${i.number}`)?.has(imp.text)).map((i) => i.number),
+    covering: async (imp: RetroImprovement, candidates: RetroIssue[]) => {
+      c.weighed.push({ text: imp.text, candidates: candidates.map((i) => ({ ...i })) });
+      // PBI 666: an issue whose body describes a problem a scenario says is the same as this one covers it too.
+      const same = [...(c.same.get(imp.text) ?? [])];
+      return candidates.filter((i) => c.covers.get(`${i.repo}#${i.number}`)?.has(imp.text) || same.some((t) => i.body.includes(t)))
+        .map((i) => i.number);
+    },
   };
 }
 
 // The filing sweep, after each of PBI 451's Retro sweeps in a PBI 452 scenario.
 onSweep.push(async (world) => {
-  if ((world as { pbi452?: Ctx }).pbi452) await fileDueRetros(deps(world));
+  const c = (world as { pbi452?: Ctx }).pbi452;
+  if (!c) return;
+  // A new sweep is a worker that runs again after a stop (PBI 666).
+  c.stopped = false;
+  await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or (@pbi-1167 and @ac-3)" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666 or (@pbi-1167 and @ac-3)" }, function () {
   ctx(this);
 });
 

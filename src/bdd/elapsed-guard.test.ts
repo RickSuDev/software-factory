@@ -313,3 +313,55 @@ test("an allowlisted file counts every kind of break together", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("a race against a sleep, or a function that wraps one, a wait helper's short limit, a named deadline and a loop that counts its sleeps are short waits", () => {
+  const forms: [string, number][] = [
+    ["await Promise.race([exited, sleep(5_000)]);", 1],
+    ["const late = () => sleep(5_000);\nawait Promise.race([exited, late()]);", 2],
+    ["await Promise.race([exited, new Promise((resolve) => setTimeout(() => resolve('late'), 10_000))]);", 1],
+    ["const done = await Promise.race([calls, new Promise((r) => { timer = setTimeout(r, 15_000, 'late'); })]);", 1],
+    ["await waitFor(() => done, 10_000);", 1],
+    ["const WAIT_MS = 5_000;\nconst until = Date.now() + WAIT_MS;", 2],
+    ["for (let i = 0; i < 50 && !done; i++) await sleep(100);\nassert.ok(done);", 1],
+  ];
+  for (const [code, line] of forms) assert.deepEqual(shortWaits(code).map((w) => w.line), [line], code);
+});
+
+test("a date built from the clock, a time compared with the clock, a wait helper's name nothing awaits, a loop that runs its count through, or a retry around a polling loop is no short wait", () => {
+  for (const code of [
+    "const at = new Date(Date.now() + 1000);",
+    "assert.ok(ended.getTime() <= Date.now() + slack);",
+    "assert.ok(waitBefore(2) > 0);",
+    "for (let i = 0; i < 3; i++) await sleep(100);",
+    "for (let i = 0; i < 1000 && !done; i++) await sleep(100);",
+    "for (let attempt = 0; attempt < 5; attempt++) {\n  for (let i = 0; i < 1000 && !up; i++) await sleep(100);\n  if (up) return;\n}",
+  ]) assert.deepEqual(shortWaits(code), [], code);
+});
+
+test("a timer that resolves through an arrow, sits in a block, or comes from timers/promises under another name, then an assertion, is a fixed sleep", () => {
+  const assertAfter = (sleep: string) => sleepAsserts(`${sleep}\nassert.ok(world.done);`);
+  assert.deepEqual(assertAfter("await new Promise((r) => setTimeout(r, 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((resolve) => setTimeout(() => resolve(), 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((r) => { setTimeout(r, 500); });"), [1]);
+  assert.deepEqual(assertAfter("import { setTimeout as pause } from 'node:timers/promises';\nawait pause(500);"), [2]);
+  // A timer that resolves one side of a race is the race's limit, not a sleep.
+  assert.deepEqual(assertAfter("const code = await Promise.race([exited, new Promise((resolve) =>\n  setTimeout(() => resolve('late'), 10_000))]);"), []);
+});
+
+test("a polling loop that sleeps and then asserts it is still inside its 60 second deadline is no fixed sleep", () => {
+  const poll = 'const end = Date.now() + 60_000;\nwhile (!done) {\n  await sleep(100);\n  assert.ok(Date.now() < end, "gave up after 60 seconds");\n}';
+  assert.deepEqual(sleepAsserts(poll), []);
+  assert.deepEqual(shortWaits(poll), []);
+  assert.deepEqual(sleepAsserts("do {\n  await sleep(100);\n  assert.ok(Date.now() < end);\n} while (!done);"), []);
+  assert.deepEqual(sleepAsserts("for (let i = 0; !done; i++) {\n  await sleep(100);\n  assert.ok(i < 600);\n}"), []);
+  // A loop over items runs no polls: a sleep in it, then an assertion, is a fixed sleep.
+  assert.deepEqual(sleepAsserts("for (const x of items) {\n  await sleep(100);\n  assert.ok(x.done);\n}"), [2]);
+});
+
+test("TypeScript's non-null `!` or an index on the earlier reading, or a `!` before a division, hides no clock check", () => {
+  assert.deepEqual(clockChecks("assert.ok(Date.now() - c.startedAt! < 5_000);"), [1]);
+  assert.deepEqual(clockChecks("assert.ok(Date.now() - times[0] < 5_000);"), [1]);
+  assert.deepEqual(clockChecks("assert.ok(Date.now() - times[0]!.at < 5_000);"), [1]);
+  assert.deepEqual(clockChecks("const s = d.timeoutMs! / 1_000;\nassert.ok(Date.now() - from < 1500);"), [2]);
+  assert.deepEqual(clockChecks("assert.ok(Date.now() - a !== b);"), []);
+});

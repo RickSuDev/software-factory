@@ -18,9 +18,14 @@
 //   that polls until a deadline isn't one. The earlier reading may be a method's, such as `since.getTime()`.
 // - A step definition or unit test holds a short wait when it gives up waiting after less than 60 real seconds, as
 //   `timers` reads a wait: a deadline, a timer that rejects, `AbortSignal.timeout`, a `timeout` or `timeoutMs` option
-//   such as `{ timeout: 5_000 }`, or a polling loop whose condition holds its deadline. A wait on a fake clock is none.
+//   such as `{ timeout: 5_000 }`, or a polling loop whose condition holds its deadline; or as #1211's `checkSource`
+//   reads one that gives up early: a race against a sleep or timer, or against a function of the file's own that
+//   sleeps, a short limit given to a wait helper, a deadline kept in a named constant, or a loop that counts its
+//   sleeps. A date built from `Date.now()` is no wait, and a wait on a fake clock is none.
 // - A step definition sleeps before an assertion when it sleeps for a fixed real time and then asserts something in
-//   the same block. A sleep that is the bare body of a polling loop isn't one.
+//   the same block: `sleep`, `delay` or a name the file imports `node:timers/promises`'s `setTimeout` under, or a
+//   `setTimeout` that resolves an awaited promise, in its statement or its block. A sleep that is the body of a
+//   polling loop, bare or straight in its block, isn't one, nor is a timer in a `Promise.race`.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
 // Each such break of the rule is a finding naming the file and its line, with what to use in its place.
 //
@@ -32,6 +37,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { checkSource } from "../testing/wait-check.ts";
 
 export const ALLOWLIST_FILE = "src/bdd/elapsed-guard-allowlist.json";
 
@@ -203,7 +209,9 @@ function blank(code: string): string {
         last = code.slice(i, j);
         i = j;
       } else {
-        if (!/\s/.test(c)) last = c;
+        // A `!` after a name or a closing bracket is TypeScript's non-null `!`, `d.timeoutMs! / 1_000`, after which a
+        // `/` divides.
+        if (!/\s/.test(c) && !(c === "!" && /[\w$)\]]$/.test(last))) last = c;
         i++;
       }
     }
@@ -269,8 +277,10 @@ export function clockChecks(code: string): number[] {
   const readings = new Set<string>();
   for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.])(${ID})\s*=\s*${NOW}\s*(?=[;,)}\n]|$)`, "g"))) readings.add(m[1]);
   const later = readings.size ? `|(?<![\\w$.])(?:${[...readings].map(esc).join("|")})` : "";
-  // The earlier reading may be a name, a property, or a method's reading of one, such as `since.getTime()`.
-  const diff = String.raw`(?:${NOW}${later})\s*-\s*${ID}(?:\(\s*\))?(?:\.${ID}(?:\(\s*\))?)*`;
+  // The earlier reading may be a name, a property, an index, or a method's reading of one, such as `since.getTime()`,
+  // each with TypeScript's non-null `!`, such as `c.startedAt!` or `times[0]!`.
+  const part = String.raw`(?:\(\s*\))?(?:!(?!=)|\[[^\[\]]*\])*`;
+  const diff = String.raw`(?:${NOW}${later})\s*-\s*${ID}${part}(?:\.${ID}${part})*`;
   const names = new Set<string>();
   const props = new Set<string>();
   for (const m of text.matchAll(new RegExp(String.raw`(?:(\.)|(?<![\w$.]))(${ID})\s*(?::\s*number\s*)?=(?![=>])\s*${WRAP}${diff}`, "g"))) {
@@ -383,22 +393,54 @@ function args(text: string, open: number): { text: string; at: number }[] {
  */
 const GIVES_UP = /\breject\b|\bthrow\b/;
 /** A timer's callback that only resolves a promise: a name, or an arrow that calls one with nothing. */
-const RESOLVES = new RegExp(String.raw`^\s*(?:${ID}|\(\s*\)\s*=\s*${ID}\s*\(\s*\))\s*$`);
+const RESOLVES = new RegExp(String.raw`^\s*(?:${ID}|\(\s*\)\s*${ID}\s*\([^()]*\))\s*$`);
+/** An `import { setTimeout as pause } from "node:timers/promises"`: the names the file sleeps under. */
+const TIMERS_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?timers\/promises["']/g;
 
-type Timer = { at: number; ms: number; kind: "gives-up" | "sleep" };
+/** A timer: where it is, its time, its kind, and, for a sleep in a promise's block, where the awaited promise opens. */
+type Timer = { at: number; ms: number; kind: "gives-up" | "sleep"; awaitedAt?: number };
 
 /**
  * Each real timer in the code with a fixed time: a wait that gives up after it, or a fixed sleep. A wait that gives up
  * is a deadline kept in a name, `const deadline = Date.now() + 10_000`, a `setTimeout` whose callback rejects or
- * throws, a `setTimeout` that resolves one side of a `Promise.race`, an `AbortSignal.timeout(...)`, a `timeout` or `timeoutMs` option, such as `{ timeout: 5_000 }`, or a polling loop
- * whose condition holds its deadline, `while (Date.now() < start + 10_000)`. A fixed sleep is
- * an awaited `sleep(...)` or `delay(...)`, a one-argument `setTimeout(...)` of `node:timers/promises`, or an awaited
- * promise that a `setTimeout` resolves, unless it is the bare body of a polling loop. A time not written in number
+ * throws, an `AbortSignal.timeout(...)`, a `timeout` or `timeoutMs` option, such as `{ timeout: 5_000 }`, or a polling
+ * loop whose condition holds its deadline, `while (Date.now() < start + 10_000)`. A timer in a `Promise.race` is left
+ * to `checkSource`, which reads it with the race. A fixed sleep is an awaited `sleep(...)` or `delay(...)`, or a name
+ * the file imports `node:timers/promises`'s `setTimeout` under, a one-argument `setTimeout(...)` of
+ * `node:timers/promises`, or a `setTimeout` that resolves an awaited promise, in its statement or its block, unless it
+ * is the body of a polling loop, bare or in its block. A time not written in number
  * literals, such as a name, gives no wait that gives up, as its length can't be told. A fake clock's move, such as
  * `clock.tickAsync(5_000)` or `t.mock.timers.tick(5_000)`, is none of these.
  */
-function timers(text: string): Timer[] {
+function timers(text: string, code: string): Timer[] {
   const out: Timer[] = [];
+  /** Each `Promise.race(...)`'s range: `checkSource` reads a timer in one as a wait that gives up. */
+  const races = [...text.matchAll(/\bPromise\s*\.\s*race\s*\(/g)].map((m) => {
+    const open = m.index + m[0].length - 1;
+    const shut = closing(text, open);
+    return { from: open, to: shut < 0 ? text.length : shut };
+  });
+  const inRace = (at: number) => races.some((r) => r.from < at && at < r.to);
+  /**
+   * Where the timer at `at` is awaited, or -1: at the timer itself when its statement awaits, or at the `new Promise`
+   * whose block it sits in when that promise is awaited.
+   */
+  const awaited = (at: number) => {
+    if (/\bawait\b/.test(statement(at))) return at;
+    const brace = unmatchedBrace(text, at);
+    if (brace < 0) return -1;
+    const opened = new RegExp(String.raw`\bnew\s+Promise\s*(?:<[^<>]*>)?\s*\(\s*(?:\([^()]*\)|${ID})\s*$`).exec(text.slice(0, brace));
+    return opened !== null && /\bawait\b/.test(statement(opened.index)) ? opened.index : -1;
+  };
+  // The names the file imports `node:timers/promises`'s `setTimeout` under, as sleeps. The imported module's name is a
+  // string, which `blank` wiped, so the import is read in the code as written.
+  const sleeps = new Set(["sleep", "delay"]);
+  for (const m of code.matchAll(TIMERS_IMPORT)) {
+    for (const spec of m[1].split(",")) {
+      const alias = /^\s*setTimeout\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(spec);
+      if (alias) sleeps.add(alias[1]);
+    }
+  }
   /** The statement around `at`: from the last `;`, `{` or `}` before it to the next `;`. */
   const statement = (at: number) => {
     const before = Math.max(text.lastIndexOf(";", at), text.lastIndexOf("{", at), text.lastIndexOf("}", at));
@@ -452,22 +494,58 @@ function timers(text: string): Timer[] {
     const a = args(text, m.index + m[0].length - 1);
     if (a.length === 1) {
       const ms = evalMs(a[0].text);
-      if (ms !== undefined && /\bawait\b/.test(statement(m.index))) out.push({ at: m.index, ms, kind: "sleep" });
+      const from = awaited(m.index);
+      if (ms !== undefined && from >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: from });
       continue;
     }
-    if (a.length < 2) continue;
+    // A timer in a race is a wait that gives up, which `checkSource` reads with the race.
+    if (a.length < 2 || inRace(m.index)) continue;
     const ms = evalMs(a[1].text);
     if (ms === undefined) continue;
     if (GIVES_UP.test(a[0].text)) out.push({ at: m.index, ms, kind: "gives-up" });
-    else if (RESOLVES.test(a[0].text) && /\bPromise\s*\.\s*race\b/.test(statement(m.index))) out.push({ at: m.index, ms, kind: "gives-up" });
-    else if (RESOLVES.test(a[0].text) && /\bawait\b/.test(statement(m.index))) out.push({ at: m.index, ms, kind: "sleep" });
+    else if (RESOLVES.test(a[0].text) && awaited(m.index) >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: awaited(m.index) });
   }
-  for (const m of text.matchAll(/\bawait\s+(?:sleep|delay)\s*\(/g)) {
+  const sleepCall = new RegExp(String.raw`\bawait\s+(?:${[...sleeps].map(esc).join("|")})\s*\(`, "g");
+  for (const m of text.matchAll(sleepCall)) {
     const a = args(text, m.index + m[0].length - 1);
     const ms = a.length === 1 ? evalMs(a[0].text) ?? (/^\s*[A-Z][A-Z0-9_]*\s*$/.test(a[0].text) ? Number.NaN : undefined) : undefined;
     if (ms !== undefined) out.push({ at: m.index, ms, kind: "sleep" });
   }
-  return out.filter((t) => t.kind !== "sleep" || !loopBody(text, t.at)).sort((x, y) => x.at - y.at);
+  return out.filter((t) => t.kind !== "sleep" || !(loopBody(text, t.at) || loopBlock(text, t.at))).sort((x, y) => x.at - y.at);
+}
+
+/** The offset of the innermost `{` still open at `at`, or -1. */
+function unmatchedBrace(text: string, at: number): number {
+  let depth = 0;
+  for (let k = at - 1; k >= 0; k--) {
+    if (text[k] === "}") depth++;
+    else if (text[k] === "{" && depth-- === 0) return k;
+  }
+  return -1;
+}
+
+/**
+ * Whether the offset `at` sits straight in the block of a polling loop: a `while`, a `do`, or a `for` with a
+ * condition, `for (...; ...; ...)`. A sleep there waits a turn of the loop, which checks what it waits for, maybe with
+ * an assertion that it is still inside its deadline, so it is no fixed sleep. A `for ... of` or `for ... in` block
+ * runs over its items, and isn't one.
+ */
+function loopBlock(text: string, at: number): boolean {
+  const brace = unmatchedBrace(text, at);
+  if (brace < 0) return false;
+  let k = brace - 1;
+  while (k >= 0 && /\s/.test(text[k])) k--;
+  if (/(?:^|[^\w$])do$/.test(text.slice(Math.max(0, k - 2), k + 1))) return true;
+  if (text[k] !== ")") return false;
+  let depth = 0;
+  for (; k >= 0; k--) {
+    if (text[k] === ")") depth++;
+    else if (text[k] === "(" && --depth === 0) break;
+  }
+  const head = text.slice(k + 1, brace);
+  const keyword = /\b(while|for(?:\s+await)?)\s*$/.exec(text.slice(Math.max(0, k - 16), k));
+  if (!keyword) return false;
+  return keyword[1] === "while" || head.includes(";");
 }
 
 /**
@@ -489,36 +567,52 @@ function loopBody(text: string, at: number): boolean {
   return /\b(?:while|for)\s*$/.test(text.slice(Math.max(0, k - 10), k));
 }
 
-/** A short wait the guard turned down: its line, and how long it waits before it gives up. */
-export type ShortWait = { line: number; ms: number };
+/** A short wait the guard turned down: its line, and how long it waits before it gives up, when that is known. */
+export type ShortWait = { line: number; ms?: number };
 
-/** The waits in a step definition or unit test that give up after less than 60 real seconds, each with its line. */
+/**
+ * The waits in a step definition or unit test that give up after less than 60 real seconds, each with its line: those
+ * `timers` reads, and each wait #1211's `checkSource` reads as giving up early on a line `timers` named none on, such
+ * as a race against a sleep, a short limit given to a wait helper, a deadline kept in a named constant, or a loop that
+ * counts its sleeps.
+ */
 export function shortWaits(code: string): ShortWait[] {
   const text = blank(code);
-  return timers(text).filter((t) => t.kind === "gives-up" && t.ms < LONGEST_SHORT_WAIT_MS).map((t) => ({ line: lineAt(text, t.at), ms: t.ms }));
+  const out: ShortWait[] = timers(text, code).filter((t) => t.kind === "gives-up" && t.ms < LONGEST_SHORT_WAIT_MS).map((t) => ({ line: lineAt(text, t.at), ms: t.ms }));
+  const named = new Set(out.map((w) => w.line));
+  for (const f of checkSource(code, { guard: true })) {
+    if (f.kind !== "gives-up-early" || named.has(f.line)) continue;
+    named.add(f.line);
+    out.push(f.ms === undefined ? { line: f.line } : { line: f.line, ms: f.ms });
+  }
+  return out.sort((a, b) => a.line - b.line);
 }
 
 const ASSERTION = /\bassert\b|\bexpect\s*\(/;
 
 /**
  * The lines, by number, of a step definition's fixed sleeps followed by an assertion in the same block: the step's
- * function, or the file's top level. A sleep inside a loop's block, which polls until something holds, is followed by
- * nothing in its block, so it isn't one.
+ * function, or the file's top level. A sleep that is the body of a polling loop, bare or straight in its block, waits
+ * a turn of the loop, so it isn't one, though the loop asserts it is still inside its deadline.
  */
 export function sleepAsserts(code: string): number[] {
   const text = blank(code);
   const out = new Set<number>();
-  for (const t of timers(text).filter((x) => x.kind === "sleep")) {
+  for (const t of timers(text, code).filter((x) => x.kind === "sleep")) {
+    // The scan for an assertion starts where the sleep is awaited, past the block of a promise it sits in.
+    const start = t.awaitedAt ?? t.at;
     let depth = 0;
     let end = text.length;
-    for (let k = t.at; k < text.length; k++) {
+    for (let k = start; k < text.length; k++) {
       if (text[k] === "{") depth++;
       else if (text[k] === "}" && --depth < 0) {
         end = k;
         break;
       }
     }
-    const after = text.indexOf(";", t.at);
+    // A sleep in a promise's block ends its statement at the first `;` past that block.
+    const block = start < t.at ? closing(text, unmatchedBrace(text, t.at)) : -1;
+    const after = text.indexOf(";", block >= 0 ? block : t.at);
     if (after >= 0 && after < end && ASSERTION.test(text.slice(after + 1, end))) out.add(lineAt(text, t.at));
   }
   return [...out].sort((a, b) => a - b);
@@ -564,7 +658,7 @@ type Break = { line: number; message: string };
 function codeBreaks(code: string): Break[] {
   return [
     ...clockChecks(code).map((line) => ({ line, message: `a comparison of a clock difference with an upper limit: ${ALTERNATIVE}` })),
-    ...shortWaits(code).map((w) => ({ line: w.line, message: `a wait that gives up after ${w.ms} ms, less than 60 seconds: ${SHORT_WAIT_ALTERNATIVE}` })),
+    ...shortWaits(code).map((w) => ({ line: w.line, message: `a wait that gives up after ${w.ms === undefined ? "less than 60 seconds" : `${w.ms} ms, less than 60 seconds`}: ${SHORT_WAIT_ALTERNATIVE}` })),
   ];
 }
 

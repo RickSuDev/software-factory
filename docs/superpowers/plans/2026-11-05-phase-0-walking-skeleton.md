@@ -1986,14 +1986,21 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   A check that something took at least a given time passes.
   Each finding names the file and the line and suggests fake timers, or a count of the work in flight, in place of the limit.
   It also fails on a step definition or unit test that gives up waiting after less than 60 real seconds (#1209):
-  a deadline kept in a name, `Date.now() + 10_000`,
-  a `setTimeout` whose callback rejects or throws, or that resolves one side of a `Promise.race`,
-  or an `AbortSignal.timeout(...)`, each with a time written in number literals.
+  a deadline kept in a name, `Date.now() + 10_000`, or in a polling loop's condition,
+  a `setTimeout` whose callback rejects or throws,
+  an `AbortSignal.timeout(...)`, or a `timeout` or `timeoutMs` option, each with a time written in number literals.
+  It takes in each wait that #1211's `checkSource` in `src/testing/wait-check.ts` reads as giving up early, read with its `guard` option:
+  a race against a sleep or a timer, in its own block or not, or against a function of the file's own that sleeps,
+  a short limit given to a wait helper that is awaited, a deadline kept in a named constant,
+  and a loop that counts its sleeps and stops early, `for (let i = 0; i < 50 && !done; i++) await sleep(100)`, whose sleeps come to under 60 seconds.
+  A date built from `Date.now()`, and a time compared with `Date.now() + slack`, are no waits.
   That finding says to give up after 60 seconds or more, or to wait on a fake clock.
-  And it fails on a step definition that sleeps for a fixed time, with `sleep`, `delay` or a `setTimeout` it awaits,
-  and then asserts something in the same block (#1209).
-  A sleep that is the bare body of a polling loop, and a fake clock's move, such as `clock.tickAsync(5_000)`, pass.
-  `src/bdd/elapsed-guard-allowlist.json` maps each file that broke the rule before the guard read it to its count of breaks, of every kind together,
+  And it fails on a step definition that sleeps for a fixed time and then asserts something in the same block (#1209):
+  with `sleep`, `delay`, a name the file imports `node:timers/promises`'s `setTimeout` under,
+  or a `setTimeout` that resolves an awaited promise, through a name or an arrow, in the promise's statement or its block.
+  A sleep that is the body of a polling loop, bare or in its block, though the loop then asserts it is inside its deadline,
+  a timer in a `Promise.race`, and a fake clock's move, such as `clock.tickAsync(5_000)`, pass.
+  `src/bdd/elapsed-guard-allowlist.json` maps each file that broke the rule before the guard read it to its count of breaks, of every kind together, and the written reason it reads the real clock,
   and a file that holds more than its count fails the guard.
   The briefs of Specify, Red and Green, from `sop/prompts/specify.md`, `red.md` and `tdd.md`, state the rule and say to use a fake clock or a count of the work in flight in place of a time check,
   and the factory's checks in the self-review and PR review briefs make a test whose result depends on how busy the machine is a finding (#1209).

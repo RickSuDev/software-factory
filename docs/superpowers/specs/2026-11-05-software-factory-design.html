@@ -4500,9 +4500,11 @@ Feature: Export invoices to CSV
 
     A fix for a flaky scenario shows 20 passing runs in a row,
 
-    and a scenario that waits for something keeps the same deadline,
+    and a scenario that waits for something keeps a deadline,
 
     so it still fails when the behaviour doesn't happen (PBI 376).
+
+    The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
     A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
 
@@ -4846,6 +4848,22 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
+    No test's result depends on how busy the machine is.
+
+    A test never checks that something took less than a given real time:
+
+    it counts what the code did, checks the order it happened in, or moves a fake clock.
+
+    A wait for something real, such as a process, a server or a row in the database,
+
+    ends as soon as it happens and gives up after 60 seconds or more.
+
+    A test never sleeps for a fixed time and then expects something to have happened.
+
+    A check that something took at least a given time is allowed, since a busy machine only makes it longer.
+
+    A guard test in <code>npm test</code> fails on a new test that breaks this.
+
     A step or test that waits for something real, such as a worker taking the lock or a row reaching the database,
 
     waits through the suite's one shared wait helper, <code>waitFor</code> in <code>src/testing/wait.ts</code> (#1211).
@@ -4858,13 +4876,11 @@ Feature: Export invoices to CSV
 
     so a scenario that checks one still fails when the behaviour comes too late in fake time.
 
-    No test's result depends on how busy the machine is (#783, #1209),
+    A check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers (#783, #1209),
 
-    since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
+    so a scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
 
-    A scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
-
-    A guard among the unit tests reads every feature file, step definition and unit test, and names each break of the rule by file and line:
+    The guard reads every feature file, step definition and unit test, and names each break of the rule by file and line:
 
     a step that bounds how long something takes,
 
@@ -4874,7 +4890,7 @@ Feature: Export invoices to CSV
 
     and a step definition that sleeps for a fixed time and then asserts that something has happened.
 
-    A wait that gives up after 60 seconds or more, a wait on a fake clock, and a check that something took at least a given time pass it.
+    A wait on a fake clock passes it.
 
     Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
 

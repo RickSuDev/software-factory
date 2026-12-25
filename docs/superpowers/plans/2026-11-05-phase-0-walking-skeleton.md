@@ -3555,6 +3555,11 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and the call reports every `PROGRESS_REPORT_MS` once the attempt has reported nothing for that long,
     even when the agent made several tool calls at once and some answered first.
     An agent call with no open tool call that writes nothing, such as a model request that hangs, reports nothing.
+    Since #1247 the call itself also keeps time for these waits, since the cell's clock may be a test's:
+    `runAgent` tells `onWaiting` every `WAIT_BEAT_MS`, a minute, of its `sleep` clock while a tool call is open,
+    and while its agent's turn has ended with a background command still running, and once as that wait starts.
+    `ask` passes an `onWaiting` that reports when a report is due,
+    and `stageMeter` spaces its reports by the cell's `now`, which `runCell` passes as `d.now`.
     The transcript uploads keep PBI 209's 15-second spacing.
     `settled()` waits for a report in flight,
     so it lands before the attempt's closing report.
@@ -5844,6 +5849,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     saying the cell ended its agent, with only the tokens its messages reported and no result message's cost.
     The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
     A call the cell didn't interrupt still returns only once its tasks have ended.
+    Since #1247 `runAgent` reads such a call's messages through `waitOnBackground`,
+    which tracks its background tasks by `task_started`, `task_updated`, `task_notification` and `background_tasks_changed`,
+    a foreground command Claude Code moved to the background past its 600-second limit included.
+    When a task still runs `BACKGROUND_WAIT_MS`, 30 minutes, after the agent's turn ended,
+    counted on the call's `sleep` clock from the end of the latest turn,
+    it sends `BACKGROUND_STOPPED` into the session's input through `openInput`'s `send`,
+    naming each command still running and saying the stage goes on, which starts the agent's next turn in the same session,
+    and then stops each with `stopTask`.
+    The call returns once that turn ends and the CLI reports `idle`.
+    A stop that fails, or a session whose input has closed, ends the agent's process with `endAgent` instead.
+    The worker prints `BACKGROUND_WAIT_LINE` from `src/agent/run.ts` as it starts, as #1247's live evidence.
     The worker prints `LEFT_TASKS_LINE` from `src/agent/run.ts` as it starts, as #1173's live evidence.
     The hook passes the agent's `cwd` to `backgroundRun`,
     and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),

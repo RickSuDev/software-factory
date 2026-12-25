@@ -578,9 +578,10 @@ export const pbi1247 = {
   active: (world: object) => (world as { pbi1247?: Ctx }).pbi1247 !== undefined,
   run: (world: object) => run(world),
   stallCheckAfterStart: (world: object, n: number) => stallCheck(world, greenStart(cell(world)) + n * MIN),
+  /** The attempt as the last stall check found it, or, in a scenario with no stall check, as its closing report left it. */
   recorded: (world: object): { status: string; message: string } => {
-    const r = mine(world).recorded;
-    assert.ok(r, "the stall check never ran");
+    const r = mine(world).recorded ?? closing(cell(world));
+    assert.ok(r, "the stall check never ran, and Green's attempt sent no closing report");
     return r;
   },
   message: (world: object): string | null => mine(world).message,

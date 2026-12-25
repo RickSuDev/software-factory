@@ -67,10 +67,32 @@ export type AgentArgs = {
    * so the cell stops a command still running BACKGROUND_WAIT_MS after the turn ended. setTimeout's when absent.
    */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * #1247: told every WAIT_BEAT_MS of `sleep`'s clock while the call waits on a tool call it made, or on a background
+   * command once its agent's turn has ended, and as that wait starts, so the cell reports the attempt's progress.
+   */
+  onWaiting?: () => void;
 };
 
 /** #1247: how long a call whose agent's turn has ended waits on a background command before the cell stops it. */
 export const BACKGROUND_WAIT_MS = 30 * 60_000;
+
+/** #1247: how often a waiting call tells `onWaiting`. */
+export const WAIT_BEAT_MS = 60_000;
+
+/**
+ * #1247: what the agent hears, as its next message in the same session, when the cell has stopped the background
+ * commands still running BACKGROUND_WAIT_MS after its turn ended.
+ */
+export const BACKGROUND_STOPPED = (commands: string[]): string => {
+  const named = commands.map((c) => `\`${c}\``);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0] ?? "";
+  const one = commands.length === 1;
+  return `The cell stopped the background ${one ? "command" : "commands"} ${list}, ${one ? "which was" : "which were"} still running ${BACKGROUND_WAIT_MS / 60_000} minutes after your turn ended. Your stage goes on in this session: carry on with it. Start ${one ? "the command" : "one"} again only if your stage still needs it, and don't wait on a command that never ends, such as \`tail -f\`.`;
+};
+
+/** #1247's live evidence: the worker prints it as it starts, since a command that outlives the wait is rare. */
+export const BACKGROUND_WAIT_LINE = `worker: an agent call whose turn has ended waits on the background commands its agent started, reporting progress, and the cell stops one still running ${BACKGROUND_WAIT_MS / 60_000} minutes after the turn ended (#1247)`;
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 
@@ -381,14 +403,29 @@ export const SESSION_INPUT_LINE = "worker: a cell's agent session keeps its inpu
  * `close`, which runAgent calls once the session is done: when the CLI reports `idle` after a result with no background
  * task left, once an interrupted call has stopped the tasks its agent left (#1173), or when the session ends.
  */
-export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage>; close: () => void } {
-  let close = () => {};
-  const closed = new Promise<void>((res) => { close = res; });
+export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage>; close: () => void; send: (text: string) => boolean } {
+  const queue: SDKUserMessage[] = [{ type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null }];
+  let closed = false;
+  let wake = () => {};
   const input = (async function* (): AsyncGenerator<SDKUserMessage> {
-    yield { type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null };
-    await closed;
+    for (;;) {
+      if (closed) return;
+      const m = queue.shift();
+      if (m) { yield m; continue; }
+      await new Promise<void>((res) => { wake = res; });
+    }
   })();
-  return { input, close };
+  return {
+    input,
+    close: () => { closed = true; wake(); },
+    // #1247: a message the cell sends into the session, which reaches the agent as its next turn's prompt.
+    send: (text) => {
+      if (closed) return false;
+      queue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
+      wake();
+      return true;
+    },
+  };
 }
 
 /**
@@ -624,7 +661,11 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   // left running (#1173), since the SDK drops a stop_task request once the CLI's stdin is closed; the stream's end then
   // closes it.
   const close = () => input?.close();
-  const msgs = input ? watched(ending, (m) => { if (done(m)) close(); }, close) : ending;
+  // #1247: a call that isn't interrupted waits on the background commands its agent left once its turn ended, for up to
+  // BACKGROUND_WAIT_MS, and tells the cell meanwhile that it waits.
+  const waited = waitOnBackground(ending, q as TaskControls, a, input ? input.send : null,
+    () => endAgent(spawned, (q as TaskControls).close?.bind(q), limits).then(() => {}));
+  const msgs = input ? watched(waited, (m) => { if (done(m)) close(); }, close) : waited;
   const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
   if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;
@@ -652,6 +693,102 @@ type Interrupted = {
   /** Whether the agent's turn hadn't ended within the limit, so the cell ended its process before its result message. */
   cutOff: boolean;
 };
+
+/**
+ * #1247: a call's messages, passed on as they come, while the call keeps its own clock, `a.sleep`, for the two waits a
+ * call may go silent in without having stalled. While a tool call it made has no result yet, or once its agent's turn
+ * has ended with its result while a background command it started still runs, it tells `a.onWaiting` as the second
+ * wait starts and every WAIT_BEAT_MS of either. A background command still running BACKGROUND_WAIT_MS after the turn
+ * ended is stopped: the agent first hears which commands the cell stopped and that its stage goes on, through `send`,
+ * which starts its next turn in the same session, and then each is stopped with `stopTask`, so the call returns once
+ * that turn ends. A stop that fails, or a session the message can't reach, ends the agent's process instead (`end`).
+ * The 30 minutes count again from the end of each later turn. A call the cell has interrupted is left to
+ * untilInterruptedTurnEnds, which stops its commands at once.
+ */
+async function* waitOnBackground(msgs: AsyncIterable<SDKMessage>, q: TaskControls, a: AgentArgs, send: ((text: string) => boolean) | null,
+  end: () => Promise<void>): AsyncGenerator<SDKMessage> {
+  const sleep = a.sleep ?? ((ms: number) => new Promise<void>((res) => { setTimeout(res, ms).unref(); }));
+  const it = msgs[Symbol.asyncIterator]();
+  // The command of each Bash tool call by its id, and of each task by its id; the background tasks running; the tool
+  // calls with no result yet.
+  const commands = new Map<string, string>();
+  const taskCommands = new Map<string, string>();
+  const running = new Set<string>();
+  const open = new Set<string>();
+  let turnOver = false;
+  // The wait the beat in flight counts for, how long the background wait has lasted, and whether its commands were stopped.
+  let waitingOn: "tool" | "background" | null = null;
+  let beat: Promise<"beat"> | null = null;
+  let waitedMs = 0;
+  let stopped = false;
+  let pending: Promise<IteratorResult<SDKMessage>> | null = null;
+  const nextBeat = () => sleep(WAIT_BEAT_MS).then(() => "beat" as const);
+  const stopLeft = async () => {
+    stopped = true;
+    const left = [...running];
+    const named = left.map((id) => taskCommands.get(id) ?? id);
+    console.error(`stopping the background ${named.length === 1 ? "command" : "commands"} still running ${BACKGROUND_WAIT_MS / 60_000} minutes after the agent's turn ended: ${named.join(", ")}`);
+    const told = send?.(BACKGROUND_STOPPED(named)) ?? false;
+    const ok = await Promise.all(left.map((id) => q.stopTask ? q.stopTask(id).then(() => true, (e) => {
+      console.error(`stopping the background task ${id} failed:`, e);
+      return false;
+    }) : Promise.resolve(false)));
+    if (!told || ok.includes(false)) await end();
+  };
+  try {
+    for (;;) {
+      const now = a.interrupt?.aborted ? null : turnOver && running.size > 0 ? "background" : open.size > 0 ? "tool" : null;
+      if (now !== waitingOn) {
+        waitingOn = now;
+        beat = now ? nextBeat() : null;
+        if (now === "background") { waitedMs = 0; stopped = false; a.onWaiting?.(); }
+      }
+      pending ??= it.next();
+      const next = await (beat ? Promise.race([pending, beat]) : pending);
+      if (next === "beat") {
+        beat = nextBeat();
+        a.onWaiting?.();
+        if (waitingOn === "background" && !stopped && (waitedMs += WAIT_BEAT_MS) >= BACKGROUND_WAIT_MS) await stopLeft();
+        continue;
+      }
+      pending = null;
+      if (next.done) return;
+      const m = next.value;
+      if (m.type === "assistant") {
+        // The agent is working again after a result, as when a command that ended, or the cell's message, woke it.
+        if (m.parent_tool_use_id === null) turnOver = false;
+        for (const b of m.message?.content ?? []) {
+          if (b.type !== "tool_use") continue;
+          if (m.parent_tool_use_id === null) open.add(b.id);
+          const cmd = (b.input as { command?: unknown } | null)?.command;
+          if (typeof cmd === "string") commands.set(b.id, cmd);
+        }
+      } else if (m.type === "user") {
+        const content = m.message?.content;
+        if (Array.isArray(content)) for (const b of content) if (b.type === "tool_result") open.delete(b.tool_use_id);
+      } else if (m.type === "result") {
+        turnOver = true;
+        open.clear();
+      } else if (m.type === "system") {
+        if (m.subtype === "task_started") {
+          taskCommands.set(m.task_id, (m.tool_use_id && commands.get(m.tool_use_id)) || m.description);
+          if (m.is_backgrounded !== false && !m.ambient) running.add(m.task_id);
+        } else if (m.subtype === "task_updated") {
+          if (m.patch.status && ["completed", "failed", "killed"].includes(m.patch.status)) running.delete(m.task_id);
+          else if (m.patch.is_backgrounded === true) running.add(m.task_id);
+        } else if (m.subtype === "task_notification") running.delete(m.task_id);
+        else if (m.subtype === "background_tasks_changed") {
+          running.clear();
+          for (const t of m.tasks) if (!t.ambient) running.add(t.task_id);
+        }
+      }
+      yield m;
+    }
+  } finally {
+    // A read still waiting when the stream ends early may fail once the query closes; nothing else awaits it.
+    pending?.catch(() => {});
+  }
+}
 
 /** A timer whose promise resolves to `value` after `ms`, and which `clear` stops. */
 function timer<T>(ms: number, value: T, timers: ReturnType<typeof setTimeout>[]): Promise<T> {

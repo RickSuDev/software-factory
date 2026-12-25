@@ -553,6 +553,35 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     meter.close();
   });
 
+  test("a call that tells onWaiting reports progress when one is due on the cell's clock (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    let waiting!: () => void;
+    let finish!: () => void;
+    const agent = (a: AgentArgs) => new Promise<AgentResult>((resolve) => {
+      waiting = () => a.onWaiting?.();
+      finish = () => resolve({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    now = PROGRESS_REPORT_MS - 1;
+    waiting();
+    assert.deepEqual(reported, [], "not before PROGRESS_REPORT_MS from the attempt's opening");
+    now = PROGRESS_REPORT_MS;
+    waiting();
+    await turn();
+    assert.deepEqual(reported, ["green-1"]);
+    waiting();
+    await turn();
+    assert.equal(reported.length, 1, "not again at the same time");
+    for (let i = 2; i <= 30; i++) { now = i * PROGRESS_REPORT_MS; waiting(); await turn(); }
+    assert.equal(reported.length, 30, "every PROGRESS_REPORT_MS of the cell's clock the call waits");
+    finish();
+    await call;
+    meter.close();
+  });
+
   test("toolCalls reads the tool calls a line opens and the ones it answers (PBI 739)", () => {
     assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }, { type: "tool_use", id: "t", name: "Bash", input: {} }, { type: "tool_use", id: "u", name: "Read", input: {} }] } })), { opened: ["t", "u"], answered: [] });
     assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } })), { opened: [], answered: [] });

@@ -932,8 +932,13 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * that takes minutes, so it reports progress every PROGRESS_REPORT_MS the same way until every such tool has answered,
  * even when the agent made several at once and others answered first. A call silent for any other reason, such as a
  * model request that hangs, reports nothing.
+ *
+ * #1247: the call tells `onWaiting` on its own clock while it waits on a tool call, or on a background command once its
+ * agent's turn has ended, and each time is reported as progress when one is due, so an agent that ended its turn to wait
+ * for a build isn't failed as stalled. `now`, the cell's clock, spaces the reports.
  */
-export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports): {
+export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
+  now: () => number = () => Date.now()): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
@@ -952,10 +957,10 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
   let openedAt = 0;
-  const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
+  const due = () => now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
   const report = (stage: MeteredStage) => {
-    if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
-    reportedAt = Date.now();
+    if (!progress || reporting || (reportedAt !== null && now() - reportedAt < PROGRESS_REPORT_MS)) return;
+    reportedAt = now();
     reporting = progress({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
       console.error(`progress report for ${stage.stageId}-${stage.attempt} failed:`, e);
     }).finally(() => { reporting = null; });
@@ -983,7 +988,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       running = calls;
       fresh = false;
       reportedAt = null;
-      openedAt = Date.now();
+      openedAt = now();
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
@@ -1019,6 +1024,9 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
           report(stage);
         }
         a.onMessage?.(l);
+      }, onWaiting: () => {
+        if (open === stage && due()) report(stage);
+        a.onWaiting?.();
       } }).finally(() => {
         clearInterval(t);
         calls.delete(lines);
@@ -1550,7 +1558,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   let startedReport: StageReport | null = null;
   const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api, async (s) => {
     if (startedReport && current && current.stageId === s.stageId && current.attempt === s.attempt) await api.stage(startedReport);
-  });
+  }, () => d.now().getTime());
   // #1166: a GitHub call the cell makes may wait out a rate-limit hold, a write however long it lasts, so each one is the
   // attempt's progress while it runs, as a wait for CI is: the stall check never fails an attempt whose write is held.
   // Each method is looked up when it's called, so one the deps add or replace later is still metered.

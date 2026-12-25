@@ -4816,6 +4816,16 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
+    No scenario or step definition asserts elapsed time (#783),
+
+    since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
+
+    A scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
+
+    A guard among the unit tests reads every feature file and step definition and names each such check by file and line.
+
+    Files that held such checks before the guard are on its allowlist, each with its count, so none can gain another.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,
@@ -9474,6 +9484,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A summary without the section fails the line, naming the missing section, and no PR opens until a later attempt adds it.
 
     One with the section goes to the judge with the summary.
+
+    The cell first reads a "Live evidence" section as the factory will read it after merge, and checks that the factory can find what it reads (#1139).
+    A log line passes when it has at least three words and a code file on the branch prints it, as written or from a template string, so text under three words, such as <code>main()</code>, fails even when the branch holds it.
+    The check reads no test, feature or prose file, since none of them prints a line the worker logs.
+    A route, or what its answer holds, that holds a placeholder such as <code>&lt;id&gt;</code> fails the line.
+    A failed check fails the line without the judge, and its finding names the log line the factory would look for, or the placeholder.
+    A section that names nothing in backticks goes to the judge as before.
+    When the section names a log line or a route, the judge's prompt holds the check in the words Floor uses for it.
 
     A failed line about the PR body stays at Open PR, which writes the body again, as §6's Open PR row says (#1075).
 

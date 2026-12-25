@@ -11,7 +11,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
-import { RateLimitedCall } from "./retry.ts";
+import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
@@ -1778,6 +1778,88 @@ describe("runCell", () => {
     assert.equal(h.calls.filter((c) => c.route === "/checks").length, 2);
   });
 
+  // #1150: a read of CI that GitHub kept failing past all the cell's tries counts as CI still running.
+  const failingRead = (h: ReturnType<typeof harness>, status = 503) => {
+    h.deps.api.checks = async (sha) => {
+      h.calls.push({ route: "/checks", body: { sha } });
+      throw new NetworkError("GET /checks", 5, new Transient(`GET /checks?sha=${sha}: ${status} {"error":"GitHub answered 502 Bad Gateway"}`));
+    };
+  };
+
+  for (const last of ["500 {\"error\":\"internal error\"}", "502", "504", "connection refused"]) {
+    test(`a read of CI whose last try got ${last} on every try counts as CI still running too (#1150)`, async () => {
+      const h = harness({ nextStage: "open-pr" });
+      h.deps.api.checks = async (sha) => { throw new NetworkError("GET /checks", 5, new Transient(`GET /checks?sha=${sha}: ${last}`)); };
+      assert.equal(await h.run(), "stopped");
+      const report = stopReport(h, "open-pr");
+      assert.deepEqual([report.status, report.ciPending !== undefined], ["stopped", true]);
+      assert.ok(report.message.includes(last), report.message);
+    });
+  }
+
+  test("a failing read while the other checks are waited for before a re-run counts as CI still running (#1150)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    let reads = 0, lists = 0;
+    h.deps.api.checks = async () => {
+      if (++reads === 1) return { status: "failure", failedChecks: [] };
+      throw new NetworkError("GET /checks", 5, new Transient("GET /checks: 503"));
+    };
+    h.deps.api.rerunFailedChecks = async () => undefined;
+    h.deps.api.ciChecks = async () => {
+      if (++lists === 1) throw new NetworkError("GET /ci-checks", 5, new Transient("GET /ci-checks: 503"));
+      return [{ name: "unit", conclusion: "failure", url: "u1" }, { name: "e2e", conclusion: "pending", url: "u2" }] as never;
+    };
+    await h.run().catch(() => {});
+    const last = stopReport(h, "open-pr");
+    assert.deepEqual([last.status, last.ciPending !== undefined, reads], ["stopped", true, 2], last.message);
+  });
+
+  test("a read of CI on open-pr's head that fails on every try ends the claim through ci_pending, charging nothing (#1150)", async () => {
+    const t0 = Date.parse("2026-12-06T09:00:00Z");
+    const h = harness({ nextStage: "open-pr", deps: { now: () => new Date(t0) } });
+    failingRead(h);
+    assert.equal(await h.run(), "stopped");
+    const last = stopReport(h, "open-pr");
+    const head = git(h.origin, "rev-parse", BRANCH);
+    assert.equal(last.status, "stopped");
+    assert.deepEqual({ ...last.ciPending, pr: undefined }, { sha: head, since: "2026-12-06T09:00:00.000Z", capMinutes: 60, pr: undefined });
+    assert.match(last.message, /GET \/checks/);
+    assert.ok(last.message.includes(head));
+    assert.match(last.message, /503 \{"error":"GitHub answered 502 Bad Gateway"\}/);
+    assert.match(last.message, /counts against no retries/);
+    assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "the failed read is not made again in the claim");
+    assert.deepEqual(h.transitions(), []);
+  });
+
+  test("a next claim past the cap whose read fails again asks the pending-CI question, saying the read failed, with its attempt stopped (#1150)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });
+    const sha = waitOnHead(h);
+    failingRead(h);
+    let pendingAsked = false;
+    h.deps.api.pendingChecks = async () => { pendingAsked = true; return []; };
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.equal(blocked.event, "blocked");
+    assert.match(blocked.question.body, /stayed pending for 60 minutes/);
+    assert.match(blocked.question.body, /The last read of CI on [0-9a-f]+ failed: .*503/);
+    assert.equal(blocked.question.pendingCi.sha, sha);
+    assert.equal(stopReport(h, "open-pr").status, "stopped", "the attempt spends no retry");
+    assert.equal(stopReport(h, "open-pr").questionFollows, true, "the report tells the cell API the question follows");
+    assert.equal(h.calls.filter((c) => c.route === "/checks").length, 1, "the failed read was the last read");
+    assert.equal(pendingAsked, false, "the pending checks aren't read behind a failing GitHub");
+  });
+
+  test("a 400 from GET /checks still fails the attempt, with no ci_pending (#1150)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async () => { throw new Rejected("GET /checks", 400, "the run's branch doesn't hold the commit"); };
+    // The refusal fails the attempt and the cell, as before #1150.
+    await h.run().catch(() => {});
+    const last = stopReport(h, "open-pr");
+    assert.equal(last.status, "failed");
+    assert.equal(last.ciPending, undefined);
+  });
+
   // #974: a re-run still running once CI is read again ends the claim as a first CI wait does, and the next claim acts
   // on what the re-run left without asking for another.
   test("a re-run still running once CI is read again ends the claim through ci_pending, carrying the re-run (#974)", async () => {
@@ -2032,6 +2114,18 @@ describe("runCell", () => {
     };
     const messages = (h: ReturnType<typeof harness>, stage: string) =>
       h.calls.filter((c) => c.route === "/stage" && c.body.stageId === stage && c.body.status !== "started").map((c) => String(c.body.message ?? ""));
+
+    test("a resumed wait whose read fails keeps the last answer in the 500 characters the cell API stores (#1150)", async () => {
+      const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      const head = git(h.origin, "rev-parse", BRANCH);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: head, since: new Date().toISOString() };
+      mainMoves(h);
+      h.deps.api.checks = async (sha) => { throw new NetworkError("GET /checks", 5, new Transient(`GET /checks?sha=${sha}: 503 {"error":"GitHub failed: Bad Gateway"}`)); };
+      assert.equal(await h.run(), "stopped");
+      const stored = Array.from(messages(h, "open-pr").at(-1)!).slice(0, 500).join("");
+      assert.ok(stored.includes("503") && stored.includes("Bad Gateway"), stored);
+    });
 
     for (const stage of ["address", "pr-review"]) {
       test(`${stage === "address" ? "an" : "a"} ${stage} claim that resumes a CI wait on a PR that merges cleanly reads CI on the waited commit, merges no base and says so`, async () => {

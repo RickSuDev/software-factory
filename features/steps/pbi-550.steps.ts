@@ -121,16 +121,21 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053 or @pbi-1175" }, function () {
-  (this as { pbi389?: Ctx389 }).pbi389 = {
+  begin(this);
+});
+
+/** Gives the world this harness's contexts, as this file's Before does. #1150's Green scenarios run on it too. */
+export function begin(world: object) {
+  (world as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
     logFile: "", planFile: "", fixture: "",
   };
-  (this as { pbi550?: Mine }).pbi550 = {
+  (world as { pbi550?: Mine }).pbi550 = {
     t: T0, claim: 1, ci: new Map(), lastCi: null, pushed: null, fixLabel: null, firstGateFails: null, greenCalls: 0,
     reads: [], runningReads: new Map(), installedOn: null, stageFile: "",
   };
-});
+}
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const short = (sha: string) => sha.slice(0, 7);

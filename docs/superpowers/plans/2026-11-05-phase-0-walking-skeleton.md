@@ -1787,6 +1787,32 @@ A task that touches one of them follows this section and does not restate it.
       `limitReached` holds the cell API only once GitHub says the limit is reached:
       `cellApi` then calls neither the repo host nor a board, and answers 503 with `{ error, resetAt }`, the error saying GitHub's rate limit was reached and naming the reset time.
       The worker prints `RATE_LIMIT_LINE` as it starts.
+    - **A rate-limit refusal waits, never spends a try (#1167).**
+      The cell's client makes the cell API's 503 that names `resetAt` a `RateLimitRefusal`, which `withRetries` in `src/cell/retry.ts` tries again like any transient failure.
+      When the last try is still such a refusal it throws `RateLimitedCall`, naming the call, the tries and the reset, instead of `NetworkError`.
+      The engine ends the open attempt `stopped` with `rateLimitedUntil`, the reset, and the cell API moves the item to Queued through `rate_limited`, setting the run's next stage to the attempt's own.
+      A `stopped` report charges no retry.
+      `rateLimitResetOf` in `src/control/cell-api.ts` cuts the reset to at most `RATE_LIMIT_HOLD_MAX_MS`, an hour, after the report, as `ciPendingOf` cuts a `since` in the future, since the cell is untrusted.
+      `waitingOnRateLimit` in `src/store/rate-limit-wait.ts` names the Queued items whose last transition is `rate_limited` with an `until` still ahead, and the scheduler passes them over, as it does the items `waitingOnCi` names, until the reset.
+      Before that report the engine pushes the attempt's work so far through `pushWorkInProgress`, as a stop does, and the report's `workPushed` says whether the push went through, since `git push` takes its token from the cell API too.
+      The credential helper runs as its own process, so when its token call is still refused for the rate limit after its tries, it prints one `factory-rate-limited:` line on stderr, and `shellGit` turns a git push, fetch or `ls-remote` that failed with that line back into a `RateLimitedCall`, never tried again.
+      The stage's own push rethrows it as it is rather than as a `PushFailed`, so that attempt stops too.
+      The cell API records it as `pushed` on the `rate_limited` event, and `resumable` in `src/control/cell-api.ts` resumes the attempt on the next claim only when the push went through; an `unpushed` attempt starts the stage afresh.
+      A CI read inside the attempt (`orNull`, `rerunRunning`) and a re-run of failed checks pass a `RateLimitedCall` on instead of taking it as a read that failed or a re-run refused, so a refusal there stops the attempt the same way and never leaves a red CI standing.
+      `fileOne` in `src/control/retro-filing.ts` counts no try when every improvement that failed was refused with `RateLimited`, and sets `filing_due_at` to the latest reset.
+      `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
+      The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
+    - **Cells pace their GitHub calls through the one tracker (#1166).**
+      `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/cell-pacing.ts`.
+      Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, refreshed from the hold store before the route's transaction as for every route.
+      It keeps the later of that hold and one of its own, from the refusals it was given and the holds the cell API answered, so a cell API that can't be asked leaves it to the last hold it knew of.
+      Under a hold a read waits out a minute or less and throws `RateLimitedCall` for longer, sending nothing, so the attempt stops as #1167 says; a write, any request but a GET or a GraphQL query, sleeps the hold out, at most `HELD_WRITE_LEASE_CHECK_MS` (a minute) at a time, and asks again before it goes.
+      After each sleep a held write calls `lease`, the cell API's lease renewal: a lease that moved on throws `LeaseLost` and an answer with `stop` throws `Stop` from `src/cell/retry.ts`, so a write never goes once its cell is fenced off or stopped, and the wait ends with nothing sent.
+      `cellRepoHost` passes the token getter to the Octokit as `cellToken` instead of `auth`, and the request hook asks for the token only once the request's wait is over, once per Octokit, since the cell API refuses `POST /github-token` while a hold stands.
+      A refusal GitHub answers the cell goes to `reportRateLimit`, the cell API's `POST /rate-limit`, and is thrown as `RateLimitedCall`.
+      The route reads the answer with `rateLimitReportOf`, keeping only `retry-after` and the `x-ratelimit-` headers, finds its hold with `holdOf`, cuts it to `RATE_LIMIT_HOLD_MAX_MS` after the report, keeps it on the cell API's tracker (`keep`) and saves it with `saveHold` from `src/store/rate-holds.ts` on the route's own transaction client, so it never waits on a second pool client while it holds one.
+      The worker's tracker reads it from the hold store, and its board poll and the scheduler wait it out.
+      The worker prints the line in `src/worker/start-lines/1166.ts` as it starts.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
       over one `GITHUB_ETAG_CACHE` per process.
@@ -1919,6 +1945,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
   A step that sets its own limit keeps it,
   and a step that never ends still fails after 60 seconds, saying it timed out.
+  `elapsedGuard` in `src/bdd/elapsed-guard.ts`, run by `src/bdd/elapsed-guard.test.ts` over the repo (#783),
+  fails on a step in a `.feature` file that bounds elapsed time, such as "in under 1.5 seconds",
+  and on a line of a step definition under `features/steps/` that asserts a `Date.now()` or `performance.now()` difference against a limit,
+  inline or through a name the difference was kept in.
+  Each finding names the file and the line and suggests fake timers, or a count of the work in flight, in place of the limit.
+  `src/bdd/elapsed-guard-allowlist.json` maps each file that held such checks before the guard to its count,
+  and a file that holds more than its count fails the guard.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -3423,7 +3456,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and after that on the first message `PROGRESS_REPORT_MS`, a minute, or more after the last report.
     Its `working()` wraps each step the engine runs itself while an attempt is open:
     every command `runCell` runs, so Green's gate, Red's bdd run and the Definition of Done's `run:` commands,
-    and each poll's wait in `waitForChecks`, so the in-claim CI re-run wait.
+    each poll's wait in `waitForChecks`, so the in-claim CI re-run wait,
+    and each call the cell makes on its `RepoHost` (#1166), which `runCell` wraps in a `Proxy` so a write held for GitHub's rate limit is progress while it waits.
     While the step runs it reports every `PROGRESS_REPORT_MS`,
     and at once when the attempt has reported nothing for that long, counting from its `started` report.
     A step that runs while an agent call is going reports nothing,
@@ -5674,6 +5708,32 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and it carries on with its stage.
     The note names no command and is the same whether the interrupt landed between tool calls or during one.
     A call that ended on its own gets the results with no note.
+    Since #1173 an interrupted call returns once its turn has ended with its result message,
+    even while a background command the agent left running, such as an `until grep ...` wait on a log, never ends:
+    the SDK keeps a call's stream open while such a task runs,
+    so `runAgent` reads the call's messages through `untilInterruptedTurnEnds`,
+    which tracks each task by its `task_started` and `task_notification` messages,
+    and once the interrupt has fired and the result has come, stops each task still running with the query's `stopTask`,
+    ends the stream when their notifications have come,
+    and then ends the agent's process with `endAgent`, waiting until it has exited.
+    The pinned SDK drops an interrupt or a stop_task without an error once it has closed the CLI's stdin,
+    so no step waits without a limit; `INTERRUPT_LIMITS` holds them:
+    20 s from the interrupt to the turn's result message, 5 s for the stops to settle and again for their notifications,
+    3 s for the process to exit once the query is closed, then SIGTERM, and 5 s later SIGKILL.
+    Each cell call that takes an interrupt spawns its Claude Code through `spawnInOwnGroup`,
+    at the head of a process group of its own, which the signals reach whole,
+    and with `SOFTWARE_FACTORY_CALL` set to a value unique to the call.
+    Claude Code starts each Bash command `detached`, in a group of its own,
+    so once the group has gone `endAgent` reads `/proc/*/environ` for processes still holding that value,
+    as when the CLI was killed before it could stop its commands, and ends them the same way.
+    The SDK can't read the stderr of a process it didn't spawn, so `runAgent` keeps its tail
+    and adds it to a "Claude Code process ..." failure whenever the process dies.
+    The call returns its result message's cost, tokens and session, and lists the commands it stopped in `stoppedTasks`.
+    A turn that hasn't ended 20 s after the interrupt is cut off: the call returns `ok: false`,
+    saying the cell ended its agent, with only the tokens its messages reported and no result message's cost.
+    The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
+    A call the cell didn't interrupt still returns only once its tasks have ended.
+    The worker prints `LEFT_TASKS_LINE` from `src/agent/run.ts` as it starts, as #1173's live evidence.
     The hook passes the agent's `cwd` to `backgroundRun`,
     and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),
     and at the checkout root otherwise.
@@ -6198,6 +6258,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.
+    #728's scenarios show this by count, not by clock (#783):
+    their fake repo host holds every read of CI open until a step releases it,
+    and a step checks it held a read for each waiting commit before it released any.
     A read that fails leaves only the items on its commit claimable.
     Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
@@ -6633,6 +6696,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   It says the standby made no retry of the worker lock, or that it retried it and took it, or that it retried it and never took it.
   #798's @ac-2 scenario runs the takeover scenario through `bdd:repeat` as a scenario CI selects, beside the rest of the suite,
   3 times since #681, which lets no scenario CI runs repeat one of the suite's own more than 3 times.
+  #812 has the check in #157's scenario "Three workers started together leave exactly one working" wait for the winner's cell.
+  The winner is the worker that took the worker lock.
+  It used to count the cells at once, and until #1009 the fake clock didn't wait for a worker's first scheduler tick,
+  so on a slow CI runner the winner could still be waiting on Postgres when the count ran.
+  #1009's `clock.hold` closed that race.
+  The check guards it again for a first tick the clock doesn't hold:
+  it first waits in real time, for up to 30 seconds, until the worker holding the worker lock has ended a scheduler tick,
+  because moving the fake clocks on doesn't hurry a tick waiting on Postgres.
+  Then it moves the workers' fake clocks on a second at a time, for up to 30 seconds, and once it finds a cell it watches 5 seconds more,
+  so a second worker's cell a scheduler tick later still fails it.
+  It counts cells, not workers, so it fails when more than one cell started for the item, by one worker or by several, naming each worker.
+  It also fails when no cell had started by its limit, saying how long it waited, which worker held the worker lock in `pg_locks` or that none did, and whether that worker had ticked.
+  `exactlyOneCell` in `src/bdd/one-cell-check.ts` holds it, and `src/bdd/one-cell-check.test.ts` covers it.
+  #812's steps put a fault on the winner's proxy, so every answer Postgres sends it comes 1 second late.
+  Under that fault the workers tick every 3 seconds but poll and work through the outbox every 10 minutes, so each of those runs once and the scenarios stay short.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.
@@ -7330,6 +7408,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
     Past `live_evidence_hours` without it, `run.live_evidence_overdue` holds the check, what was found and the commit, and Floor lists the item under Waiting on you with `why: "live-evidence"`.
     Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
+    #1139: for the "Live evidence" line, `checkDefinitionOfDone` first runs `checkLiveEvidenceFindable` from `src/cell/live-evidence-check.ts` on the checkout.
+    It reads the section with `parseLiveEvidence`, now in `src/core/live-evidence-reading.ts` with `describeCheck`, so the cell loads no store code.
+    A log line under three words, a log line no tracked code file prints (outside `features/` and `*.test.*` files) as written or through `templateEmits`, or a route or answer holding a `<placeholder>` fails the line with the check's `problem`, and no judge is asked.
+    `templateEmits` lets each `${...}` value take any text, finding where a value ends by counting braces, and lets the line start or end inside the template's fixed text; the fixed text the line takes must hold at least `LOG_LINE_MIN_WORDS` words.
+    It matches with plain string search, not a generated pattern.
+    A log line also passes when a file holds it once its string's escapes, such as `\"`, are undone.
+    Otherwise the line goes to the judge, whose prompt adds `liveEvidenceNote`: the check in `describeCheck`'s words, as Floor shows it.
+    The worker prints `LIVE_EVIDENCE_FINDABLE_LINE` from `src/worker/start-lines/1139.ts` as it starts, as #1139's live evidence.
     #1075: `aboutBody` names such a line.
     Green's `checkDod` leaves every such line out, so it stores no verdict for one and its judge never sees a PR body.
     At Open PR, `splitFindings` splits the failed lines into those about the branch and those about the PR body.
@@ -7375,13 +7461,23 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the failing tests under "Failing tests",
     a line of its own that starts "Implements:" and names the spec's §10 "Red main" rule,
     so the readiness gate finds the spec section it implements (PBI 354),
-    and acceptance criteria that ask for each failed check,
-    and each failing test it lists,
-    to pass on every run,
-    so the same cause can't break main again,
-    and say a CI run passing on a re-run doesn't meet them (#1058).
+    one Given/When/Then acceptance criterion for each failed check,
+    naming the check in backticks, the merge commit and the failing tests it lists:
+    given what made them fail on that commit, when it happens again, then they pass,
+    with no criterion saying "on every run" (#1185),
+    and a line under them that says a CI run passing on a re-run doesn't meet them,
+    so the same cause can't break main again (#1058).
+    `fileBugItems` keeps the body it filed in `main_break.bug_body`.
     The poller takes it in like any item,
     and the tick sets `bug_item_id` once it does.
+    The poller's readiness step passes `filedForRedMain` to `gate`
+    when the item is a break's bug item on that board, by `bug_external_id`,
+    and `filedAsIs` finds its body unchanged but for line endings, trailing space
+    and the GitHub adapter's dedupe marker line above it.
+    The gate then still applies the engine's rules,
+    and passes every dor.md line without asking the judge (#1185).
+    A person's edit, or an issue a person filed with the same body, goes to the judge as any item does.
+    The worker prints `FILED_AS_IS_LINE` from `src/worker/start-lines/1185.ts` as it starts.
     When the first parent failed every check that failed,
     main was already red:
     the item stays Accepted with `run.waits_on_branch = 'main'`,
@@ -10088,6 +10184,22 @@ from spec §6 rows 1 to 7:
   The harness backs the fake repo host with a real bare git origin,
   runs each cell the way `src/cell/main.ts` does through the real cell API,
   and merges a PR by merging its branch into the origin's main.
+  Its `advance` takes an item one stage further (#1207).
+  A tick skips an item whose row another connection holds locked,
+  so `advance` keeps ticking until a tick claims the item,
+  for up to `claimTimeoutMs`,
+  60 seconds by default.
+  When that time runs out,
+  it fails with a message that names the item,
+  its title and its state.
+  The first tick that claims nothing logs,
+  and the failure message lists,
+  the other sessions with a transaction open,
+  from `pg_stat_activity`,
+  marking those holding a lock on `item`,
+  since what held the row in CI isn't confirmed.
+  A plain `tick` still runs one scheduler tick,
+  so a tick for an item that waits on a person ends at once.
 - Modify:
   `src/scheduler/scheduler.ts`,
   so the Failed comment links the failed run as `https://github.com/<repo>/commit/<merge_sha>/checks`.

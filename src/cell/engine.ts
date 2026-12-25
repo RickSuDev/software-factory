@@ -19,6 +19,8 @@ import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../co
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
+import { checkLiveEvidenceFindable } from "./live-evidence-check.ts";
+import { describeCheck, parseLiveEvidence } from "../core/live-evidence-reading.ts";
 import { criterionChangeQuestion } from "./criterion-change.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from "../config/sop.ts";
@@ -33,6 +35,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
+import { RateLimitedCall, Stop } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
 
@@ -194,8 +197,8 @@ const SOP_DIR = join(import.meta.dirname, "..", "..");
 const PROXY_VARS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"];
 const run = promisify(execFile);
 
-// How a run leaves runCell early. Each maps to one exit in `finish`.
-class Stop extends Error {}
+// How a run leaves runCell early. Each maps to one exit in `finish`. Stop, for a stop, comes from retry.ts, since a
+// cell's held GitHub write throws it too (#1166).
 /** A restart is being prepared and the cell's stage has ended, so it starts no further stage (PBI 301). */
 class Restarting extends Error {}
 class Blocked extends Error {}
@@ -522,6 +525,17 @@ export function backgroundRunResult(command: string, r: ShResult, minutes: numbe
 export function interruptedNote(runs: number): string {
   const which = runs > 1 ? "results of the test runs you started in the background, which have" : "result of the test run you started in the background, which has";
   return `The cell interrupted your call to hand over the ${which} ended. That interrupt came from the cell: the "[Request interrupted by user]" you saw, and, if it landed during a tool call, the tool result that says the user doesn't want to take that action and to wait for the user. No one asked you to stop: carry on with your stage from where you were, with the ${runs > 1 ? "results" : "result"} below.`;
+}
+
+/**
+ * #1173: what an agent the cell interrupted hears next when the cell stopped background commands it had left running,
+ * such as a loop waiting on a log, so its call could return once its turn had ended. It names each command it stopped.
+ */
+export function stoppedTasksNote(commands: string[]): string {
+  const named = commands.map((c) => `\`${c}\``);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
+  const one = commands.length === 1;
+  return `The cell stopped the background ${one ? "command" : "commands"} you left running, ${list}, once your interrupted turn had ended, so the stage could go on. ${one ? "It isn't" : "They aren't"} running any more: start ${one ? "it" : "one"} again only if your stage still needs it, and don't wait on a log for a test run the cell runs for you.`;
 }
 
 const stoppedAt = (what: string, command: string, minutes: number) =>
@@ -1302,7 +1316,15 @@ export async function checkDefinitionOfDone(d: {
     const section = c.run ? null : prBodySection(c.text);
     if (section === null) continue;
     const held = d.prBody === undefined ? null : hasSection(d.prBody, section);
-    if (held === true) continue;
+    if (held === true && !isLiveEvidence(section)) continue;
+    if (held === true) {
+      // #1139: the section is read as the factory will read it after merge, and fails when it can't find what it reads.
+      const { problem } = await checkLiveEvidenceFindable({ dir, body: d.prBody! });
+      if (problem === null) continue;
+      rest.splice(rest.indexOf(c), 1);
+      verdicts.push({ index: c.index, criterion: c.text, status: "failed", reason: `The PR body's "${section}" section names evidence the factory can't find. ${problem}` });
+      continue;
+    }
     rest.splice(rest.indexOf(c), 1);
     verdicts.push(held === null
       ? { index: c.index, criterion: c.text, status: "passed", reason: `The cell holds no PR body yet, so Open PR checks this line against the "${section}" section of the body it writes.` }
@@ -1396,6 +1418,21 @@ export function prBodySection(line: string): string | null {
 export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
 // #980: the worker prints this as it starts, the live evidence that address runs the PR addresser on a carried line.
 export const CARRIED_DOD_LINE = "worker: an address attempt that carries a failed Definition of Done line runs the PR addresser on it, and passes only once the line holds at its head (#980)";
+
+/** #1139: whether a section the Definition of Done requires is the "Live evidence" one the factory reads after merge. */
+const isLiveEvidence = (section: string) => section.trim().toLowerCase() === "live evidence";
+
+/**
+ * #1139: for the judge, the check the factory will wait for after merge, in the words Floor uses for it, as the PR
+ * body's "Live evidence" section names it. Empty when the section names nothing the factory reads.
+ */
+export function liveEvidenceNote(body: string): string {
+  const e = parseLiveEvidence(body);
+  return e === null ? "" : [
+    `After the PR merges, the factory reads the "Live evidence" section and waits for ${describeCheck(e)}.`,
+    "Floor names the check in those words. Judge whether that check proves the change in the running factory.",
+  ].join(" ");
+}
 
 /** #1075: whether a Definition of Done line is about the PR body, judging the body the PR opens with, not the branch. */
 export const aboutBody = (c: Criterion): boolean => !c.run && prBodySection(c.text) !== null;
@@ -1505,6 +1542,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api, async (s) => {
     if (startedReport && current && current.stageId === s.stageId && current.attempt === s.attempt) await api.stage(startedReport);
   });
+  // #1166: a GitHub call the cell makes may wait out a rate-limit hold, a write however long it lasts, so each one is the
+  // attempt's progress while it runs, as a wait for CI is: the stall check never fails an attempt whose write is held.
+  // Each method is looked up when it's called, so one the deps add or replace later is still metered.
+  const hostOf = d.repoHost;
+  d = {
+    ...d,
+    repoHost: new Proxy(hostOf, {
+      get(target, key, receiver) {
+        const v = Reflect.get(target, key, receiver);
+        return typeof v === "function" ? (...args: unknown[]) => meter.working(() => Promise.resolve(v.apply(target, args))) : v;
+      },
+    }),
+  };
   // The stage attempt in flight: its report and its message. The meter holds what its agent calls cost.
   let current: {
     stageId: Recorded; attempt: number; report: string | null; message?: string; scenarioNotes?: string[];
@@ -1531,6 +1581,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
     ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+    /** #1167: the reset GitHub's rate limit named, when a call was still refused for it after all of the cell's tries. */
+    rateLimitedUntil?: string;
+    /** #1167: whether the work so far reached the branch before that stopped report, so the next claim may resume it. */
+    rateLimitedPushed?: boolean;
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
@@ -1621,11 +1675,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       gateRun = moved;
     }
     // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
-    // would anywhere else. Only the push's own failure is a PushFailed.
+    // would anywhere else. Only the push's own failure is a PushFailed. #1167: a token refused for GitHub's rate limit
+    // isn't a failure, so its RateLimitedCall goes through as it is and the attempt stops.
     let checked: unknown;
     const beforeRetry = () => guard().catch((e: unknown) => { checked = e; throw e; });
     await git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
-      throw e === checked || fence.signal.aborted ? e : new PushFailed(e);
+      throw e === checked || fence.signal.aborted || e instanceof RateLimitedCall ? e : new PushFailed(e);
     });
     pushedTip = head;
     return head;
@@ -1698,6 +1753,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
+      ...(status === "stopped" && c.rateLimitedUntil ? { rateLimitedUntil: c.rateLimitedUntil, workPushed: c.rateLimitedPushed !== false } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
@@ -1775,7 +1831,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
       // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
       const interrupted = interrupt.signal.aborted && !r.ok;
-      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...await Promise.all(runs)].join("\n\n");
+      // #1173: it also hears which background commands it left running the cell stopped, so its call could return.
+      const stopped = r.stoppedTasks?.length ? [stoppedTasksNote(r.stoppedTasks)] : [];
+      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...stopped, ...await Promise.all(runs)].join("\n\n");
       // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
       settle(r);
       session = r.sessionId ?? session;
@@ -2081,6 +2139,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           // PBI 960: a line about the PR body is judged on the body the cell will open the PR with.
           prBody !== undefined && judged.some((c) => prBodySection(c.text) !== null)
             ? `The summary part of the PR body, as the cell will open the PR with it:\n\n${fenced(prBody, "markdown")}` : "",
+          // #1139: the judge sees what the factory will wait for after merge.
+          prBody !== undefined && judged.some((c) => isLiveEvidence(prBodySection(c.text) ?? "")) ? liveEvidenceNote(prBody) : "",
           "The lines to judge, one JSON line each:",
           judged.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n"),
           // PBI 382: the second ask about a failed line names what the judge answered the first time.
@@ -2256,8 +2316,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // The CI failure the next Green pass is sent back to fix, and the one the pass in flight fixes, for its reports.
   let toFix: CiFailure | null = null;
   let fixing: CiFailure | null = null;
+  // #1167: a call refused for GitHub's rate limit isn't a read that failed: it ends the claim to wait for the reset.
   const orNull = <T>(p: Promise<T>) => p.catch((e: unknown) => {
-    if (e instanceof LeaseLost) throw e;
+    if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
     console.error("reading CI's checks failed, so the CI failure names none:", e);
     return null;
   });
@@ -2304,7 +2365,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const rerunRunning = async (sha: string, asked: CarriedRerun) => {
     // A `/ci-checks` that can't be read is taken as it reads, so it comes back undefined, apart from null.
     const now = await api.ciChecks!(sha).catch((e: unknown) => {
-      if (e instanceof LeaseLost) throw e;
+      if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
       console.error("reading CI's checks failed, so the re-run is taken as CI reads:", e);
       return undefined;
     });
@@ -2377,7 +2438,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         for (const r of answer.refused) ciNotes(refusedNotes(sha, [r.check], new Error(r.reason)), sha);
       }
     } catch (e) {
-      if (e instanceof LeaseLost) throw e;
+      // #1167: a re-run refused for GitHub's rate limit is asked for again after the reset, so the red CI doesn't stand.
+      if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
       console.error(`re-running ${failed.join(", ")} on ${sha} failed, so the red CI stands:`, e);
       ciNotes(refusedNotes(sha, failed, e), sha);
       return ci;
@@ -3994,6 +4056,29 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
         ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}) };
+      await end("stopped");
+      return "stopped";
+    }
+    // #1167: a call GitHub's rate limit still refused after all of the cell's tries is a reason to wait, not a failure.
+    // The attempt's work so far is kept on the branch, as a stop's is, and its stopped report names the call and the
+    // reset, ends the claim without charging the attempt, and the item goes back to Queued at the same stage. The
+    // message goes first, so the notes before it can't push the call and the reset past what the cell API keeps.
+    // `git push` gets its token from the cell API too, so the push may be refused as well: the report says whether it
+    // went through, and the next claim resumes on the branch only when it did. A lease that's lost pushes nothing.
+    // With no attempt open, the release hands the claim back only on a restart or a drain, so the item otherwise waits
+    // for its lease to run out; the log says why.
+    if (e instanceof RateLimitedCall) {
+      if (!current) {
+        console.error(`ending the claim with no attempt open: ${e.message}`);
+        await release();
+        return "stopped";
+      }
+      const { leased, pushed } = await pushWorkInProgress("work in progress, GitHub's rate limit");
+      if (!leased) return "stopped";
+      current.message = e.message;
+      current.messageFirst = true;
+      current.rateLimitedUntil = e.resetAt.toISOString();
+      current.rateLimitedPushed = pushed;
       await end("stopped");
       return "stopped";
     }

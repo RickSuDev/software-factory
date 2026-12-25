@@ -1915,6 +1915,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   or in a feature tagged `@serial`,
   starts only when no other runs,
   and none starts while it runs.
+  `features/support/step-limit.ts` sets cucumber-js's default step limit to `DEFAULT_STEP_LIMIT_MS` in `src/bdd/step-limit.ts`, 60 seconds (#1190),
+  in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
+  A step that sets its own limit keeps it,
+  and a step that never ends still fails after 60 seconds, saying it timed out.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,

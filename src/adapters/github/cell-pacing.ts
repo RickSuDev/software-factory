@@ -7,24 +7,29 @@
 // cell API can't be asked. While a hold stands:
 // - a read waits out a hold of MAX_HOLD_MS or less, and for a longer one sends nothing and throws RateLimitedCall, so
 //   the stage's attempt stops without spending a try and the item waits for the reset (#1167);
-// - a write waits the hold out, however long, and then goes once, since the work it carries is done already.
+// - a write waits the hold out, however long, and then goes once, since the work it carries is done already. It waits
+//   a minute at a time and asks the cell API for the lease after each: a lost lease throws LeaseLost and a stop Stop, so
+//   a cell fenced off or stopped while it waited sends nothing, and the claim ends then, not when the hold does.
 // A refusal GitHub answers is reported, and thrown as RateLimitedCall.
 import { Octokit } from "@octokit/core";
 import { etagCache, etagFetch } from "./etag.ts";
 import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
 import { GitHubRateLimits, MAX_HOLD_MS, refusal, refusalMessage } from "./rate-limit.ts";
-import { RateLimitedCall } from "../../cell/retry.ts";
+import { RateLimitedCall, Stop } from "../../cell/retry.ts";
 
 /**
  * How a cell keeps its own GitHub calls to the factory's one rate-limit tracker, through the cell API alone. Before a
  * request goes, the cell asks `api` for the hold its installation keeps to, and sends GitHub nothing while one stands: a
- * write waits it out on `sleep`, by `now`. A refusal GitHub answers the cell is reported to `api`, so the worker keeps
+ * write waits it out on `sleep`, by `now`, and asks `api` for the lease after each minute of it, so a lost lease or a stop
+ * ends the wait with nothing sent. A refusal GitHub answers the cell is reported to `api`, so the worker keeps
  * to it too. `fetch` is what reaches GitHub, the real one by default.
  */
 export type CellPacing = {
   api: {
     rateLimitHold(): Promise<{ until: string; remaining: number | null; limit: number | null } | null>;
     reportRateLimit(answer: { status: number; headers: Record<string, string>; message?: string }): Promise<void>;
+    /** Renews the lease: throws LeaseLost once the lease moved on, and answers `stop` when the control plane stopped the run. */
+    lease(): Promise<{ stop: boolean }>;
   };
   fetch?: typeof fetch;
   now?: () => Date;
@@ -34,6 +39,8 @@ export type CellPacing = {
 
 /** The key the cell's own tracker keeps its refusals under: a cell works for one installation only. */
 const OWN = "cell";
+/** The longest a held write sleeps before it asks for the lease again, as often as the engine renews it. */
+export const HELD_WRITE_LEASE_CHECK_MS = 60_000;
 
 type HookRequest = ((options: Record<string, unknown>) => Promise<unknown>) & {
   endpoint: { parse: (options: Record<string, unknown>) => { url: string; method: string } };
@@ -70,12 +77,17 @@ export function cellOctokit(pacing: CellPacing): typeof Octokit {
     return until && until > now() ? until : null;
   };
 
-  /** Waits until a request may go: a write out any hold, a read out a short one. A read held longer throws. */
+  /**
+   * Waits until a request may go: a write out any hold, a read out a short one. A read held longer throws. A write
+   * that waited checks the lease after each minute it sleeps, so it sends nothing once the lease is lost (LeaseLost
+   * propagates) or the run is stopped (Stop): another cell may hold the item by the time the hold ends.
+   */
   const paced = async (what: string, write: boolean): Promise<void> => {
     for (let until = await holdUntil(); until; until = await holdUntil()) {
       const ms = until.getTime() - now().getTime();
       if (!write && ms > MAX_HOLD_MS) throw new RateLimitedCall(what, 1, until);
-      await sleep(ms);
+      await sleep(write ? Math.min(ms, HELD_WRITE_LEASE_CHECK_MS) : ms);
+      if (write && (await pacing.api.lease()).stop) throw new Stop(`stopped by the control plane while ${what} waited out GitHub's rate limit`);
     }
   };
 

@@ -33,7 +33,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
-import { RateLimitedCall } from "./retry.ts";
+import { RateLimitedCall, Stop } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
 
@@ -195,8 +195,8 @@ const SOP_DIR = join(import.meta.dirname, "..", "..");
 const PROXY_VARS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"];
 const run = promisify(execFile);
 
-// How a run leaves runCell early. Each maps to one exit in `finish`.
-class Stop extends Error {}
+// How a run leaves runCell early. Each maps to one exit in `finish`. Stop, for a stop, comes from retry.ts, since a
+// cell's held GitHub write throws it too (#1166).
 /** A restart is being prepared and the cell's stage has ended, so it starts no further stage (PBI 301). */
 class Restarting extends Error {}
 class Blocked extends Error {}

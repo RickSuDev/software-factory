@@ -40,6 +40,9 @@ const hhmm = (d: Date) => `${d.toISOString().slice(11, 16)} UTC (${d.toISOString
  * #1167: a call the cell API still refused for GitHub's rate limit on the last of its tries. Nothing failed, so the
  * stage's attempt stops on it without spending a retry. Its message names the call, the tries and the reset time.
  */
+/** How a run the control plane stopped leaves runCell: a lease answer said stop, at a guard or while a write waited out a hold (#1166). */
+export class Stop extends Error {}
+
 export class RateLimitedCall extends Error {
   override name = "RateLimitedCall";
   readonly what: string;

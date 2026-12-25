@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RateLimitedCall } from "../../cell/retry.ts";
+import { LeaseLost } from "../../cell/api-client.ts";
+import { RateLimitedCall, Stop } from "../../cell/retry.ts";
 import { cellRepoHost } from "./repo-host.ts";
 import type { CellPacing } from "./cell-pacing.ts";
 
 const at = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00Z`);
 
 /** A cell's repo host on a fake cell API and a fake GitHub, on a clock the test moves; sleeps move it at once. */
-function cell(opts: { hold?: () => Date | null; refuse?: { status: number; headers: Record<string, string>; message: string } } = {}) {
-  const t = { now: at("14:20"), sent: [] as string[], reports: [] as unknown[], sleeps: [] as number[] };
+function cell(opts: { hold?: () => Date | null; refuse?: { status: number; headers: Record<string, string>; message: string }; lease?: (now: Date) => { stop: boolean } } = {}) {
+  const t = { now: at("14:20"), sent: [] as string[], reports: [] as unknown[], sleeps: [] as number[], leases: 0 };
   let refuse = opts.refuse;
   const api: CellPacing["api"] = {
     rateLimitHold: async () => {
@@ -16,6 +17,10 @@ function cell(opts: { hold?: () => Date | null; refuse?: { status: number; heade
       return until && until > t.now ? { until: until.toISOString(), remaining: 0, limit: 5000 } : null;
     },
     reportRateLimit: async (a) => void t.reports.push(a),
+    lease: async () => {
+      t.leases++;
+      return opts.lease?.(t.now) ?? { stop: false };
+    },
   };
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -61,6 +66,26 @@ test("#1166: a write waits out a long hold and is sent once after it", async () 
   await host.postReview({ repo: "acme/widgets", prNumber: 57, commitSha: "abc", body: "ok", comments: [] });
   assert.deepEqual(t.sent, ["POST /repos/acme/widgets/pulls/57/reviews"]);
   assert.equal(t.now.getTime(), at("14:30").getTime());
+  // It slept a minute at a time and checked the lease after each.
+  assert.equal(t.sleeps.length, 10);
+  assert.equal(t.leases, 10);
+});
+
+test("#1166: a write whose lease is lost while it waits out a hold sends GitHub nothing and throws LeaseLost then", async () => {
+  const { t, host } = cell({
+    hold: () => at("14:30"),
+    lease: (now) => { if (now >= at("14:23")) throw new LeaseLost("/lease: the lease generation moved on"); return { stop: false }; },
+  });
+  await assert.rejects(host.postReview({ repo: "acme/widgets", prNumber: 57, commitSha: "abc", body: "ok", comments: [] }), LeaseLost);
+  assert.deepEqual(t.sent, []);
+  assert.equal(t.now.getTime(), at("14:23").getTime());
+});
+
+test("#1166: a write the control plane stops while it waits out a hold sends GitHub nothing and throws Stop then", async () => {
+  const { t, host } = cell({ hold: () => at("14:30"), lease: (now) => ({ stop: now >= at("14:22") }) });
+  await assert.rejects(host.postReview({ repo: "acme/widgets", prNumber: 57, commitSha: "abc", body: "ok", comments: [] }), Stop);
+  assert.deepEqual(t.sent, []);
+  assert.equal(t.now.getTime(), at("14:22").getTime());
 });
 
 test("#1166: a refusal GitHub gives the cell is reported to the cell API and held by the cell itself", async () => {

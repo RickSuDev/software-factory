@@ -6,6 +6,9 @@ bdd:
 commands:
   # A cell's clone has no node_modules. The engine runs this before any stage, so every gate command finds its tools.
   setup: npm ci
+  # PBI 1076: npm's cache folder under the cell user's home. A cell starts with the worker's filled copy of it, so
+  # npm ci reads package files from it rather than the registry.
+  setup_cache: .npm
   test: npm test
   lint: node scripts/prose-lint.mjs $(git ls-files '*.md' '*.html')
 # PBI 399: the minutes a cell gives each command it runs before it stops it. The full suite outgrew the 15 by default,

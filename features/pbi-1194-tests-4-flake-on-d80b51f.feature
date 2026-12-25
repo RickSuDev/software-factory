@@ -65,6 +65,20 @@ Feature: The scenario that made `tests (4)` flaky on d80b51f passes however much
 
   Rule: The full suite passes at CI's worker count
 
+    @ac-4
+    Scenario: The flaky scenario's feature passes in 4 workers while a leftover job logs errors in every worker
+      Given `BDD_WORKERS` is set to 4, as CI sets it
+      And each worker's test process has a leftover job running
+      When the suite runs features/pbi-305-no-review-text-requeue.feature with `npm run bdd -- --tags "not @local"`
+      Then the run exits 0, with no scenario failed, ambiguous, undefined or pending
+      And the run used 4 workers
+
+    @ac-4 @regression
+    Scenario: A dry run of every scenario CI runs, at 4 workers, finds no ambiguous, undefined or pending step
+      Given `BDD_WORKERS` is set to 4, as CI sets it
+      When the owner dry-runs every scenario CI runs, with `npm run bdd -- --dry-run --tags "not @local"`
+      Then no scenario is reported ambiguous, undefined or pending
+
     @ac-4 @local @regression
     Scenario: Every scenario CI runs passes with 4 workers
       Given `BDD_WORKERS` is set to 4, as CI sets it

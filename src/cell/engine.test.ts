@@ -1076,6 +1076,74 @@ describe("runCell", () => {
     assert.ok(pr.body.startsWith(`${edited} Each batch holds 50.`), pr.body);
   });
 
+  test("a summary handed back for its log line goes on the PR once the addresser commits the line (#1202)", async () => {
+    const say = (line: string) => `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${line}\`.`;
+    const wanted = say("orders saved in batches");
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: say("orders saved at once"), tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say it saves in batches, in the log line and the description." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      // The first call forgets the code. The second commits it and gives the same summary again.
+      if (++calls === 2) {
+        writeFileSync(join(a.cwd, "app.ts"), 'console.log("orders saved in batches");\n');
+        git(a.cwd, "commit", "-qam", "rename the log line");
+      }
+      appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
+        `${JSON.stringify({ prSummary: wanted, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+    } });
+    commitWork(h.dir, "app.ts", 'console.log("orders saved at once");\n');
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line that proves the change.\n`);
+    const pr = liveHost(h, `${say("orders saved at once")}\n\nRefs #482\n\nReviewed against x.`);
+    assert.equal(await h.run(), "done");
+    assert.equal(calls, 2);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t1"]);
+    assert.ok(pr.body.startsWith(wanted), pr.body);
+  });
+
+  test("a summary that still fails its check after the hand-backs fails the attempt and resolves no thread, though the addresser committed code (#1202)", async () => {
+    const before = "## Problem\n\nItem 482 asked for it.";
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: before, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say the batch size, in the code and the description." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+      // The first call writes a summary with no `## Problem` heading. Later calls only commit code.
+      if (++calls === 1) appendFileSync(file, `${JSON.stringify({ prSummary: "Each batch holds 50.", threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+      writeFileSync(join(a.cwd, "app.ts"), `const batch = ${calls};\n`);
+      git(a.cwd, "commit", "-qam", `batch ${calls}`);
+    } });
+    commitWork(h.dir, "app.ts", "const batch = 0;\n");
+    const pr = liveHost(h, `${before}\n\nRefs #482\n\nReviewed against x.`);
+    await h.run();
+    assert.ok(calls > 1, "the failed check is handed back");
+    assert.ok(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser")[1]!.prompt.includes("fails the cell's check"), "in the same attempt");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread"), []);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.ok(failed, "the attempt fails on the summary");
+    assert.ok(pr.body.startsWith(`${before}\n\nRefs #482`), pr.body);
+  });
+
+  test("a description a person wrote over whole is kept (#1202)", async () => {
+    const theirs = "## Problem\n\nMy own description, as support said.";
+    const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: "## Problem\n\nx", tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    const pr = liveHost(h, theirs);
+    assert.equal(await h.run(), "done");
+    assert.ok(pr.body.startsWith(`${theirs}\n\nRefs #482\n`), pr.body);
+  });
+
+  test("a summary a person emptied stays empty, with the factory's own parts written again (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: "## Problem\n\nx", tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    const pr = liveHost(h, "Refs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**High**.");
+    assert.equal(await h.run(), "done");
+    assert.ok(h.prs.length >= 2);
+    for (const { body } of h.prs) assert.ok(body.startsWith("Refs #482\n"), body);
+    assert.ok(pr.body.includes("**Low**") && !pr.body.includes("**High**"), pr.body);
+  });
+
   test("open-pr briefs its agent with the PR body's findings an earlier claim's Open PR held while it went back to Green (#1075)", async () => {
     const held = "The PR body's \"Live evidence\" section names no log line.";
     const h = harness({ nextStage: "open-pr", ctx: { heldBodyFindings: [held] } });

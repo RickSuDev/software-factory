@@ -47,13 +47,15 @@ function factoryStart(lines: string[]): number {
 
 /**
  * #1202: the summary part of a PR's description: what comes before the factory's own parts (see factoryStart),
- * trimmed. Null when it has neither a `Refs` line nor a `Reviewed against` line, since the summary can't then be told
- * from the factory's own parts.
+ * trimmed. Every description the factory writes has a `Refs` line and a `Reviewed against` line, so one with text and
+ * neither is a person's, written over whole, and all of it is their summary. Null when the description is empty.
  */
 export function summaryPart(body: string): string | null {
   const lines = body.split(/\r?\n/);
   const at = factoryStart(lines);
-  return at < 0 ? null : lines.slice(0, at).join("\n").trim();
+  if (at >= 0) return lines.slice(0, at).join("\n").trim();
+  const whole = body.trim();
+  return whole === "" ? null : whole;
 }
 
 /**
@@ -128,17 +130,6 @@ export function newSummaryFindings(summary: string, required: { section: string;
     if (!hasSection(text, r.section)) findings.push(`The new summary lacks the \`## ${r.section}\` section that this Definition of Done line requires: ${r.criterion}`);
   }
   return findings;
-}
-
-/**
- * #1202: the summary a PR's description is written again with. A person may have edited the summary on GitHub since
- * the factory wrote `written`, and their edit is kept: the summary part of `onHost`, the description GitHub holds,
- * when it differs from `written`. Without a description to read, or one whose summary can't be told apart, it's
- * `written`. `fresh` is the summary the factory means to write now, used when the person changed nothing.
- */
-export function keptSummary(written: string, onHost: string | null | undefined, fresh = written): string {
-  const part = typeof onHost === "string" ? summaryPart(onHost) : null;
-  return part && part !== written.trim() ? part : fresh;
 }
 
 const ALONE = "Reply with the PR body alone, with nothing before or after it: no note to the reader and no fenced block around it.";

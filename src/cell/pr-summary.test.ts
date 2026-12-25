@@ -1,7 +1,7 @@
 // #1202: the PR addresser's new summary for a PR's description, and a person's edit to the summary kept.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { FACTORY_END, factoryPartsOut, fixedThreadsIn, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
+import { FACTORY_END, factoryPartsOut, fixedThreadsIn, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
 
 const SUMMARY = "## Problem\n\nOrders time out.\n\n## Live evidence\n\nThe worker prints `orders saved`.";
 const PARTS = "Refs #482\n\nSelf-review took 1 round.\n\n## Shadow risk tier\n\n**Medium**. Recorded only.";
@@ -13,9 +13,14 @@ describe("summaryPart", () => {
     assert.equal(summaryPart(`${SUMMARY}\n\n${PARTS}`), SUMMARY);
   });
 
-  test("is null for a description with no Refs line", () => {
-    assert.equal(summaryPart(SUMMARY), null);
-    assert.equal(summaryPart("## Problem\n\nSee Refs #482 in the text."), null);
+  test("is the whole description, trimmed, when it has neither a Refs line nor a Reviewed against line", () => {
+    assert.equal(summaryPart(`\n${SUMMARY}\n\n`), SUMMARY);
+    assert.equal(summaryPart("## Problem\n\nSee Refs #482 in the text."), "## Problem\n\nSee Refs #482 in the text.");
+  });
+
+  test("is null for an empty description", () => {
+    assert.equal(summaryPart(""), null);
+    assert.equal(summaryPart(" \n\n "), null);
   });
 });
 
@@ -140,24 +145,5 @@ describe("newSummaryFindings", () => {
     const f = newSummaryFindings(`${SUMMARY}\n\n\`\`\`ts\nconst x = 1;`, REQUIRED);
     assert.equal(f.length, 1);
     assert.match(f[0]!, /leaves a code block open/);
-  });
-});
-
-describe("keptSummary", () => {
-  test("keeps a person's edit of the summary on GitHub", () => {
-    const edited = "## Problem\n\nOrders time out, as support reported.";
-    assert.equal(keptSummary(SUMMARY, `${edited}\n\nRefs #481\n\n**Low**`), edited);
-  });
-
-  test("is the factory's summary when GitHub holds it unchanged, none, or one with no Refs line", () => {
-    assert.equal(keptSummary(SUMMARY, `${SUMMARY}\n\n${PARTS}`), SUMMARY);
-    assert.equal(keptSummary(SUMMARY, undefined), SUMMARY);
-    assert.equal(keptSummary(SUMMARY, null), SUMMARY);
-    assert.equal(keptSummary(SUMMARY, "## Problem\n\nall new, no refs"), SUMMARY);
-    assert.equal(keptSummary(SUMMARY, `\n\n${PARTS}`), SUMMARY);
-  });
-
-  test("is the fresh summary, when given, if the person changed nothing", () => {
-    assert.equal(keptSummary(SUMMARY, `${SUMMARY}\n\n${PARTS}`, "## Problem\n\nfresh"), "## Problem\n\nfresh");
   });
 });

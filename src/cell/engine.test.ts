@@ -11,11 +11,11 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
-import { NetworkError } from "./retry.ts";
+import { NetworkError, RateLimitedCall } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
@@ -5208,6 +5208,29 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.match(interruptedNote(2), /the results of the test runs you started in the background, which have ended/);
   });
 
+  test("an interrupted call's next message names each background command the cell stopped, after the interrupt note (#1173)", async () => {
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      await new Promise((res) => (a.interrupt?.aborted ? res(null) : a.interrupt?.addEventListener("abort", res, { once: true })));
+      return { ok: false, text: "[Request interrupted by user]", sessionId: "s-green", stoppedTasks: ["tail -f test.log", "while true; do sleep 10; done"] };
+    }, deps: { shell: async (command, cwd, limitMs) => command.startsWith(inBashPipefail("npm ").slice(0, -1)) ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs) } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.ok(next.prompt.startsWith(`${interruptedNote(1)}\n\n${stoppedTasksNote(["tail -f test.log", "while true; do sleep 10; done"])}\n\n`), next.prompt);
+    assert.equal(next.resume, "s-green");
+    assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("stoppedTasksNote says the cell stopped each command, in one paragraph (#1173)", () => {
+    const one = stoppedTasksNote(["until grep -q passing test.log; do sleep 5; done"]);
+    assert.match(one, /^The cell stopped the background command you left running, `until grep -q passing test\.log; do sleep 5; done`/);
+    assert.ok(!one.includes("\n"), "the note is one paragraph");
+    const two = stoppedTasksNote(["tail -f test.log", "while true; do sleep 10; done"]);
+    assert.match(two, /^The cell stopped the background commands you left running, `tail -f test\.log` and `while true; do sleep 10; done`/);
+  });
+
   test("a run the cell stopped at its limit hands the stage the gate's message, with no exit status", async () => {
     const h = harness({ nextStage: "green", signedOff: true, script: waitOnLog,
       deps: { shell: shellFor({ code: 1, all: "Totals add up\n.....", stopped: true }, []) } });
@@ -5827,5 +5850,57 @@ describe("a failed attempt's reason (#756)", () => {
     const r = closing(h, "green")[0];
     assert.equal(r.status, "passed");
     assert.equal("failureReason" in r, false);
+  });
+});
+
+// #1167: a call GitHub's rate limit still refused after all of the cell's tries stops the attempt, charging nothing.
+describe("a call refused for GitHub's rate limit", () => {
+  const reset = new Date("2026-12-25T10:00:00Z");
+  const resolving = () => harness({ nextStage: "pr-review", conflict: true, script: (a, stage) => {
+    if (stage !== "merge") return;
+    writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+    git(a.cwd, "commit", "-qam", "resolve the conflict");
+  } });
+  const prReviewEnd = (h: ReturnType<typeof harness>) =>
+    h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status !== "started")!.body;
+
+  for (const refused of ["rerunFailedChecks", "ciChecks"] as const) {
+    test(`a refused ${refused} on CI's red stops the pr-review attempt rather than let the failure stand`, async () => {
+      const h = resolving();
+      h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+      h.deps.api.ciChecks = async () => [{ name: "unit", conclusion: "failure", url: "https://ci/unit" }];
+      if (refused === "ciChecks") h.deps.api.ciChecks = async () => { throw new RateLimitedCall("GET /ci-checks", 5, reset); };
+      else h.deps.api.rerunFailedChecks = async () => { throw new RateLimitedCall("POST /rerun-checks", 5, reset); };
+      assert.equal(await h.run(), "stopped");
+      const r = prReviewEnd(h);
+      assert.equal(r.status, "stopped");
+      assert.equal(r.rateLimitedUntil, reset.toISOString());
+      assert.ok(!h.calls.some((c) => c.route === "/transition" && c.body.event === "blocked"));
+    });
+  }
+
+  test("the attempt's work is pushed before its stopped report, which says so and puts the call and the reset first", async () => {
+    const h = resolving();
+    h.deps.repoHost.openReviewComments = async () => { throw new RateLimitedCall("POST /github-token", 5, reset); };
+    assert.equal(await h.run(), "stopped");
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "both sides");
+    const r = prReviewEnd(h);
+    assert.equal(r.status, "stopped");
+    assert.equal(r.workPushed, true);
+    assert.ok((r.message as string).startsWith(new RateLimitedCall("POST /github-token", 5, reset).message));
+  });
+
+  // The stage's own push gets its token through the credential helper, whose refusal shellGit turns back into a
+  // RateLimitedCall: that push stops the attempt rather than failing it.
+  test("a stage whose push is refused for the rate limit stops its attempt without spending a retry", async () => {
+    const h = harness({ nextStage: "green" });
+    const refusal = new RateLimitedCall("POST /github-token", 5, reset);
+    h.deps.git = { ...h.deps.git, push: async () => { throw refusal; } };
+    assert.equal(await h.run(), "stopped");
+    const r = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").at(-1)!.body;
+    assert.equal(r.status, "stopped");
+    assert.equal(r.rateLimitedUntil, reset.toISOString());
+    assert.equal(r.workPushed, false);
+    assert.ok((r.message as string).startsWith(refusal.message));
   });
 });

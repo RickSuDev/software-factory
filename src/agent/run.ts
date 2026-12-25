@@ -465,16 +465,29 @@ function signalMarked(mark: string, sig: NodeJS.Signals) {
   }
 }
 
+/** A process's command line, read from `/proc`, its arguments joined by spaces. Empty when it can't be read. */
+function commandLine(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Ends the commands the agent's process started in groups of their own, which outlive it when it was killed before it
- * could stop them, with SIGTERM and then SIGKILL, and waits until they've exited.
+ * could stop them, or which it never knew of, as one the agent sent to the background with `&`. It sends SIGTERM and
+ * then SIGKILL, and waits until they've exited. It returns the command line of each process it signalled.
  */
-async function endMarked(mark: string, limits: InterruptLimits): Promise<void> {
-  if (await markedGoneWithin(mark, 0)) return;
+async function endMarked(mark: string, limits: InterruptLimits): Promise<string[]> {
+  const found = marked(mark);
+  if (!found.length) return [];
+  const commands = [...new Set(found.map(commandLine).filter(Boolean))];
   signalMarked(mark, "SIGTERM");
-  if (await markedGoneWithin(mark, limits.termMs)) return;
+  if (await markedGoneWithin(mark, limits.termMs)) return commands;
   signalMarked(mark, "SIGKILL");
   if (!await markedGoneWithin(mark, limits.termMs)) console.error(`commands the agent started were still running after SIGKILL: ${marked(mark).join(", ")}`);
+  return commands;
 }
 
 function signalAll(child: ChildProcess, sig: NodeJS.Signals) {
@@ -487,14 +500,24 @@ function signalAll(child: ChildProcess, sig: NodeJS.Signals) {
 /**
  * #1173: closes the query and waits until its process and every command it started have exited, with SIGTERM and then
  * SIGKILL for those still running at each limit, so no stage's next call starts beside them in the checkout. Then it
- * ends any command left in a group of its own, as when the process was killed before it could stop its commands.
+ * ends any command left in a group of its own, as when the process was killed before it could stop its commands, and
+ * returns the command line of each it ended so.
  */
-async function endAgent(spawned: Spawned, close: (() => void) | undefined, limits: InterruptLimits): Promise<void> {
+async function endAgent(spawned: Spawned, close: (() => void) | undefined, limits: InterruptLimits): Promise<string[]> {
   close?.();
   const child = spawned.child;
-  if (!child) return;
+  if (!child) return [];
   await endGroup(child, limits);
-  await endMarked(spawned.mark, limits);
+  return endMarked(spawned.mark, limits);
+}
+
+/**
+ * Adds to `stopped` each command line `endMarked` ended that isn't already named, leaving out one that contains a command
+ * already named, such as the shell of a task whose stop failed.
+ */
+function nameEnded(stopped: string[], ended: string[]) {
+  const named = [...stopped];
+  for (const cmd of ended) if (!named.some((n) => cmd.includes(n)) && !stopped.includes(cmd)) stopped.push(cmd);
 }
 
 async function endGroup(child: ChildProcess, limits: InterruptLimits): Promise<void> {
@@ -521,7 +544,7 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   if (a.interrupt?.aborted) interrupt();
   else a.interrupt?.addEventListener("abort", interrupt, { once: true });
   const out: Interrupted = { stopped: [], cutOff: false };
-  const msgs = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, () => endAgent(spawned, (q as TaskControls).close?.bind(q), limits), limits) : q;
+  const msgs = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, async () => nameEnded(out.stopped, await endAgent(spawned, (q as TaskControls).close?.bind(q), limits)), limits) : q;
   const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
   if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;
@@ -541,7 +564,10 @@ type TaskControls = { stopTask?: (taskId: string) => Promise<void>; close?: () =
 
 /** #1173: what an interrupted call's stream reports besides its messages. */
 type Interrupted = {
-  /** The command of each background task left running that the cell stopped, or ended with the agent's process. */
+  /**
+   * The command of each background task left running that the cell stopped, or ended with the agent's process, and of
+   * each other command the agent started that the cell ended then, as one sent to the background with `&`.
+   */
   stopped: string[];
   /** Whether the agent's turn hadn't ended within the limit, so the cell ended its process before its result message. */
   cutOff: boolean;

@@ -34,8 +34,45 @@ test("a left command is gone when the call returns, even when its CLI had to be 
   interrupt.abort();
   const r = await ran;
   const pid = Number(readFileSync(PID, "utf8"));
+  // A process that is exiting loses its environment before its pid goes, so the call can return just before that.
   let running = true;
-  try { process.kill(pid, 0); } catch { running = false; }
+  for (const by = Date.now() + 2000; running && Date.now() < by; await new Promise((res) => setTimeout(res, 20))) {
+    try { process.kill(pid, 0); } catch { running = false; }
+  }
   if (running) process.kill(pid, "SIGKILL");
   assert.equal(running, false, `the call returned, naming ${JSON.stringify(r.stoppedTasks)} as stopped, but it still runs`);
+});
+
+// A stand-in CLI whose agent ran `sleep 300 &` in a foreground Bash call, so it has no task for it. Its turn ends on the
+// interrupt.
+const UNTRACKED_CLI = `
+import { createInterface } from "node:readline"; import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
+const raw = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+const out = (m) => raw({ ...m, uuid: crypto.randomUUID(), session_id: "s1" });
+const rl = createInterface({ input: process.stdin }); rl.on("close", () => process.exit(0));
+rl.on("line", (l) => { const m = JSON.parse(l);
+  if (m.type === "user") { const p = spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); p.unref(); writeFileSync(process.env.PID, String(p.pid)); }
+  if (m.type !== "control_request") return;
+  raw({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });
+  if (m.request.subtype === "interrupt") out({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["interrupted"], modelUsage: {}, permission_denials: [] });
+});`;
+
+test("a command the cell stopped is named, even one the agent sent to the background with & (#1173)", { skip: process.platform !== "linux" && "reads /proc" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "own-group-"));
+  const cli = join(dir, "cli.mjs"), PID = join(dir, "pid");
+  writeFileSync(cli, UNTRACKED_CLI);
+  const interrupt = new AbortController();
+  const ran = runAgent({ prompt: "go", model: "claude-opus-5-5", effort: "low", cwd: dir, mode: "cell", signal: new AbortController().signal, interrupt: interrupt.signal, backgroundRun: () => {} },
+    ({ prompt, options }) => query({ prompt, options: { ...options, pathToClaudeCodeExecutable: cli, env: { ...process.env, PID } } }), { turnMs: 1000, stopMs: 1000, closeMs: 1000, termMs: 1000 });
+  await new Promise((r) => setTimeout(r, 2000));
+  interrupt.abort();
+  const r = await ran;
+  const pid = Number(readFileSync(PID, "utf8"));
+  let running = true;
+  for (const by = Date.now() + 2000; running && Date.now() < by; await new Promise((res) => setTimeout(res, 20))) {
+    try { process.kill(pid, 0); } catch { running = false; }
+  }
+  if (running) process.kill(pid, "SIGKILL");
+  assert.equal(running, false, "the command still runs");
+  assert.deepEqual(r.stoppedTasks, ["sleep 300"]);
 });

@@ -59,6 +59,13 @@ function words(text: string): string[] {
 
 // ---- Givens ----
 
+/** Plans a practice run of its own, asserting its scenarios' names differ, since one() looks up a practice's records by name. */
+function planRun(world: object, ps: Practice[]): void {
+  const names = ps.map((p) => p.name);
+  assert.equal(new Set(names).size, names.length, `a practice run names a scenario twice: ${names.join(", ")}`);
+  ctx(world).planned.push(ps);
+}
+
 Given(
   "a practice scenario {string} whose signed-off run the cell engine runs, and which then leaves a process running that starts a git process every half second for the next 3 minutes",
   function (name: string) {
@@ -70,14 +77,14 @@ Given(
 Given(
   "a practice run of {string}, whose signed-off run the cell engine runs, then {string}, whose run resumes at Green, whose Green agent makes one commit, and which goes on to open its PR",
   function (first: string, second: string) {
-    ctx(this).planned.push([signedOff(first), greenOnce(second)]);
+    planRun(this, [signedOff(first), greenOnce(second)]);
   },
 );
 
 Given(
   "a practice run of {string}, whose signed-off run the cell engine runs and which then leaves a process running that starts a git process every half second for the next 3 minutes, then {string}, whose run resumes at Green, whose Green agent makes one commit, and which goes on to open its PR",
   function (first: string, second: string) {
-    ctx(this).planned.push([leaving(first), greenOnce(second)]);
+    planRun(this, [leaving(first), greenOnce(second)]);
   },
 );
 

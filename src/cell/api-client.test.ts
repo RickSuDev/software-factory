@@ -28,15 +28,6 @@ for (const status of [500, 502, 503, 504]) {
   });
 }
 
-test("#1150: a call that fails on every try gives the last try's status as NetworkError's lastStatus, and none for a failed connection", async () => {
-  const s = scripted([503, 502]);
-  await assert.rejects(s.api.checks("abc"), (e: unknown) => e instanceof NetworkError && e.lastStatus === 502);
-  const t = scripted([502, 503]);
-  await assert.rejects(t.api.checks("abc"), (e: unknown) => e instanceof NetworkError && e.lastStatus === 503);
-  const u = scripted([new TypeError("fetch failed")]);
-  await assert.rejects(u.api.checks("abc"), (e: unknown) => e instanceof NetworkError && e.lastStatus === undefined);
-});
-
 test("a connection that fails or times out is tried again, with the same request", async () => {
   const s = scripted([new TypeError("fetch failed"), new DOMException("timed out", "TimeoutError"), 200]);
   await s.api.stage({ stageId: "green", attempt: 1, status: "started", model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 });

@@ -1598,24 +1598,25 @@ A task that touches one of them follows this section and does not restate it.
     - **A failing read of CI (#1150).**
       In `waitForChecks`, a `NetworkError` from `api.checks` on a first wait,
       the read of CI on a commit a stage pushed,
-      counts as CI still running
-      when its `lastStatus` is 503,
-      the cell API's answer when GitHub fails behind it.
-      `httpCellApi` gives each 5xx `Transient` its `status`,
-      and `NetworkError.lastStatus` reads the last try's.
+      counts as CI still running,
+      whatever its last try got: a 5xx or no answer.
+      The wait for the other checks before a re-run (`rerunOnce`) passes the stage's first wait as `failing`,
+      so a read that fails there ends the claim under the same cap.
       Before the cap it throws `CiRunning` with `failedRead`,
       the `NetworkError`'s message,
       so the attempt ends `stopped` with `ciPending`,
       charging nothing,
-      and its message names the call, the commit and the last answer.
+      and its message, sent ahead of the attempt's notes, names the call, the commit and the last answer.
       The failed read is the cap's last read,
       so past the cap `pendingCiQuestion` gets `failedRead`,
       reads no `pendingChecks`,
       and its question says the last read of CI on the commit failed with that answer.
       Its `PendingCi` carries `readFailed`,
-      so the claim's exit reports the attempt `stopped`, not `failed`,
+      so the claim's exit reports the attempt `stopped`, not `failed`, with `questionFollows`,
       before it sends `blocked`.
-      A 400, a 409, a read whose last try got a 502 or no answer (#1167),
+      `POST /stage` then keeps the claim for the question, under a restart or a red main too,
+      and `GET /context` gives no `resume` to a claim it hands a CI wait.
+      A 400, a 409, a rate-limit refusal (#1167),
       and a `NetworkError` from any other call go on as before.
     - **Cell API calls.**
       `httpCellApi` retries every call on a 5xx answer or a fetch that rejects,

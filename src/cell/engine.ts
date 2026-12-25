@@ -1594,6 +1594,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     rateLimitedUntil?: string;
     /** #1167: whether the work so far reached the branch before that stopped report, so the next claim may resume it. */
     rateLimitedPushed?: boolean;
+    /** #1150: a stopped attempt whose report the pending-CI question follows, so the cell API keeps the claim for it. */
+    questionFollows?: boolean;
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
@@ -1763,6 +1765,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
       ...(status === "stopped" && c.rateLimitedUntil ? { rateLimitedUntil: c.rateLimitedUntil, workPushed: c.rateLimitedPushed !== false } : {}),
+      ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
@@ -2268,18 +2271,23 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #1053: with `rerun`, `running` is asked whatever CI answered, not only on a failure: right after a re-run is asked
   // for, the repo host may list no run of the re-run check at all, and CI then answers `none`, or success on the other
   // checks, while the re-run hasn't finished.
-  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean>; rerun?: boolean }): Promise<CheckAnswer> => {
+  // #1150: `failing` is the read of CI on a commit a stage pushed, as `first` is, for a read that fails: by default
+  // `first`, and in the wait for the other checks before a re-run, the stage's first wait, whose `since` and `endClaim`
+  // it keeps. A read GitHub kept failing past all the cell's tries counts there as CI still running, under the cap from
+  // its `since`.
+  const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean>; rerun?: boolean },
+    failing: { since: Date; endClaim: boolean } | undefined = first): Promise<CheckAnswer> => {
     const began = (first?.since ?? d.now()).getTime();
     let lastRead = false;
     for (;;) {
       // #1150: on a commit a stage pushed, a read GitHub kept failing past all the cell's tries counts as CI still
-      // running. Its NetworkError names the call, the commit and the last answer. Only a last try the cell API answered
-      // 503, its answer when GitHub fails behind it, counts: a 502 or a failed connection fails the attempt (#1167).
+      // running, whatever the last try got: a 5xx from the cell API or GitHub behind it, or no answer at all. Its
+      // NetworkError names the call, the commit and the last answer. A 400, a 409 and a rate-limit refusal aren't one.
       let failedRead: string | undefined;
       const s = await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
         if (e instanceof LeaseLost) throw e;
-        if (first && e instanceof NetworkError && e.lastStatus === 503) {
+        if (failing && e instanceof NetworkError) {
           failedRead = e.message;
           return null;
         }
@@ -2296,10 +2304,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       });
       if (!s) {
         // The read that failed was the last read: a second one at the cap would only make the same tries again.
-        const waited = d.now().getTime() - began;
-        const question = await pendingCiQuestion(api, sha, waited, ciCapMs, failedRead);
+        const since = failing!.since.getTime();
+        const question = await pendingCiQuestion(api, sha, d.now().getTime() - since, ciCapMs, failedRead);
         if (question) throw new PendingCi([question, ...(rerunSaid.get(sha) ?? [])].join(" "), sha, true);
-        if (first?.endClaim) throw new CiRunning(sha, new Date(began), ciCapMinutes, undefined, failedRead);
+        if (failing!.endClaim) throw new CiRunning(sha, new Date(since), ciCapMinutes, undefined, failedRead);
         await meter.working(() => sleep(CHECKS_POLL_MS));
         if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
         continue;
@@ -2368,7 +2376,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const running = asked && api.ciChecks ? async () => rerunRunning(sha, asked)
       : api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha) ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
     const endClaim = !d.holdClaimOnPendingCi;
-    let ci = await waitForChecks(sha, undefined, { since: since ? new Date(since) : d.now(), endClaim, running, rerun: !!asked });
+    const began = since ? new Date(since) : d.now();
+    let ci = await waitForChecks(sha, undefined, { since: began, endClaim, running, rerun: !!asked });
     if (asked) {
       rerunWaits.delete(sha);
       if (current && asked.notes?.length) current.notes = [...(current.notes ?? []), ...asked.notes];
@@ -2381,7 +2390,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         ...(asked.logUnread?.includes(name) ? { logUnread: true } : {}),
       }));
       await fileFlakyReruns(passedReruns(sha, asked.checks, status, after, first), sha);
-    } else if (ci.status === "failure") ci = await rerunOnce(sha, ci, endClaim);
+    } else if (ci.status === "failure") ci = await rerunOnce(sha, ci, endClaim, began);
     if (ci.status === "failure") failedLogs.set(sha, ci.failedChecks);
     return ci;
   };
@@ -2443,7 +2452,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     ciNotes(flakyNotes(outcomes), sha);
   };
   const askAboutCi = () => ciQuestion(ciFailures, rerunSaid.get(ciFailures.at(-1)?.sha ?? "") ?? []);
-  const rerunOnce = async (sha: string, ci: CheckAnswer, endClaim: boolean): Promise<CheckAnswer> => {
+  // #1150: `since` is when the stage began waiting on `sha`, so a read that fails while the other checks are waited for
+  // ends the claim under the same cap as the stage's first wait.
+  const rerunOnce = async (sha: string, ci: CheckAnswer, endClaim: boolean, since: Date): Promise<CheckAnswer> => {
     if (!api.rerunFailedChecks || !api.ciChecks || rerunShas.has(sha)) return ci;
     rerunShas.add(sha);
     // `/checks` answers failure as soon as one check fails, while others may still run. GitHub won't re-run a job
@@ -2451,7 +2462,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // only once no check on the commit is still pending, under the same cap.
     let before = await orNull(api.ciChecks(sha));
     if (stillRunning(before)) {
-      ci = await waitForChecks(sha, async () => stillRunning(before = await orNull(api.ciChecks!(sha))));
+      ci = await waitForChecks(sha, async () => stillRunning(before = await orNull(api.ciChecks!(sha))), undefined, { since, endClaim });
       if (ci.status !== "failure") return ci;
     }
     const failed = failedNames(before);
@@ -4078,6 +4089,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         return "stopped";
       }
       current.message = e.message;
+      // #1150: a failed read's message names the call, the commit and the last answer, so it goes ahead of the notes,
+      // which could push the answer past what the cell API keeps.
+      if (e.failedRead !== undefined) current.messageFirst = true;
       const pr = carriedPr();
       const rerun = rerunWaits.get(e.sha);
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
@@ -4130,8 +4144,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}) } : null;
       // #1150: a stage whose last read of CI failed on every try did its work and pushed it, so its attempt is
       // recorded as stopped, spending no retry, and the question goes on as for CI that stayed pending.
+      // Its report says the question follows, so the cell API keeps the claim for it under a restart or a red main.
       if (e instanceof PendingCi && e.readFailed && current) {
         current.message = e.message;
+        current.messageFirst = true;
+        current.questionFollows = true;
         await end("stopped");
       } else await end("failed");
       await transition({ event: "blocked", question: { kind: "needs_input", body, ...(e instanceof BaseFails ? { baseFailure: e.baseFailure } : {}),

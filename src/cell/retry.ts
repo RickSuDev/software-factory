@@ -8,12 +8,6 @@ export const RETRY_WAITS_MS = [10_000, 20_000, 40_000, 80_000];
 /** A try that failed on the network or on GitHub, so it's worth trying again. */
 export class Transient extends Error {
   override name = "Transient";
-  /** #1150: the HTTP status the cell API answered this try with, or undefined when the connection itself failed. */
-  readonly status?: number;
-  constructor(message: string, opts: ErrorOptions & { status?: number } = {}) {
-    super(message, opts.cause === undefined ? undefined : { cause: opts.cause });
-    if (opts.status !== undefined) this.status = opts.status;
-  }
 }
 
 /** A call that still failed on the network or on GitHub after all its tries. Its message names the call and the count. */
@@ -23,11 +17,6 @@ export class NetworkError extends Error {
   constructor(what: string, tries: number, last: unknown) {
     super(`${what} failed on a network or GitHub error after ${tries} tries: ${last instanceof Error ? last.message : String(last)}`, { cause: last });
     this.tries = tries;
-  }
-
-  /** #1150: the status the cell API answered the last try with, or undefined when that try's connection failed. */
-  get lastStatus(): number | undefined {
-    return this.cause instanceof Transient ? this.cause.status : undefined;
   }
 }
 

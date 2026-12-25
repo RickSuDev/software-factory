@@ -883,7 +883,9 @@ const routes: Record<string, Route> = {
     // handed on and for one taken up again after the answer to the pending-CI question.
     const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
     const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
-    let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
+    // #1150: a claim handed a CI wait reads CI on that commit, so it resumes no attempt: after the answer to a pending-CI
+    // question a failed read asked, the stage's last attempt is stopped, and its work is the pushed commit.
+    let resume: { stageId: string | null; attempt: number } | null = resumable(l) && !ciWait ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
     if (!resume && !ciWait && (run.next_stage === "open-pr" || run.next_stage === "address")) {
@@ -1159,6 +1161,10 @@ const routes: Record<string, Route> = {
     const rateLimitedUntil = status === "stopped" && body.rateLimitedUntil !== undefined ? rateLimitResetOf(body.rateLimitedUntil, now) : null;
     if (body.workPushed !== undefined && typeof body.workPushed !== "boolean") throw new BadRequest("workPushed must be true or false");
     const workPushed = body.workPushed !== false;
+    // #1150: a stopped attempt whose last read of CI failed past the cap is followed by the cell's `blocked` with the
+    // pending-CI question, so its report keeps the claim for that question, under a restart or a red main too.
+    if (body.questionFollows !== undefined && body.questionFollows !== true) throw new BadRequest("questionFollows must be true when given");
+    const questionFollows = status === "stopped" && body.questionFollows === true;
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
@@ -1242,7 +1248,7 @@ const routes: Record<string, Route> = {
         await closeStartedAttempts(c, run.item_id, now);
         await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
         await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending!, ...(ciCap === undefined ? {} : { capMinutes: ciCap }) });
-      } else if (!(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
+      } else if (!questionFollows && !(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
         await closeStartedAttempts(c, run.item_id, now);
         await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
       }

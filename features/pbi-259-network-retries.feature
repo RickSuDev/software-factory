@@ -14,10 +14,10 @@ Feature: A network blip to GitHub is retried before it ends a stage
   commit that isn't on the run's branch, is never retried, and nor is a git failure that isn't the
   network's, such as a rejected push. The cell's lease renewal keeps its own tolerance of 3 minutes
   of failed renewals, which this item doesn't change.
-  Since #1150, a read of CI through `GET /checks` that the cell API still answers 503 after its
-  retries counts as CI still running on the commit: the attempt ends stopped through ci_pending,
-  charging nothing, and its message still names the call and the tries. Any other read of CI, or
-  any other call, that still fails ends the attempt as above.
+  Since #1150, a read of CI through `GET /checks` that still fails on a network or GitHub error
+  after its retries, whatever its last try got, counts as CI still running on the commit: the
+  attempt ends stopped through ci_pending, charging nothing, and its message still names the call
+  and the tries. Any other call that still fails ends the attempt as above.
   Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run
   them, against a fake repo host that stands in for GitHub. The rest run the cell against a fake cell
   API, a fake agent and a fake git remote, on a clock the test moves, so waiting minutes takes none.
@@ -234,7 +234,7 @@ Feature: A network blip to GitHub is retried before it ends a stage
       Given a run for item 482 at green
       And the cell's connection to the cell API is refused every time the cell asks for checks on its commit
       When the cell runs
-      Then the green attempt ends failed, as an attempt ends on any other error today
+      Then the green attempt ends stopped through ci_pending, as a read of CI that keeps failing does since #1150
       And the attempt's message says it failed on a network or GitHub error after the number of tries the cell made
 
     @ac-4

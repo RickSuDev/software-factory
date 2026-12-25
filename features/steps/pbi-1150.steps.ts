@@ -184,7 +184,7 @@ function wrap(world: object) {
         logRead(world, run, sha, at);
         log259(world, t);
         t.text = JSON.stringify(answer.body ?? DEFAULT_BODY);
-        if (answer.status >= 500) throw new Transient(`GET /checks?sha=${encodeURIComponent(sha)}: ${answer.status} ${t.text}`, { status: answer.status });
+        if (answer.status >= 500) throw new Transient(`GET /checks?sha=${encodeURIComponent(sha)}: ${answer.status} ${t.text}`);
         throw rejectedReport("GET /checks", answer.status, t.text);
       }, { transient: (e) => e instanceof Transient, sleep });
     };
@@ -203,7 +203,7 @@ function wrap(world: object) {
         const t: Try = { claim: m.claim, call: "POST /pr", callId, sha: "", stage: run.stage, at: now(), index: run.calls.length - 1, status: 503, text: JSON.stringify(DEFAULT_BODY) };
         m.tries.push(t);
         log259(world, t);
-        throw new Transient(`POST /pr: 503 ${t.text}`, { status: 503 });
+        throw new Transient(`POST /pr: 503 ${t.text}`);
       }, { transient: (e) => e instanceof Transient, sleep });
     }) as (() => Promise<never>) & { [WRAPPED]?: boolean };
     pr[WRAPPED] = true;

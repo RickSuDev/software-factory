@@ -10158,6 +10158,22 @@ from spec §6 rows 1 to 7:
   The harness backs the fake repo host with a real bare git origin,
   runs each cell the way `src/cell/main.ts` does through the real cell API,
   and merges a PR by merging its branch into the origin's main.
+  Its `advance` takes an item one stage further (#1207).
+  A tick skips an item whose row another connection holds locked,
+  so `advance` keeps ticking until a tick claims the item,
+  for up to `claimTimeoutMs`,
+  60 seconds by default.
+  When that time runs out,
+  it fails with a message that names the item,
+  its title and its state.
+  The first tick that claims nothing logs,
+  and the failure message lists,
+  the other sessions with a transaction open,
+  from `pg_stat_activity`,
+  marking those holding a lock on `item`,
+  since what held the row in CI isn't confirmed.
+  A plain `tick` still runs one scheduler tick,
+  so a tick for an item that waits on a person ends at once.
 - Modify:
   `src/scheduler/scheduler.ts`,
   so the Failed comment links the failed run as `https://github.com/<repo>/commit/<merge_sha>/checks`.

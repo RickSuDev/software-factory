@@ -1148,6 +1148,50 @@ A task that touches one of them follows this section and does not restate it.
       This repo's is `npm ci`.
       Without it,
       a cell that resumes past green runs its first gate command with nothing installed.
+    - **Package cache (PBI 1076).**
+      A repo that sets `commands.setup_cache` starts each cell from a local copy of its package cache.
+      `setupCacheKeeper` in `src/worker/setup-cache.ts` keeps one filled cache per such repo,
+      and the worker polls it on the board poll's interval as "polling main for package caches".
+      Each poll reads each repo's config on `main` through `repoHostCacheSource`.
+      A repo whose config can't be read is logged and keeps its last entry, so the other repos go on.
+      It fills an empty cache from `main`'s head,
+      and refills one when the repo host's compare of the cache's commit and `main`'s head lists a lockfile (`LOCKFILES`) in any folder.
+      A poll starts each fill without waiting for it,
+      and starts no second fill for a repo while one runs.
+      `dockerCacheFill` in `src/scheduler/launcher.ts` runs a fill as `docker run --rm` from the cell image,
+      on `factory-cells` under `CELL_CAPS` with the egress variables,
+      labelled `factory.cache-fill` rather than `factory.cell`.
+      The container clones the repo at the commit, under a 15-minute limit, with a token from `readToken` that can only read contents.
+      The token reaches `docker` through its environment rather than its arguments,
+      and the clone reads it through a credential helper given with `git -c`, so it never lands in `.git/config`.
+      The script unsets `GH_TOKEN`, then runs `commands.setup` under the larger of the repo's `command_timeout_minutes` and 120 minutes,
+      and copies `$HOME/<setup_cache>` onto the fresh volume `cacheVolume(repo, sha)`,
+      mounted writable at `/factory-cache`.
+      The fill's mount sets the `factory.cache-filled` label (`CACHE_FILLED_LABEL`) on the volume as Docker creates it.
+      The keeper records the new volume in its store only once the fill exits 0,
+      and removes the volume it replaced once no running cell mounts it.
+      Each poll lists the volumes with that label (`filledVolumes`).
+      A recorded volume that's gone from the host or has no label counts as an empty cache,
+      since Docker makes a missing volume empty, with no label, for a cell that mounts it.
+      It's filled again, under a new name when `main` is still at the recorded commit, so the fill never lands on that empty volume.
+      A list that fails is logged, and the recorded volumes are taken as they are.
+      A failed fill keeps the old volume, is logged with the last lines the container printed,
+      and is tried again at the next poll.
+      The store is the `setup_cache` table (`pgCacheStore`), so a restart keeps each repo's filled cache,
+      and a poll removes no volume the table still names.
+      A poll lists the cache volumes before it reads the store, so a fill that finishes meanwhile keeps its volume.
+      The worker prints `setupCacheLine` as it starts (`src/worker/start-lines/1076.ts`),
+      naming the folder the checkout's own config caches, or saying no repo sets one.
+      The scheduler asks `cacheVolumeFor(repo)` as it starts a claimed cell,
+      and `dockerLauncher.start` mounts a volume it answers read-only at `/factory-cache` and sets `FACTORY_SETUP_CACHE` to that path.
+      A lookup that fails starts the cell without a cache.
+      In the cell, `startFromCache` in `src/cell/setup-cache.ts` runs just before `commands.setup`.
+      It copies the volume into the folder under the cell user's home and logs the copy,
+      or logs that the cache is empty or that the copy failed and why,
+      and never throws,
+      so `commands.setup` runs either way.
+      `cell/Dockerfile` makes `/factory-cache` owned by `factory`,
+      so a fresh volume is too, and a fill can write to it.
     - **CI checks (PBI 229).**
       A `dod.md` criterion may also hold `` `ci: <check name>` ``,
       which `parseCriteria` reads into `Criterion.ci`,
@@ -4563,7 +4607,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
 **Interfaces:**
 - Produces:
   - `parseRepoConfig(yamlText: string | null): RepoConfig`,
-    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint: string; setup?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
+    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint: string; setup?: string; setupCache?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
     Defaults:
     `sensitivePaths: []`,
     `reviewers: []` and `webTools: []`,
@@ -4571,6 +4615,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A missing `bdd` or `commands` key throws `ConfigError` naming the key.
     `commands.setup` may be left out,
     and an empty one throws `ConfigError` naming `commands.setup`.
+    `commands.setupCache` is the YAML key `commands.setup_cache`, and may be left out (PBI 1076).
+    A present one must name a folder under the cell user's home, such as `.npm`,
+    relative and with no `..`,
+    or it throws `ConfigError` naming `commands.setup_cache`.
     `failedRecheckHours` is the YAML key `failed_recheck_hours`,
     8 (`DEFAULT_FAILED_RECHECK_HOURS`) when it's missing or isn't a number above zero.
     It never throws,
@@ -6555,6 +6603,16 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A port a BFF freed that another process took afterwards doesn't fail it,
   since a server another scenario starts beside the run may land there (PBI 829).
   `src/bdd/run-end-check.test.ts` covers it.
+  PBI 1136 has each cucumber worker build PBI 18's starting repo once.
+  `setUp` in `features/steps/pbi-18.steps.ts` builds it the first time a scenario asks for one, signed-off or fresh,
+  in a `pbi18-start-` temp directory the worker removes when it exits.
+  Each scenario gets a copy made with `cpSync`, origin, seed, checkout and fixtures,
+  with the checkout's and the seed's remote rewritten to the copy's own origin, so the copy starts no git process.
+  `recordStartingRepoBuild` in `features/support/starting-repo.ts` writes each build to `PBI1136_RECORDS` when that's set.
+  `headFromFiles` in `src/cell/git.ts` reads HEAD from `.git/HEAD` and the branch's loose ref or `packed-refs`,
+  and returns null for a `.git` file, an unborn branch, a symbolic ref or a reftable, so `shellGit` asks `git rev-parse HEAD` then.
+  `shellGit`'s `head` and `commitAll` use it, and `onTopOf` and `historyFrom` return at once when HEAD is already the tip they're given.
+  `src/cell/git.test.ts` covers it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,

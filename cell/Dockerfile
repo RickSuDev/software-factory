@@ -60,6 +60,10 @@ ENV FACTORY_POLICY_DIR=/app/policy
 # measurement, 2026-12-08), and 4 workers OOM-killed #548's Red, so cells run 2 (PBI 559). CI and a person's machine
 # set nothing and keep the default.
 ENV BDD_WORKERS=2
+# PBI 1076: where a cell mounts its repo's package cache read-only, and a fill container mounts it for writing
+# (src/scheduler/launcher.ts). Docker gives a fresh volume this folder's owner, so a fill, running as `factory`, can
+# write to it.
+RUN install -d -o factory -g factory /factory-cache
 USER factory
 # PBI 486: tini is the cell's first process. A process whose parent exits first, such as a test's Postgres server, is
 # handed to it, and it collects the process once it exits, so no `<defunct>` entry piles up over the cell's life. It

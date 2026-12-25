@@ -7,9 +7,12 @@
 // - imports a value from one of Octokit's client packages (CLIENT_PACKAGES); a type-only import makes nothing;
 // - builds an @octokit/app App whose `Octokit` option isn't a name it imports from the tracker's module, or that has no
 //   `Octokit` option at all, since the App then makes Octokit's own default client.
-// - uses one of the tracker's module's unpaced clients (UNPACED), which keep to no hold, anywhere but as the `Octokit`
-//   option of an App it builds: an App mints its JWT on that class, and the installation clients it hands out are
-//   paced by the App the tracker's module gives for that installation. It's named for re-exporting one, too.
+// - uses one of the tracker's module's unpaced clients (UNPACED), which keep to no hold, at all, the `Octokit` option of
+//   an App included, since every installation client that App hands out keeps to no hold either. It's named for
+//   re-exporting one, too. An App that signs only as itself comes from the tracker's module's jwtApp, whose class
+//   refuses to make an installation client.
+// - uses one of the tracker's module's clients that fall back to an unpaced one when given no tracker or pacing
+//   (FALLBACK) other than in a call that passes that second argument, and not as `undefined`.
 // Test files (`*.test.ts`) aren't read: a unit test builds clients against stand-ins of its own.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -20,8 +23,10 @@ export const TRACKER_MODULE = "adapters/github/rate-limit.ts";
 /** Packages whose values make or send through a GitHub API client of their own. */
 const CLIENT_PACKAGES = new Set(["@octokit/core", "@octokit/rest", "@octokit/graphql", "@octokit/request", "octokit"]);
 const APP_PACKAGE = "@octokit/app";
-/** The tracker's module's clients that keep to no hold: allowed only as the class an App is built on. */
+/** The tracker's module's clients that keep to no hold: a module outside it may not use them. */
 const UNPACED = new Set(["TimedOctokit", "timedOctokit"]);
+/** The tracker's module's clients that keep to no hold unless their second argument, a tracker or pacing, is given. */
+const FALLBACK = new Set(["boardOctokit", "cellClient"]);
 
 /** Every `.ts` file under `dir` but test files, as absolute paths. */
 function modules(dir: string): string[] {
@@ -93,6 +98,27 @@ function argsAt(code: string, open: number): string {
   return code.slice(open + 1);
 }
 
+/** The top-level arguments in `args`, the text between a call's parentheses, each trimmed. */
+function splitArgs(args: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < args.length; i++) {
+    const c = args[i];
+    if (c === '"' || c === "'" || c === "`") {
+      i++;
+      while (i < args.length && args[i] !== c) i += args[i] === "\\" ? 2 : 1;
+    } else if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (c === "," && depth === 0) {
+      out.push(args.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  out.push(args.slice(start).trim());
+  return out.filter((a, i, all) => a !== "" || i < all.length - 1);
+}
+
 /** Whether the module at `file`, whose text is `text`, makes its own GitHub API client. `tracker` is the tracker's module. */
 function makesOwnClient(file: string, text: string, tracker: string): boolean {
   const code = withoutComments(text);
@@ -101,36 +127,38 @@ function makesOwnClient(file: string, text: string, tracker: string): boolean {
   const isTracker = (from: string) => from.startsWith(".") && resolve(dirname(file), from) === tracker;
   const fromTracker = new Set<string>();
   const unpaced = new Set<string>();
+  const fallback = new Set<string>();
   for (const i of found) {
     if (i.typeOnly || !isTracker(i.from)) continue;
     for (const [local, imported] of i.names) {
       fromTracker.add(local);
       if (UNPACED.has(imported) || imported === "*") unpaced.add(local);
+      if (FALLBACK.has(imported)) fallback.add(local);
     }
   }
   for (const m of code.matchAll(/\bexport\s+(type\s+)?(\*|\{[^}]*\})[^;"'`]*?from\s+["']([^"']+)["']/g)) {
     if (m[1] || !isTracker(m[3])) continue;
-    if (m[2] === "*" || [...UNPACED].some((n) => new RegExp(`(^|[\\s{,])${n}\\b`).test(m[2]))) return true;
+    if (m[2] === "*" || [...UNPACED, ...FALLBACK].some((n) => new RegExp(`(^|[\\s{,])${n}\\b`).test(m[2]))) return true;
   }
-  // Where an App's `Octokit` option may name an unpaced client: the spans of each `new App(...)`'s arguments.
-  const appArgs: [number, number][] = [];
   const apps = found.filter((i) => i.from === APP_PACKAGE && !i.typeOnly).flatMap((i) => [...i.names].filter(([, imported]) => imported === "App").map(([local]) => local));
   for (const app of apps) {
     for (const m of code.matchAll(new RegExp(`\\bnew\\s+${app.replace(/\$/g, "\\$")}\\s*\\(`, "g"))) {
-      const open = m.index + m[0].length - 1;
-      const args = argsAt(code, open);
-      appArgs.push([open + 1, open + 1 + args.length]);
+      const args = argsAt(code, m.index + m[0].length - 1);
       const client = /\bOctokit\s*:\s*([\w$]+)/.exec(args);
-      if (!client || !fromTracker.has(client[1])) return true;
+      if (!client || !fromTracker.has(client[1]) || unpaced.has(client[1])) return true;
     }
   }
-  // Every use of an unpaced client but its import must be an App's `Octokit` option.
   const body = code.replace(/(^|[;\n])\s*import\s+[^;"'`]*?\s+from\s+["'][^"']+["']/g, (s) => " ".repeat(s.length));
-  for (const name of unpaced) {
-    for (const m of body.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g"))) {
-      const asOption = /\bOctokit\s*:\s*$/.test(body.slice(Math.max(0, m.index - 40), m.index));
-      const inApp = appArgs.some(([from, to]) => m.index >= from && m.index < to);
-      if (!asOption || !inApp) return true;
+  const uses = (name: string) => body.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g"));
+  // An unpaced client may not be used at all outside the tracker's module.
+  for (const name of unpaced) if (!uses(name).next().done) return true;
+  // A client that falls back to an unpaced one is used only in a call that gives it its tracker or pacing.
+  for (const name of fallback) {
+    for (const m of uses(name)) {
+      const call = /^\s*\(/.exec(body.slice(m.index + name.length));
+      if (!call) return true;
+      const args = splitArgs(argsAt(body, m.index + name.length + call[0].length - 1));
+      if (args.length < 2 || args[1] === "" || args[1] === "undefined" || args[1] === "void 0") return true;
     }
   }
   return false;

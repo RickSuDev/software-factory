@@ -1839,10 +1839,12 @@ A task that touches one of them follows this section and does not restate it.
     - **Every GitHub API client comes from the tracker's module (#1168).**
       `src/adapters/github/rate-limit.ts`, the module that holds `GitHubRateLimits`, is the one module that builds a GitHub API client: `githubOctokit`, `cellOctokit`, `TimedOctokit` and `timedOctokit`.
       Only `githubOctokit` and `cellOctokit` keep to the tracker's holds.
-      `TimedOctokit` and `timedOctokit` keep to none: other modules may name them only as an App's `Octokit` option, the class it mints its JWT on.
+      `TimedOctokit` and `timedOctokit` keep to none, and no other module may use them, not even as an App's `Octokit` option, since every installation client that App hands out would keep to no hold.
+      An App that signs only as itself, with its JWT, comes from `jwtApp(appId, privateKey)` in the module, which refuses to hand out an installation's client; an installation's client comes from its paced App (`pacedApps` in `src/sources.ts`).
       The unpaced fallbacks live in the module too: `boardOctokit(login, limits?)` gives the board token's class, `TimedOctokit` when no tracker is given, and `cellClient(getToken, pacing?)` gives a cell's client, on `TimedOctokit` when no pacing is given.
       The unit test `src/adapters/github/own-clients.test.ts` runs `ownClients` from `src/adapters/github/own-clients.ts` over the `src/` folder it sits in, and fails naming, as `src/<path>`, each other module that makes its own client.
-      A module makes its own client when it imports a value from `@octokit/core`, `@octokit/rest`, `@octokit/graphql`, `@octokit/request` or `octokit`, or builds an `@octokit/app` App whose `Octokit` option is not a name it imports from the tracker's module, or that has no `Octokit` option, or uses `TimedOctokit` or `timedOctokit` anywhere but as an App's `Octokit` option, or re-exports one.
+      A module makes its own client when it imports a value from `@octokit/core`, `@octokit/rest`, `@octokit/graphql`, `@octokit/request` or `octokit`, or builds an `@octokit/app` App whose `Octokit` option is not a paced name it imports from the tracker's module, or that has no `Octokit` option, or uses `TimedOctokit` or `timedOctokit` at all, or re-exports one.
+      It makes its own client too when it uses `boardOctokit` or `cellClient` other than in a call that passes the tracker or pacing as the second argument, and not as `undefined`, or re-exports one.
       Test files aren't read, since a unit test builds clients against stand-ins of its own.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
@@ -3741,9 +3743,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   `src/adapters/github/timed.test.ts`,
   `src/watcher/webhook.ts`,
   `src/watcher/webhook.test.ts`.
-  Callers build the App with `new App({ appId, privateKey, Octokit: TimedOctokit })` from `@octokit/app`,
-  passing it `TimedOctokit` from `src/adapters/github/rate-limit.ts` (#1168),
-  so every client the App makes has GitHub's 30-second limit.
+  Callers build each installation's App with `pacedApps` from `src/sources.ts`, on `githubOctokit` from `src/adapters/github/rate-limit.ts` (#1168),
+  and the App that signs only as itself with `jwtApp` from the same module,
+  so every client an App makes has GitHub's 30-second limit.
 
 **Interfaces:**
 - Consumes:

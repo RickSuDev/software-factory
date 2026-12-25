@@ -4,7 +4,6 @@
 // points at, and so are its issuer, audience and expiry. The caller is looked up in "user" on every request, so
 // removing someone ends their access on their next request.
 import { createAdaptorServer, type HttpBindings } from "@hono/node-server";
-import { App } from "@octokit/app";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
@@ -12,7 +11,7 @@ import type { Server } from "node:http";
 import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { githubRepoHost } from "../adapters/github/repo-host.ts";
-import { GitHubRateLimits, TimedOctokit } from "../adapters/github/rate-limit.ts";
+import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
@@ -481,7 +480,7 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     // The API has no loop of its own, so it reads the other processes' holds in the background.
     stopSharing = limits.share();
     const appFor = pacedApps(limits, appId, appKey);
-    const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
+    const app = jwtApp(appId, appKey);
     const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     // PBI 439: the owner's accepted rewrite is read from and written over the issue by the factory's App, on the one

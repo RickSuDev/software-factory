@@ -3,8 +3,7 @@
 // PBI 2's probes. Today's control plane, src/main.ts, no longer serves the cell routes or the gateway. A cell reaches
 // this service through the egress proxy, and nothing else of the factory's (step 4b). The worker mirrors the
 // transitions its routes commit from their outbox rows (PBI 219).
-import { GitHubRateLimits, TimedOctokit, type RateLimitScope } from "../adapters/github/rate-limit.ts";
-import { App } from "@octokit/app";
+import { GitHubRateLimits, jwtApp, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import type { Server } from "node:http";
 import type pg from "pg";
@@ -93,7 +92,7 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     // the worker and the API through the database.
     const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
     const appFor = pacedApps(limits, appId, appKey);
-    const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     // #1065: flaky-test issues are filed through the same paced installation.
     const flakyTracker = installationId === null ? undefined

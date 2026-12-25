@@ -11,6 +11,9 @@ export class GitHubRateLimits {}
 export function githubOctokit() { return Octokit.defaults({}); }
 export const TimedOctokit = Octokit.defaults({});
 export function timedOctokit() { return Octokit.defaults({}); }
+export function boardOctokit(login, limits) { return limits ? githubOctokit() : TimedOctokit; }
+export function cellClient(getToken, pacing) { return async () => new TimedOctokit(); }
+export function jwtApp() { return {}; }
 `;
 
 /** A scratch `src/` holding the tracker's module and `files`, by path under src/. */
@@ -58,10 +61,10 @@ test("an import named only in a comment makes no client", () => {
   assert.deepEqual(check({ "a.ts": `// import { Octokit } from "@octokit/core";\n/* new App({ appId }) */\nexport const x = 1;\n` }), []);
 });
 
-test("an App on the tracker's module's client class isn't named", () => {
+test("an App on the tracker's module's paced client class, or its JWT-only App, isn't named", () => {
   const text = `import { App } from "@octokit/app";
-import { TimedOctokit, githubOctokit } from "../adapters/github/rate-limit.ts";
-export const a = new App({ appId: 1, privateKey: "", Octokit: TimedOctokit });
+import { githubOctokit, jwtApp } from "../adapters/github/rate-limit.ts";
+export const a = jwtApp("1", "");
 export const b = new App({ appId: 1, privateKey: "", Octokit: githubOctokit({ installation: "1" }) });
 `;
   assert.deepEqual(check({ "worker/main.ts": text }), []);
@@ -104,12 +107,31 @@ export const opts = { Octokit: TimedOctokit };
   assert.deepEqual(check({ "worker/main.ts": text }), ["src/worker/main.ts"]);
 });
 
-test("an App on timedOctokit(...) isn't named", () => {
-  const text = `import { App } from "@octokit/app";
-import { timedOctokit } from "../adapters/github/rate-limit.ts";
-export const a = new App({ appId: 1, privateKey: "", Octokit: timedOctokit({ baseUrl: "x" }) });
+test("an App on an unpaced class is named, since its installation clients keep to no hold (#1168 review)", () => {
+  const found = check({
+    "a.ts": `import { App } from "@octokit/app";\nimport { TimedOctokit } from "./adapters/github/rate-limit.ts";\nexport const k = new App({ appId: 1, privateKey: "", Octokit: TimedOctokit }).getInstallationOctokit(1);\n`,
+    "b.ts": `import { App } from "@octokit/app";\nimport { timedOctokit } from "./adapters/github/rate-limit.ts";\nexport const a = new App({ appId: 1, privateKey: "", Octokit: timedOctokit({ baseUrl: "x" }) });\n`,
+  });
+  assert.deepEqual(found, ["src/a.ts", "src/b.ts"]);
+});
+
+test("boardOctokit and cellClient with no tracker or pacing are named (#1168 review)", () => {
+  const found = check({
+    "watcher/board.ts": `import { boardOctokit } from "../adapters/github/rate-limit.ts";\nconst Kit = boardOctokit("anyone");\nexport const k = new Kit({ auth: process.env.GITHUB_TOKEN });\n`,
+    "watcher/cell.ts": `import { cellClient } from "../adapters/github/rate-limit.ts";\nexport const c = cellClient(async () => process.env.GITHUB_TOKEN!);\n`,
+    "watcher/undef.ts": `import { boardOctokit } from "../adapters/github/rate-limit.ts";\nexport const K = boardOctokit("anyone", undefined);\n`,
+    "watcher/passed.ts": `import { cellClient as cc } from "../adapters/github/rate-limit.ts";\nexport const f = cc;\n`,
+    "watcher/reexport.ts": `export { boardOctokit } from "../adapters/github/rate-limit.ts";\n`,
+  });
+  assert.deepEqual(found, ["src/watcher/board.ts", "src/watcher/cell.ts", "src/watcher/passed.ts", "src/watcher/reexport.ts", "src/watcher/undef.ts"]);
+});
+
+test("boardOctokit and cellClient given their tracker or pacing aren't named", () => {
+  const text = `import { boardOctokit, cellClient } from "../adapters/github/rate-limit.ts";
+export const K = boardOctokit(cfg.owner.login, cfg.rateLimits);
+export const c = cellClient(async () => token(", x"), pacing);
 `;
-  assert.deepEqual(check({ "worker/main.ts": text }), []);
+  assert.deepEqual(check({ "adapters/github/backlog.ts": text }), []);
 });
 
 test("a module that re-exports an unpaced class is named", () => {

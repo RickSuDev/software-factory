@@ -19,6 +19,7 @@
 // A key is an installation's id, or `board:<login>` for the owner's board token (boardKey), which has a budget of its own.
 // A refusal's hold goes to the hold store as well, when the tracker has one, so the worker, the API and the cell API
 // each keep to a hold GitHub announced to any of them. Each learns the remaining count from its own answers.
+import { App } from "@octokit/app";
 import { Octokit } from "@octokit/core";
 import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
 import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
@@ -417,6 +418,32 @@ export function githubOctokit(opts: {
  * (#1106).
  */
 export const TimedOctokit = Octokit.defaults({ request: { fetch: etagFetch(GITHUB_ETAG_CACHE, timedFetch(GITHUB_REQUEST_TIMEOUT_MS)) } });
+
+/**
+ * #1168: the class a JWT-only App is built on: TimedOctokit, but it refuses to make an installation client, which
+ * would keep to no installation's hold. An installation's client comes from an App paced by githubOctokit instead.
+ */
+const JWT_ONLY = "this App only signs as the App itself; take an installation's client from its paced App (pacedApps in src/sources.ts)";
+class JwtOnlyOctokit extends TimedOctokit {
+  constructor(...args: any[]) {
+    const auth = (args[0] as { auth?: unknown } | undefined)?.auth;
+    if (auth && typeof auth === "object" && "installationId" in auth) {
+      throw new Error(JWT_ONLY);
+    }
+    super(...args);
+  }
+}
+
+/**
+ * #1168: a GitHub App that signs only as the App itself, with its JWT, for calls like GET /app. Asked for an
+ * installation's client, it throws, since that client would keep to no hold.
+ */
+export function jwtApp(appId: string, privateKey: string): App {
+  const app = new App({ appId, privateKey, Octokit: JwtOnlyOctokit as unknown as typeof Octokit });
+  // Refused before GitHub mints an installation token the client would never use. JwtOnlyOctokit backs this up.
+  app.getInstallationOctokit = async () => { throw new Error(JWT_ONLY); };
+  return app;
+}
 
 /**
  * #1106: Octokit with the time limit whose plain reads ask again with the ETag of the answer `cache` remembers for the

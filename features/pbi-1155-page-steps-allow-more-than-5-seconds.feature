@@ -1,10 +1,9 @@
 @pbi-1155
 Feature: Steps that open a dashboard page allow more than 5 seconds, so a busy test machine doesn't fail a scenario
   Many scenarios open a dashboard page: Floor, or an item's Run detail. The step asks the API for the
-  page's data and draws the page from the answer. None of these steps sets a time limit of its own,
-  so each gets whatever default the suite gives every step. That default has been the test runner's
-  5 seconds, and on a busy test machine the API can take longer than that to answer, so a scenario
-  that is otherwise right fails with a time-out.
+  page's data and draws the page from the answer. Today none of these steps sets a time limit of its
+  own, so each gets the test runner's default of 5 seconds. On a busy test machine the API can take
+  longer than that to answer, and a scenario that is otherwise right fails with a time-out.
   With this item, each step that opens a page sets its own time limit, longer than 5 seconds. A slow
   answer is waited for, and the page opens. A page that answers with an error still fails the step as
   soon as the answer arrives, with the status and the answer, as it does today.
@@ -39,6 +38,13 @@ Feature: Steps that open a dashboard page allow more than 5 seconds, so a busy t
       When each step that opens a page through a helper that calls `fetchPage` or `openItem` is read
       Then each such step sets a time limit of its own
       And each such step's time limit is longer than 5 seconds
+
+    @ac-2
+    Scenario: The page steps' limit is their own, not a raised default for every step
+      Given the step files under "features/steps"
+      When the test runner's settings and support files are read
+      Then the default time limit for a step is still 5 seconds
+      And the steps that open a page each name their own time limit
 
   Rule: A page that answers with an error fails the step at once, with the status and the answer
 

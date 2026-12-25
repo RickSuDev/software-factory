@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkSource } from "./wait-check.ts";
+
+const HEAD = `import { waitFor } from "../../src/testing/wait.ts";
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+let done = false;
+`;
+const kinds = (body: string) => checkSource(HEAD + body).map((f) => `${f.kind}@${f.line - 3}`);
+
+test("a call to a wait helper with a short limit gives up early, a fake-time limit doesn't", () => {
+  assert.deepEqual(kinds(`await until("x", () => done, 10_000);`), ["gives-up-early@1"]);
+  assert.deepEqual(kinds(`const SHORT = 5 * 1000;\nawait waitFor("x", () => done, { limitMs: SHORT });`), ["gives-up-early@2"]);
+  assert.deepEqual(kinds(`await waitFor("x", () => done, { limitMs: Math.max(left, 60_000) });`), []);
+  assert.deepEqual(kinds(`await passWithin(this, () => done, { fakeMs: 1_000 });`), []);
+  assert.deepEqual(kinds(`await waitFor("x", () => done, { fake: { clock, limitMs: 1_000 } });`), []);
+});
+
+test("a deadline under 60 seconds gives up early; a polling loop without a known 60-second deadline waits without the helper", () => {
+  assert.deepEqual(kinds(`const end = Date.now() + 10_000;\nwhile (!done && Date.now() < end) await sleep(100);`), ["gives-up-early@1", "waits-without-helper@2"]);
+  assert.deepEqual(kinds(`const end = Date.now() + 60_000;\nwhile (!done && Date.now() < end) await sleep(100);`), []);
+  assert.deepEqual(kinds(`for (let i = 0; i < 50 && !done; i++) await sleep(100);`), ["waits-without-helper@1"]);
+  assert.deepEqual(kinds(`do {\n  await sleep(10);\n} while (!done);`), ["waits-without-helper@1"]);
+});
+
+test("a race against a short timer gives up early, one the check can't work out waits without the helper", () => {
+  assert.deepEqual(kinds(`await Promise.race([p, sleep(5_000)]);`), ["gives-up-early@1"]);
+  assert.deepEqual(kinds(`await Promise.race([p, new Promise((r) => setTimeout(r, 30_000))]);`), ["gives-up-early@1"]);
+  assert.deepEqual(kinds(`await Promise.race([p, sleep(ms)]);`), ["waits-without-helper@1"]);
+  assert.deepEqual(kinds(`await Promise.race([p, sleep(90_000)]);`), []);
+  assert.deepEqual(kinds(`await Promise.race([a, b]);`), []);
+});
+
+test("a function of the file's own that polls its predicate, or waits by name, is its own wait helper", () => {
+  const own = `async function check(ok: () => boolean, ms = 60_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (ok()) return true; await sleep(25); }
+  return false;
+}`;
+  assert.ok(kinds(own).includes("own-helper@1"));
+  assert.ok(kinds(`function waitForLine(out: string[], ms: number) {\n  return new Promise((resolve, reject) => setTimeout(reject, ms));\n}`).includes("own-helper@1"));
+  assert.deepEqual(kinds(`export async function passUntil(world: object, what: string, ok: () => boolean) {\n  await waitFor(what, ok);\n}`), []);
+});
+
+test("code inside strings, templates and comments isn't read", () => {
+  assert.deepEqual(kinds("const script = `while (!done) await sleep(100); Date.now() + 10`;\n// await until('x', ok, 10)\n/* Promise.race([p, sleep(1)]) */"), []);
+});

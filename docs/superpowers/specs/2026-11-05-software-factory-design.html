@@ -6970,6 +6970,10 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     The cell stops each such command, and the stage's next call, which resumes the session, names each command the cell stopped.
 
+    A turn that hasn't ended 20 seconds after the interrupt is cut off: the cell ends the agent's process and every command it started,
+
+    and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
+
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
 
     The exit status is the whole command's, which can be its last step's rather than the suite's,

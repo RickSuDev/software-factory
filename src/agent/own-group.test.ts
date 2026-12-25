@@ -1,0 +1,41 @@
+// #1173: Claude Code starts each Bash command `detached`, outside its own process group, so a CLI the cell had to kill
+// leaves it running unless the cell finds it by the mark in its environment.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { runAgent } from "./run.ts";
+
+// A stand-in CLI that starts its background command as Claude Code's Bash tool does, `detached`, and is stuck: it
+// answers no stop_task and ignores SIGTERM.
+const CLI = `
+import { createInterface } from "node:readline"; import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
+const raw = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+const out = (m) => raw({ ...m, uuid: crypto.randomUUID(), session_id: "s1" });
+process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);
+createInterface({ input: process.stdin }).on("line", (l) => { const m = JSON.parse(l);
+  if (m.type === "control_request" && m.request.subtype !== "stop_task") raw({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: {} } });
+  if (m.type !== "user") return;
+  writeFileSync(process.env.PID, String(spawn("sleep", ["300"], { detached: true, stdio: "ignore" }).pid));
+  out({ type: "system", subtype: "task_started", task_id: "b1", description: "sleep 300" });
+  out({ type: "result", subtype: "success", is_error: false, result: "done", modelUsage: {}, permission_denials: [] });
+});`;
+
+test("a left command is gone when the call returns, even when its CLI had to be killed (#1173)", { skip: process.platform !== "linux" && "reads /proc" }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "own-group-"));
+  const cli = join(dir, "cli.mjs"), PID = join(dir, "pid");
+  writeFileSync(cli, CLI);
+  const interrupt = new AbortController();
+  const ran = runAgent({ prompt: "go", model: "claude-opus-5-5", effort: "low", cwd: dir, mode: "cell", signal: new AbortController().signal, interrupt: interrupt.signal, backgroundRun: () => {} },
+    ({ prompt, options }) => query({ prompt, options: { ...options, pathToClaudeCodeExecutable: cli, env: { ...process.env, PID } } }), { turnMs: 1000, stopMs: 1000, closeMs: 1000, termMs: 1000 });
+  await new Promise((r) => setTimeout(r, 2000));
+  interrupt.abort();
+  const r = await ran;
+  const pid = Number(readFileSync(PID, "utf8"));
+  let running = true;
+  try { process.kill(pid, 0); } catch { running = false; }
+  if (running) process.kill(pid, "SIGKILL");
+  assert.equal(running, false, `the call returned, naming ${JSON.stringify(r.stoppedTasks)} as stopped, but it still runs`);
+});

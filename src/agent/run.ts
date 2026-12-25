@@ -1,7 +1,7 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
 import { query, type AgentDefinition, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
@@ -376,19 +376,28 @@ export type InterruptLimits = {
 
 export const INTERRUPT_LIMITS: InterruptLimits = { turnMs: 20_000, stopMs: 5_000, closeMs: 3_000, termMs: 5_000 };
 
-/** #1173: the Claude Code process a call spawned, in a process group of its own, and the tail of what it wrote to stderr. */
-type Spawned = { child?: ChildProcess; stderrTail: string };
+/**
+ * #1173: the Claude Code process a call spawned, in a process group of its own, the tail of what it wrote to stderr, and
+ * the `CALL_MARK` value in its environment, which every command it starts inherits.
+ */
+type Spawned = { child?: ChildProcess; stderrTail: string; mark: string };
+/**
+ * Claude Code spawns each Bash command `detached`, at the head of a process group of its own, so signalling the CLI's
+ * group misses it. The command still inherits the CLI's environment, so this variable finds it.
+ */
+const CALL_MARK = "SOFTWARE_FACTORY_CALL";
 const STDERR_TAIL = 2000;
 const GROUPS = process.platform !== "win32";
 
 /**
- * #1173: spawns Claude Code as the SDK does, but at the head of a process group of its own, so the cell can end it with
- * every command it started, and wait until they've all exited. The SDK can't read the stderr of a process it didn't
- * spawn, so its tail is kept here.
+ * #1173: spawns Claude Code as the SDK does, but at the head of a process group of its own, and with `CALL_MARK` in its
+ * environment, so the cell can end it, every process in its group, and on Linux every command it started in a group of
+ * its own, and wait until they've all exited. The SDK can't read the stderr of a process it didn't spawn, so its tail is
+ * kept here.
  */
 function spawnInOwnGroup(into: Spawned): NonNullable<Options["spawnClaudeCodeProcess"]> {
   return ({ command, args, cwd, env, signal }) => {
-    const child = spawn(command, args, { cwd, env, signal, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: GROUPS });
+    const child = spawn(command, args, { cwd, env: { ...env, [CALL_MARK]: into.mark }, signal, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: GROUPS });
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (d: string) => { into.stderrTail = (into.stderrTail + d).slice(-STDERR_TAIL); });
     child.on("error", () => {});
@@ -417,6 +426,57 @@ async function goneWithin(child: ChildProcess, ms: number): Promise<boolean> {
   return true;
 }
 
+/**
+ * The pids of the processes whose environment holds `CALL_MARK=mark`, read from `/proc`. Empty where there is no
+ * `/proc`, and a process whose environment can't be read, such as another user's, is passed over.
+ */
+function marked(mark: string): number[] {
+  let pids: string[];
+  try {
+    pids = readdirSync("/proc").filter((d) => /^\d+$/.test(d));
+  } catch {
+    return [];
+  }
+  const want = `${CALL_MARK}=${mark}`;
+  return pids.flatMap((d) => {
+    try {
+      return readFileSync(`/proc/${d}/environ`, "utf8").split("\0").includes(want) ? [Number(d)] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+async function markedGoneWithin(mark: string, ms: number): Promise<boolean> {
+  const by = Date.now() + ms;
+  while (marked(mark).length) {
+    if (Date.now() >= by) return false;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  return true;
+}
+
+/** Signals each marked process, and the group it leads, if it leads one. */
+function signalMarked(mark: string, sig: NodeJS.Signals) {
+  for (const pid of marked(mark)) {
+    for (const target of GROUPS ? [-pid, pid] : [pid]) {
+      try { process.kill(target, sig); } catch { /* not a group leader, or already gone */ }
+    }
+  }
+}
+
+/**
+ * Ends the commands the agent's process started in groups of their own, which outlive it when it was killed before it
+ * could stop them, with SIGTERM and then SIGKILL, and waits until they've exited.
+ */
+async function endMarked(mark: string, limits: InterruptLimits): Promise<void> {
+  if (await markedGoneWithin(mark, 0)) return;
+  signalMarked(mark, "SIGTERM");
+  if (await markedGoneWithin(mark, limits.termMs)) return;
+  signalMarked(mark, "SIGKILL");
+  if (!await markedGoneWithin(mark, limits.termMs)) console.error(`commands the agent started were still running after SIGKILL: ${marked(mark).join(", ")}`);
+}
+
 function signalAll(child: ChildProcess, sig: NodeJS.Signals) {
   try {
     if (GROUPS && child.pid !== undefined) process.kill(-child.pid, sig);
@@ -426,12 +486,18 @@ function signalAll(child: ChildProcess, sig: NodeJS.Signals) {
 
 /**
  * #1173: closes the query and waits until its process and every command it started have exited, with SIGTERM and then
- * SIGKILL for those still running at each limit, so no stage's next call starts beside them in the checkout.
+ * SIGKILL for those still running at each limit, so no stage's next call starts beside them in the checkout. Then it
+ * ends any command left in a group of its own, as when the process was killed before it could stop its commands.
  */
 async function endAgent(spawned: Spawned, close: (() => void) | undefined, limits: InterruptLimits): Promise<void> {
   close?.();
   const child = spawned.child;
   if (!child) return;
+  await endGroup(child, limits);
+  await endMarked(spawned.mark, limits);
+}
+
+async function endGroup(child: ChildProcess, limits: InterruptLimits): Promise<void> {
   if (await goneWithin(child, limits.closeMs)) return;
   signalAll(child, "SIGTERM");
   if (await goneWithin(child, limits.termMs)) return;
@@ -447,7 +513,7 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   assertNamed(a);
   const brief = briefLine(a.prompt);
   a.onMessage?.(brief);
-  const spawned: Spawned = { stderrTail: "" };
+  const spawned: Spawned = { stderrTail: "", mark: crypto.randomUUID() };
   const options = agentOptions(a);
   if (a.interrupt) options.spawnClaudeCodeProcess = spawnInOwnGroup(spawned);
   const q = send({ prompt: a.prompt, options }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
@@ -457,7 +523,8 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const out: Interrupted = { stopped: [], cutOff: false };
   const msgs = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, () => endAgent(spawned, (q as TaskControls).close?.bind(q), limits), limits) : q;
   const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
-  if (r.exitCode !== undefined && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;
+  // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
+  if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;
   if (out.cutOff) {
     // The turn was cut off before its result message, so the call didn't finish whatever its last result said.
     r.ok = false;

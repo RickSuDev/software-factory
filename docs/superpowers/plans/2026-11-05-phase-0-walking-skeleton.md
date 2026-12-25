@@ -1719,6 +1719,11 @@ A task that touches one of them follows this section and does not restate it.
       so the tracker records GitHub's 304 and its rate-limit headers, not the remembered answer's.
       `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
       The tracker logs one line per hold, naming the installation, what is left and the reset time.
+      #1165: `scopeHold` answers the hold on a `RateLimitScope`'s installation or its `board` key, the owner's board token, whichever ends later.
+      While it answers one, `tick` returns before `startNext`, so no item is claimed, a Start now item and a red main's bug item included, and no item changes.
+      The first tick after the reset claims in the usual order.
+      A board token's line names the owner's board token, not an installation, and every hold's line says the scheduler claims no item.
+      The worker prints `RATE_LIMIT_CLAIM_LINE` as it starts.
       A held poll returns before it lists the board, so no item moves.
       A held tick reads no CI on merged or Failed items, and passes over every item waiting on CI, as `waitingOnCi` does while CI runs.
       `limitReached` holds the cell API only once GitHub says the limit is reached:

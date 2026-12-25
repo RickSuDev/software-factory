@@ -47,7 +47,21 @@ export type RateLimitHold = {
 export type RateLimitScope = { limits: GitHubRateLimits; installation: string; board?: string };
 
 /** The tracker's key for the owner's board token of `login`, whose budget is the owner's, not an installation's. */
-export const boardKey = (login: string) => `board:${login}`;
+const BOARD_PREFIX = "board:";
+export const boardKey = (login: string) => `${BOARD_PREFIX}${login}`;
+
+/**
+ * #1165: the hold on a scope's installation or on its owner's board token, the one that ends later, or null when
+ * neither is held. The scheduler claims no item while one stands, since a new cell spends both budgets.
+ */
+export function scopeHold(scope: RateLimitScope): RateLimitHold | null {
+  let hold: RateLimitHold | null = null;
+  for (const key of [scope.installation, scope.board]) {
+    const h = key === undefined ? null : scope.limits.backgroundHold(key);
+    if (h && (!hold || h.until > hold.until)) hold = h;
+  }
+  return hold;
+}
 
 /** Where a refusal's hold is kept for every process to see (src/store/rate-holds.ts). */
 export type HoldStore = {
@@ -214,7 +228,8 @@ export class GitHubRateLimits {
     if (!hold) return null;
     if (this.logged.get(installation) !== hold.until.getTime()) {
       this.logged.set(installation, hold.until.getTime());
-      this.log(`rate limit: GitHub installation ${installation} has ${hold.remaining ?? "an unknown number of"} of ${hold.limit ?? "its"} requests left, so the board poll and the CI reads wait until ${hold.until.toISOString()}`);
+      const who = installation.startsWith(BOARD_PREFIX) ? `owner ${installation.slice(BOARD_PREFIX.length)}'s board token` : `installation ${installation}`;
+      this.log(`rate limit: GitHub ${who} has ${hold.remaining ?? "an unknown number of"} of ${hold.limit ?? "its"} requests left, so the board poll and the CI reads wait, and the scheduler claims no item, until ${hold.until.toISOString()}`);
     }
     return hold;
   }

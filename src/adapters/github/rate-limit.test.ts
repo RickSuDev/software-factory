@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { githubFailed } from "./errors.ts";
-import { GitHubRateLimits, githubOctokit, RATE_LIMIT_LINE, RateLimited, rateLimited, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
+import { boardKey, GitHubRateLimits, githubOctokit, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
 
 const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
 const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
@@ -48,6 +48,30 @@ test("one installation's hold doesn't hold another", () => {
   assert.ok(limits.backgroundHold("acme"));
   assert.equal(limits.backgroundHold("globex"), null);
   assert.equal(limits.backgroundHold("initech"), null);
+});
+
+test("#1165: a scope is held while its installation or the owner's board token is, until the later reset", () => {
+  const { t, limits } = tracker(at("14:10"));
+  limits.record("acme", budget(5000, 4800, at("14:30")));
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") }), null);
+  limits.record(boardKey("octo"), budget(5000, 400, at("14:45")));
+  assert.equal(scopeHold({ limits, installation: "acme" }), null, "a scope whose board calls go on the installation keeps only its hold");
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") })?.until.toISOString(), at("14:45").toISOString());
+  limits.record("acme", budget(5000, 100, at("14:30")));
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") })?.until.toISOString(), at("14:45").toISOString());
+  t.now = at("14:46");
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") }), null);
+});
+
+test("#1165: a hold's line says the scheduler claims nothing, and names the owner's board token as one", () => {
+  const { limits, t } = tracker(at("14:10"));
+  limits.record(boardKey("octo"), budget(5000, 400, at("14:30")));
+  limits.backgroundHold(boardKey("octo"));
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /owner octo's board token/);
+  assert.doesNotMatch(t.logs[0], /installation/);
+  assert.match(t.logs[0], /scheduler claims no item/);
+  assert.match(t.logs[0], /2026-12-24T14:30:00\.000Z/);
 });
 
 test("a refusal with nothing left holds every request until the reset", () => {

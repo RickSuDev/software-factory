@@ -512,6 +512,15 @@ describe("the worker lock", dbTest, () => {
     assert.ok(ended, "the cell events stream is still open after the worker stopped");
   });
 
+  // PBI 1076: the worker polls the package cache keeper on its poll interval while it holds the lock.
+  test("a worker polls its package cache keeper while it holds the lock", async () => {
+    const one = deps("setup-cache");
+    let polls = 0;
+    const w = await startWorker({ ...one.d, setupCache: { poll: async () => void polls++, volumeFor: async () => null } });
+    await until("the keeper is polled", () => polls > 0 && (w.runs.get("polling main for package caches") ?? 0) > 0);
+    await w.stop();
+  });
+
   // PBI 582: a claim runs on the lock connection, so it holds a row lock only while the lock session lives.
   describe("a claim on the lock connection", () => {
     const table = "lock_claim_probe";

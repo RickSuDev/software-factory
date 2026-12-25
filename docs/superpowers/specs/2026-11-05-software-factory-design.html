@@ -6633,6 +6633,7 @@ bdd:                            # this repo's own runner commands
   report: reports/bdd.ndjson    # Cucumber Messages, written by run
 commands:                       # what the SOP's cmd checks call
   setup: npm ci                 # optional: installs dependencies in each fresh checkout
+  setup_cache: .npm # optional: the folder under the cell user's home that setup reads downloaded packages from
   test: npm test
   lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
@@ -6714,6 +6715,102 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     because every gate after it would fail for the same reason.
 
     A cell that resumes past Green runs no agent that would install anything itself.
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Package cache.</b>
+
+    On a slow connection,
+
+    <code>commands.setup</code> downloading every package file from the registry held a cell for half an hour before its first stage.
+
+    <code>commands.setup_cache</code>,
+
+    when set,
+
+    names a folder under the cell user's home.
+
+    This repo sets it to <code>.npm</code>,
+
+    the folder npm keeps its cache in.
+
+    The folder lies outside the clone,
+
+    so a stage's commit never picks up the copy.
+
+    An absolute folder,
+
+    or one with <code>..</code>,
+
+    makes the config invalid.
+
+    The worker keeps one filled cache for each repo that sets it,
+
+    on a Docker volume of its own,
+
+    and mounts that volume read-only at <code>/factory-cache</code> in each of the repo's cells.
+
+    A starting cell copies the cache into the folder before <code>commands.setup</code> runs,
+
+    so the install reads package files from its own copy.
+
+    Nothing in a cell can change the shared cache:
+
+    the volume is read-only,
+
+    and what the install adds stays in the cell's copy.
+
+    An empty cache,
+
+    or a copy that fails,
+
+    is logged with its reason,
+
+    and <code>commands.setup</code> runs as it does without one.
+
+    The worker checks each repo's cache on the board poll's interval.
+
+    It fills an empty one from the newest commit on <code>main</code>,
+
+    and refills one when a lockfile changes on <code>main</code>.
+
+    A fill runs <code>commands.setup</code> in a container of its own from the cell image,
+
+    on the cells' network under a cell's caps,
+
+    under the larger of the repo's <code>command_timeout_minutes</code> and 120 minutes,
+
+    and copies the folder onto a fresh volume.
+
+    Its clone uses a token that can only read the repo,
+
+    which never lands in the clone's <code>.git/config</code>,
+
+    and <code>commands.setup</code> gets no token,
+
+    as in a cell.
+
+    That container is the only one that mounts a cache volume for writing.
+
+    The repo's cells mount the fresh volume only once the fill has succeeded,
+
+    so no cell waits for a fill,
+
+    and a refill that fails leaves the old cache whole.
+
+    The worker logs a failed fill with its reason and tries it again at the next poll.
+
+    The worker records each repo's filled cache in the database,
+
+    so a restart keeps it.
+
+    A fill labels the volume it creates,
+
+    and a recorded volume that's gone from the host or has no label counts as an empty cache, so it's filled again,
+
+    since Docker makes a missing volume empty, with no label, for a cell that mounts it.
+
+    A repo that doesn't set the key gets no cache mount (PBI 1076).
 
     <span class="tag call">My call</span></li>
 

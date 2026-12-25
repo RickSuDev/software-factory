@@ -15,6 +15,7 @@ import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { CLAIM_KEYS, claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { ciWaits, waitingOnCi } from "../store/ci-wait.ts";
 import { prGone } from "../store/pr-gone.ts";
+import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -105,14 +106,18 @@ function held(d: TickDeps): boolean {
 }
 
 /**
- * PBI 515's items waiting on CI, which the tick passes over. #826: while the tracker holds the installation's background
- * reads back, CI isn't read, and every item waiting on it is passed over, as it is while CI still runs.
+ * PBI 515's items waiting on CI, which the tick passes over, and #1167's items waiting on GitHub's rate-limit reset.
+ * #826: while the tracker holds the installation's background reads back, CI isn't read, and every item waiting on it
+ * is passed over, as it is while CI still runs.
  */
 async function ciSkip(d: TickDeps): Promise<Set<string>> {
-  if (held(d)) return new Set((await ciWaits(d.pool)).map((w) => w.itemId));
+  // #1167: an item whose stage GitHub's rate limit stopped waits for the reset GitHub named, whatever else holds.
+  const limited = await waitingOnRateLimit(d.pool, d.now);
+  if (held(d)) return new Set([...limited, ...(await ciWaits(d.pool)).map((w) => w.itemId)]);
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
   // GitHub may have refused one of those reads: from then on, every item waiting on CI is passed over too.
   if (held(d)) for (const w of await ciWaits(d.pool)) skip.add(w.itemId);
+  for (const id of limited) skip.add(id);
   return skip;
 }
 

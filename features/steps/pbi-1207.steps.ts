@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import type pg from "pg";
 import { ctx, ext, failure, throughSpecify, type Ctx } from "./pbi-21.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { onTheStepFails } from "./the-step-outcome.steps.ts";
 
 type Lock = { client: pg.PoolClient | null };
 type State = { lock: Lock; from: number };
@@ -152,8 +153,12 @@ Then("{string} has no pull request", function (title: string) {
   assert.deepEqual(prsOf(c, title).map((p) => p.number), []);
 });
 
-Then("the step fails", function () {
-  assert.ok(failure(this) !== undefined, "the step didn't fail");
+// `the step fails` is #1155's too, so its one definition is in the-step-outcome.steps.ts. This scenario is the one
+// that started the factory.
+onTheStepFails((world) => {
+  if ((world as { pbi21?: unknown }).pbi21 === undefined) return false;
+  assert.ok(failure(world) !== undefined, "the step didn't fail");
+  return true;
 });
 
 function message(world: object): string {

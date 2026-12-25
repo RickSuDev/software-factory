@@ -24,7 +24,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { blankComments } from "../../src/bdd/fixed-ports.ts";
 import { testDb } from "./pbi-8.steps.ts";
-import { onTheStepPasses } from "./the-step-passes.steps.ts";
+import { onTheStepFails, onTheStepPasses } from "./the-step-outcome.steps.ts";
 
 const ROOT = process.cwd();
 const DEFAULT_TIMEOUT = 5000;
@@ -209,7 +209,7 @@ function outcome(world: object): Outcome {
   return o;
 }
 
-// `the step passes` is #1190's too, so its one definition is in the-step-passes.steps.ts. This scenario is the one
+// `the step passes` is #1190's too, so its one definition is in the-step-outcome.steps.ts. This scenario is the one
 // that ran a page step.
 onTheStepPasses((world) => {
   if ((world as { pbi1155?: Ctx }).pbi1155?.outcome === undefined) return false;
@@ -218,9 +218,12 @@ onTheStepPasses((world) => {
   return true;
 });
 
-Then("the step fails", function () {
-  const o = outcome(this);
+// `the step fails` is #1207's too, so its one definition is in the-step-outcome.steps.ts.
+onTheStepFails((world) => {
+  if ((world as { pbi1155?: Ctx }).pbi1155?.outcome === undefined) return false;
+  const o = outcome(world);
   assert.ok(!o.passed, "the step passed");
+  return true;
 });
 
 Then(re(`item "([^"]+)"'s page is opened`), function (name: string) {

@@ -28,6 +28,7 @@ import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
+import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
@@ -79,6 +80,14 @@ const BACK_TO_GREEN_FROM = new Set(["open-pr", "pr-review", "address"]);
 const USAGE_PAUSE_MS = 5 * 3_600_000;
 /** Floor shows a stage's last agent message cut to 500 characters, counted by code point so no emoji is split. */
 const cut = (s: string | null) => (s === null ? null : Array.from(s).slice(0, 500).join(""));
+/** #1102: a `/stage` report's `answeredAt`, when the owner answered the question its agent was briefed with. Null when
+ * absent; anything but an ISO time is turned down. */
+export function answeredAtOf(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || Number.isNaN(Date.parse(v))) throw new BadRequest("answeredAt must be an ISO time");
+  return new Date(v).toISOString();
+}
+
 /** #545: an address attempt's `deniedTools`, each tool call its addresser was denied, at most 50, with every string in a
  * call's input cut to 1,000 characters, so a denied Write doesn't store its whole file, and each NUL or unpaired surrogate replaced by U+FFFD.
  * Anything else is turned down. */
@@ -759,8 +768,8 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the pending-CI cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null }>(
-      `select s.attempt, s.status, s.message, s.retry_carry,
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
+      `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
@@ -777,13 +786,30 @@ const routes: Record<string, Route> = {
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
       x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
+    // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
+    const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
+      `select s.stage_id, s.attempt, s.status, s.answered_at, p.at is not null as ci_pending, p.sha as ci_pending_sha
+       from stage_run s
+       left join lateral (select e.at, e.payload->>'sha' as sha from event e
+                          where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+                            and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at
+                          order by e.at desc limit 1) p on true
+       where s.run_id = $1`,
+      [run.run_id, run.item_id],
+    )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null,
+      ciPending: a.ci_pending, ciPendingSha: a.ci_pending_sha }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
-    const ciWait = l?.status === "stopped" && l.ci_wait
+    const pendingWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
         ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+    // #1102: the answer an attempt that stopped on the waited commit was briefed with, so the claim that takes the wait
+    // up and passes counts it used, as answerForBrief does. Found by commit, so it holds both for a wait a CI-only claim
+    // handed on and for one taken up again after the answer to the pending-CI question.
+    const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
+    const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
@@ -813,6 +839,19 @@ const routes: Record<string, Route> = {
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
+    // #1102: a question a stage after Specify asked, since the run's sign-off, and a person's answer to it (the poller's
+    // own answers leave answered_by null), for the brief of the claim's next agent that can change the branch, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
+    // unused answers, only the newer.
+    const answered = answerForBrief(
+      (await c.query<{ kind: string; body: string; asked_at: Date; answer: string; answered_at: Date }>(
+        `select kind, body, asked_at, answer, answered_at from question
+         where item_id = $1 and answer is not null and answered_at is not null and answered_by is not null
+           and asked_at >= coalesce((select signed_off_at from run where id = $3), $2)`,
+        [run.item_id, run.started_at, run.run_id],
+      )).rows.map((q) => ({ kind: q.kind, body: q.body, askedAt: q.asked_at.toISOString(), answer: q.answer, answeredAt: q.answered_at.toISOString() })),
+      // Every attempt, since the one that takes over a briefed attempt's CI wait and passes carries no answeredAt.
+      runAttempts,
+    );
     // #1073: a merge check that failed twice sent the item back to Queued at green. Green's first attempt in the next
     // claim is briefed with the failure, until a Green attempt has started since.
     if (!retry && run.next_stage === "green") {
@@ -869,6 +908,7 @@ const routes: Record<string, Route> = {
       resume,
       retry,
       ...(ciWait ? { ciWait } : {}),
+      ...(answered ? { answered } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
     };
@@ -1064,20 +1104,23 @@ const routes: Record<string, Route> = {
       // #756: a failed attempt is never stored without a reason. A failed report that gives none gets the fallback.
       storedFailureReason(status, body.failureReason),
       // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
-      status === "started" ? now : null, bodyFindings, finished, deniedTools];
+      status === "started" ? now : null,
+      // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
+      answeredAtOf(body.answeredAt),
+      bodyFindings, finished, deniedTools];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
-         body_findings = coalesce($20::jsonb, body_findings), finished = coalesce($21, finished), denied_tools = coalesce($22::jsonb, denied_tools)
+         answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, body_findings, finished, denied_tools)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20::jsonb, $21, $22::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb)`,
         values,
       );
     }

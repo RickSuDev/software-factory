@@ -115,11 +115,11 @@ as revised on this plan's branch with the 14 flow-review fixes.
   `triage: claude-haiku-5-5`.
 - Phase 0 dogfoods:
   the target repo is this repo,
-  `ricksu978/software-factory`,
-  owned by a personal account,
-  and the backlog is a Project on that same account.
+  `RickSuDev/software-factory`,
+  owned by the RickSuDev organisation on GitHub Team,
+  and the backlog is a Project on the personal account `ricksu978`.
   The GitHub App,
-  installed on the account,
+  installed on the organisation,
   does all repo work.
   The board is reached with the owner's `gh` CLI OAuth token,
   because GitHub documents Project access by GitHub Apps only for organizations.
@@ -711,6 +711,19 @@ A task that touches one of them follows this section and does not restate it.
    it reads CI on the waited commit, a failure goes back to green with that commit's failed checks,
    and with `mergeable: true` it merges no base and pushes nothing first (#809).
    An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
+   Since #1102 `/context` also carries `answered`, `{ question, answer, at }`:
+   the run's newest `needs_input` question asked since the run's sign-off that a person answered
+   (`answered_by` set, so not the poller's own answers), its answer and when it was answered,
+   which `answerForBrief` in `src/core/answered-question.ts` picks.
+   The engine puts it in the brief of every agent that can change the branch: Green's, Open PR's,
+   the base merge's, and the addresser's at address and at PR review,
+   in every attempt whose agent runs, until one passes, and then in no later one of the claim.
+   Such an attempt sends the answer's time as `answeredAt` on its ended `/stage` report,
+   which `/stage` stores in `stage_run.answered_at` (migration 035),
+   and its message starts with a line saying its brief carried the owner's answer, with that time.
+   `/context` stops handing the answer on once an attempt that carried it has passed,
+   so a claim that runs no agent, a cancelled CI run and a failed attempt leave it for the next agent,
+   and of two unused answers it hands on only the newer.
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
    Since #974 a re-run ends the claim the same way.
@@ -1719,6 +1732,12 @@ A task that touches one of them follows this section and does not restate it.
       so the tracker records GitHub's 304 and its rate-limit headers, not the remembered answer's.
       `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
       The tracker logs one line per hold, naming the installation, what is left and the reset time.
+      #1165: `scopeHold` answers the hold on a `RateLimitScope`'s installation, its `board` key or any of its `boards` keys, each an owner's board token, whichever ends latest.
+      The worker's tick passes `boards`, the `board` key of every source on a user's board, so a hold on any owner's board token alone stops it claiming.
+      While it answers one, `tick` returns before `startNext`, so no item is claimed, a Start now item and a red main's bug item included, and no item changes.
+      The first tick after the reset claims in the usual order.
+      A board token's line names the owner's board token, not an installation, and every hold's line says the scheduler claims no item.
+      The worker prints `RATE_LIMIT_CLAIM_LINE` as it starts.
       A held poll returns before it lists the board, so no item moves.
       A held tick reads no CI on merged or Failed items, and passes over every item waiting on CI, as `waitingOnCi` does while CI runs.
       `limitReached` holds the cell API only once GitHub says the limit is reached:
@@ -2680,7 +2699,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   so a fresh database knows its board without a manual insert.
   An entry may also name `trustedBot`,
   the App's bot login,
-  such as `ricksu978-software-factory[bot]`.
+  such as `rick-s-software-factory[bot]`.
   Each run writes it to the repo's `trusted_bot`,
   so a changed login replaces the old one.
   An entry without it leaves `trusted_bot` as it was (PBI 95).
@@ -3019,6 +3038,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on every other.
     A question asked before PBI 260 has no `base`,
     and the poller reads it as `main`.
+  - `stage_run.answered_at timestamptz`,
+    added by `db/migrations/035_stage_run_answered_at.sql` (#1102),
+    when the owner answered the question the attempt's agent was briefed with,
+    and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
     `{ stageId, sha, fixed?, seen? }` on the pending-CI question,
@@ -7843,7 +7866,7 @@ from spec §6 rows 1 to 7:
 | Stage | Exit check in code | On failure |
 |---|---|---|
 | understand | Agent output lists each criterion with an `@ac-N` tag | `blocked`, with the agent's question |
-| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
+| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). `specify.md` says a scenario must pass on the default branch after the item merges and on later branches, and may not ask about the item's merge base, its diff, its PR or whether a branch holds the default branch's newest commit. When the agent's reply holds `CRITERION CHANGE: @ac-N: <why>` lines naming criteria the item has, `criterionChangeQuestion` turns them into a question that names each, quotes its text and asks for it to change, and the stage throws `Blocked` with it before any check, so the engine posts `blocked` with that `needs_input` question, asks for no sign-off and locks no file (PBI 1091). The function lives in `src/cell/criterion-change.ts`, beside `CRITERION_CHANGE_LINE`, which `src/worker/start-lines/1091.ts` prints when the worker starts, as this rare event's live evidence. Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
 | sign-off | No cell runs it. `decide` moves `next_stage` to `red` or back to `specify`, per Run contract 1 | none |
 | red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `itemRun(bdd.run, tag)`, which is `bdd.run` with `--tags "<tag>"` added, so only the item's own scenarios run and CI runs the rest (PBI 961). It overwrites the report, its attempt's note names the command for Run detail, and `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
 | green | The working tree is clean once Green's agent ends: `git.uncommitted()` lists each modified, deleted, staged or untracked path git doesn't ignore, leaving out the locked feature files `restoreLock` handles, and any such path fails the attempt before its gate runs, with one finding that names every path, while the engine commits and stashes none of them. A path that was already uncommitted before Green's agent began, such as `bdd.run`'s report, counts only when the agent changed it (PBI 535). `greenGate`, `commands.test` and `commands.lint` pass, and no locked feature file needed restoring. The green report is uploaded the same way. Then the `dod.md` criteria are checked per Run contract 11: the engine runs the `run:` lines, an agent judges the rest, and the verdicts go to `POST /policy-results`. A `failed` `dod.md` verdict counts as a green failure. A `person` verdict goes to the PR checklist unticked and doesn't fail green. When a `dod.md` line names a `ci:` check, Green pushes its commit and CI's checks on it stand in for `greenGate`, `commands.test` and `commands.lint`, and CI still running ends the claim at green, charging nothing (PBI 550) | 3 retries, then `retries_exhausted` |
@@ -7952,7 +7975,9 @@ from spec §6 rows 1 to 7:
   under a heading that says they outrank anything in the rubric above:
   every step definition asserts something,
   no scenario is pending or skipped,
-  and no tag hides a scenario.
+  no tag hides a scenario,
+  and a feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or whether a branch holds the default branch's newest commit, is a finding, even a locked one, since it fails on the default branch once the item merges (PBI 1091).
+  The PR reviewer's brief holds the same checks.
   It also adds the rule "after a finding is rebutted twice and still held,
   end with `DEADLOCK`".
   The reviewer reports each `pr-review.md` criterion as a JSON line,
@@ -10213,10 +10238,10 @@ end to end.
 - [ ] **Step 1:
   Name the board and sign in.**
   Write `config/sources.yml` with one entry:
-  repo `ricksu978/software-factory`,
+  repo `RickSuDev/software-factory`,
   the installation id from Task 2 Step 5,
   owner `{ type: user, login: ricksu978 }`,
-  `trustedBot` set to the App's bot login `ricksu978-software-factory[bot]`,
+  `trustedBot` set to the App's bot login `rick-s-software-factory[bot]`,
   the personal Project's number,
   and a `fieldMap` whose `statusFor` uses that board's Status option names.
   Start `aspire run` from the repo root and open the sign-in link from the control resource's console.
@@ -10362,7 +10387,7 @@ then records what happened.
     Owner on `rg-software-factory-aue` only,
     which it needs for the role assignments below.
     Its federated credential trusts one subject,
-    `repo:ricksu978/software-factory:environment:production`.
+    `repo:RickSuDev/software-factory:environment:production`.
     `deploy.yml` runs only into the `production` environment,
     whose required reviewer is the owner,
     and it has only a `workflow_dispatch` trigger,

@@ -15,6 +15,11 @@ Feature: A Green attempt after a stall is told which CI failure to fix, and one 
   In every scenario, item 482's run has its scenarios signed off and its PR opened by the factory on base
   "main", and CI passes on every commit unless a scenario says otherwise. The scenarios run the cell engine
   against a fake control plane, a fake agent and a fake repo host, so cells run them all.
+  One scenario, tagged @db, runs the real code from end to end instead: the real stall check fails a started
+  Green attempt in a real database, and the item is claimed again through the real cell API, so a fix that
+  passes against the fake control plane can't still lose the CI failure in the real stall check. It runs on a
+  controlled clock, with the 10-minute stall timeout. Scenarios tagged @db need Postgres, which each test starts
+  for itself, so cells and CI both run them.
 
   Background:
     Given a run for item 482 whose scenarios were signed off
@@ -70,6 +75,19 @@ Feature: A Green attempt after a stall is told which CI failure to fix, and one 
       Then in the next claim Green's first brief says Green's last attempt stalled
       And in the next claim Green's first brief names the check "ci" and "https://github.com/acme/widgets/actions/runs/7201"
       And in the next claim Green's first brief says CI named no failing test for the check "ci"
+
+    @ac-1 @db
+    Scenario: The real stall check keeps the CI failure, so the next claim's first Green brief names it through the real cell API
+      Given item 482's run recorded CI failing on the PR's head "c0ffee1" with the check "ci" at "https://github.com/acme/widgets/actions/runs/7201", failing the tests "totals include VAT" and "rounds to the cent"
+      And item 482's green attempt 1, briefed with that CI failure, was launched through the production green launch path at "2026-12-18T10:00:00Z"
+      And the attempt's cell produces no output and no progress report
+      When the clock reaches "2026-12-18T10:10:00Z" and the stall check runs
+      And item 482 is claimed again through the cell API
+      Then item 482's green attempt 1 is recorded as failed with a stall reason
+      And in the next claim Green's first brief says Green's last attempt stalled
+      And in the next claim Green's first brief says CI failed on "c0ffee1"
+      And in the next claim Green's first brief names the check "ci" and "https://github.com/acme/widgets/actions/runs/7201"
+      And in the next claim Green's first brief names the tests "totals include VAT" and "rounds to the cent"
 
   Rule: A new claim whose Green leaves a commit an earlier claim recorded CI failing on unchanged asks the owner, naming the commit, each failed check with its URL, and its tests
 

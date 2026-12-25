@@ -313,7 +313,10 @@ async function makeRun(world: object, keep: number, listening: boolean): Promise
     }
     c.kept.push(b);
   }
-  h.run = { status: 0, signal: null, out: "", report: "", results: [], records: readRecords(records), forced: false };
+  // A BFF that exited because its port was taken never listened, so it isn't one of the run's BFFs.
+  const pids = new Set(started.map((s) => s.child.pid));
+  const runRecords = readRecords(records).filter((r) => r.event !== "bff" || pids.has((r as BffRecord).pid));
+  h.run = { status: 0, signal: null, out: "", report: "", results: [], records: runRecords, forced: false };
 }
 
 Given("one of the run's BFFs is still running and listening on its port after the run ended", { timeout: 120_000 }, async function () {

@@ -14,9 +14,7 @@
 // x-port-taker, so a request meant for the server that reaches it instead shows.
 import { createServer, type Server } from "node:http";
 import { freePort } from "../../src/bdd/ports.ts";
-
-/** At most this many ports per server start. */
-export const TRIES = 5;
+import { startRetrying } from "../../src/bdd/start-retrying.ts";
 
 export type ClashPlan = {
   /** How many of the server's first picks the other program takes, Infinity for every one. */
@@ -108,24 +106,26 @@ async function picked(world: object, server: string, instance: string, port: num
   if (attempt <= plan.take) await takePort(world, port);
 }
 
-/** An error that says `start` failed because its port was taken. */
-export const portTaken = (e: unknown): boolean => (e as { code?: unknown })?.code === "EADDRINUSE";
-
 /**
  * Starts `server` with `start` on a free port: `first` when the step picked it already (as apiPort does), else one
- * freePort picks. Answers what `start` answered and the port it started on.
+ * freePort picks. When the port is taken, it starts it on another free port, TRIES ports at most
+ * (src/bdd/start-retrying.ts). Answers what `start` answered and the port it started on.
  */
 export async function startOnFreePort<T>(
   world: object, server: string, start: (port: number) => Promise<T>, opts: { first?: number; instance?: string } = {},
 ): Promise<{ value: T; port: number }> {
-  // TODO(#1198): pick another free port when `start` fails because the port is taken, 5 ports at most.
   const instance = opts.instance ?? server;
-  const port = opts.first ?? await freePort();
-  await picked(world, server, instance, port, 1);
-  const value = await start(port);
+  const r = await startRetrying({
+    name: server === instance ? server : `${server} for ${instance}`,
+    pick: async (attempt) => (attempt === 1 && opts.first !== undefined ? opts.first : await freePort()),
+    start: async (port, attempt) => {
+      await picked(world, server, instance, port, attempt);
+      return start(port);
+    },
+  });
   const c = portClash(world);
-  c.started.set(server, [...(c.started.get(server) ?? []), port]);
-  return { value, port };
+  c.started.set(server, [...(c.started.get(server) ?? []), r.port]);
+  return r;
 }
 
 /**

@@ -1955,6 +1955,12 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   A step that starts a server in its own process, as `serveControl` and `serveCellApi` in PBI 222's steps and PBI 223's recorders do, starts it through `ScenarioPorts.listen`.
   When the listen fails with EADDRINUSE, the named port moves to another free port and the start runs again there, up to 5 ports,
   and any other failure fails at once.
+  PBI 1198's `startRetrying` in `src/bdd/start-retrying.ts` does the same for a start that resolves once its server listens and rejects with code EADDRINUSE when the port is taken.
+  When every one of its 5 ports was taken, it fails with a message that says the port was in use and names the ports it tried.
+  `startOnFreePort` in `features/support/port-clash.ts` starts each server through it for PBI 284's "the API starts from src/api/main.ts", on `apiPort`'s port first,
+  PBI 223's orchestrator API and cell API services, PBI 224's orchestrator API for Run detail, PBI 468's own BFF and PBI 829's practice scenarios' BFFs,
+  and the scenario's later requests go to the port the server started on.
+  A practice BFF that exited because its port was taken still wrote its record, so PBI 829's run leaves it out of the run's BFFs.
   `startServer` in `src/http/server.ts` rejects when its port can't be listened on, so the failure reaches the step and the process doesn't crash on an unhandled "error" event.
   `startBff` in `features/steps/pbi-288.steps.ts` starts the BFF through it for PBI 288's, PBI 289's, PBI 278's and PBI 418's steps,
   and leaves the port the BFF is up on in the scenario's context, its `PORT` and its `BFF_ORIGIN`, which later steps call and restart it with.

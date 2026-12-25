@@ -42,7 +42,7 @@ const MAX_READS = 40;
 const RERUN = "/rerun-checks";
 
 type Rerun =
-  | { then: "passed"; runningReads: number }
+  | { then: "passed"; runningReads: number; /** #1065: the URL the scenario gives the re-run, else `<its old URL>/rerun`. */ url?: string }
   | { then: "failed"; url: string; failingTests: string[] };
 type Ctx = {
   /** What each check reports once it is re-run, by the label of the commit and the check's name. */
@@ -121,8 +121,8 @@ export function checksNow(world: object, sha: string, read: boolean): CiCheck[] 
     const k = `${sha}#${x.name}`;
     const n = c.readsSince.get(k) ?? 0;
     if (read) c.readsSince.set(k, n + 1);
-    // A re-run is a new run on GitHub, so it has its own URL.
-    const url = `${x.url}/rerun`;
+    // A re-run is a new run on GitHub, so it has its own URL, the one the scenario gives it when it gives one (#1065).
+    const url = r.url ?? `${x.url}/rerun`;
     return n < r.runningReads ? { ...base, url, conclusion: "pending", failingTests: [] } : { ...base, url, conclusion: "success", failingTests: [] };
   });
 }
@@ -130,6 +130,16 @@ export function checksNow(world: object, sha: string, read: boolean): CiCheck[] 
 /** #974's steps say what a re-run check reports by the clock and the claim, which this file's rules can't. */
 export function overlayReruns(world: object, fn: (sha: string, check: CiCheck) => CiCheck | null) {
   ctx(world).overlay = fn;
+}
+
+/** #1065: the check passes when it is re-run on the commit `label` names, at `url`. */
+export function passesOnRerun(world: object, label: string, check: string, url: string) {
+  onRerun(world, label, check, { then: "passed", runningReads: 0, url });
+}
+
+/** #1065: the check fails again when it is re-run on the commit `label` names, at `url`, failing `tests`. */
+export function failsOnRerun(world: object, label: string, check: string, url: string, tests: string[]) {
+  onRerun(world, label, check, { then: "failed", url, failingTests: [...tests] });
 }
 
 /** PBI 423's steps put these re-runs on their runs too. */

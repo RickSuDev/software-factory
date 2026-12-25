@@ -205,7 +205,7 @@ async function judgement(subject: FactoryItem, owner: FactoryItem, dor: Policy, 
 }
 
 /** The dor.md line about the factory's own rules, as the repo words it: the one that names "the factory's rules". */
-const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
+export const RULES_LINE = /factory['’]s\s+(own\s+)?rules/i;
 
 const names = (places: string[]) => (places.length <= 1 ? places.join("") : `${places.slice(0, -1).join(", ")} and ${places.at(-1)}`);
 
@@ -364,7 +364,12 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
   const dor = needsNoRules ? withoutCriterion(ctx.dor, rulesLine) : ctx.dor;
   const text = await rewrite({ ...item, body: withoutSection(item.body, heading).trim() }, item, failed, dor, ctx, deps, "item");
   const own = text !== null && needsNoRules ? withoutRulesSection(text) : text;
-  const body = own === null ? null : proposedBody(item.body, item.acceptanceCriteria, own, failed);
+  const proposed = own === null ? null : proposedBody(item.body, item.acceptanceCriteria, own, failed);
+  // PBI 880: the proposed body's rules section is held to main as the item's own is. One entry that fails keeps no
+  // proposal, so the owner is never offered a rules section to approve with one click that doesn't hold. The attempt
+  // is still kept, so this version of the text doesn't ask the coding model again.
+  const body = proposed !== null && (await rulesHold(proposed, ctx)) ? proposed : null;
+  if (proposed !== null && body === null) (ctx.log ?? console.error)(`readiness: the rewrite proposed for item ${item.externalId} quotes a rule that doesn't hold against main, so it isn't kept`);
   await ctx.rewrites.keep(item, body);
   return body !== null;
 }
@@ -373,6 +378,15 @@ async function proposeRewrite(item: FactoryItem, failed: Verdict[], ctx: GateCon
 function withoutCriterion(dor: Policy, c: Criterion): Policy {
   const text = dor.text.split(/\r?\n/).filter((l) => !(/^\s*[-*]\s*\[[ xX]?\]/.test(l) && l.includes(c.text))).join("\n");
   return { ...dor, text, criteria: dor.criteria.filter((k) => k !== c) };
+}
+
+/** #880: the live evidence for proposed rewrites whose rules section doesn't hold, which are rare; the worker prints it as it starts. */
+export const RULES_HOLD_LINE = "readiness: a proposed rewrite is kept only when its rules section holds against main (#880)";
+
+/** PBI 880: true when every entry of `body`'s rules section holds against main, or it has none. */
+async function rulesHold(body: string, ctx: GateContext): Promise<boolean> {
+  const changes = await checkRuleChanges(parseRuleChanges(body), ctx.factoryRules);
+  return changes.every((c) => !c.problem);
 }
 
 /** The readiness comment's paragraph when a rewrite is proposed for the owner to accept (PBI 439). */

@@ -505,7 +505,9 @@ async function factoryRead(c: Ctx, url: string, who = "acme-install"): Promise<R
 
 const nthUrl = (first: string, i: number) => first.replace("a0001", `a${String(i).padStart(4, "0")}`);
 
-Given(re(`the factory has remembered answers for (\\d+) URLs, read one after another, the first being "([^"]+)"`), async function (n: string, first: string) {
+// 500 reads one after another take about half a second on a quiet machine, and past cucumber's 5-second default on a
+// CI machine running several workers, so this step has a longer limit.
+Given(re(`the factory has remembered answers for (\\d+) URLs, read one after another, the first being "([^"]+)"`), { timeout: 60_000 }, async function (n: string, first: string) {
   const c = ctx(this);
   c.urls = Array.from({ length: Number(n) }, (_, i) => nthUrl(first, i + 1));
   for (const url of c.urls) assertEtagged(c, url, await factoryRead(c, url));

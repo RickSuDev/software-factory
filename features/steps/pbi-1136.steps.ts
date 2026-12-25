@@ -21,7 +21,7 @@
 // its arguments, to the file PBI1136_GIT_LOG names and then runs the real git. src/bdd/git-processes.ts reads that log
 // and counts a scenario's git processes, from its "start" to its "counted", that came from that scenario: a Before hook
 // in the practice steps sets $PBI1136_SCENARIO to the scenario's name, which the processes it starts inherit, and that
-// ran in that scenario's own directory, the root its "repo" record names (#1232).
+// didn't run in another practice scenario's directory, the root that one's "repo" record names (#1232).
 //
 // #1232's practice scenarios that start git processes of their own, from a list, and check them against a limit, read
 // that list and limit from the file PBI1136_PRACTICES names.
@@ -664,9 +664,10 @@ Then("{string}'s PR body holds {string}", function (name: string, text: string) 
 export function gitWindow(world: object, name: string, run: Run = lastRun(world)): GitWindow {
   const start = one<{ event: "start"; scenario: string; at: number }>(world, "start", name, run).at;
   const end = one<{ event: "counted"; scenario: string; at: number }>(world, "counted", name, run).at;
-  // #1232: a scenario that ran the cell engine counts only the git processes run in its own copy of the starting repo.
-  const repoRec = run.records.find((r): r is RepoRec => r.event === "repo" && r.scenario === name);
-  return { scenario: name, start, end, ...(repoRec ? { dirs: [repoRec.real] } : {}) };
+  // #1232: a git process run in another practice scenario's copy of the starting repo is that scenario's work, left
+  // going, so it isn't counted. Git the engine runs anywhere else, such as a temporary worktree, still is.
+  const othersDirs = run.records.filter((r): r is RepoRec => r.event === "repo" && r.scenario !== name).map((r) => r.real);
+  return { scenario: name, start, end, othersDirs };
 }
 
 /** The git processes #1136's check counts for `name`'s setup and the engine, in `run`. */

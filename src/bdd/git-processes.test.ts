@@ -39,6 +39,18 @@ test("given the scenario's directories, a git process run outside them isn't cou
   assert.deepEqual(countedGitProcesses(starts, { ...window, dirs: ["/tmp/r"] }).map((s) => s.args[0]), ["commit", "fetch"]);
 });
 
+test("given other scenarios' directories, a git process run in one isn't counted, but one run anywhere else or in no known directory is", () => {
+  const starts = [
+    start(120, "Green once", "commit"),
+    { ...start(125, "Green once", "status"), cwd: "/tmp/other" },
+    { ...start(130, "Green once", "fetch"), cwd: "/tmp/other/work" },
+    { ...start(135, null, "worktree", "add"), cwd: "/tmp/factory-base-abc" },
+    { ...start(140, null, "diff"), cwd: null },
+    { ...start(145, "Green once", "push"), cwd: "/tmp/otherwise" },
+  ];
+  assert.deepEqual(countedGitProcesses(starts, { ...window, othersDirs: ["/tmp/other"] }).map((s) => s.args[0]), ["commit", "worktree", "diff", "push"]);
+});
+
 test("without the scenario's directories, a git process is counted wherever it ran", () => {
   assert.equal(countedGitProcesses([{ ...start(150, "Green once", "status"), cwd: "/elsewhere" }], window).length, 1);
 });

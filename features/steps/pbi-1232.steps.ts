@@ -206,7 +206,7 @@ function equalCounts(world: object, name: string, expected: number): void {
       const counted = new Set(gitProcesses(world, name, run));
       // The processes carrying the scenario's name in its window that weren't counted, and why, so a count that differs shows where.
       const others = run.gitStarts.filter((s) => s.scenario === name && s.at >= w.start && s.at <= w.end && !counted.has(s));
-      const why = (s: GitStart) => (s.byGit ? "git itself started it" : `it ran in ${s.cwd ?? "a directory the log doesn't name"}, outside ${w.dirs?.join(", ")}`);
+      const why = (s: GitStart) => (s.byGit ? "git itself started it" : `it ran in ${s.cwd}, another practice scenario's directory`);
       const left = others.length ? `\nand, not counted, ${others.length} more carrying its name:\n${others.map((s) => `${list([s])} (${why(s)})`).join("\n")}` : "";
       return `practice run ${i + 1}, ${ns[i]} git processes:\n${list([...counted])}${left}`;
     })

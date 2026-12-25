@@ -25,9 +25,12 @@
 //
 // A scenario's name can also land on a process that isn't its own: the name is read from the environment when a
 // process starts, so work an earlier scenario left going in the same cucumber worker, which starts git after the next
-// scenario's Before hook has set its name, carries the later scenario's. So a window can also name the directories the
-// scenario's own git runs in, its run's root, and a process that ran anywhere else isn't counted for it, whatever name
-// it carries (#1232).
+// scenario's Before hook has set its name, carries the later scenario's. That work runs in the earlier scenario's own
+// directories, so a window can name the other scenarios' directories, each one's recorded root, and a process that ran
+// in one of them isn't counted, whatever name it carries. A process that ran anywhere else, such as the git the engine
+// runs in a temporary worktree, or one whose directory the log doesn't give, is still counted (#1232). A window can
+// instead name the scenario's own directories, for a scenario whose own git all runs in a directory it made, and then a
+// process that ran anywhere else isn't counted.
 
 /** One git process the stand-in started. */
 export type GitStart = {
@@ -56,7 +59,15 @@ export type GitWindow = {
   /** The directories the scenario's own git processes run in, physical paths; when given, a process counts only if it ran
    * in one of them or below one. */
   dirs?: string[];
+  /** The directories other scenarios' git processes run in, such as each one's recorded root, physical paths; a
+   * process that ran in one of them or below one isn't counted. One whose directory isn't known is still counted. */
+  othersDirs?: string[];
 };
+
+/** Whether `cwd` is one of `dirs` or below one. */
+function under(cwd: string, dirs: string[]): boolean {
+  return dirs.some((d) => cwd === d || cwd.startsWith(d.endsWith("/") ? d : `${d}/`));
+}
 
 const SEP = "\x1f";
 
@@ -74,13 +85,14 @@ export function parseGitLog(text: string): GitStart[] {
 /**
  * The git processes counted for the scenario of `window`, in the order they started: those that started within the
  * window and that came from that scenario, or from no scenario that's known, and, when the window names the scenario's
- * directories, that ran in one of them. One that another scenario's process started isn't counted, and nor is one that
+ * directories, that ran in one of them, and, when it names other scenarios' directories, that didn't run in one of them. One that another scenario's process started isn't counted, and nor is one that
  * another git process started.
  */
 export function countedGitProcesses(starts: GitStart[], window: GitWindow): GitStart[] {
   return starts
     .filter((s) => !s.byGit && s.at >= window.start && s.at <= window.end && (s.scenario === null || s.scenario === window.scenario))
-    .filter((s) => !window.dirs || (s.cwd !== null && window.dirs.some((d) => s.cwd === d || s.cwd!.startsWith(d.endsWith("/") ? d : `${d}/`))))
+    .filter((s) => !window.dirs || (s.cwd !== null && under(s.cwd, window.dirs)))
+    .filter((s) => !window.othersDirs || s.cwd === null || !under(s.cwd, window.othersDirs))
     .sort((a, b) => a.at - b.at);
 }
 

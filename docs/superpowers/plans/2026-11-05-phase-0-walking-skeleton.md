@@ -6623,7 +6623,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   The winner is the worker that took the worker lock.
   It used to count the cells at once, and until #1009 the fake clock didn't wait for a worker's first scheduler tick,
   so on a slow CI runner the winner could still be waiting on Postgres when the count ran.
-  #1009's `clock.hold` closed that race. The check guards it again for a first tick the clock doesn't hold:
+  #1009's `clock.hold` closed that race.
+  The check guards it again for a first tick the clock doesn't hold:
   it first waits in real time, for up to 30 seconds, until the worker holding the worker lock has ended a scheduler tick,
   because moving the fake clocks on doesn't hurry a tick waiting on Postgres.
   Then it moves the workers' fake clocks on a second at a time, for up to 30 seconds, and once it finds a cell it watches 5 seconds more,

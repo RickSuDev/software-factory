@@ -4776,6 +4776,8 @@ Feature: Export invoices to CSV
 
     A failed download is tried again after 5, then 10, then 20 seconds, 4 tries in all.
 
+    One still running after 10 minutes is stopped and counts as failed.
+
     When the 4th fails too, the run stops before any test, with a message that names the image and Docker's last error.
 
     With <code>FACTORY_PG_BIN</code> set, as in a cell, the suite needs no image, so Docker is asked for nothing.

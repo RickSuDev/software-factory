@@ -3535,6 +3535,7 @@ export interface RepoHost {
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>; // every comment in the PR's unresolved review threads, then the standing review summaries (Run contract 10)
   prReviews(repo: string, prNumber: number): Promise<Review[]>; // the PR's submitted reviews, oldest first, so the PR review finds the last round the factory posted (PBI 318)
   mergeView(repo: string, prNumber: number): Promise<MergeView>; // GitHub's mergeable_state, the head, the body and the approvers (PBI 181)
+  prCommitMessages(repo: string, prNumber: number): Promise<string[]>; // each of the PR's commits' messages, oldest first, which GitHub's squash body carries; apart from mergeView, so only a merge about to happen reads them (#1132)
   checkRuns(repo: string, sha: string): Promise<CheckRun[]>; // each check run on the sha: { name, status: "pending" | "success" | "failure" | "cancelled", url }, a cancelled run reported as its own status (PBI 255)
   checkLog(repo: string, sha: string, check: string): Promise<string | null>; // the named check's log, or null when the host keeps none (PBI 255)
   firstParent(repo: string, sha: string): Promise<string | null>; // the main commit a merge commit was merged onto (PBI 255)
@@ -3545,7 +3546,7 @@ export interface RepoHost {
   checkAttempts?(repo: string, sha: string, check: string): Promise<number>; // every run of the check on the sha, its re-runs included, through filter=all (#1073)
   mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null; commitTitle?: string; commitMessage?: string }): Promise<MergeResult>; // a refusal returns { merged: false, reason }, never throws (PBI 181); commitTitle and commitMessage replace GitHub's squash subject and body (#1132)
 }
-export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[]; title?: string; commits?: string[] }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves; title and commits, each commit's message oldest first, are #1132's
+export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[]; title?: string }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves; title, the PR's title that GitHub's squash subject carries, is #1132's
 export type MergeResult = { merged: true; sha: string } | { merged: false; reason: string };
 export type ReviewComment = { threadId: string; path: string | null; line: number | null; author: string; body: string }; // a summary has no path
 ```
@@ -4363,10 +4364,16 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     when the poller's merged branch or the `pr_merged` webhook moves the item,
     as long as no `factory_merged` or `factory_merge_refused` for the PR came after the item's latest attempt.
     `mergePr` squash-merges at the head `mergeView` read,
-    sending `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker in the PR's title or a commit's message.
-    They are then the title with the PR's number, and each commit's message as a `* ` item, each with `dropSkipMarkers` applied, and the poller logs that it sent them.
     with the item row locked and its state and hold read again under the lock,
     so a claim or a Hold that lands first stops the merge.
+    Just before the merge the poller reads the PR's commits' messages through `prCommitMessages`,
+    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker in the PR's title or a commit's message.
+    They are then the title with the PR's number,
+    and each commit's message as a `* ` item,
+    each with `dropSkipMarkers` applied,
+    and the poller logs that it sent them.
+    With no marker it sends neither,
+    so GitHub writes its own squash message.
     A merge moves the item to Accepted through `merged`,
     records `merge_sha` and logs a system event of kind `factory_merged` with `repo`,
     `prNumber`,

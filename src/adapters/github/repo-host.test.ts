@@ -475,8 +475,34 @@ describe("githubRepoHost", () => {
       const { host } = stubGitHub({
         "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
         "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: statuses }),
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: [] }),
       });
       assert.equal(await host.checksOnSha("o/r", "abc"), want);
+    }
+  });
+
+  test("checksOnSha reads pending while an unfinished check suite holds a check run, even with every listed run passed (#1175)", async () => {
+    const run = (conclusion: string, suite: number) => ({ status: "completed", conclusion, check_suite: { id: suite } });
+    const suite = (id: number, status: string, count: number) => ({ id, status, latest_check_runs_count: count });
+    const cases: [object[], object[], string][] = [
+      // The workflow's first job passed and its test jobs aren't listed yet.
+      [[run("success", 1)], [suite(1, "in_progress", 1)], "pending"],
+      [[run("success", 1), run("skipped", 1), run("neutral", 1)], [suite(1, "queued", 3)], "pending"],
+      [[run("success", 1), run("success", 2)], [suite(1, "completed", 1), suite(2, "in_progress", 1)], "pending"],
+      // A suite holding a listed run is unfinished even when GitHub's count lags.
+      [[run("success", 1)], [suite(1, "in_progress", 0)], "pending"],
+      // An unfinished suite that holds no check run doesn't hold CI back.
+      [[run("success", 1)], [suite(1, "completed", 1), suite(2, "queued", 0), suite(3, "in_progress", 0)], "success"],
+      // A failed run reads as failure whatever the suites say.
+      [[run("failure", 1), run("success", 2)], [suite(1, "completed", 1), suite(2, "in_progress", 1)], "failure"],
+      [[run("success", 1)], [suite(1, "completed", 1)], "success"],
+    ];
+    for (const [runs, suites, want] of cases) {
+      const { host } = stubGitHub({
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: suites }),
+      });
+      assert.equal(await host.checksOnSha("o/r", "abc"), want, JSON.stringify({ runs, suites }));
     }
   });
 
@@ -760,6 +786,18 @@ describe("githubRepoHost", () => {
     assert.equal(await host.checkLog("o/r", "abc", "nope"), null);
   });
 
+  test("checkLog gives each NUL in a job's log as U+FFFD, from a string or from bytes, so Postgres can store it (#1249)", async () => {
+    const log = "✖ stores a\u0000b (1.2ms)\n\u0000";
+    const want = "✖ stores a\uFFFDb (1.2ms)\n\uFFFD";
+    for (const body of [log, new TextEncoder().encode(log).buffer]) {
+      const { host } = stubGitHub({
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 31, name: "test" }] }),
+        "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => body,
+      });
+      assert.equal(await host.checkLog("o/r", "abc", "test"), want);
+    }
+  });
+
   test("checkLog throws a 403, an App without Actions: read, instead of reading it as no log (PBI 255)", async () => {
     const { host } = stubGitHub({
       "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 31, name: "test" }] }),
@@ -869,7 +907,7 @@ describe("ownersOf", () => {
 describe("githubRepoHost merges (PBI 181)", () => {
   test("mergeView reads the merge state, head and body, and names each reviewer whose latest non-comment review approves", async () => {
     const { host } = stubGitHub({
-      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "the body" }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "the body", title: "Add orders" }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [
         { state: "APPROVED", submitted_at: "2026-11-06T01:00:00Z", user: { login: "octo" } },
         { state: "COMMENTED", submitted_at: "2026-11-06T02:00:00Z", user: { login: "octo" } },
@@ -879,21 +917,46 @@ describe("githubRepoHost merges (PBI 181)", () => {
         { state: "PENDING", submitted_at: null, user: { login: "pat" } },
       ],
     });
-    assert.deepEqual(await host.mergeView("o/r", 3), { mergeState: "clean", headSha: "h1", body: "the body", approvedBy: ["octo"] });
+    assert.deepEqual(await host.mergeView("o/r", 3), {
+      mergeState: "clean", headSha: "h1", body: "the body", approvedBy: ["octo"], title: "Add orders",
+    });
+  });
+
+  test("mergeView reads no commits, and prCommitMessages reads each commit's message but a merge commit's, oldest first (#1132)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "", title: "t" }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": () => [
+        { commit: { message: "Add order scenarios" }, parents: [{}] },
+        { commit: { message: "Merge origin/main at 6b7dad1" }, parents: [{}, {}] },
+        { commit: { message: "Make it pass [skip ci]" }, parents: [{}] },
+      ],
+    });
+    await host.mergeView("o/r", 3);
+    assert.ok(!calls.some((c) => c.route.endsWith("/commits")), "mergeView asked GitHub for the PR's commits");
+    assert.deepEqual(await host.prCommitMessages("o/r", 3), ["Add order scenarios", "Make it pass [skip ci]"]);
   });
 
   test("mergeView reads a missing merge state or body as unknown and empty", async () => {
     const { host } = stubGitHub({
-      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ head: { sha: "h1" }, body: null }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ head: { sha: "h1" }, body: null, title: "t" }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
     });
-    assert.deepEqual(await host.mergeView("o/r", 3), { mergeState: "unknown", headSha: "h1", body: "", approvedBy: [] });
+    assert.deepEqual(await host.mergeView("o/r", 3), { mergeState: "unknown", headSha: "h1", body: "", approvedBy: [], title: "t" });
   });
 
   test("mergePr squash-merges at the head it was given and returns the merge commit", async () => {
     const { calls, host } = stubGitHub({ "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge": () => ({ merged: true, sha: "m1" }) });
     assert.deepEqual(await host.mergePr("o/r", 3, { method: "squash", headSha: "h1" }), { merged: true, sha: "m1" });
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 3, merge_method: "squash", sha: "h1" });
+  });
+
+  test("mergePr sends the squash commit's title and message when it's given them (#1132)", async () => {
+    const { calls, host } = stubGitHub({ "PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge": () => ({ merged: true, sha: "m1" }) });
+    await host.mergePr("o/r", 3, { method: "squash", headSha: "h1", commitTitle: "Add orders (#3)", commitMessage: "* Make it pass skip ci" });
+    assert.deepEqual(calls[0].params, {
+      owner: "o", repo: "r", pull_number: 3, merge_method: "squash", sha: "h1", commit_title: "Add orders (#3)", commit_message: "* Make it pass skip ci",
+    });
   });
 
   test("mergePr returns GitHub's message when it refuses the merge, and throws on any other failure", async () => {

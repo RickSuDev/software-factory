@@ -145,6 +145,14 @@ function faultsOfRun(): Fault[] {
   return raw ? (JSON.parse(raw) as Fault[]) : [];
 }
 
+/**
+ * The application_names of the sessions that this run's faults set to keep an item's row lock through the second worker's first
+ * tick on purpose: the "through" and "after" holders. PBI 582's wait before that tick's claim doesn't wait for them.
+ */
+export function keptRowLockHolders(): string[] {
+  return faultsOfRun().flatMap((f) => (f.kind === "through" || f.kind === "after" ? [f.name] : []));
+}
+
 function itemId(world: object, name: string): string {
   const id = p17(world).items[name];
   assert.ok(id, `item ${name} was never queued`);

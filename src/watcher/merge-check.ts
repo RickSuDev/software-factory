@@ -6,14 +6,14 @@
 // Only a pass on the merge of the PR's current head and the base's current tip lets the PR merge: a pass for an older
 // head or an older base doesn't count, and the pair as it is now is merged and checked instead. A failed check is
 // re-run once on GitHub, and a check that fails again is the PR's, as a finding for Green. A cancelled run proves nothing,
-// so GitHub merges the pair again for a new run. The poller deletes the temporary branch once the check failed for good,
-// or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll. And a PR whose head came to hold the base's
+// so GitHub merges the pair again for a new run. The poller deletes the temporary branch once it stored the item's
+// send-back on a check that failed for good (#1249), or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll. And a PR whose head came to hold the base's
 // tip by another path, such as a claim that merged the base, has a branch an earlier check left deleted before it merges.
 // A PR a person merges or closes, or the factory closes, has its branch deleted where the poller, the webhook or the
 // close sees it, so a check that was running then leaves nothing behind.
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
-import type { ChangeCause, RepoHost } from "../adapters/types.ts";
+import { type ChangeCause, type RepoHost, withoutNul } from "../adapters/types.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { withTx } from "../store/db.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
@@ -21,6 +21,10 @@ import { RERUN_DEADLINE_MS, type RerunLedger } from "./ci-head.ts";
 
 /** The worker prints this as it starts, for the live evidence check: a merge check acts only on a PR behind its base. */
 export const MERGE_CHECK_LINE = "poller: checks the merged result on merge-check/pr-<number> before it merges a PR behind its base";
+
+/** The worker prints this as it starts, for the live evidence check: a send-back on a failed merge check is rare (#1249). */
+export const MERGE_CHECK_SEND_BACK_LINE =
+  "poller: stores a failed merge check's log with U+FFFD in place of each NUL, and keeps merge-check/pr-<number> until the send-back is stored";
 
 /** The temporary branch the merge of PR `prNumber`'s head into its base's tip is checked on. */
 export const mergeCheckBranch = (prNumber: number) => `merge-check/pr-${prNumber}`;
@@ -69,12 +73,6 @@ export type MergeCheckInput = {
    * push: the check still starts, and a pass keeps its branch, so the poll that reads the PR clean merges on it.
    */
   ready?: boolean;
-  /**
-   * Whether a check that failed twice keeps its branch, for an item the failure doesn't send back to Queued, such as a
-   * NeedsInput one. The next poll then reads the same failed merge again, instead of having GitHub make a new merge
-   * commit that CI runs on afresh at every poll.
-   */
-  keepOnFailure?: boolean;
 };
 
 const hasCalls = (host: RepoHost): host is RepoHost & Calls =>
@@ -115,10 +113,10 @@ export async function mergeCheck(host: RepoHost, p: MergeCheckInput, reruns?: Re
     console.log(`poller: the merge check "${check}" on ${tip.sha} for PR #${prNumber} in ${repo} was cancelled, so it runs again on ${sha}, a new merge of ${headSha} into ${base.sha}`);
     return { kind: "wait" };
   }
-  // A failure gets its one re-run.
+  // A failure gets its one re-run. A check that failed twice keeps its branch: the caller deletes it once it stored the
+  // send-back (#1249), so until then each poll reads the same failed merge again, and GitHub makes no new merge for CI.
   const failed = async (neverRerun = false): Promise<MergeCheckVerdict> => {
     const output = (await host.checkLog(repo, tip.sha, check).catch(() => null)) ?? `the check's log isn't available: ${read.url}`;
-    if (!p.keepOnFailure) await host.deleteBranch(repo, branch);
     return { kind: "failed", failure: { check, sha: tip.sha, headSha, baseSha: base.sha, base: base.name, output, ...(neverRerun ? { neverRerun } : {}) } };
   };
   const asked = (await reruns?.get(tip.sha)) ?? null;
@@ -158,11 +156,12 @@ export const MERGE_BASE = "main";
 
 /**
  * What the `changes_requested` event holds for a merge check that failed twice: the failure as its cause, and the
- * finding the cell API's context hands Green on the next claim.
+ * finding the cell API's context hands Green on the next claim. Each NUL in the check's output is U+FFFD in both.
  */
 export function mergeCheckChangeDetail(f: MergeCheckFailure): { cause: Extract<ChangeCause, { kind: "merge_check_failed" }>; findings: string[] } {
-  const { check, sha, headSha, baseSha, base, output } = f;
-  return { cause: { kind: "merge_check_failed", check, sha, headSha, baseSha, base, output }, findings: [mergeCheckFinding(f)] };
+  const output = withoutNul(f.output);
+  const { check, sha, headSha, baseSha, base } = f;
+  return { cause: { kind: "merge_check_failed", check, sha, headSha, baseSha, base, output }, findings: [mergeCheckFinding({ ...f, output })] };
 }
 
 /**

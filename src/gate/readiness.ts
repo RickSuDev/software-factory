@@ -63,6 +63,12 @@ export type GateContext = {
    * Without it, no rewrite is proposed.
    */
   rewrites?: { fresh: boolean; asked: (item: FactoryItem) => Promise<"standing" | "spent" | null>; keep: (item: FactoryItem, body: string | null) => Promise<void> };
+  /**
+   * #1185: true when the factory filed the item for a red main and its body is still the one it filed. The engine's
+   * rules still apply, and then every dor.md line passes without the judge, so the factory can start on the fix by
+   * itself. A person's edit to the body leaves it false, and the judge reads the item as any other.
+   */
+  filedForRedMain?: boolean;
 };
 
 /**
@@ -80,6 +86,9 @@ export type GateResult = {
   /** True when a rewrite of the item's text is proposed for the owner to accept (PBI 439). */
   proposed?: boolean;
 };
+
+/** #1185: why each dor.md line of a red main's bug item, as the factory filed it, passed without the judge. */
+export const FILED_FOR_RED_MAIN = "The factory filed this item for a red main and its body is unchanged, so it passes without the judge (#1185).";
 
 const engine = (reason: string): Verdict => ({ index: 0, criterion: "engine rule", status: "failed", reason });
 
@@ -392,7 +401,9 @@ async function gateOnce(item: FactoryItem, ctx: GateContext, mayRepair: boolean)
   let oversized = false;
   let ruleChanges: RuleChangeRead[] = [];
   let rulesApproved = false;
-  if (results.length === 0 && ctx.dor) {
+  if (results.length === 0 && ctx.dor && ctx.filedForRedMain) {
+    results = ctx.dor.criteria.map((cr) => ({ index: cr.index, criterion: cr.text, status: "passed" as const, reason: FILED_FOR_RED_MAIN }));
+  } else if (results.length === 0 && ctx.dor) {
     let found: string[];
     let readable: boolean;
     ({ results, oversized, rules: found, readable } = await judgement(item, item, ctx.dor, ctx));

@@ -14,7 +14,7 @@ import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
-import { backgroundRunResult, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
@@ -3038,6 +3038,25 @@ describe("runCell", () => {
     const passed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address").at(-1)!.body;
     assert.equal(passed.status, "passed");
     assert.match(passed.message, /no agent ran, and these findings carried from the last attempt went unread:\n- The Product Owner turned down/);
+  });
+
+  test("an address with no trusted review text that carries a failed Definition of Done line runs the PR addresser on it, and posts nothing (#980)", async () => {
+    const line = "Definition of Done line 3 failed: The spec describes any behaviour this change adds.: judged, not run: the judge answered \"failed\": \"the spec omits the retry\"";
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, retry: { stageId: "address", tried: 1, findings: [line] } } });
+    assert.equal(await h.run(), "done");
+    const ran = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+    assert.equal(ran.length, 1);
+    assert.ok(ran[0]!.prompt.includes(line), "the brief holds the carried line's finding");
+    const passed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address").at(-1)!.body;
+    assert.equal(passed.status, "passed");
+    assert.doesNotMatch(String(passed.message ?? ""), /went unread|no agent ran/);
+    assert.ok(!h.routes().includes("/repo/replyToThread") && !h.routes().includes("/repo/commentOnPr"));
+  });
+
+  test("isDodFinding tells a failed Definition of Done line's finding from any other (#980)", () => {
+    assert.ok(isDodFinding("Definition of Done line 12 failed: Tests pass.: exit 1"));
+    assert.ok(!isDodFinding("The Product Owner turned down your feature change request."));
+    assert.ok(!isDodFinding("CI failed on Definition of Done line 3"));
   });
 
   test("address resolves each person's thread it fixed or replied to, after CI and the reply, and leaves the rest open (PBI 258)", async () => {

@@ -3506,6 +3506,18 @@ stateDiagram-v2
 
       and this stage hands the PR back once its review passes (PBI 258).
 
+      An address attempt that carries a failed Definition of Done line from the last attempt still runs the PR addresser,
+
+      with the line's finding and the judge's answers in its brief,
+
+      and posts nothing on the PR when no trusted comment waits.
+
+      It passes only when the Definition of Done check at its head passes every line that failed.
+
+      A line still failing there fails the attempt with its finding,
+
+      and once address's retries are spent the item moves to NeedsInput on a question that quotes the line and the judge's answers (#980).
+
       An address run whose agent runs passes only when the agent ends with the stage's completion result.
 
       When the agent ends any other way,
@@ -4172,9 +4184,11 @@ Feature: Export invoices to CSV
 
     and the note waits for the next pr-review, whose addresser gets it in its brief.
 
-    An address with no trusted review comment runs no agent,
+    An address with no trusted review comment and no carried Definition of Done line runs no agent,
 
     so its attempt says the findings it carried went unread.
+
+    One that carries a failed Definition of Done line runs the PR addresser on it (#980).
 
     A request that names a file the stage didn't change,
 

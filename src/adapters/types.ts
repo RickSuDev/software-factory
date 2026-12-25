@@ -261,8 +261,6 @@ export type MergeView = {
   approvedBy: string[];
   /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
   title?: string;
-  /** #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. */
-  commits?: string[];
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
@@ -370,6 +368,11 @@ export interface RepoHost {
   resolveThread(repo: string, threadId: string): Promise<void>;
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
+  /**
+   * #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. Apart from
+   * mergeView, so only a merge about to happen reads them.
+   */
+  prCommitMessages(repo: string, prNumber: number): Promise<string[]>;
   /**
    * Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. With
    * `commitTitle` or `commitMessage` (#1132), the squash commit takes that subject or body in place of GitHub's own.

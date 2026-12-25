@@ -987,8 +987,9 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
       return false;
     }
     // #1132: a skip-CI marker in the PR's title or a commit's message would stop CI on main's squash commit, so the
-    // factory then sends that commit's subject and body itself, with no marker.
-    const message = squashMessage(view.title ?? "", prNumber, view.commits ?? []);
+    // factory then sends that commit's subject and body itself, with no marker. The commits are read only here, as the
+    // merge is about to happen, so a poll of a PR that isn't ready costs no extra request.
+    const message = squashMessage(view.title ?? "", prNumber, await host.prCommitMessages(repo, prNumber));
     if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker`);
     const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha, ...(message ?? {}) });
     if (!res.merged) {

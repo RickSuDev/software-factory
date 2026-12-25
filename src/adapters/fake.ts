@@ -425,7 +425,10 @@ export function fakeRepoHost(): RepoHost & {
         if (r.state !== "commented") latest.set(loginKey(r.author), r);
       }
       const approvedBy = [...latest.values()].filter((r) => r.state === "approved").map((r) => r.author);
-      return { mergeState: p.mergeState ?? "unknown", headSha: p.headSha, body: p.body, approvedBy, title: p.title, commits: [...(p.commits ?? [])] };
+      return { mergeState: p.mergeState ?? "unknown", headSha: p.headSha, body: p.body, approvedBy, title: p.title };
+    },
+    async prCommitMessages(repo, n) {
+      return [...(pr(repo, n).commits ?? [])];
     },
     // Merges any open PR it isn't told to refuse, as an admin's token could, so only the factory's own checks hold one.
     async mergePr(repo, n, { method, headSha, commitTitle, commitMessage }) {

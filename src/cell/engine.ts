@@ -2639,7 +2639,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const rubric = rubricOf(true);
     // PBI 152: the reviewer may not hold a finding open for a scenario change, since no fix may make one.
     const locked = lockedNote() && brief(lockedNote(),
-      "No finding you hold open may ask for a change to a scenario, because the feature files are locked.",
+      "No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: hold that one open even in a locked file, since its fix is a `FEATURE CHANGE:` line.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
     await begin("self-review");
@@ -3126,7 +3126,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         await prSuiteNote(head),
-        lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
+        lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
         pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);
       // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new

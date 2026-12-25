@@ -2975,6 +2975,17 @@ describe("runCell", () => {
     for (const a of own) assert.match(a.prompt, /## The locked feature files[\s\S]*features\/pbi-482\.feature/, `the ${a.stage} brief`);
   });
 
+  test("with locked feature files, both review briefs except the own-branch scenario check from the no-scenario-change rule (#1091)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    assert.equal(await h.run(), "done");
+    const self = h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!;
+    const pr = h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!;
+    assert.match(self.prompt, /## The locked feature files/);
+    assert.match(self.prompt, /No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: hold that one open even in a locked file/);
+    assert.match(pr.prompt, /## The locked feature files/);
+    assert.match(pr.prompt, /No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: post that one even in a locked file/);
+  });
+
   test("a scenario note from the approving self-review round reaches the PR body for the person who merges", async () => {
     const h = harness({ nextStage: "self-review", script: (a) => {
       if (a.agent === "factory-self-reviewer") return { text: '{"index":1,"status":"passed","reason":"ok"}\nSCENARIO NOTE: "Criterion 1 holds" looks wrong.\nAPPROVED' };

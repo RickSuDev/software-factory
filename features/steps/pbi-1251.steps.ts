@@ -149,8 +149,22 @@ Given("a stand-in CLI that takes 5 seconds to start its agent's command", async 
 });
 
 Given("the stand-in CLI that `own-group.test.ts` uses today", async function () {
-  await scratch(this);
-  ctx(this).mode = "today";
+  const root = await scratch(this);
+  const c = ctx(this);
+  assert.ok(!c.mode || c.mode === "today", `the scenario already picked the "${c.mode}" stand-in CLI`);
+  // The copy's unit test must be the repo's as it is, so its own stand-ins, CLI and UNTRACKED_CLI, run unchanged.
+  const copied = readFileSync(join(root, UNIT_TEST), "utf8");
+  assert.equal(copied, readFileSync(join(REPO, UNIT_TEST), "utf8"), `the scratch copy's ${UNIT_TEST} differs from the repo's`);
+  for (const standIn of ["const CLI = `", "const UNTRACKED_CLI = `"]) {
+    assert.ok(copied.includes(standIn), `${UNIT_TEST} no longer defines its stand-in with ${standIn}`);
+  }
+  assert.match(copied, /join\(dir, "cli\.mjs"\)/, `${UNIT_TEST} no longer writes its stand-in to cli.mjs, which stand-in.mjs changes`);
+  // And stand-in.mjs leaves the stand-in as it is in "today" mode: it changes `sleep` only when unreaped, and the
+  // prompt only when slow.
+  const fixture = readFileSync(new URL(STAND_IN), "utf8");
+  assert.match(fixture, /if \(MODE !== "unreaped"\) \{/, "stand-in.mjs no longer starts the command as the test's stand-in does outside unreaped mode");
+  assert.match(fixture, /if \(MODE === "slow" && /, "stand-in.mjs no longer delays the prompt only in slow mode");
+  c.mode = "today";
 });
 
 Given("a cell that leaves the agent's command running when it is stopped", async function () {

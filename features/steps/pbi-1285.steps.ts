@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as harness from "../../src/bdd/memory.ts";
 import { selectedPickles } from "../../src/bdd/step-files.ts";
-import { assertSelectedReported, cleanUpPracticeRuns, practiceRunOfSuiteScenarios } from "./pbi-661.steps.ts";
+import { assertSelectedReported, cleanUpPracticeRuns, lastRunReportedNames, practiceRunOfSuiteScenarios } from "./pbi-661.steps.ts";
 
 const repo = process.cwd();
 const SAMPLE_DECLARATION = /export const NESTED_RUN_SAMPLE\s*:\s*readonly string\[\]\s*=\s*\[/;
@@ -259,4 +259,6 @@ When("a practice run runs the scenarios on the sample list", SAMPLE_RUN, async f
 
 Then("each scenario on the sample list reports a result", function () {
   assertSelectedReported(this, "the sample list names no scenario, so the practice run ran none");
+  // What the practice run's report shows it ran, not the names the When passed in, so a run that starts other scenarios fails.
+  assert.deepEqual(lastRunReportedNames(this), [...new Set(sampleList())].sort(), "the practice run didn't run exactly the scenarios on the sample list");
 });

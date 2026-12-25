@@ -164,17 +164,24 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
 /**
  * The sample list (#1285): the names of at most four of NESTED_RUN_SCENARIOS that CI's practice run of nested-run
  * scenarios runs together, in #1285's @ac-3. #661's @ac-1 runs every one of NESTED_RUN_SCENARIOS together, which took one
- * of CI's test jobs over 10 minutes, so it's tagged @local and the owner runs it. The sample holds one scenario of each
- * kind of nested run: #157's workers in a process of their own, #283's run of another item's scenario, #376's
- * `npm run bdd:repeat` on a scenario that starts no nested run, and #376's bdd:repeat of #157's takeover, a nested run
- * that starts nested runs of its own and the heaviest of them. src/bdd/memory.test.ts checks that each name is a
- * scenario of the suite and on NESTED_RUN_SCENARIOS, and that there are four at most.
+ * of CI's test jobs over 10 minutes, so it's tagged @local and the owner runs it. The sample is the four with the highest
+ * memory peaks: each scenario on NESTED_RUN_SCENARIOS ran alone, at commit ad07756, as `BDD_WORKERS=1 node scripts/bdd.ts
+ * --name "^<name>$" --tags "not @local"` on Linux (WSL2, 18 CPUs, 23 GiB), and the peak is `peakBytes` from its
+ * reports/bdd-memory.json:
+ * - #829's "beside the rest of the suite", 1636.3 MiB;
+ * - #829's "another process takes each port a BFF frees", 1614.5 MiB;
+ * - #798's "lock was still held shows that reason", 1278.9 MiB;
+ * - #376's "standby never takes over", 1272.2 MiB.
+ * The next ones are within a few MiB of the fourth: #376's "takeover scenario passes", 1272.1 MiB, and #798's "standby
+ * takeover", 1271.4 MiB. Four more peaked between 1256 and 1270 MiB, and the other 39 stayed under 1240 MiB. Measure
+ * them again when NESTED_RUN_SCENARIOS changes. src/bdd/memory.test.ts checks that each name is a scenario of the suite and on
+ * NESTED_RUN_SCENARIOS, and that there are four at most.
  */
 export const NESTED_RUN_SAMPLE: readonly string[] = [
-  "Three workers started together leave exactly one working",
-  "PBI 19's scenario \"Only allowlisted people get past sign-in\" signs in at the test sign-in provider, and passes",
-  "Only the named scenario runs",
-  "The takeover scenario passes on each of 3 runs back to back",
+  "The scenario passes on each of 3 runs in a row beside the rest of the suite, as CI runs it",
+  "The scenario passes on each of 3 runs in a row while another process takes each port a BFF frees",
+  "A repeated run that fails because the lock was still held shows that reason in the script's report",
+  "The takeover scenario fails on every run when the standby never takes over",
 ];
 
 /** Where `npm run bdd` writes the run's memory record, from the directory it runs in. */

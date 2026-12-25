@@ -857,6 +857,11 @@ export async function practiceRunOfSuiteScenarios(world: object, names: readonly
   await suiteRun(world, [...names]);
 }
 
+/** The names of the scenarios the last practice run's report selected, each once, sorted (#1285). */
+export function lastRunReportedNames(world: object): string[] {
+  return [...new Set(reportedNames(lastRun(world).report))].sort();
+}
+
 /** Asserts each scenario the last practice run was asked to run reported a result, `none` the message when it was asked to run none. */
 export function assertSelectedReported(world: object, none: string): void {
   const c = ctx(world);

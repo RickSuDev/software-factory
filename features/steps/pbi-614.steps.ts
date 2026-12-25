@@ -12,6 +12,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { dirname, join } from "node:path";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ensure, mine as pbi152 } from "./pbi-152.steps.ts";
+import { isPbi1132, pushIsFastForward } from "./pbi-1132.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const SCENARIOS_FILE = "notes/order-scenarios.md";
@@ -323,6 +324,8 @@ function stagePushes(world: object, who: "green" | "fix"): Push[] {
 }
 
 Then(/^(the green stage|the fix pass)'s push is a fast-forward$/, function (who: string) {
+  // #1132's push scenarios say the same of their own harness.
+  if (isPbi1132(this)) return pushIsFastForward(this);
   const w = who === "the green stage" ? "green" : "fix";
   const c = cell(this);
   const s = snapOf(this, w);

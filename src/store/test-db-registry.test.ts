@@ -85,6 +85,21 @@ test("stopRegistered stops every server left in the registry, removes its direct
   });
 });
 
+test("stopRegistered stops the servers of a nested run's registry inside the registry too, and removes it (#695)", local, async () => {
+  await withRegistry(async (registry) => {
+    const nested = mkdtempSync(join(registry, "nested-"));
+    process.env[REGISTRY_ENV] = nested;
+    const db = await startTestDb();
+    process.env[REGISTRY_ENV] = registry;
+    await db.pool.end();
+    const data = dataOf(db.url);
+    assert.ok(postmasters(data).length > 0);
+    await stopRegistered(registry);
+    assert.deepEqual(postmasters(data), []);
+    assert.deepEqual(readdirSync(registry), []);
+  });
+});
+
 test("a server started with no registry set is left to whoever started it", local, async () => {
   const saved = process.env[REGISTRY_ENV];
   delete process.env[REGISTRY_ENV];

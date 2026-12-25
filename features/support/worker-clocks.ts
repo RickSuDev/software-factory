@@ -10,10 +10,11 @@
 // chunk that fired a timer, and after the last, comes a short real pause. The pause lets the work a worker starts
 // outside a timer reach the database, and lets a step's check see it before the clocks move further on. The work a
 // worker starts at once, such as its first tick, holds its fake clock until it ends, so a move waits for it too.
-// passWithin() still moves in chunks of CHUNK_MS with a pause after each, as before: what its check waits for, such as a
+// passWithin() and passUntil() wait through the shared wait helper (#1211), for at least 60 real seconds. They still
+// move in chunks of CHUNK_MS with a pause after each, as before: what its check waits for, such as a
 // worker the supervisor starts again taking the lock, may run on the real clock and hold no clock.
-import assert from "node:assert/strict";
 import { fakeClock, type FakeClock } from "../../src/clock.ts";
+import { tryWaitFor, waitFor, type WaitOptions } from "../../src/testing/wait.ts";
 
 /**
  * The least a chunk of pass() moves the clocks on, and how far each chunk of passWithin() moves them on, so its check
@@ -108,31 +109,36 @@ export async function pass(world: object, ms: number): Promise<void> {
   }
 }
 
+/** How long passWithin() waits: `limitMs` of real time, 60 seconds or more, and no more than `fakeMs` of the clocks' time. */
+export type PassLimits = { limitMs?: number; fakeMs?: number };
+
 /**
- * Whether `ok` holds within `realMs` real milliseconds, moving the scenario's fake clocks on while it doesn't. With no
- * fake clock, it checks on the real clock every 25 ms, as the steps did before. Given `fakeMs`, the clocks move no more
- * than that on, so a check bounded in a worker's own time fails once that time is used up, however fast it went by.
+ * Whether `ok` holds within the limit, waiting through the shared wait helper (#1211) and moving the scenario's fake
+ * clocks on while it doesn't. With no fake clock, it checks on the real clock as the helper does. Given `fakeMs`, the
+ * clocks move no more than that on, so a check bounded in a worker's own time fails once that time is used up, however
+ * fast it went by.
  */
-export async function passWithin(world: object, realMs: number, ok: () => boolean | Promise<boolean>, fakeMs = Infinity): Promise<boolean> {
-  const end = Date.now() + realMs;
-  let left = fakeMs;
-  while (!(await ok())) {
-    if (Date.now() >= end) return false;
-    if (onFakeClocks(world)) {
-      if (left <= 0) return false;
-      // Chunks of CHUNK_MS, not up to the next timer due: the work `ok` waits for may run on the real clock with no
-      // timer of its own, as a worker the supervisor starts again takes the lock, so the check needs those pauses.
-      const ms = Math.min(left, CHUNK_MS);
-      await chunk(world, ms, true);
-      left -= ms;
-    } else await sleep(25);
-  }
-  return true;
+export async function passWithin(world: object, ok: () => boolean | Promise<boolean>, limits: PassLimits = {}, what = "the check holds"): Promise<boolean> {
+  return tryWaitFor(what, ok, passOptions(world, limits));
 }
 
-/** passWithin, failing with `timed out waiting until <what>`. */
-export async function passUntil(world: object, what: string, ok: () => boolean | Promise<boolean>, realMs = 30_000, fakeMs = Infinity): Promise<void> {
-  assert.ok(await passWithin(world, realMs, ok, fakeMs), `timed out waiting until ${what}`);
+/** passWithin, failing with the helper's message, which names `what`. */
+export async function passUntil(world: object, what: string, ok: () => boolean | Promise<boolean>, limits: PassLimits = {}): Promise<void> {
+  await waitFor(what, ok, passOptions(world, limits));
+}
+
+/** The shared helper's options for a wait that moves the scenario's fake clocks on as it goes. */
+function passOptions(world: object, { limitMs, fakeMs = Infinity }: PassLimits): WaitOptions {
+  const first = clocks.get(world)?.[0];
+  if (!first) return { limitMs };
+  const start = moved(world);
+  return {
+    limitMs,
+    ...(Number.isFinite(fakeMs) ? { fake: { clock: first, limitMs: fakeMs } } : {}),
+    // Chunks of CHUNK_MS, not up to the next timer due: the work `ok` waits for may run on the real clock with no
+    // timer of its own, as a worker the supervisor starts again takes the lock, so the check needs those pauses.
+    between: () => chunk(world, Math.min(fakeMs - (moved(world) - start), CHUNK_MS), true),
+  };
 }
 
 /**

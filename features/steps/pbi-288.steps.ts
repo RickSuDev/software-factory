@@ -28,6 +28,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import pg from "pg";
+import { tryWaitFor, waitForSettled } from "../../src/testing/wait.ts";
 import { freePort } from "../../src/bdd/ports.ts";
 import { keepProcess } from "../../src/bdd/scenario-processes.ts";
 import { startOnPort } from "../../src/bdd/start-on-port.ts";
@@ -96,7 +97,6 @@ export function ctx(world: object): Ctx {
   return w.pbi288;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const pool = () => need().pool;
 const isRedirect = (s: Seen | undefined) => !!s && s.status >= 300 && s.status < 400 && s.headers.has("location");
 
@@ -211,12 +211,6 @@ function spawnBff(c: Ctx, env: Record<string, string>): Bff {
   return b;
 }
 
-/** Waits until something answers on `port` or the BFF exits, for up to `ms`. */
-async function settle(b: Bff, port: number, ms = 30_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (b.exit === undefined && !(await answers(port)) && Date.now() < end) await sleep(100);
-}
-
 export async function stopBff(c: Ctx): Promise<void> {
   const b = c.bff;
   if (!b) return;
@@ -224,7 +218,7 @@ export async function stopBff(c: Ctx): Promise<void> {
   if (b.exit !== undefined) return;
   const gone = new Promise((resolve) => b.child.once("exit", resolve));
   b.child.kill();
-  await Promise.race([gone, sleep(10_000)]);
+  await waitForSettled("the BFF exits", gone).catch(() => {});
   if (b.exit === undefined) {
     b.child.kill("SIGKILL");
     await gone;
@@ -367,8 +361,11 @@ Given("a test sign-in provider is running with the user {string}", long, async f
  * none, so the step runs as they've always had it.
  */
 export type StartHooks = {
-  /** Runs with each port the step picks for the BFF, after the pick and before the BFF starts on it. */
-  picked?: (port: number) => Promise<void>;
+  /**
+   * Runs with each port the step picks for the BFF, after the pick and before the BFF starts on it. When it gives back
+   * a port, the step starts the BFF there instead: the port a scenario's stand-in took for itself (PBI 815).
+   */
+  picked?: (port: number) => Promise<number | void>;
   /** Runs once the step counts the BFF as up, with the port it counts it up on, before the step returns. */
   up?: (port: number) => Promise<void> | void;
   /** The BFF's settings over the step's own. A setting of undefined is left out. */
@@ -389,7 +386,8 @@ export async function startScenarioBff(c: Ctx, hooks: StartHooks = {}): Promise<
   await pool().query("truncate session");
   await audit();
   c.audited = true;
-  c.port = await freePort();
+  const picked = await freePort();
+  c.port = (await hooks.picked?.(picked)) ?? picked;
   c.key = randomBytes(32).toString("base64");
   c.env = {
     FACTORY_DB_URI: url,
@@ -406,11 +404,9 @@ export async function startScenarioBff(c: Ctx, hooks: StartHooks = {}): Promise<
     else c.env[k] = v;
   }
   c.main = hooks.main;
-  await hooks.picked?.(c.port);
   await startBff(c, async () => {
     const port = await freePort();
-    await hooks.picked?.(port);
-    return port;
+    return (await hooks.picked?.(port)) ?? port;
   });
   await hooks.up?.(c.port);
 }
@@ -430,10 +426,10 @@ Given("the BFF is stopped", long, async function () {
   assert.ok(!(await answers(c.port!)), `something still answers on port ${c.port} after the BFF stopped`);
 });
 
-/** A started BFF either answers on its port or has exited by the time settle() returns. */
+/** A started BFF either answers on its port or has exited by the time the wait for it ends. */
 async function settled(b: Bff, port: number): Promise<void> {
   assert.ok(b.child.pid !== undefined || b.exit !== undefined, "the BFF's process never started");
-  assert.ok(b.exit !== undefined || (await answers(port)), `the BFF neither answered on port ${port} nor exited within 30 seconds: ${b.out}`);
+  assert.ok(b.exit !== undefined || (await answers(port)), `the BFF neither answered on port ${port} nor exited within 60 seconds: ${b.out}`);
 }
 
 // The BFF's default port is fixed, so the scenario that uses it carries @serial and runs alone (PBI 390 AC-2). The step
@@ -444,8 +440,7 @@ When("the BFF starts with no port set", long, async function () {
   const { PORT: _port, BFF_ORIGIN: _origin, ...env } = c.env!;
   const b = spawnBff(c, env);
   const listening = /the BFF is listening on port (\d+)/;
-  const end = Date.now() + 30_000;
-  while (b.exit === undefined && !listening.test(b.out) && Date.now() < end) await sleep(100);
+  await tryWaitFor("the BFF logs the port it listens on, or exits", () => b.exit !== undefined || listening.test(b.out));
   const m = listening.exec(b.out);
   assert.ok(m, `the BFF never logged the port it listens on (exit ${JSON.stringify(b.exit)}): ${b.out}`);
   c.defaultPort = Number(m[1]);
@@ -455,7 +450,7 @@ When("the BFF starts with no session key set", long, async function () {
   const c = ctx(this);
   const { BFF_SESSION_KEY: _key, ...env } = c.env!;
   const b = spawnBff(c, env);
-  await settle(b, c.port!);
+  await tryWaitFor(`the BFF answers on port ${c.port}, or exits`, async () => b.exit !== undefined || (await answers(c.port!)));
   await settled(b, c.port!);
 });
 
@@ -492,9 +487,8 @@ Then("the BFF answers on port {int}", long, async function (port: number) {
 Then("it exits with a failure code", long, async function () {
   const b = ctx(this).bff;
   assert.ok(b, "the BFF was never started");
-  const end = Date.now() + 10_000;
-  while (b.exit === undefined && Date.now() < end) await sleep(100);
-  assert.ok(b.exit, "the BFF is still running 10 seconds after it started");
+  await tryWaitFor("the BFF exits", () => b.exit !== undefined);
+  assert.ok(b.exit, "the BFF is still running 60 seconds after it started");
   assert.ok(b.exit.code !== 0, `the BFF exited with ${JSON.stringify(b.exit)}`);
 });
 

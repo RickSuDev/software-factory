@@ -13,13 +13,15 @@ import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { githubRepoHost } from "../adapters/github/repo-host.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { pgHoldStore } from "../store/rate-holds.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
 import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
-import { blobReader, githubSources, missing } from "../sources.ts";
+import { blobReader, githubSources, missing, pacedApps } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
 import { setOverride, type OverrideKind } from "../store/overrides.ts";
@@ -244,7 +246,7 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const id = c.req.param("id");
     const detail = UUID.test(id) ? await itemDetail(d.pool, id, requireRole(c.get("user"), "operator"), now(), d.readBlob, {
       owner: requireRole(c.get("user"), "owner"), productOwner: c.get("user").product_owner, acceptsRewrites: !!d.rewrites,
-    }) : null;
+    }, d.repoHost) : null;
     if (!detail) throw new Refused(404, "no such item");
     return c.json(detail);
   });
@@ -472,10 +474,17 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   if (!Number.isInteger(port) || port <= 0) throw new Error(`refusing to start the API: PORT ${env.PORT} isn't a port`);
 
   const pool = createPool(dbUri);
+  let stopSharing = () => {};
   try {
+    // #826: the API's GitHub calls, Floor's CI reads among them, are paced by the installation's rate limit too, and keep
+    // to the holds GitHub announced to the worker and the cell API.
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    // The API has no loop of its own, so it reads the other processes' holds in the background.
+    stopSharing = limits.share();
+    const appFor = pacedApps(limits, appId, appKey);
     const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
-    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
+    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
     // PBI 439: the owner's accepted rewrite is read from and written over the issue by the factory's App, on the one
     // Phase 0 board. Its rewrite_accepted event wakes the worker, which checks the item again at once
     // (src/worker/rechecks.ts), so recheck has nothing more to do here: the API runs no judge.
@@ -490,19 +499,32 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     console.log(`The orchestrator API answers on port ${port}.`);
     return {
       async stop() {
+        stopSharing();
         await api.stop();
         await pool.end();
       },
     };
   } catch (e) {
+    stopSharing();
     await pool.end();
     throw e;
   }
 }
 
+// A signal stops the API and exits, as the BFF does, so a coverage run (#726) gets what it ran: a process the signal
+// kills outright writes no coverage. A signal is a rare event, so the API says it handles one once its handlers are set.
+export const SIGNAL_LINE = "The orchestrator API stops and exits with code 0 on SIGINT or SIGTERM.";
 if (import.meta.main) {
-  main(process.env).catch((e) => {
-    console.error(e instanceof Error ? e.message : e);
-    process.exit(1);
-  });
+  main(process.env).then(
+    (api) => {
+      for (const signal of ["SIGINT", "SIGTERM"] as const) {
+        process.once(signal, () => void api.stop().finally(() => process.exit(0)));
+      }
+      console.log(SIGNAL_LINE);
+    },
+    (e) => {
+      console.error(e instanceof Error ? e.message : e);
+      process.exit(1);
+    },
+  );
 }

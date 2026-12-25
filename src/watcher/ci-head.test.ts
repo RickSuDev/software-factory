@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../adapters/fake.ts";
 import type { CiCheck } from "../adapters/types.ts";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import { fakeClock } from "../clock.ts";
 import { ciChangeDetail, headCiFailure, RERUN_DEADLINE_MS, type RerunLedger } from "./ci-head.ts";
 
@@ -22,6 +23,26 @@ function report(h: ReturnType<typeof host>, sha: string, checks: CiCheck[]) {
 }
 
 describe("headCiFailure", () => {
+  // #826: a base read GitHub's rate limit refused isn't taken as the base passing, so the item isn't blamed.
+  for (const which of ["defaultBranchSha", "ciChecksOnSha"] as const) {
+    test(`throws a base read's rate-limit refusal from ${which} rather than blame the item`, async () => {
+      const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+      const failed = [{ name: "ci", conclusion: "failure" as const, url: url(1), failingTests: ["adds a row"] }];
+      const h = {
+        checksOnSha: async () => "failure",
+        ciChecksOnSha: async (_repo: string, sha: string) => {
+          if (sha !== "abc" && which === "ciChecksOnSha") throw limited;
+          return failed;
+        },
+        defaultBranchSha: async () => {
+          if (which === "defaultBranchSha") throw limited;
+          return "base1";
+        },
+      };
+      await assert.rejects(headCiFailure(h as never, REPO, 57, { head: "abc" }), (e) => e === limited);
+    });
+  }
+
   test("gives each failed check on the PR's head, and none that passed", async () => {
     const h = host("c0ffee1");
     report(h, "c0ffee1", [

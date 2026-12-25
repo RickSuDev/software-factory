@@ -34,6 +34,8 @@ export async function realReading(list: readonly Reported[]): Promise<Reading> {
   const request = async (route: string) => {
     if (route === "GET /repos/{owner}/{repo}/commits/{ref}/check-runs") return { data: { total_count: runs.length, check_runs: runs } };
     if (route === "GET /repos/{owner}/{repo}/commits/{ref}/status") return { data: { total_count: 0, state: "pending", statuses: [] } };
+    // #1175: every suite has completed, so the check runs alone decide.
+    if (route === "GET /repos/{owner}/{repo}/commits/{ref}/check-suites") return { data: { total_count: 0, check_suites: [] } };
     throw notFound(route);
   };
   const client = { request, graphql: async () => { throw notFound("graphql"); } };

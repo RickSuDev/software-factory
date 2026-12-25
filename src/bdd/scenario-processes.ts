@@ -95,7 +95,7 @@ export const systemReader: ProcessReader = {
  * `pid`'s start time as `reader`'s platform gives it: on Linux, /proc's count of clock ticks since boot; on Windows, a
  * FILETIME. Undefined where it can't be read.
  */
-function startTime(pid: number, reader: ProcessReader = systemReader): string | undefined {
+export function startTime(pid: number, reader: ProcessReader = systemReader): string | undefined {
   if (reader.platform === "win32") return reader.windowsStartTime(pid) || undefined;
   const stat = reader.procStat(pid);
   if (stat === undefined) return undefined;
@@ -192,11 +192,16 @@ export interface RunEnd {
 /**
  * Kills every process still listed in the run's directory `dir` that is still the process listed, waits up to `waitMs`
  * for each to be gone, and removes the directory. A listed process whose start time couldn't be read, when it was
- * listed or now, may not be the one listed, so it's left running and given in `unread`.
+ * listed or now, may not be the one listed, so it's left running and given in `unread`. Each other listed process it
+ * skips gets a line to `o.log` saying why, so a BFF left running shows in the run's output (#1180).
  */
-export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?: ProcessReader } = {}): Promise<RunEnd> {
+export async function endRunProcesses(
+  dir: string,
+  o: { waitMs?: number; reader?: ProcessReader; log?: (line: string) => void } = {},
+): Promise<RunEnd> {
   const reader = o.reader ?? systemReader;
   const waitMs = o.waitMs ?? KILL_MS;
+  const log = o.log ?? (() => undefined);
   let listed: string[] = [];
   try {
     listed = readdirSync(dir).filter((f) => /^\d+$/.test(f));
@@ -210,21 +215,29 @@ export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?
     let started = "";
     try {
       started = readFileSync(join(dir, f), "utf8");
-    } catch {
+    } catch (e) {
+      log(`skipping listed process ${pid}: couldn't read its start time: ${String(e)}\n`);
       continue;
     }
-    if (!running(pid, reader)) continue;
+    if (!running(pid, reader)) {
+      log(`skipping listed process ${pid}: it isn't running\n`);
+      continue;
+    }
     const now = startTime(pid, reader);
     if (started === "" || now === undefined) {
+      // The sweep names it as left running, so it says no more of it here.
       unread.push(pid);
       continue;
     }
-    if (now !== started) continue;
+    if (now !== started) {
+      log(`skipping listed process ${pid}: it started at ${JSON.stringify(now)}, not the listed ${JSON.stringify(started)}\n`);
+      continue;
+    }
     try {
       process.kill(pid, "SIGKILL");
       ours.push(pid);
-    } catch {
-      // gone already
+    } catch (e) {
+      log(`skipping listed process ${pid}: killing it failed: ${String(e)}\n`);
     }
   }
   const end = Date.now() + waitMs;
@@ -238,17 +251,19 @@ export async function endRunProcesses(dir: string, o: { waitMs?: number; reader?
 }
 
 /**
- * The run-end sweep `npm run bdd` runs once cucumber-js has ended: endRunProcesses on `dir`, writing what it has to say
- * about the processes it left running to `write`.
+ * The run-end sweep `npm run bdd` runs once cucumber-js has ended: endRunProcesses on `dir`, writing to `write` why it
+ * skipped each listed process and which it left running because their start time couldn't be read. Fails naming the
+ * processes it killed that were still running when it gave up on them, as a BFF left running fails the run (#1180).
  */
 export async function sweepRunProcesses(
   dir: string,
   o: { waitMs?: number; reader?: ProcessReader; write?: (text: string) => void } = {},
-): Promise<void> {
+): Promise<RunEnd> {
   const write = o.write ?? ((text: string) => void process.stderr.write(text));
-  const { left, unread } = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader });
-  for (const pid of unread) write(`npm run bdd: left process ${pid} running, as its start time couldn't be read to tell it's the one the run started\n`);
-  if (left.length > 0) write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
+  const end = await endRunProcesses(dir, { waitMs: o.waitMs, reader: o.reader, log: (line) => write(`npm run bdd: ${line}`) });
+  for (const pid of end.unread) write(`npm run bdd: left process ${pid} running, as its start time couldn't be read to tell it's the one the run started\n`);
+  if (end.left.length > 0) throw new Error(`processes ${end.left.join(", ")} were still running when it gave up on them`);
+  return end;
 }
 
 /** How long waitUntilGone waits for a process to be gone before failing (#993). */

@@ -353,22 +353,22 @@ Then("both workers of the nested run exited", RUN, async function () {
   assert.equal(exits.length, 2, `${exits.length} workers of the nested run exited: ${JSON.stringify(entries(r))}`);
 });
 
-Then(/^the step killed the coordinator (?:no sooner than \d+ seconds and within \d+ seconds )?after the last worker exited$/, RUN, async function () {
+Then("the step killed the coordinator after the last worker exited", RUN, async function () {
   const r = run(await ended(this));
   assertStepKilled(r, lastWorkerExit(r), "the last worker exited");
 });
 
-Then(/^the step killed the coordinator (?:no sooner than \d+ seconds and within \d+ seconds )?after the last worker was killed$/, RUN, async function () {
+Then("the step killed the coordinator after the last worker was killed", RUN, async function () {
   const r = run(await ended(this));
   assertStepKilled(r, lastWorkerExit(r), "the last worker was killed");
 });
 
-Then(/^the step killed the coordinator (?:no sooner than \d+ seconds and within \d+ seconds )?after the worker exited$/, RUN, async function () {
+Then("the step killed the coordinator after the worker exited", RUN, async function () {
   const r = run(await ended(this));
   assertStepKilled(r, lastWorkerExit(r), "the worker exited");
 });
 
-Then(/^the step killed the coordinator of "([^"]*)" (?:no sooner than \d+ seconds and within \d+ seconds )?after its last worker exited$/, RUN, async function (name: string) {
+Then("the step killed the coordinator of {string} after its last worker exited", RUN, async function (name: string) {
   const r = run(await ended(this), name);
   assertStepKilled(r, lastWorkerExit(r), "its last worker exited");
 });
@@ -464,7 +464,7 @@ Then("the coordinator was still running when {string} finished", RUN, async func
 });
 
 // It checks that the step ended of itself, not how soon (#783's guard): the step's failure says which limit ran out.
-Then(/^the step ends (?:of itself after the last worker is killed|within \d+ seconds of the last worker being killed)$/, RUN, async function () {
+Then("the step ends of itself after the last worker is killed", RUN, async function () {
   const c = await ended(this);
   const [r] = [...c.runs.values()];
   const last = lastWorkerExit(r);

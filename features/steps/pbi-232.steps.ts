@@ -90,6 +90,8 @@ function stubGitHub(c: ApiCtx) {
       })) } };
     }
     if (route === "GET /repos/{owner}/{repo}/commits/{ref}/status") return { data: { total_count: 0, statuses: [] } };
+    // #1175: every suite has completed, so the check runs alone decide.
+    if (route === "GET /repos/{owner}/{repo}/commits/{ref}/check-suites") return { data: { total_count: 0, check_suites: [] } };
     if (route === "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs") {
       const found = c.checks.find((x) => x.id === Number(params.job_id));
       if (!found || found.log === null) throw notFound(`log of job ${params.job_id}`);

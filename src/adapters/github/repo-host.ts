@@ -280,7 +280,10 @@ async function readText(gh: GitHubClient, r: { owner: string; repo: string }, re
 }
 
 /** A check run as the REST API gives it. The exported CheckRun is the RepoHost view of one. */
-type GhCheckRun = { id: number; name: string; status: string; conclusion: string | null; html_url?: string | null; details_url?: string | null };
+type GhCheckRun = {
+  id: number; name: string; status: string; conclusion: string | null; html_url?: string | null; details_url?: string | null;
+  check_suite?: { id: number } | null;
+};
 
 /** The text of a job's logs response: Octokit gives a string, an ArrayBuffer or a byte view, by runtime. Else null. */
 function logText(data: unknown): string | null {
@@ -330,10 +333,27 @@ async function failedOn(gh: GitHubClient, r: { owner: string; repo: string }, sh
   })));
 }
 
+/** #1175: the worker prints this as it starts, as live evidence that an unfinished check suite holds CI back. */
+export const CI_SUITE_UNFINISHED_LINE = "worker: CI on a commit reads as pending while a check suite holding a check run hasn't completed, so Green waits for CI instead of running its gate in the cell (#1175)";
+
 /**
- * CI's verdict on the sha. `failure` when a run failed. Otherwise `pending` while a run is still going, and then
- * `cancelled` when a run was cancelled, since a cancelled run neither failed nor passed (PBI 423). `success` only when
- * every run passed, was skipped or ended neutral.
+ * #1175: whether a check suite on the sha hasn't completed while it holds a check run. GitHub Actions lists a
+ * workflow's later jobs only once its first job ends, so in that gap every listed run can have passed while the
+ * workflow, its suite, still runs. A suite that holds no run, such as one an installed app opens and never runs,
+ * doesn't count. A suite holds a run when GitHub counts one in it or a listed run names it.
+ */
+async function unfinishedSuiteOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, runs: GhCheckRun[]): Promise<boolean> {
+  // ponytail: one page of 100 check suites, as checksOn reads one page of runs.
+  const suites = (await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-suites", { ...r, ref: sha, per_page: 100 })).data.check_suites as
+    { id: number; status: string | null; latest_check_runs_count?: number }[];
+  const named = new Set(runs.map((c) => c.check_suite?.id).filter((id) => id !== undefined));
+  return suites.some((s) => s.status !== "completed" && ((s.latest_check_runs_count ?? 0) > 0 || named.has(s.id)));
+}
+
+/**
+ * CI's verdict on the sha. `failure` when a run failed. Otherwise `pending` while a run is still going or a check
+ * suite holding a run hasn't completed (#1175), and then `cancelled` when a run was cancelled, since a cancelled run
+ * neither failed nor passed (PBI 423). `success` only when every run passed, was skipped or ended neutral.
  */
 async function checksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<CiStatus> {
   // ponytail: check runs only, one page of 100; commit statuses aren't read, since this repo's CI reports as check runs.
@@ -345,6 +365,7 @@ async function checksOn(gh: GitHubClient, r: { owner: string; repo: string }, sh
     return statuses === 0 ? "none" : "pending";
   }
   if (runs.some((c) => c.status !== "completed")) return "pending";
+  if (await unfinishedSuiteOn(gh, r, sha, runs)) return "pending";
   return runs.some(cancelledRun) ? "cancelled" : "success";
 }
 
@@ -651,15 +672,26 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       return {
         mergeState: (pr.mergeable_state ?? "unknown") as MergeState, headSha: pr.head?.sha ?? null, body: pr.body ?? "",
         approvedBy: [...latest.values()].filter((v) => v.state === "APPROVED").map((v) => v.login),
+        title: pr.title ?? "",
       };
     },
 
+    // #1132: each commit's message, which GitHub's squash commit carries, so a skip-CI marker in one can be kept out of
+    // main. Read only just before a merge, so a poll pays no extra request. ponytail: one page of 100 commits, as the
+    // reviews; a PR with more misses the newest.
+    async prCommitMessages(repo, prNumber) {
+      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string }; parents?: unknown[] }[];
+      // GitHub's squash message leaves out merge commits, such as a cell's merge of the base.
+      return data.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => c.commit.message);
+    },
+
     // GitHub answers a merge it refuses with 405 (not mergeable), 409 (the head moved) or 422, and its message says why.
-    async mergePr(repo, prNumber, { method, headSha }) {
+    async mergePr(repo, prNumber, { method, headSha, commitTitle, commitMessage }) {
       const gh = await client();
       try {
         const res = (await gh.request("PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge", {
           ...split(repo), pull_number: prNumber, merge_method: method, ...(headSha ? { sha: headSha } : {}),
+          ...(commitTitle !== undefined ? { commit_title: commitTitle } : {}), ...(commitMessage !== undefined ? { commit_message: commitMessage } : {}),
         })).data as { merged: boolean; sha: string; message?: string };
         return res.merged ? { merged: true, sha: res.sha } : { merged: false, reason: res.message ?? "GitHub didn't merge the PR" };
       } catch (e) {

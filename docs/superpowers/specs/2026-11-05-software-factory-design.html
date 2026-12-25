@@ -590,6 +590,8 @@ flowchart LR
 
       an InProgress item's cell stops and its WIP slot goes to the next claim, and its PR stays open.
 
+      Its running attempt is closed as stopped, with a message saying the item was taken off the board, and when the item is claimed again that stage starts over rather than resuming.
+
       Its question shows on Floor and as a comment on its issue, naming both ways out:
 
       put the item back on the board to carry on its run, or close the issue or remove the opt-in label to withdraw it.
@@ -933,6 +935,8 @@ stateDiagram-v2
     PBI 379).
 
     So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
+
+    So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
 
     Like any stopped attempt,
 
@@ -7815,6 +7819,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       nor is its note on an attempt a withdrawal stopped (PBI 574),
 
+      nor its note on an attempt stopped because its item was taken off the board (PBI 583),
+
       so Floor skips them and Run detail shows them.
 
       An item In progress whose newest attempt is a Green attempt fixing a CI failure shows as fixing CI in place of its stage,
@@ -9289,7 +9295,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     unless the claim it ended was a restart's (PBI 239).
 
-    Nor is one a withdrawal closed (PBI 574).</li>
+    Nor is one a withdrawal closed (PBI 574),
+
+    nor one closed because its item was taken off the board (PBI 583).</li>
 
     <li><b>Stale branches.</b>
 

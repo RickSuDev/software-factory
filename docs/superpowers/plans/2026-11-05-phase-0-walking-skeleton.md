@@ -529,7 +529,9 @@ A task that touches one of them follows this section and does not restate it.
      as it did when such an attempt stayed `started`.
      An attempt a withdrawal closed,
      whose message is `ITEM_WITHDRAWN`,
-     gets no `resume` either (PBI 574).
+     gets no `resume` either (PBI 574),
+     nor does one closed when its item was taken off the board,
+     whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583).
      The exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
@@ -3516,6 +3518,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     "The item was withdrawn while this attempt ran, so the factory stopped it."
     The attempts end at the transition's `at`, or the database's clock when it has none.
     A lease expiry still writes `LEASE_RAN_OUT`.
+  - **Taken off the board (PBI 583).**
+    `transitionItem` moving an InProgress item to NeedsInput through `taken_off_board`
+    calls `closeStartedAttempts` the same way with the message `ITEM_TAKEN_OFF_BOARD`,
+    "The item was taken off the board while this attempt ran, so the factory stopped it."
+    Its cell was fenced mid-attempt, so the item's next claim starts that stage fresh
+    instead of failing the attempt as stalled.
   - **A cell that keeps dying (PBI 549).**
     Each expiry also counts a death on the item's open run,
     in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
@@ -4179,6 +4187,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     then moves the item to NeedsInput through `taken_off_board`,
     asks the same question there and records the state it left in `item.off_board_from`.
     Leaving InProgress fences the cell, and the PR stays open.
+    The move closes the item's started attempts as stopped with `ITEM_TAKEN_OFF_BOARD`,
+    so the next claim starts that stage fresh rather than resuming it.
     A read that holds the item clears both columns.
     An item waiting off the board has its question answered with `BACK_ON_BOARD`, `answered_by` left null,
     and goes back to InReview through `back_on_board` when it came from there,
@@ -9865,6 +9875,7 @@ from spec §6 rows 1 to 7:
     The last agent message is the newest non-empty `stage_run.message` on the item's open run that an agent sent.
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
     nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
+    nor its `ITEM_TAKEN_OFF_BOARD` note on an attempt stopped when its item was taken off the board (PBI 583),
     so Floor skips them,
     and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,

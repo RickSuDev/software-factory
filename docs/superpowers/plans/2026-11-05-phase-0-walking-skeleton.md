@@ -115,11 +115,11 @@ as revised on this plan's branch with the 14 flow-review fixes.
   `triage: claude-haiku-5-5`.
 - Phase 0 dogfoods:
   the target repo is this repo,
-  `ricksu978/software-factory`,
-  owned by a personal account,
-  and the backlog is a Project on that same account.
+  `RickSuDev/software-factory`,
+  owned by the RickSuDev organisation on GitHub Team,
+  and the backlog is a Project on the personal account `ricksu978`.
   The GitHub App,
-  installed on the account,
+  installed on the organisation,
   does all repo work.
   The board is reached with the owner's `gh` CLI OAuth token,
   because GitHub documents Project access by GitHub Apps only for organizations.
@@ -10193,7 +10193,7 @@ end to end.
 - [ ] **Step 1:
   Name the board and sign in.**
   Write `config/sources.yml` with one entry:
-  repo `ricksu978/software-factory`,
+  repo `RickSuDev/software-factory`,
   the installation id from Task 2 Step 5,
   owner `{ type: user, login: ricksu978 }`,
   `trustedBot` set to the App's bot login `ricksu978-software-factory[bot]`,
@@ -10342,7 +10342,7 @@ then records what happened.
     Owner on `rg-software-factory-aue` only,
     which it needs for the role assignments below.
     Its federated credential trusts one subject,
-    `repo:ricksu978/software-factory:environment:production`.
+    `repo:RickSuDev/software-factory:environment:production`.
     `deploy.yml` runs only into the `production` environment,
     whose required reviewer is the owner,
     and it has only a `workflow_dispatch` trigger,

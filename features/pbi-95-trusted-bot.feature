@@ -68,9 +68,9 @@ Feature: Migrate writes each repo's trusted bot, so the factory knows its own Ap
     @ac-3
     Scenario: This repo's sources file names the App's bot login
       When this repo's sources file is read
-      Then its entry for "ricksu978/software-factory" names the bot login "ricksu978-software-factory[bot]"
+      Then its entry for "RickSuDev/software-factory" names the bot login "ricksu978-software-factory[bot]"
 
     @ac-3
     Scenario: Migrate against this repo's sources file gives this repo the App as its trusted bot
       When migrate runs against this repo's sources file
-      Then the repo "ricksu978/software-factory" has the trusted bot "ricksu978-software-factory[bot]"
+      Then the repo "RickSuDev/software-factory" has the trusted bot "ricksu978-software-factory[bot]"

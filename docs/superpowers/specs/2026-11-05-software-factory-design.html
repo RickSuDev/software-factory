@@ -4708,6 +4708,12 @@ Feature: Export invoices to CSV
 
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
+    A step that sets no time limit of its own gets 60 seconds, not cucumber-js's default of 5 (#1190),
+
+    so a step that starts a worker or a nested run on a busy machine isn't ended with nothing wrong.
+
+    A step that sets its own limit keeps it.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,

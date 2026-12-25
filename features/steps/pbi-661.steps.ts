@@ -129,12 +129,22 @@ Before({ tags: "@pbi-661" }, function ({ pickle }) {
   ctx(this).self = pickle.name;
 });
 
-After({ tags: "@pbi-661", timeout: 120_000 }, function () {
-  const c = (this as { pbi661?: Ctx }).pbi661;
+/**
+ * Kills the processes a scenario's practice runs left running and deletes their scratch folders. #661's After calls it,
+ * and so does the After of any scenario that starts a practice run through this file's exports (#1285).
+ */
+export function cleanUpPracticeRuns(world: object): void {
+  const c = (world as { pbi661?: Ctx }).pbi661;
   if (!c) return;
   for (const ch of c.children) if (ch.pid !== undefined && ch.exitCode === null && ch.signalCode === null) killTree(ch.pid);
   for (const d of c.dirs) for (const pid of recordedPids(d)) kill(pid);
   for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
+  c.children = [];
+  c.dirs = [];
+}
+
+After({ tags: "@pbi-661", timeout: 120_000 }, function () {
+  cleanUpPracticeRuns(this);
 });
 
 After({ tags: "@pbi-661 and @local", timeout: 120_000 }, function () {

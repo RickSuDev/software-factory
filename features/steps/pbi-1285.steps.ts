@@ -26,7 +26,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as harness from "../../src/bdd/memory.ts";
 import { selectedPickles } from "../../src/bdd/step-files.ts";
-import { assertSelectedReported, practiceRunOfSuiteScenarios } from "./pbi-661.steps.ts";
+import { assertSelectedReported, cleanUpPracticeRuns, practiceRunOfSuiteScenarios } from "./pbi-661.steps.ts";
 
 const repo = process.cwd();
 const SAMPLE_DECLARATION = /export const NESTED_RUN_SAMPLE\s*:\s*readonly string\[\]\s*=\s*\[/;
@@ -56,9 +56,11 @@ function ctx(world: object): Ctx {
   return w.pbi1285;
 }
 
-After({ tags: "@pbi-1285" }, function () {
+After({ tags: "@pbi-1285", timeout: 120_000 }, function () {
   const c = (this as { pbi1285?: Ctx }).pbi1285;
   if (c?.copy) rmSync(c.copy, { recursive: true, force: true });
+  // @ac-3's practice run is #661's, whose After doesn't fire for a @pbi-1285 scenario: kill what it left and delete its folders.
+  cleanUpPracticeRuns(this);
 });
 
 const pickleCache = new Map<string, Pickle[]>();

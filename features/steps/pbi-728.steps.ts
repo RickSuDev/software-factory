@@ -11,7 +11,7 @@
 //   `since` when the item began waiting, 5 minutes ago unless the scenario names when. R is "acme/shop" unless the
 //   scenario names it. An item named by number is that issue on the board, as PBI 430's are.
 // - "The factory works out which items wait on CI" calls `waitingOnCi` from src/store/ci-wait.ts with the pool, the
-//   fake repo host and the real clock, and times it. "It holds back" an item when the set it answers holds the item.
+//   fake repo host and the real clock. "It holds back" an item when the set it answers holds the item.
 // - The fake repo host is PBI 89's, the same object the API, the cell API and the scheduler hold, with each of its
 //   methods wrapped in place: each call is counted, by method, repo and commit. The reads of CI, `checksOnSha` ("asked
 //   about CI") and `ciChecksOnSha` ("asked for the checks"), answer after the delay the scenario gives, and a read the
@@ -19,10 +19,12 @@
 //   the Floor ask it other things, and this item is about the reads of CI.
 // - CI on a commit is the fake's `checks`, `ciChecks` and `pendingChecks`: a check still running is pending, and a
 //   commit with a failed check answers failure even while another runs, as GitHub's does.
-// - The Floor's data arrives when PBI 215's "opens the Floor" step has read the Floor from the API, timed around it.
+// - "In under N seconds" is the time the repo host's answers take, worked out from how many reads of CI were open at
+//   once, never from a clock. Ten reads of 500 ms open together take 500 ms, and one after another they take 5 seconds.
+//   A busy machine changes neither, where a clock read around the work failed main with nothing wrong (#783).
+// - The Floor's data arrives when PBI 215's "opens the Floor" step has read the Floor from the API.
 import { After, AfterStep, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import type { CiCheck } from "../../src/adapters/types.ts";
 import { waitingOnCi } from "../../src/store/ci-wait.ts";
 import { withTx } from "../../src/store/db.ts";
@@ -56,21 +58,17 @@ type Ctx = {
   /** Every call made to the repo host since its methods were wrapped. */
   calls: Call[];
   wrapped: boolean;
-  /** What `waitingOnCi` answered, and how long it took, in ms. */
+  /** By method, the reads of CI open now, the most that were open at once, and the time all of them took added up, in ms. */
+  reads: Map<string, { open: number; most: number; ms: number }>;
+  /** What `waitingOnCi` answered. */
   held?: Set<string>;
-  ms?: number;
-  /** How long the scheduler's last tick took, in ms. */
-  tickMs?: number;
-  /** When the Floor opening began, and how long it took, in ms. */
-  floorFrom?: number;
-  floorMs?: number;
   /** The other items of "N other items wait on CI". */
   others: string[];
 };
 
 function ctx(world: object): Ctx {
   const w = world as { pbi728?: Ctx };
-  w.pbi728 ??= { items: new Map(), those: [], delay: 0, failures: new Map(), calls: [], wrapped: false, others: [] };
+  w.pbi728 ??= { items: new Map(), those: [], delay: 0, failures: new Map(), calls: [], wrapped: false, reads: new Map(), others: [] };
   return w.pbi728;
 }
 
@@ -93,7 +91,12 @@ function host(world: object) {
       m.calls.push({ method: key, repo, sha });
       if (!CI_READS.has(key)) return fn.apply(h, args);
       const failsAfter = m.failures.get(`${key} ${repo}@${sha}`);
+      const reads = m.reads.get(key) ?? { open: 0, most: 0, ms: 0 };
+      m.reads.set(key, reads);
+      reads.most = Math.max(reads.most, ++reads.open);
+      reads.ms += failsAfter ?? m.delay;
       await new Promise((resolve) => setTimeout(resolve, failsAfter ?? m.delay));
+      reads.open--;
       if (failsAfter !== undefined) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
       return fn.apply(h, args);
     };
@@ -111,15 +114,8 @@ Before({ tags: "@pbi-728 and @db", ...long }, async function () {
   w.ciRepo = SHOP;
   // Items named by number are those issues on the board, as PBI 430's Floor reads them.
   w.extByName = true;
-  // PBI 89's "the scheduler ticks once" keeps the WIP limit, so a free slot claims an item, and is timed here.
-  p89(this).runTick = async (once) => {
-    const from = performance.now();
-    try {
-      await once();
-    } finally {
-      ctx(this).tickMs = performance.now() - from;
-    }
-  };
+  // PBI 89's "the scheduler ticks once" keeps the WIP limit, so a free slot claims an item.
+  p89(this).runTick = async (once) => void (await once());
   p17(this).ticked = true;
 });
 
@@ -138,14 +134,11 @@ BeforeStep({ tags: "@pbi-728" }, async function ({ pickleStep }) {
   if (!/ opens the Floor$/.test(pickleStep.text)) return;
   host(this);
   await floorApi(this);
-  ctx(this).floorFrom = performance.now();
 });
 
 // PBI 430's rows read the Floor PBI 89's context holds, so the Floor PBI 215's step opened goes there too.
 AfterStep({ tags: "@pbi-728" }, function ({ pickleStep }) {
   if (!/ opens the Floor$/.test(pickleStep.text)) return;
-  const m = ctx(this);
-  if (m.floorFrom !== undefined) m.floorMs = performance.now() - m.floorFrom;
   const f = p175(this);
   const c = p89(this);
   c.status = f.status;
@@ -378,28 +371,33 @@ Given(re(`the repo host fails the read of CI on "([^"]+)"`), function (sha: stri
 When(re(`the factory works out which items wait on CI`), long, async function () {
   const m = ctx(this);
   const h = host(this);
-  const from = performance.now();
   m.held = await waitingOnCi(pool(), h, new Date());
-  m.ms = performance.now() - from;
 });
 
 // ---- Thens ----
 
-function under(ms: number | undefined, seconds: string, what: string): void {
-  assert.ok(ms !== undefined, `${what} wasn't timed`);
-  assert.ok(ms < Number(seconds) * 1000, `${what} took ${(ms / 1000).toFixed(2)} seconds, not under ${seconds}`);
+/**
+ * The least time the repo host's answers can take, given the most reads of each kind that were open at once. The two
+ * kinds add up, since an item's checks are read only after its CI is.
+ */
+function under(world: object, seconds: string, what: string): void {
+  const reads = [...ctx(world).reads];
+  assert.ok(reads.length > 0, `${what} read no CI`);
+  const ms = reads.reduce((sum, [, r]) => sum + r.ms / r.most, 0);
+  const most = reads.map(([method, r]) => `at most ${r.most} ${method} at once`).join(" and ");
+  assert.ok(ms < Number(seconds) * 1000, `${what} waits ${(ms / 1000).toFixed(2)} seconds for the repo host, not under ${seconds}: ${most}`);
 }
 
 Then(re(`it finishes in under ([0-9.]+) seconds`), function (s: string) {
-  under(ctx(this).ms, s, "working out which items wait on CI");
+  under(this, s, "working out which items wait on CI");
 });
 
 Then(re(`the scheduler's tick finishes in under ([0-9.]+) seconds`), function (s: string) {
-  under(ctx(this).tickMs, s, "the scheduler's tick");
+  under(this, s, "the scheduler's tick");
 });
 
 Then(re(`the Floor's data arrives in under ([0-9.]+) seconds`), function (s: string) {
-  under(ctx(this).floorMs, s, "the Floor");
+  under(this, s, "the Floor");
 });
 
 const nameOf = (world: object) => new Map([...p265(world).items].map(([n, it]) => [it.id, n]));

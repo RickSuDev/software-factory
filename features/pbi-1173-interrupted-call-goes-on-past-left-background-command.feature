@@ -10,9 +10,14 @@ Feature: The cell goes on once an interrupted agent's turn ends, so a wait loop 
   tokens and session. The cell stops each background command the agent left running, and the stage's next call, which
   resumes the same session, says that the cell interrupted the agent and names each command it stopped. A call the
   cell didn't interrupt still returns only once the background commands its agent left have ended, as today.
-  The scenarios run the cell engine against a fake control plane, agent and repo. The test runs and the commands the
-  agent leaves running are stand-ins, and each scenario sets how long a stand-in runs and how it ends. Time passes on
-  a fake clock, so no scenario waits for real minutes. Unless a scenario says otherwise, the run is for item 482,
+  The scenarios run the cell engine with the cell's own agent call, `runAgent`, against a fake control plane, a fake
+  repo and a fake agent process. The fake process stands in for the Agent SDK's query, which `runAgent` already takes
+  as an argument. It sends its messages, its result message included, and keeps its message stream open while a
+  background command the agent left still runs, as the real one does. The test runs and the commands the agent leaves
+  running are stand-ins, and each scenario sets how long a stand-in runs and how it ends. Time passes on a fake clock,
+  so no scenario waits for real minutes. When the fake clock has nothing left to run and a call still hasn't returned,
+  "the cell runs Green" ends anyway, so a call that never returns fails a scenario on a Then, not on a time-out in the
+  When. Unless a scenario says otherwise, the run is for item 482,
   whose scenarios were signed off, the repo's ".factory/config.yml" has no `command_timeout_minutes` key, so its limit
   is 15 minutes, and the stall timeout is 10 minutes.
 

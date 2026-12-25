@@ -434,6 +434,10 @@ class JwtOnlyOctokit extends TimedOctokit {
   }
 }
 
+/** #1168: the line the worker prints as it starts, which only a worker whose clients all come from this module prints. */
+export const OWN_CLIENTS_LINE =
+  "worker: every GitHub client comes from the rate-limit module, and the App signs only as itself outside it (#1168)";
+
 /**
  * #1168: a GitHub App that signs only as the App itself, with its JWT, for calls like GET /app. Asked for an
  * installation's client, it throws, since that client would keep to no hold.

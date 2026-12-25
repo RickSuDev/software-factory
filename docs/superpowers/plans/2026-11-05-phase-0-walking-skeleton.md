@@ -4504,6 +4504,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     an InReview item moves to Queued through `changes_requested`,
     with `next_stage` set to `green` and a cause of kind `merge_check_failed` naming the check, the merge commit, the head, the base's tip and the check's output.
     `mergeCheckChangeDetail` stores that output, in the cause and in Green's finding, with `withoutNul` putting U+FFFD in place of each NUL, since Postgres stores no NUL in text or jsonb (#1249).
+    `logText` in the GitHub repo host does the same to every job log it reads, so a failing test's name or a failed check's log tail holds no NUL either.
     `mergeCheck` leaves the branch on a failure, and `mergeChecked` in the poller deletes it once `sendBackForMergeCheck` returns,
     so a send-back the store refuses throws, and the next poll reads the same failed merge, asks for no second re-run, and stores it with no new merge of the pair.
     The worker prints `MERGE_CHECK_SEND_BACK_LINE` as it starts, since a send-back is rare.

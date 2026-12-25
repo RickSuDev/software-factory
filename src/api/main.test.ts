@@ -5,6 +5,7 @@ import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { exportJWK, exportPKCS8, generateKeyPair, SignJWT, type CryptoKey } from "jose";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, SIGNAL_LINE, startApi, viewerApi, type Api } from "./main.ts";
 
@@ -21,6 +22,15 @@ describe("the API at startup", () => {
   test("refuses to start without PORT in an environment that names the cell API's address", async () => {
     const env = { FACTORY_DB_URI: "postgres://x@127.0.0.1:1/x", FACTORY_BLOB: "b", OIDC_ISSUER: "http://i", API_AUDIENCE: "a", GITHUB_WEBHOOK_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", CELL_CONTROL_URL: "http://localhost:7401" };
     await assert.rejects(main(env), /PORT is not set, and the API doesn't take its port from CELL_CONTROL_URL/);
+  });
+
+  test("stops reading the shared rate-limit holds when its start fails (#1184)", async (t) => {
+    const stop = t.mock.fn();
+    const share = t.mock.method(GitHubRateLimits.prototype, "share", () => stop);
+    const env = { FACTORY_DB_URI: "postgres://x@127.0.0.1:1/x", FACTORY_BLOB: "b", OIDC_ISSUER: "http://i", API_AUDIENCE: "a", GITHUB_WEBHOOK_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", PORT: "7401" };
+    await assert.rejects(main(env));
+    assert.equal(share.mock.callCount(), 1);
+    assert.equal(stop.mock.callCount(), 1);
   });
 });
 

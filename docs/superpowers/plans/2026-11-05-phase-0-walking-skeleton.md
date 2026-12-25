@@ -711,6 +711,19 @@ A task that touches one of them follows this section and does not restate it.
    it reads CI on the waited commit, a failure goes back to green with that commit's failed checks,
    and with `mergeable: true` it merges no base and pushes nothing first (#809).
    An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
+   Since #1102 `/context` also carries `answered`, `{ question, answer, at }`:
+   the run's newest `needs_input` question asked since the run's sign-off that a person answered
+   (`answered_by` set, so not the poller's own answers), its answer and when it was answered,
+   which `answerForBrief` in `src/core/answered-question.ts` picks.
+   The engine puts it in the brief of every agent that can change the branch: Green's, Open PR's,
+   the base merge's, and the addresser's at address and at PR review,
+   in every attempt whose agent runs, until one passes, and then in no later one of the claim.
+   Such an attempt sends the answer's time as `answeredAt` on its ended `/stage` report,
+   which `/stage` stores in `stage_run.answered_at` (migration 035),
+   and its message starts with a line saying its brief carried the owner's answer, with that time.
+   `/context` stops handing the answer on once an attempt that carried it has passed,
+   so a claim that runs no agent, a cancelled CI run and a failed attempt leave it for the next agent,
+   and of two unused answers it hands on only the newer.
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
    Since #974 a re-run ends the claim the same way.
@@ -1135,6 +1148,50 @@ A task that touches one of them follows this section and does not restate it.
       This repo's is `npm ci`.
       Without it,
       a cell that resumes past green runs its first gate command with nothing installed.
+    - **Package cache (PBI 1076).**
+      A repo that sets `commands.setup_cache` starts each cell from a local copy of its package cache.
+      `setupCacheKeeper` in `src/worker/setup-cache.ts` keeps one filled cache per such repo,
+      and the worker polls it on the board poll's interval as "polling main for package caches".
+      Each poll reads each repo's config on `main` through `repoHostCacheSource`.
+      A repo whose config can't be read is logged and keeps its last entry, so the other repos go on.
+      It fills an empty cache from `main`'s head,
+      and refills one when the repo host's compare of the cache's commit and `main`'s head lists a lockfile (`LOCKFILES`) in any folder.
+      A poll starts each fill without waiting for it,
+      and starts no second fill for a repo while one runs.
+      `dockerCacheFill` in `src/scheduler/launcher.ts` runs a fill as `docker run --rm` from the cell image,
+      on `factory-cells` under `CELL_CAPS` with the egress variables,
+      labelled `factory.cache-fill` rather than `factory.cell`.
+      The container clones the repo at the commit, under a 15-minute limit, with a token from `readToken` that can only read contents.
+      The token reaches `docker` through its environment rather than its arguments,
+      and the clone reads it through a credential helper given with `git -c`, so it never lands in `.git/config`.
+      The script unsets `GH_TOKEN`, then runs `commands.setup` under the larger of the repo's `command_timeout_minutes` and 120 minutes,
+      and copies `$HOME/<setup_cache>` onto the fresh volume `cacheVolume(repo, sha)`,
+      mounted writable at `/factory-cache`.
+      The fill's mount sets the `factory.cache-filled` label (`CACHE_FILLED_LABEL`) on the volume as Docker creates it.
+      The keeper records the new volume in its store only once the fill exits 0,
+      and removes the volume it replaced once no running cell mounts it.
+      Each poll lists the volumes with that label (`filledVolumes`).
+      A recorded volume that's gone from the host or has no label counts as an empty cache,
+      since Docker makes a missing volume empty, with no label, for a cell that mounts it.
+      It's filled again, under a new name when `main` is still at the recorded commit, so the fill never lands on that empty volume.
+      A list that fails is logged, and the recorded volumes are taken as they are.
+      A failed fill keeps the old volume, is logged with the last lines the container printed,
+      and is tried again at the next poll.
+      The store is the `setup_cache` table (`pgCacheStore`), so a restart keeps each repo's filled cache,
+      and a poll removes no volume the table still names.
+      A poll lists the cache volumes before it reads the store, so a fill that finishes meanwhile keeps its volume.
+      The worker prints `setupCacheLine` as it starts (`src/worker/start-lines/1076.ts`),
+      naming the folder the checkout's own config caches, or saying no repo sets one.
+      The scheduler asks `cacheVolumeFor(repo)` as it starts a claimed cell,
+      and `dockerLauncher.start` mounts a volume it answers read-only at `/factory-cache` and sets `FACTORY_SETUP_CACHE` to that path.
+      A lookup that fails starts the cell without a cache.
+      In the cell, `startFromCache` in `src/cell/setup-cache.ts` runs just before `commands.setup`.
+      It copies the volume into the folder under the cell user's home and logs the copy,
+      or logs that the cache is empty or that the copy failed and why,
+      and never throws,
+      so `commands.setup` runs either way.
+      `cell/Dockerfile` makes `/factory-cache` owned by `factory`,
+      so a fresh volume is too, and a fill can write to it.
     - **CI checks (PBI 229).**
       A `dod.md` criterion may also hold `` `ci: <check name>` ``,
       which `parseCriteria` reads into `Criterion.ci`,
@@ -1719,6 +1776,12 @@ A task that touches one of them follows this section and does not restate it.
       so the tracker records GitHub's 304 and its rate-limit headers, not the remembered answer's.
       `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
       The tracker logs one line per hold, naming the installation, what is left and the reset time.
+      #1165: `scopeHold` answers the hold on a `RateLimitScope`'s installation, its `board` key or any of its `boards` keys, each an owner's board token, whichever ends latest.
+      The worker's tick passes `boards`, the `board` key of every source on a user's board, so a hold on any owner's board token alone stops it claiming.
+      While it answers one, `tick` returns before `startNext`, so no item is claimed, a Start now item and a red main's bug item included, and no item changes.
+      The first tick after the reset claims in the usual order.
+      A board token's line names the owner's board token, not an installation, and every hold's line says the scheduler claims no item.
+      The worker prints `RATE_LIMIT_CLAIM_LINE` as it starts.
       A held poll returns before it lists the board, so no item moves.
       A held tick reads no CI on merged or Failed items, and passes over every item waiting on CI, as `waitingOnCi` does while CI runs.
       `limitReached` holds the cell API only once GitHub says the limit is reached:
@@ -3000,6 +3063,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on every other.
     A question asked before PBI 260 has no `base`,
     and the poller reads it as `main`.
+  - `stage_run.answered_at timestamptz`,
+    added by `db/migrations/035_stage_run_answered_at.sql` (#1102),
+    when the owner answered the question the attempt's agent was briefed with,
+    and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
     `{ stageId, sha, fixed?, seen? }` on the pending-CI question,
@@ -4536,7 +4603,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
 **Interfaces:**
 - Produces:
   - `parseRepoConfig(yamlText: string | null): RepoConfig`,
-    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint: string; setup?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
+    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint: string; setup?: string; setupCache?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
     Defaults:
     `sensitivePaths: []`,
     `reviewers: []` and `webTools: []`,
@@ -4544,6 +4611,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A missing `bdd` or `commands` key throws `ConfigError` naming the key.
     `commands.setup` may be left out,
     and an empty one throws `ConfigError` naming `commands.setup`.
+    `commands.setupCache` is the YAML key `commands.setup_cache`, and may be left out (PBI 1076).
+    A present one must name a folder under the cell user's home, such as `.npm`,
+    relative and with no `..`,
+    or it throws `ConfigError` naming `commands.setup_cache`.
     `failedRecheckHours` is the YAML key `failed_recheck_hours`,
     8 (`DEFAULT_FAILED_RECHECK_HOURS`) when it's missing or isn't a number above zero.
     It never throws,
@@ -6540,6 +6611,16 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A port a BFF freed that another process took afterwards doesn't fail it,
   since a server another scenario starts beside the run may land there (PBI 829).
   `src/bdd/run-end-check.test.ts` covers it.
+  PBI 1136 has each cucumber worker build PBI 18's starting repo once.
+  `setUp` in `features/steps/pbi-18.steps.ts` builds it the first time a scenario asks for one, signed-off or fresh,
+  in a `pbi18-start-` temp directory the worker removes when it exits.
+  Each scenario gets a copy made with `cpSync`, origin, seed, checkout and fixtures,
+  with the checkout's and the seed's remote rewritten to the copy's own origin, so the copy starts no git process.
+  `recordStartingRepoBuild` in `features/support/starting-repo.ts` writes each build to `PBI1136_RECORDS` when that's set.
+  `headFromFiles` in `src/cell/git.ts` reads HEAD from `.git/HEAD` and the branch's loose ref or `packed-refs`,
+  and returns null for a `.git` file, an unborn branch, a symbolic ref or a reftable, so `shellGit` asks `git rev-parse HEAD` then.
+  `shellGit`'s `head` and `commitAll` use it, and `onTopOf` and `historyFrom` return at once when HEAD is already the tip they're given.
+  `src/cell/git.test.ts` covers it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,
@@ -7835,7 +7916,7 @@ from spec §6 rows 1 to 7:
 | Stage | Exit check in code | On failure |
 |---|---|---|
 | understand | Agent output lists each criterion with an `@ac-N` tag | `blocked`, with the agent's question |
-| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
+| specify | The branch adds or changes at least one feature file against `origin/<base>`, and every such file carries the item's `@pbi` tag. A retry counts a file an earlier attempt committed, so one whose parse check failed for another reason can pass without rewriting it. After a `changes` sign-off the branch already holds the signed-off file, so the stage also needs some feature file to differ from the stage's start, ignoring line endings, or to have been deleted, or it fails with "the owner asked for changes, and no feature file changed". After an unlock, when `ctx.decision` is `unlocked`, the same rule holds and the failure reads "an operator unlocked the scenarios, and no feature file changed" (PBI 358). `bdd.parse` exits 0, and `traceability(results, n, tag)` is empty. Then `bdd.run` with `--dry-run` added, read as at Red, and `cellSelection(listed, selected, n, tag)` is empty: it gives Red's "no scenario carrying <tag> runs in the cell: bdd.run's tag filter leaves out all <n>" when the filter leaves out every scenario carrying `tag` that isn't `@regression`, and the same finding for each `@ac-N` whose scenarios it all leaves out (PBI 367). The retry's brief holds the findings. When `ctx.decision` is a `changes` note, the agent gets the note. When it is `unlocked`, the agent gets the operator's reason under a heading saying an operator unlocked the signed-off scenarios. When either comes with `answer`, the agent also gets the Product Owner's answer to the question it asked, and the stage must still change a feature file (PBI 500). `specify.md` says a scenario must pass on the default branch after the item merges and on later branches, and may not ask about the item's merge base, its diff, its PR or whether a branch holds the default branch's newest commit. When the agent's reply holds `CRITERION CHANGE: @ac-N: <why>` lines naming criteria the item has, `criterionChangeQuestion` turns them into a question that names each, quotes its text and asks for it to change, and the stage throws `Blocked` with it before any check, so the engine posts `blocked` with that `needs_input` question, asks for no sign-off and locks no file (PBI 1091). The function lives in `src/cell/criterion-change.ts`, beside `CRITERION_CHANGE_LINE`, which `src/worker/start-lines/1091.ts` prints when the worker starts, as this rare event's live evidence. Feature files are committed and pushed. The engine then posts `scenarios_written` with a `sign_off` question whose body holds every locked feature file, plus `scenariosSha` and `lockedFiles`, and returns `waiting`. The board mirroring in Run contract 8 posts that body on the PBI when the item reaches SignOff | 1 retry, then `blocked` |
 | sign-off | No cell runs it. `decide` moves `next_stage` to `red` or back to `specify`, per Run contract 1 | none |
 | red | `bdd.parse`, whose report lists the scenarios carrying `tag`, and then `bdd.run` with `--dry-run` added, whose report lists those `bdd.run` selects, which are `expected` (PBI 185). Then `itemRun(bdd.run, tag)`, which is `bdd.run` with `--tags "<tag>"` added, so only the item's own scenarios run and CI runs the rest (PBI 961). It overwrites the report, its attempt's note names the command for Run detail, and `redGate(classify(report), tag, expected, listed)` is ok, and no locked feature file needed restoring. The report goes up through `/upload-url` with `kind: "report"` as red evidence | 2 retries, then `blocked` |
 | green | The working tree is clean once Green's agent ends: `git.uncommitted()` lists each modified, deleted, staged or untracked path git doesn't ignore, leaving out the locked feature files `restoreLock` handles, and any such path fails the attempt before its gate runs, with one finding that names every path, while the engine commits and stashes none of them. A path that was already uncommitted before Green's agent began, such as `bdd.run`'s report, counts only when the agent changed it (PBI 535). `greenGate`, `commands.test` and `commands.lint` pass, and no locked feature file needed restoring. The green report is uploaded the same way. Then the `dod.md` criteria are checked per Run contract 11: the engine runs the `run:` lines, an agent judges the rest, and the verdicts go to `POST /policy-results`. A `failed` `dod.md` verdict counts as a green failure. A `person` verdict goes to the PR checklist unticked and doesn't fail green. When a `dod.md` line names a `ci:` check, Green pushes its commit and CI's checks on it stand in for `greenGate`, `commands.test` and `commands.lint`, and CI still running ends the claim at green, charging nothing (PBI 550) | 3 retries, then `retries_exhausted` |
@@ -7944,7 +8025,9 @@ from spec §6 rows 1 to 7:
   under a heading that says they outrank anything in the rubric above:
   every step definition asserts something,
   no scenario is pending or skipped,
-  and no tag hides a scenario.
+  no tag hides a scenario,
+  and a feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or whether a branch holds the default branch's newest commit, is a finding, even a locked one, since it fails on the default branch once the item merges (PBI 1091).
+  The PR reviewer's brief holds the same checks.
   It also adds the rule "after a finding is rebutted twice and still held,
   end with `DEADLOCK`".
   The reviewer reports each `pr-review.md` criterion as a JSON line,
@@ -10115,7 +10198,8 @@ from spec §6 rows 1 to 7:
 - The sweep claims each due Retro by moving `filing_due_at` past the filing, as the Retro sweep does.
   `fileRetro` handles one item's Retros at once, and files nothing an earlier handling did.
 - `repoFor` sends a `process` improvement to the factory's repo and a `code` one to the item's.
-  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less those this Retro filed for its other improvements and the issue of the item the Retro is on.
+  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less the issue of the item the Retro is on.
+  Since #666 a retro PBI this Retro filed for an earlier improvement stays a candidate, so a later improvement with the same problem gets `retroComment` on it, naming its own stage and record, and nothing is filed; the marker still finds an improvement's own filed but unrecorded PBI first.
   `agentCovering` asks about every candidate in one call, and an ordinary open issue gets 200 characters of body in the prompt, a `retro` one 800.
   A closed issue without `retro` is never a candidate.
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.

@@ -16,6 +16,10 @@
 // The run lists the processes its scenarios start in a directory of its own, named to cucumber-js in RUN_PROCESSES, and
 // once cucumber-js has ended, however it ended, it kills any still running (PBI 468, src/bdd/scenario-processes.ts).
 //
+// Those cleanup steps run one after another, each whatever became of those before it (#1180, src/bdd/cleanup.ts), so
+// stopping the test databases failing still leaves no BFF running. A step that fails is named on stderr with why, and
+// a run that would have passed exits 1.
+//
 // A watchdog keeps the run from hanging (#649, src/bdd/watchdog.ts). The run says at its start the idle window it
 // watches for, and the longer window it allows while the suite loads, before its first scenario starts. It passes
 // cucumber-js's output on, and reads the progress src/bdd/watch-plugin.ts writes. Once the window
@@ -34,6 +38,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
+import { exitAfterCleanup, runCleanup } from "./cleanup.ts";
 import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
 import { budgetFrom, enforcesBudget, MEMORY_RECORD, memoryRecord, overBudget, REPORTED_ONLY, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
 import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
@@ -74,7 +79,7 @@ export function cucumberArgs(workers: number, extra: string[]): string[] {
 
 /**
  * Runs the suite from `cwd`, and gives back cucumber-js's exit code, 2 when the worker count or the idle window is
- * refused, or STOPPED_EXIT when the watchdog stopped the run.
+ * refused, STOPPED_EXIT when the watchdog stopped the run, or 1 when the run passed but a cleanup step failed (#1180).
  */
 export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<number> {
   const count = workerCount(env);
@@ -169,10 +174,10 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     stopped = true;
     void stop();
   }, Math.min(1000, idle.seconds * 100));
+  let outcome: { code: number } | { error: unknown };
   let killed = false;
-  let code: number;
   try {
-    code = await new Promise<number>((resolve, reject) => {
+    const code = await new Promise<number>((resolve, reject) => {
       child.on("error", reject);
       child.on("exit", (c, signal) => {
         // A SIGKILL the watchdog didn't send, as from the out-of-memory killer.
@@ -181,19 +186,44 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
       });
     });
     await drained(child);
-    if (stopped) code = STOPPED_EXIT;
-  } finally {
-    clearInterval(sampler);
-    clearInterval(watching);
-    await stopRegistered(registry);
-    // The guard finds the registry empty, removes it, and exits. One that never started leaves it to this process.
-    if (guard.pid === undefined) rmSync(registry, { recursive: true, force: true });
-    guard.stdin?.end();
-    for (const [s, h] of handlers) process.off(s, h);
-    const left = await endRunProcesses(listed);
-    if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
-    rmSync(watch, { recursive: true, force: true });
+    outcome = { code: stopped ? STOPPED_EXIT : code };
+  } catch (error) {
+    outcome = { error };
   }
+  clearInterval(sampler);
+  clearInterval(watching);
+  // Each step runs whatever became of those before it, so the run's BFFs are stopped even when its databases can't be (#1180).
+  const failed = await runCleanup(
+    [
+      { name: "stopping the test databases", run: () => stopRegistered(registry) },
+      {
+        // The guard finds the registry empty, removes it, and exits. One that never started leaves it to this process.
+        name: "letting the Postgres guard go",
+        run: () => {
+          if (guard.pid === undefined) rmSync(registry, { recursive: true, force: true });
+          guard.stdin?.end();
+        },
+      },
+      {
+        name: "stopping the processes the run started",
+        run: async () => {
+          // Until here a SIGINT or SIGTERM goes to the exited cucumber-js, so one that comes while the databases stop
+          // doesn't end this process before it has stopped the run's BFFs.
+          for (const [s, h] of handlers) process.off(s, h);
+          const left = await endRunProcesses(listed, { log: (line) => process.stderr.write(`npm run bdd: ${line}`) });
+          // A BFF left running is the failure #1180 is about, so it fails the run like any other cleanup step.
+          if (left.length > 0) throw new Error(`processes ${left.join(", ")} were still running when it gave up on them`);
+        },
+      },
+      { name: "removing the watchdog's files", run: () => rmSync(watch, { recursive: true, force: true }) },
+    ],
+    (line) => process.stderr.write(line),
+  );
+  if ("error" in outcome) {
+    rmSync(memory, { recursive: true, force: true });
+    throw outcome.error;
+  }
+  const code = exitAfterCleanup(outcome.code, failed);
   const record = writeRecord(cwd, memoryRecord({ budgetBytes: budget.bytes, testPid: child.pid ?? -1, samples, lines: readLines(memory), testKilled: killed }));
   rmSync(memory, { recursive: true, force: true });
   const over = overBudget(record);

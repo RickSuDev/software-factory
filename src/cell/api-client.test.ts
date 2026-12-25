@@ -80,10 +80,11 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
   { method: "release", route: "POST /release", send: (api) => api.release() },
   { method: "moveSop", route: "POST /sop-move", send: (api) => api.moveSop({ from: "0.1.0", to: "0.2.0" }) },
   { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
+  { method: "reportRateLimit", route: "POST /rate-limit", send: (api) => api.reportRateLimit({ status: 429, headers: { "retry-after": "300" } }) },
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
-const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky"]);
+const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold"]);
 test("every report method of the client has a 4xx test through the shared rejected-report handler (#806)", () => {
   const methods = Object.keys(httpCellApi(cfg)).filter((m) => !NOT_REPORTS.has(m)).sort();
   assert.deepEqual(methods, REPORTS.map((r) => r.method).sort(), "a report method of the client has no entry in REPORTS");

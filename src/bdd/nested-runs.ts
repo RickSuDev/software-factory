@@ -44,6 +44,8 @@ export type NestedRunSpec = {
   heapCapMiB?: number;
   /** Opens an IPC channel to the child, with the advanced serialization, as a worker host's. */
   ipc?: boolean;
+  /** How many pipes to open past stderr, at fd 3 on, such as the one a nested cucumber run's probe writes to (#695). */
+  pipes?: number;
   /** Starts the child in a process group of its own, so a step can signal the whole group. */
   detached?: boolean;
   /** How often it beats and where the beat goes, in place of HEARTBEAT_MS and stderr, for tests. */
@@ -136,7 +138,11 @@ export function startNestedRun(spec: NestedRunSpec): NestedRun {
   const env: NodeJS.ProcessEnv = { ...base, NODE_OPTIONS: cappedNodeOptions(base.NODE_OPTIONS, cap) };
   // A nested cucumber-js writes no scenario of its own into the outer run's memory record.
   delete env[RUN_MEMORY];
-  const stdio: StdioOptions = spec.ipc ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"];
+  const stdio: StdioOptions = [
+    "ignore", "pipe", "pipe",
+    ...Array.from({ length: spec.pipes ?? 0 }, () => "pipe" as const),
+    ...(spec.ipc ? ["ipc" as const] : []),
+  ];
   const child = spawn(spec.command, spec.args ?? [], {
     cwd: spec.cwd, env, stdio, detached: spec.detached, ...(spec.ipc ? { serialization: "advanced" as const } : {}),
   });

@@ -42,6 +42,7 @@ import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p157 } from "./pbi-157.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { runNested } from "../../src/bdd/nested-runs.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 import { clockTimeout, moved, onFakeClocks, passWithin } from "../support/worker-clocks.ts";
 
 const repo = process.cwd();
@@ -212,11 +213,7 @@ function faultRun(fault: Fault, args: string[]): Run {
 
 /** The result a run started ahead writes to `file`, once it's there. */
 async function readAhead(file: string): Promise<Result> {
-  const until = Date.now() + REPEAT_TIMEOUT_MS;
-  while (!existsSync(file)) {
-    if (Date.now() > until) throw new Error(`no run started ahead wrote ${file}`);
-    await new Promise((r) => setTimeout(r, 200));
-  }
+  await waitFor(`a run started ahead writes ${file}`, () => existsSync(file), { limitMs: REPEAT_TIMEOUT_MS });
   const result = JSON.parse(readFileSync(file, "utf8")) as Result;
   rmSync(file, { force: true });
   return result;
@@ -410,13 +407,8 @@ BeforeStep({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))", ..
   const granted = client.query("select pg_advisory_lock($1)", [WORKER_LOCK_KEY]);
   granted.catch(() => {});
   holders.set(this, { client, granted });
-  const end = Date.now() + 10_000;
-  for (;;) {
-    const r = await need().pool.query("select 1 from pg_locks where locktype = 'advisory' and not granted and pid = $1", [pid]);
-    if (r.rowCount) break;
-    assert.ok(Date.now() < end, "the test's session never queued on the worker lock");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
+  await waitFor("the test's session queues on the worker lock", async () =>
+    !!(await need().pool.query("select 1 from pg_locks where locktype = 'advisory' and not granted and pid = $1", [pid])).rowCount);
 });
 
 AfterStep({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))", ...long }, async function ({ pickle, pickleStep }) {
@@ -508,7 +500,7 @@ Before({ tags: "@pbi-157" }, function () {
 AfterStep({ tags: "@pbi-157", ...long }, async function ({ pickleStep }) {
   if (newsWays.get(this) !== "pg_locks" || pickleStep.text !== LOSS_STEP) return;
   const first = p157(this).workers.find((w) => w.name === "first");
-  await passWithin(this, 15_000, () => first?.exit !== undefined, 2 * LOCK_CHECK_MS);
+  await passWithin(this, () => first?.exit !== undefined, { fakeMs: 2 * LOCK_CHECK_MS });
 });
 
 /**

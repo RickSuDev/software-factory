@@ -54,6 +54,7 @@ import { ctx as p157, lockSessions, takesOver } from "./pbi-157.steps.ts";
 import { ctx as p376, failedRuns } from "./pbi-376.steps.ts";
 import { ctx as p548 } from "./pbi-548.steps.ts";
 import { ctx as p581 } from "./pbi-581.steps.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 
 const repo = process.cwd();
 const LOSS_STEP = "the first worker's lock connection is ended by Postgres";
@@ -139,11 +140,8 @@ BeforeStep({ tags: "@pbi-798 and @ac-3", ...long }, async function ({ pickleStep
   c.holder = client;
   const pid = (await client.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0].pid;
   client.query("select pg_advisory_lock($1)", [WORKER_LOCK_KEY]).catch(() => {});
-  const end = Date.now() + 10_000;
-  while (!(await need().pool.query("select 1 from pg_locks where locktype = 'advisory' and not granted and pid = $1", [pid])).rowCount) {
-    assert.ok(Date.now() < end, "the test's session never queued on the worker lock");
-    await sleep(25);
-  }
+  await waitFor("the test's session queues on the worker lock", async () =>
+    !!(await need().pool.query("select 1 from pg_locks where locktype = 'advisory' and not granted and pid = $1", [pid])).rowCount);
 });
 
 After({ tags: "@pbi-798 and @ac-3" }, function () {
@@ -392,12 +390,11 @@ export async function startCell(world: object, opts: { memory?: string } = {}): 
   };
   const env = { RUN_ID: randomUUID(), ITEM_ID: `pbi-798-${c.containers.length + 1}`, GENERATION: "1", RUN_TOKEN: randomBytes(16).toString("hex"), CONTROL_URL: "http://host.docker.internal", RESUME_FROM: STAGE_IDS[0] };
   const id = await dockerLauncher({ image: IMAGE, run }).start(env);
-  const end = Date.now() + 30 * 60_000;
-  while (readIn(id, "/tmp/ready") === null) {
+  await waitFor("the cell is ready", () => {
+    if (readIn(id, "/tmp/ready") !== null) return true;
     assert.ok(inspect<{ Running: boolean }>(id, ".State").Running, `the cell stopped before it was ready:\n${docker(["logs", "--tail", "40", id]).out}${readIn(id, "/tmp/install.log") ?? ""}`);
-    assert.ok(Date.now() < end, "the cell wasn't ready within 30 minutes");
-    await sleep(1_000);
-  }
+    return false;
+  }, { limitMs: 30 * 60_000, between: () => sleep(1_000) });
   c.cell = id;
   p548(world).subject = id;
   return id;

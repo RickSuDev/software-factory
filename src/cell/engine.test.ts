@@ -924,22 +924,23 @@ describe("runCell", () => {
     const writes: string[] = [];
     const h = harness({ nextStage: "green", script: (a, s) => {
       const judge = a.prompt.startsWith("# Definition of Done");
-      if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "prints new line\n"); fixed = true; return; }
-      if (a.agent === "factory-pr-reviewer") return { text: fixed ? "APPROVED" : '{"finding":"Rename the log line.","path":"app.txt","line":1}\nOPEN: 1' };
+      if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.ts"), 'console.log("the new log line");\n'); fixed = true; return; }
+      if (a.agent === "factory-pr-reviewer") return { text: fixed ? "APPROVED" : '{"finding":"Rename the log line.","path":"app.ts","line":1}\nOPEN: 1' };
       if (s === "green" && a.mode === "cell" && !a.agent && !judge && ++greens === 4) commitWork(a.cwd, "ok.txt", "ok\n");
       if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) {
         writes.push(a.prompt);
-        return { text: `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${fixed ? "new line" : "old line"}\`.` };
+        return { text: `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${fixed ? "the new log line" : "the old log line"}\`.` };
       }
-      if (judge && a.prompt.includes("old line") && fixed) return { text: JSON.stringify({ index: 2, status: "failed", reason: "The named line is no longer printed." }) };
     } });
+    // #1139: the branch prints the line the first body names, and the PR addresser's fix prints another instead.
+    commitWork(h.dir, "app.ts", 'console.log("the old log line");\n');
     h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
     h.deps.config.commands.test = "test -f ok.txt";
     // The fake host keeps round 1's thread open, so the second review hands the item to a person; it is never Failed.
     assert.notEqual(await h.run(), "failed");
     assert.equal(greens, 4, "Green doesn't run again on the body's finding");
     assert.equal(writes.length, 2, "Open PR's agent writes the body again");
-    assert.ok(writes[1]!.includes("The named line is no longer printed."), "the rewrite's brief holds the body's finding");
+    assert.ok(writes[1]!.includes("would look for the log line `the old log line`"), "the rewrite's brief holds the body's finding");
     const review = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed")!.body;
     assert.ok(review.bodyFindings?.some((f: string) => f.includes("Live evidence")), "PR review stores the body's finding for a later claim");
   });
@@ -971,14 +972,15 @@ describe("runCell", () => {
     let n = 0, reviews = 0;
     const h = harness({ nextStage: "open-pr", script: (a, s) => {
       const judge = a.prompt.startsWith("# Definition of Done");
-      if (a.agent === "factory-pr-addresser") { n++; writeFileSync(join(a.cwd, "app.txt"), `prints line ${n}\n`); return; }
+      if (a.agent === "factory-pr-addresser") { n++; writeFileSync(join(a.cwd, "app.ts"), `console.log("the log line ${n}");\n`); return; }
       if (a.agent === "factory-pr-reviewer") {
         const settled = [...a.prompt.matchAll(/"threadId": "([^"]+)"/g)].map((m) => JSON.stringify({ thread: m[1], settled: true, reason: "ok" }));
-        return { text: [...settled, ...(++reviews > 15 ? ["APPROVED"] : ['{"finding":"Rename the log line again.","path":"app.txt","line":1}', "OPEN: 1"])].join("\n") };
+        return { text: [...settled, ...(++reviews > 15 ? ["APPROVED"] : ['{"finding":"Rename the log line again.","path":"app.ts","line":1}', "OPEN: 1"])].join("\n") };
       }
-      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) return { text: `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`line ${n}\`.` };
-      if (judge && !a.prompt.includes(`prints \`line ${n}\``)) return { text: JSON.stringify({ index: 2, status: "failed", reason: "The named line is no longer printed." }) };
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) return { text: `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`the log line ${n}\`.` };
     } });
+    // #1139: the branch prints the line the first body names, and each fix prints another, so the body goes stale.
+    commitWork(h.dir, "app.ts", 'console.log("the log line 0");\n');
     h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
     assert.equal(await h.run(), "waiting");
     assert.ok(reviews <= 5, `${reviews} reviews in one claim`);
@@ -5850,4 +5852,32 @@ describe("a call refused for GitHub's rate limit", () => {
     assert.equal(r.workPushed, false);
     assert.ok((r.message as string).startsWith(refusal.message));
   });
+});
+
+test("#1166: a review held for 20 minutes by GitHub's rate limit reports the attempt's progress while it waits", async () => {
+  const { cellRepoHost } = await import("../adapters/github/repo-host.ts");
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: new Date("2026-12-24T14:10:00Z") });
+  const h = harness({ nextStage: "open-pr" });
+  const hold = new Date("2026-12-24T14:30:00Z");
+  const sent: string[] = [], beats: string[] = [];
+  let held = false;
+  const stage = h.deps.api.stage;
+  h.deps.api.stage = async (b) => { if (held) beats.push(`${b.stageId} ${b.status}`); return stage(b); };
+  const host = cellRepoHost(async () => "ghs_x", {
+    api: {
+      rateLimitHold: async () => (new Date() < hold ? { until: hold.toISOString(), remaining: 0, limit: 5000 } : null),
+      reportRateLimit: async () => {}, lease: async () => ({ stop: false }),
+    },
+    now: () => new Date(),
+    log: () => {},
+    sleep: async (ms) => { mock.timers.tick(ms); await new Promise((r) => setImmediate(r)); },
+    fetch: (async (u: any, i: any) => {
+      sent.push(`${i.method} ${new URL(String(u)).pathname} ${new Date().toISOString()}`);
+      return new Response('{"id":1}', { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  h.deps.repoHost.postReview = async (p) => { held = true; const r = await host.postReview!(p); held = false; return r; };
+  assert.equal(await h.run(), "done");
+  assert.deepEqual(sent, ["POST /repos/acme/app/pulls/7/reviews 2026-12-24T14:30:00.000Z"]);
+  assert.ok(beats.length >= 2, `a 20-minute hold, past the 10-minute stall timeout, reported progress ${beats.length} times`);
 });

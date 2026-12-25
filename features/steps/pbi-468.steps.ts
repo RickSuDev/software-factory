@@ -31,6 +31,7 @@ import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { freePort } from "../../src/bdd/ports.ts";
 import { runEndCheck } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
+import { tryWaitFor } from "../../src/testing/wait.ts";
 import { answers } from "./pbi-288.steps.ts";
 import { isPbi1136, reportedPassed } from "./pbi-1136.steps.ts";
 
@@ -39,7 +40,6 @@ export const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
 const RUN_TIMEOUT_MS = 5 * 60_000;
 /** Room for the wait for a nested-run slot as well, behind other items' runs, which can hold one for minutes. */
 const innerRun = { timeout: RUN_TIMEOUT_MS + 30 * 60_000 };
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What a practice scenario does. */
 type Kind =
@@ -213,19 +213,20 @@ function ofRun(pid: number, records: string): boolean {
  * says the BFF let go, not that it kept it. Returns why not, or undefined when it did.
  */
 async function released(port: number, bffPid: number, records: string | undefined): Promise<string | undefined> {
-  for (let i = 0; i < 3; i++) {
-    if (await free(port)) return undefined;
-    const held = holders(port);
-    if (held.length === 0) {
-      // The holder closed between the two checks, or /proc doesn't show it: look again.
-      await sleep(200);
-      continue;
+  let why: string | undefined = "something the test can't see listens on it";
+  await tryWaitFor(`the test can tell whether port ${port} is free`, async () => {
+    if (await free(port)) {
+      why = undefined;
+      return true;
     }
+    // The holder may close between the two checks, or /proc may not show it: then the helper looks again.
+    const held = holders(port);
+    if (held.length === 0) return false;
     const ours = held.filter((pid) => pid === bffPid || (records !== undefined && ofRun(pid, records)));
-    if (ours.length > 0) return `process ${ours.join(", ")}, which the BFF's run started, still listens on it`;
-    return undefined;
-  }
-  return "something the test can't see listens on it";
+    why = ours.length > 0 ? `process ${ours.join(", ")}, which the BFF's run started, still listens on it` : undefined;
+    return true;
+  });
+  return why;
 }
 
 /** The process ids of `pid`'s children. */
@@ -663,17 +664,14 @@ const bffs = (c: Ctx) => readRecords(recordsFile(c)).filter((r): r is BffRecord 
 Given("every practice scenario's BFF answers on its port", innerRun, async function () {
   const c = ctx(this);
   const live = startBddRun(this);
-  const end = Date.now() + RUN_TIMEOUT_MS;
-  for (;;) {
+  const ended = () => live.child.exitCode !== null || live.child.signalCode !== null;
+  const up = async () => {
     const list = bffs(c);
-    if (list.length === c.practices.length) {
-      const up = await Promise.all(list.map((b) => answers(b.port)));
-      if (up.every(Boolean)) return;
-    }
-    const done = live.child.exitCode !== null || live.child.signalCode !== null;
-    assert.ok(!done && Date.now() < end, `the practice scenarios' BFFs didn't all answer: ${list.length} of ${c.practices.length} started:\n${live.out.join("").split("\n").slice(-40).join("\n")}`);
-    await sleep(250);
-  }
+    return list.length === c.practices.length && (await Promise.all(list.map((b) => answers(b.port)))).every(Boolean);
+  };
+  const ok = await tryWaitFor("every practice scenario's BFF answers on its port", async () => (await up()) || ended(), { limitMs: RUN_TIMEOUT_MS });
+  if (ok && (await up())) return;
+  assert.fail(`the practice scenarios' BFFs didn't all answer: ${bffs(c).length} of ${c.practices.length} started:\n${live.out.join("").split("\n").slice(-40).join("\n")}`);
 });
 
 When("the BDD run ends", innerRun, async function () {
@@ -734,18 +732,15 @@ Then("every port a BFF in the run listened on is free", async function () {
   assert.equal(failure, undefined, failure ?? "");
 });
 
-Given("a BFF the test started itself, outside any BDD run, answering on its port", { timeout: 60_000 }, async function () {
+Given("a BFF the test started itself, outside any BDD run, answering on its port", { timeout: 2 * 60_000 }, async function () {
   const c = ctx(this);
   const port = await freePort();
   const child = spawn(process.execPath, [FAKE_BFF], { cwd: repo, env: { PATH: process.env.PATH ?? "", PORT: String(port) }, stdio: "ignore" });
   c.children.push(child);
   assert.ok(child.pid !== undefined, "the test's own BFF didn't start");
   c.outside = { child, pid: child.pid, port };
-  const end = Date.now() + 30_000;
-  while (!(await answers(port))) {
-    assert.ok(child.exitCode === null && Date.now() < end, `the test's own BFF didn't answer on port ${port}`);
-    await sleep(100);
-  }
+  const ok = await tryWaitFor(`the test's own BFF answers on port ${port}`, async () => child.exitCode !== null || (await answers(port)));
+  assert.ok(ok && child.exitCode === null, `the test's own BFF didn't answer on port ${port}`);
 });
 
 Then("the BFF the test started itself is still running and answering on its port", async function () {

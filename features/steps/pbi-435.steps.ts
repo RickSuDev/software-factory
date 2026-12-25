@@ -45,6 +45,7 @@ import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { fakeClock } from "../../src/clock.ts";
 import { describeTicks, type Tick } from "../../src/bdd/standby-ticks.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 import { addClock, pass, passWithin } from "../support/worker-clocks.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17, newItem } from "./pbi-17.steps.ts";
@@ -84,16 +85,6 @@ export function ctx(world: object): Ctx {
   const w = world as { pbi435?: Ctx };
   w.pbi435 ??= { ticks: [] };
   return w.pbi435;
-}
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: string, ok: () => boolean, ms: number): Promise<void> {
-  const end = Date.now() + ms;
-  while (!ok()) {
-    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
-    await sleep(25);
-  }
 }
 
 // ---- The late lock-loss notice ----
@@ -171,7 +162,7 @@ async function startSecond(world: object, at: string): Promise<void> {
   c.tickMs = intervals.tickMs;
   w = await start396(world, { name: "second", clock, intervals, deps: { now } });
   c.second = w;
-  if (w.running) await until("the second worker says it is standing by", () => standingBy(w), 10_000);
+  if (w.running) await waitFor("the second worker says it is standing by", () => standingBy(w));
 }
 
 export function second(world: object): W {
@@ -238,10 +229,10 @@ When("the second worker's fake clock moves at most {int} seconds on from the loc
   const w = ctx(this).second;
   await rehome(this);
   // Every clock of the scenario moves on together, until the second worker has launched a cell or the seconds are up.
-  await passWithin(this, 120_000, async () => {
+  await passWithin(this, async () => {
     await rehome(this);
     return (w?.launched.length ?? 0) > 0;
-  }, sinceStop(this, s));
+  }, { limitMs: 120_000, fakeMs: sinceStop(this, s) });
   await rehome(this);
   await learnItems(this);
 });

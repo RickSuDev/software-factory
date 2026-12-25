@@ -975,7 +975,7 @@ stateDiagram-v2
 
     or that report sent again when its agent writes, at once for the first message and then at most once a minute.
 
-    A step the engine runs itself inside the attempt, a gate or bdd command, a Definition of Done command or a wait for CI,
+    A step the engine runs itself inside the attempt, a gate or bdd command, a Definition of Done command, a wait for CI or a GitHub call the cell makes (#1166),
 
     sends that report again once a minute while it runs, since only the command limit bounds it.
 
@@ -4798,6 +4798,28 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
+    A step or test that waits for something real, such as a worker taking the lock or a row reaching the database,
+
+    waits through the suite's one shared wait helper, <code>waitFor</code> in <code>src/testing/wait.ts</code> (#1211).
+
+    It gives up only after at least 60 real seconds, refuses a limit under that,
+
+    and when it gives up, its message names what it was waiting for.
+
+    A limit counted in a worker's own fake time stays in force,
+
+    so a scenario that checks one still fails when the behaviour comes too late in fake time.
+
+    No scenario or step definition asserts elapsed time (#783),
+
+    since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
+
+    A scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
+
+    A guard among the unit tests reads every feature file and step definition and names each such check by file and line.
+
+    Files that held such checks before the guard are on its allowlist, each with its count, so none can gain another.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,
@@ -5050,6 +5072,24 @@ Feature: Export invoices to CSV
     so a later run that got that id found both slots taken for good,
 
     and each of its workers waited at its first nested run until the cell's command timeout.
+
+    A nested cucumber run a scenario starts has a coordinator time limit (#695):
+
+    once its workers have all exited, its coordinator has 60 seconds to end,
+
+    or the step kills it with every process under it and fails, naming the nested run's feature files and tags.
+
+    The test servers the nested run's scenarios left running are stopped once its coordinator has ended.
+
+    Without it, a coordinator that never ended would hold its step until the nested run's own time limit,
+
+    with nothing to say which nested run it waited on.
+
+    PBI 396's step also gives its nested run a time limit under both its own step limit and the idle window of `npm run bdd`'s watchdog,
+
+    and fails naming the nested run when that limit kills it, since worker threads that block never exit and so never start the coordinator time limit.
+
+    Why a coordinator outlived its workers in a cell isn't known yet: a worker is a thread of the coordinator, so the kernel can't kill one alone.
 
     The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
 
@@ -9517,6 +9557,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     One with the section goes to the judge with the summary.
 
+    The cell first reads a "Live evidence" section as the factory will read it after merge, and checks that the factory can find what it reads (#1139).
+    A log line passes when it has at least three words and a code file on the branch prints it, as written or from a template string, so text under three words, such as <code>main()</code>, fails even when the branch holds it.
+    The check reads no test, feature or prose file, since none of them prints a line the worker logs.
+    A route, or what its answer holds, that holds a placeholder such as <code>&lt;id&gt;</code> fails the line.
+    A failed check fails the line without the judge, and its finding names the log line the factory would look for, or the placeholder.
+    A section that names nothing in backticks goes to the judge as before.
+    When the section names a log line or a route, the judge's prompt holds the check in the words Floor uses for it.
+
     A failed line about the PR body stays at Open PR, which writes the body again, as §6's Open PR row says (#1075).
 
     Green never judges a line about the PR body: its Definition of Done check stores no verdict for one, and its judge never sees a PR body.
@@ -9974,6 +10022,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
+    A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).
+    A cell can't reach the database, so it learns of a hold, and reports one, only through the cell API: before each request it asks the cell API for the hold its installation keeps to, whichever part of the factory GitHub announced it to.
+    While one stands the cell sends GitHub nothing for the installation: a read waits out a hold of a minute or less and, for a longer one, stops the stage attempt as a refused call does, and a write waits the hold out and goes once only if the run still holds its claim when it ends.
+    A write's work is done already, so it waits however long the hold lasts, but a minute at a time: after each minute it renews the run's lease through the cell API, as the engine does every minute.
+    The wait counts as the attempt's progress, as a wait for CI does, so the stall check never fails an attempt whose write is held.
+    A lease that moved on to another cell ends the wait with nothing sent, as a lost lease does at any guard, and so does a stop the lease answer brings, so a cell fenced off or stopped while it waited never sends its write, and its claim ends then, not when the hold does.
+    The cell asks the cell API for its GitHub token only once the wait is over, since the cell API refuses <code>POST /github-token</code> while a hold stands.
+    A refusal GitHub gives the cell is reported to the cell API, which keeps it as a hold and saves it, so the worker's board poll and CI reads, and the scheduler's claims, wait it out too.
+    The cell is untrusted, so a hold a cell reports lasts at most an hour from its report, whatever reset or <code>retry-after</code> it names.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
     It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
 

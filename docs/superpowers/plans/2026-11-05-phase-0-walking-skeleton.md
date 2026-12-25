@@ -7793,8 +7793,16 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Pr-review runs while the run stays at open-pr or address,
   so the engine keeps a claim's carry from pr-review's attempt past those stages,
   and pr-review's addresser gets its findings in its brief (PBI 365).
-  An address with no trusted review comment runs no agent,
-  so when it carries findings from the last attempt its passed attempt's message lists them as unread.
+  An address with no trusted review comment runs no agent only when it carries no findings.
+  One that carries findings,
+  a turned-down request's note or a failed Definition of Done line among them,
+  runs `factory-pr-addresser` on them,
+  so no carried finding goes unread.
+  A failed Definition of Done line stays in the addresser's brief, with the judge's answers, until a newer check replaces it,
+  so an attempt that fails for another reason doesn't drop it.
+  With no comment to answer, such an address
+  posts nothing on the PR,
+  and passes only when the Definition of Done check at its head passes every line that failed (#980).
   No stage asks the owner about a changed locked file,
   since no answer would change it.
   Each brief of specify,
@@ -8091,6 +8099,10 @@ from spec §6 rows 1 to 7:
     which returns the item to InReview.
     Until then the item stays InProgress.
     A person who resolved their thread after the poller sent the item back gets the PR back this way (PBI 258).
+    An attempt that carries a failed Definition of Done line from the last attempt runs `factory-pr-addresser` on it all the same,
+    `isDodFinding` telling that line's finding from any other carried one,
+    and fails with the finding while the Definition of Done check at its head still fails the line,
+    so a line nobody worked on never reaches PR review (#980).
     A run there for a merge conflict,
     with no review text,
     resolves it as usual (issue #28,

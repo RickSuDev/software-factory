@@ -13,6 +13,7 @@ import { loadInputs, runCell } from "./engine.ts";
 import { fail, finish } from "./exit.ts";
 import { cloneRun, shellGit } from "./git.ts";
 import { block, resumeOnImageSop } from "./sop-move.ts";
+import { SETUP_CACHE_ENV } from "./setup-cache.ts";
 
 const exec = promisify(execFile);
 
@@ -64,6 +65,8 @@ async function main(): Promise<string> {
     api: cell, ctx: run, agent: runAgent, git: shellGit(dir, ctx.branch), dir,
     repoHost: cellRepoHost(() => cell.githubToken()),
     sop, config: inputs.config, policies: inputs.policies, now: () => new Date(),
+    // PBI 1076: where the launcher mounted the repo's package cache, read-only, when the repo has a filled one.
+    ...(process.env[SETUP_CACHE_ENV] ? { setupCache: process.env[SETUP_CACHE_ENV] } : {}),
   });
   return outcome;
 }

@@ -464,6 +464,8 @@ const OTHER_WAYS: { way: string; re: RegExp }[] = [
   { way: "the scripts behind npm run bdd", re: /\b(?:run|exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`\s]/ },
   { way: "the scripts behind npm run bdd", re: /(?:["'`](?:node|tsx|npx\s+tsx)["'`]|process\.execPath)\s*,\s*\[?\s*(?:["'`]-[^"'`]*["'`]\s*,\s*)*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`]/ },
   { way: "the scripts behind npm run bdd", re: /\b(?:node|tsx)\s+(?:-\S+\s+)*(?:\.\/)?scripts\/bdd(?:-repeat)?\.ts(?=[\s"'`;&|]|$)/m },
+  // `npm run coverage` starts scripts/bdd.ts under coverage (src/coverage/run.ts).
+  { way: "npm run coverage", re: /["'`]run["'`]\s*,\s*(?:["'`]-[\w-]+["'`]\s*,\s*)*["'`]coverage["'`]/ },
   { way: "src/bdd/run.ts's main", re: /import\s*\{[^}]*\bmain\b[^}]*\}\s*from\s*["'][^"']*src\/bdd\/run\.ts["']/ },
 ];
 

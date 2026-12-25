@@ -3,8 +3,8 @@
 // features/support, as every run loads, and from features/steps only the step files that define the steps of the
 // scenarios it runs, and gives back the run's exit code, its output and its Cucumber Messages report.
 //
-// Every place in the suite's step files that starts cucumber-js, through its bin, `npx cucumber-js`, `npm run bdd` or
-// `npm run bdd:repeat`, in its own code or through a function another step file exports, goes through nestedRun, apart
+// Every place in the suite's step files that starts cucumber-js, through its bin, `npx cucumber-js`, `npm run bdd`,
+// `npm run bdd:repeat` or `npm run coverage`, in its own code or through a function another step file exports, goes through nestedRun, apart
 // from the places WITHOUT_HELPER lists by name, each with its reason, such as a step that checks `npm run bdd` itself.
 //
 // The run is cucumber-js's bin, started as `npm run bdd` starts it (src/bdd/run.ts): from `cwd`, with every file under
@@ -113,6 +113,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
   },
   {
+    file: "features/steps/pbi-726.steps.ts",
+    reason: "It checks `npm run coverage` itself, which starts scripts/bdd.ts under coverage (src/coverage/run.ts), so it has to start that script.",
+  },
+  {
     file: "features/steps/pbi-775.steps.ts",
     reason: "It checks that PBI 582's takeover scenarios pass every time under `npm run bdd:repeat` and the faults it hands its run, so it starts bdd:repeat through PBI 376's repeat; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
   },
@@ -123,6 +127,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
   {
     file: "features/steps/pbi-990.steps.ts",
     reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
+  },
+  {
+    file: "features/steps/pbi-1190.steps.ts",
+    reason: "It passes Node an `--import` of its own, a fixture that speeds up timers, before cucumber-js's bin, which the helper has no option for; and it loads only a fixture step file, nothing from features/steps.",
   },
 ];
 

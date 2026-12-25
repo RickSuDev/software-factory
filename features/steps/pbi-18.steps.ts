@@ -4,7 +4,7 @@ import { After, Given, Then, When } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,6 +13,8 @@ import { runMeteredCell } from "./pbi-132.steps.ts";
 import { isPbi319 } from "./pbi-319.steps.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../../src/policy/policy.ts";
 import { loadSop, stageAfter } from "../../src/config/sop.ts";
+import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
+import { branchesOf, recordStartingRepoBuild } from "../support/starting-repo.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -119,15 +121,25 @@ function featureText(scenarios: Scenario[]): string {
     ...scenarios.flatMap((s) => [`  ${s.tags[1]}`, `  Scenario: ${s.name}`, "    When the thing runs", "    Then it works", ""])].join("\n");
 }
 
+type StartingRepo = { root: string; lockSha: string | null; startHead: string };
+
+/**
+ * PBI 1136: the starting repos this cucumber worker built, one for a signed-off run and one for a fresh run, each
+ * built the first time a scenario asks for it. Each scenario runs in a copy of its own, so nothing it changes reaches
+ * the next, and the copy starts no git process. They're removed when the worker exits.
+ */
+const startingRepos = new Map<boolean, StartingRepo>();
+process.on("exit", () => {
+  for (const s of startingRepos.values()) rmSync(s.root, { recursive: true, force: true });
+});
+
 // A bare origin with main, and a working clone. A signed-off run also gets its branch, holding the locked feature.
-// PBI 16's steps reuse it, with runTheCell, to reach open-pr.
-export function setUp(world: object, nextStage: string, signedOff: boolean): Ctx {
-  const root = mkdtempSync(join(tmpdir(), "pbi18-"));
+function buildStartingRepo(signedOff: boolean): StartingRepo {
+  const root = mkdtempSync(join(tmpdir(), "pbi18-start-"));
   const origin = join(root, "origin.git");
   const seed = join(root, "seed");
   const dir = join(root, "work");
-  const fixtures = join(root, "fixtures");
-  mkdirSync(fixtures);
+  mkdirSync(join(root, "fixtures"));
   git(root, "init", "-q", "--bare", "-b", "main", origin);
   git(root, "init", "-q", "-b", "main", seed);
   git(seed, "config", "user.email", "seed@example.com");
@@ -138,27 +150,55 @@ export function setUp(world: object, nextStage: string, signedOff: boolean): Ctx
   git(seed, "commit", "-q", "-m", "init");
   git(seed, "remote", "add", "origin", origin);
   git(seed, "push", "-q", "origin", "main");
-
-  const scenarios = scenariosFor(3, null);
   let lockSha: string | null = null;
   if (signedOff) {
     git(seed, "checkout", "-q", "-b", BRANCH);
     mkdirSync(join(seed, "features"));
-    writeFileSync(join(seed, FEATURE), featureText(scenarios));
+    writeFileSync(join(seed, FEATURE), featureText(scenariosFor(3, null)));
     git(seed, "add", "-A");
     git(seed, "commit", "-q", "-m", "specify");
     git(seed, "push", "-q", "origin", BRANCH);
     lockSha = git(seed, "rev-parse", "HEAD");
-    writeFileSync(join(fixtures, "parse.ndjson"), report(scenarios, () => "red"));
   }
   git(root, "clone", "-q", "-b", signedOff ? BRANCH : "main", origin, dir);
   if (!signedOff) git(dir, "checkout", "-q", "-b", BRANCH);
   git(dir, "config", "user.email", "cell@example.com");
   git(dir, "config", "user.name", "cell");
+  const startHead = git(dir, "rev-parse", "HEAD");
+  // PBI 1136: each build of the starting repo is recorded, while its practice scenarios run.
+  recordStartingRepoBuild({ path: root, signedOff, refs: branchesOf(origin, ["main", BRANCH]), app: readFileSync(join(seed, "app.txt"), "utf8") });
+  return { root, lockSha, startHead };
+}
+
+// A run in a copy of this worker's starting repo. PBI 16's steps reuse it, with runTheCell, to reach open-pr.
+export function setUp(world: object, nextStage: string, signedOff: boolean): Ctx {
+  let start = startingRepos.get(signedOff);
+  if (!start || !existsSync(start.root)) {
+    start = buildStartingRepo(signedOff);
+    startingRepos.set(signedOff, start);
+  }
+  const root = mkdtempSync(join(tmpdir(), "pbi18-"));
+  cpSync(start.root, root, { recursive: true });
+  const origin = join(root, "origin.git");
+  const dir = join(root, "work");
+  const fixtures = join(root, "fixtures");
+  // The checkout's and the seed's origin is the copy's own, not the starting repo's. Other items' steps push to it
+  // from the seed, as someone else would.
+  for (const config of [join(dir, ".git", "config"), join(root, "seed", ".git", "config")]) {
+    // git doubles a Windows path's backslashes in its config.
+    const asGitWrites = (path: string): string => path.replaceAll("\\", "\\\\");
+    const from = asGitWrites(join(start.root, "origin.git"));
+    const parts: string[] = readFileSync(config, "utf8").split(from);
+    assert.ok(parts.length > 1, `${config} doesn't name the starting repo's origin ${from}`);
+    writeFileSync(config, parts.join(asGitWrites(origin)));
+  }
+  const scenarios = scenariosFor(3, null);
+  const lockSha = start.lockSha;
+  if (signedOff) writeFileSync(join(fixtures, "parse.ndjson"), report(scenarios, () => "red"));
 
   const c: Ctx = {
     root, origin, dir, fixtures, riskAnswer: "Low", criteria: 3, nextStage, decision: null,
-    lockSha, lockedFiles: signedOff ? [FEATURE] : [], prNumber: nextStage === "address" ? 7 : null, startHead: git(dir, "rev-parse", "HEAD"),
+    lockSha, lockedFiles: signedOff ? [FEATURE] : [], prNumber: nextStage === "address" ? 7 : null, startHead: start.startHead,
     scenarios, skipCriterion: null, greenAtRed: false, editLockAtRed: false,
     dod: "- [ ] Typecheck passes. `run: true`\n", dodJudged: new Map(), trusted: [], stranger: [], ciOldOnly: false, secrets: null,
     calls: [], agentCalls: [], stage: "", prBodies: [], result: null, error: null,
@@ -281,6 +321,8 @@ function agent(c: Ctx) {
       text = "## Problem\n\nItem 482 asked for it.";
     } else if (c.stage === "address") {
       writeFileSync(join(a.cwd, "app.txt"), `fix ${c.agentCalls.length}\n`);
+      // The addresser ends with the address stage's completion result, as a finished one does (PBI 545).
+      if (a.agent === "factory-pr-addresser") text = `${text}\n${ADDRESS_DONE}`;
     }
     // The shadow risk classifier's two passes at open-pr (PBI 16).
     if (a.mode === "judge" && a.prompt.includes('{"tier":')) {
@@ -420,8 +462,10 @@ Then("the item's scenarios are posted on item {int} for sign-off", function (_it
  * PBI 423: the state the cell's claim left the item in. The cell API ends a claim, sending the item back to Queued at
  * the stage the run records, on an attempt reported `stopped` with `supersededBy`, or (PBI 515) with `ciPending`, the
  * commit whose CI was still running when the stage ended its claim, and on a release or a `stopped`
- * report while a restart or a drain is set, which the lease's last answer before it names as `restarting`. Otherwise
- * the claim stays, and the last transition moves the item on from InProgress.
+ * report while a restart or a drain is set, which the lease's last answer before it names as `restarting`, or (#1167)
+ * on an attempt reported `stopped` with `rateLimitedUntil`, the reset time GitHub's rate limit named when the stage's
+ * call was still refused for it after all of the cell's tries. Otherwise the claim stays, and the last transition moves
+ * the item on from InProgress.
  */
 export function endState(c: Ctx): string {
   assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
@@ -432,7 +476,8 @@ export function endState(c: Ctx): string {
     if (x.route === "/transition") return true;
     const restarting = leases > 0 && answers[leases - 1]?.restarting === true;
     if (x.route === "/release") return restarting;
-    return x.route === "/stage" && x.body.status === "stopped" && (typeof x.body.supersededBy === "string" || !!x.body.ciPending || restarting);
+    return x.route === "/stage" && x.body.status === "stopped"
+      && (typeof x.body.supersededBy === "string" || !!x.body.ciPending || !!x.body.rateLimitedUntil || restarting);
   });
   const last = ends.at(-1);
   assert.ok(last, "the cell sent no transition");
@@ -458,6 +503,8 @@ export function resumesFrom(world: object): string {
     // PBI 515: a claim that ended while CI on its stage's commit still ran goes back to Queued at that very stage, even
     // pr-review, which no passed stage moves the run on to.
     if (x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending) at = String(x.body.stageId);
+    // #1167: so does one stopped because GitHub's rate limit still refused its call after all of the cell's tries.
+    if (x.route === "/stage" && x.body.status === "stopped" && x.body.rateLimitedUntil) at = String(x.body.stageId);
   }
   return at;
 }

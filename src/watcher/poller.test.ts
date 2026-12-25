@@ -8,6 +8,8 @@ import type { FactoryItem } from "../adapters/types.ts";
 import type { Policy } from "../policy/policy.ts";
 import { fakeClock } from "../clock.ts";
 import { RERUN_DEADLINE_MS } from "./ci-head.ts";
+import { withTx } from "../store/db.ts";
+import { claimNext } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { SPLIT_CLOSED_HEADING, SPLIT_DONE_HEADING } from "../gate/split-done.ts";
 import { CI_BACK_TO_GREEN, NO_REVIEW_TEXT } from "../core/questions.ts";
@@ -1203,6 +1205,20 @@ describe("pollOnce", dbTest, () => {
     assert.equal((await db.pool.query("select 1 from question where item_id = $1 and closed_at is null", [id])).rowCount, 0);
   });
 
+  test("a Queued item whose PR merged moves to Accepted with its merge commit, one whose PR closed is withdrawn, and one whose PR is open stays (#596)", async () => {
+    const merged = await held("Queued", { pr: true });
+    Object.assign(host.prs.find((p) => p.number === merged.pr)!, { open: false, merged: true, mergeSha: "m5" });
+    const closed = await held("Queued", { pr: true });
+    Object.assign(host.prs.find((p) => p.number === closed.pr)!, { open: false });
+    const open = await held("Queued", { pr: true });
+    await db.pool.query("update run set next_stage = 'address' where id = any($1::uuid[])", [[merged.run, closed.run, open.run]]);
+    await poll();
+    assert.equal((await row(merged.ext)).state, "Accepted");
+    assert.equal((await db.pool.query("select merge_sha from run where id = $1", [merged.run])).rows[0].merge_sha, "m5");
+    assert.equal((await row(closed.ext)).state, "Abandoned");
+    assert.equal((await row(open.ext)).state, "Queued");
+  });
+
   test("a NeedsInput item whose PR closed without a merge is withdrawn (PBI 194)", async () => {
     const { ext, pr, run } = await held("NeedsInput", { pr: true });
     Object.assign(host.prs.find((p) => p.number === pr)!, { open: false });
@@ -1775,6 +1791,26 @@ describe("pollOnce", dbTest, () => {
       assert.deepEqual(await events("factory_merged"), []);
     });
 
+    test("a failed read of the PR's commit messages logs no attempt, so a person's later merge isn't the factory's (#1132)", async () => {
+      await allow("octo");
+      const { ext, p } = await ready();
+      const prCommitMessages = host.prCommitMessages.bind(host);
+      host.prCommitMessages = async () => {
+        throw new Error("502 Bad Gateway");
+      };
+      try {
+        await poll();
+      } finally {
+        host.prCommitMessages = prCommitMessages;
+      }
+      assert.deepEqual(host.mergeCalls, []);
+      assert.deepEqual(await events("factory_merge_attempt"), []);
+      Object.assign(p, { open: false, merged: true, mergeSha: "m1" });
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.deepEqual(await events("factory_merged"), []);
+    });
+
     test("a hold that lands after the attempt is logged stops the merge and closes the attempt, so a person's merge isn't the factory's", async () => {
       await allow("octo");
       const { ext, id, pr, p } = await ready();
@@ -1881,6 +1917,163 @@ describe("pollOnce", dbTest, () => {
         assert.deepEqual(q, { closed_at: null, closed_note: null });
       }
     });
+
+    describe("the merge check (#1073)", () => {
+      /** The repo's config at the tip of main names the merge check "mc", and the host can merge into a branch. */
+      function withMergeCheck(holds: boolean) {
+        commit("b1", { ".factory/config.yml": `${files[".factory/config.yml"]}merge_check: mc\n` });
+        const merges = new Map<string, { baseSha: string; headSha: string }>();
+        Object.assign(host, {
+          holdsCommit: async (_r: string, sha: string, ancestor: string) => holds || sha === ancestor,
+          mergeIntoBranch: async (p: { branch: string; baseSha: string; headSha: string }) => {
+            const sha = `m-${p.headSha}-${p.baseSha}`;
+            merges.set(sha, { baseSha: p.baseSha, headSha: p.headSha });
+            host.branches.set(`${REPO}@${p.branch}`, [p.baseSha, sha]);
+            return sha;
+          },
+          branchMerge: async (_r: string, branch: string) => {
+            const tip = host.branches.get(`${REPO}@${branch}`)?.at(-1);
+            return tip ? { sha: tip, baseSha: merges.get(tip)?.baseSha ?? null, headSha: merges.get(tip)?.headSha ?? null } : null;
+          },
+          deleteBranch: async (_r: string, branch: string) => { host.branches.delete(`${REPO}@${branch}`); },
+        });
+      }
+      const report = (sha: string, conclusion: "success" | "failure") => host.ciChecks.set(`${REPO}@${sha}`, [{ name: "mc", conclusion, url: "u" }]);
+
+      for (const how of ["merges", "closes"] as const) {
+        test(`a person ${how} the PR while its merge check runs, and the poller deletes the merge check branch`, async () => {
+          await allow("octo");
+          withMergeCheck(false);
+          const { ext, pr, p } = await ready();
+          await poll();
+          assert.ok(host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+          p.open = false;
+          if (how === "merges") { p.merged = true; p.mergeSha = "m9"; }
+          await poll();
+          assert.equal((await row(ext)).state, how === "merges" ? "Accepted" : "Abandoned");
+          assert.equal(host.branches.has(`${REPO}@merge-check/pr-${pr}`), false);
+        });
+      }
+
+      test("a ready PR behind main isn't merged: GitHub merges its head into main's tip on its merge check branch", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr } = await ready();
+        await poll();
+        assert.deepEqual(host.mergeCalls, []);
+        assert.equal((await row(ext)).state, "InReview");
+        assert.deepEqual(host.branches.get(`${REPO}@merge-check/pr-${pr}`), ["b1", "m-h1-b1"]);
+      });
+
+      test("a ready PR whose head holds main's tip merges as before, with no merge check branch", async () => {
+        await allow("octo");
+        withMergeCheck(true);
+        const { ext, pr } = await ready();
+        await poll();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a merge check started while GitHub still works out the merge state merges on the poll that reads the PR clean", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr, p } = await ready();
+        p.mergeState = "unknown";
+        await poll();
+        report("m-h1-b1", "success");
+        await poll();
+        assert.equal((await row(ext)).state, "InReview");
+        assert.ok(host.branches.has(`${REPO}@merge-check/pr-${pr}`), "a pass the PR can't merge on yet keeps its branch");
+        p.mergeState = "clean";
+        await poll();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a merge GitHub refuses keeps the pass, so the next poll merges on it with no new merge check", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr, p } = await ready();
+        let merges = 0;
+        const mergeInto = (host as any).mergeIntoBranch;
+        (host as any).mergeIntoBranch = async (x: unknown) => { merges++; return mergeInto(x); };
+        await poll();
+        report("m-h1-b1", "success");
+        p.refusals = ["Base branch was modified."];
+        await poll();
+        assert.equal((await row(ext)).state, "InReview");
+        assert.deepEqual(host.branches.get(`${REPO}@merge-check/pr-${pr}`), ["b1", "m-h1-b1"], "a refused merge keeps the pass's branch");
+        await poll();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`), "the branch goes once GitHub merged the PR");
+        assert.equal(merges, 1, "no second merge check started for the same pair");
+      });
+
+      test("a merge check that fails again on its re-run sends the item to Queued at green, naming the failure", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr, run } = await ready();
+        await poll();
+        report("m-h1-b1", "failure");
+        host.logs.set(`${REPO}@m-h1-b1:mc`, "Two steps match");
+        await poll();
+        assert.deepEqual(host.reruns, [{ key: `${REPO}@m-h1-b1`, checks: ["mc"] }]);
+        assert.equal((await row(ext)).state, "InReview");
+        await poll();
+        assert.deepEqual(host.mergeCalls, []);
+        assert.equal((await row(ext)).state, "Queued");
+        assert.equal((await db.pool.query("select next_stage from run where id = $1", [run])).rows[0].next_stage, "green");
+        const moved = (await db.pool.query<{ payload: any }>("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested'", [(await row(ext)).id])).rows[0].payload;
+        assert.deepEqual(moved.cause, { kind: "merge_check_failed", check: "mc", sha: "m-h1-b1", headSha: "h1", baseSha: "b1", base: "main", output: "Two steps match" });
+        assert.ok(moved.findings[0].includes("Two steps match"));
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a merge check log with a NUL sends the item back with U+FFFD in its place (#1249)", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr } = await ready();
+        await poll();
+        report("m-h1-b1", "failure");
+        host.logs.set(`${REPO}@m-h1-b1:mc`, "Two steps match\u0000the row");
+        await poll();
+        await poll();
+        assert.equal((await row(ext)).state, "Queued");
+        const moved = (await db.pool.query<{ payload: any }>("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested'", [(await row(ext)).id])).rows[0].payload;
+        assert.equal(moved.cause.output, "Two steps match\uFFFDthe row");
+        assert.ok(moved.findings[0].includes("Two steps match\uFFFDthe row"));
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a send-back the store refuses keeps the branch, and the next poll stores it from the same failed merge (#1249)", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr } = await ready();
+        await poll();
+        report("m-h1-b1", "failure");
+        host.logs.set(`${REPO}@m-h1-b1:mc`, "Two steps match");
+        await poll();
+        const id = (await row(ext)).id;
+        await db.pool.query(`create function refuse_1249() returns trigger language plpgsql as $$
+          begin
+            if new.item_id = '${id}' and new.payload->>'event' = 'changes_requested' then raise exception 'refused'; end if;
+            return new;
+          end $$`);
+        await db.pool.query("create trigger refuse_1249 before insert on event for each row execute function refuse_1249()");
+        try {
+          await poll();
+        } finally {
+          await db.pool.query("drop trigger refuse_1249 on event");
+          await db.pool.query("drop function refuse_1249()");
+        }
+        assert.equal((await row(ext)).state, "InReview");
+        assert.deepEqual(host.branches.get(`${REPO}@merge-check/pr-${pr}`), ["b1", "m-h1-b1"], "the failed merge's branch stays");
+        await poll();
+        assert.equal((await row(ext)).state, "Queued");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+        assert.deepEqual(host.reruns, [{ key: `${REPO}@m-h1-b1`, checks: ["mc"] }], "no second re-run");
+      });
+    });
   });
 
   describe("re-queuing an item stopped by a red base once CI passes on it (PBI 260)", () => {
@@ -1963,6 +2156,131 @@ describe("pollOnce", dbTest, () => {
       await poll();
       assert.equal((await question(onRelease.question)).answer, null);
       assert.notEqual((await question(onMain.question)).answer, null);
+    });
+  });
+
+  describe("answering the pending-CI question once CI on its commit finishes (#964)", () => {
+    const BODY = (sha: string, minutes = 60) => `CI on ${sha} stayed pending for ${minutes} minutes, so the cell stopped waiting. This check is still pending: "ci". Look at why the check hasn't reported, then rerun it or answer how the run should go on.`;
+    /** A NeedsInput item at open-pr whose open question is `body`, with `pendingCi` as the cell API stores it since #941. */
+    async function waiting(body: string, pendingCi: { stageId: string; sha: string; rerun?: { checks: string[]; old?: { name: string; url?: string }[] } } | null) {
+      const h = await held("NeedsInput");
+      const q = (await db.pool.query<{ id: string }>(
+        "insert into question (item_id, kind, body, pending_ci) values ($1, 'needs_input', $2, $3) returning id",
+        [h.id, body, pendingCi === null ? null : JSON.stringify(pendingCi)],
+      )).rows[0].id;
+      return { ...h, question: q };
+    }
+    const question = async (id: string) =>
+      (await db.pool.query("select answer, answered_by, decision, pending_ci from question where id = $1", [id])).rows[0];
+    const moves = async (itemId: string) =>
+      (await db.pool.query("select actor, payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'ci_finished'", [itemId])).rows;
+    const state = async (itemId: string) => (await db.pool.query("select state from item where id = $1", [itemId])).rows[0].state;
+
+    test("CI passed on the commit: the factory answers, names nobody, and the item moves to Queued through one system event", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      const w = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1" });
+      await poll();
+      await poll();
+      const q = await question(w.question);
+      assert.equal(q.answered_by, null);
+      assert.equal(q.decision, "answer");
+      assert.match(q.answer, /^CI passed on c0ffee1\b/);
+      assert.equal(await state(w.id), "Queued");
+      const m = await moves(w.id);
+      assert.equal(m.length, 1);
+      assert.equal(m[0].actor, "system");
+      assert.deepEqual(m[0].payload.pendingCi, { stageId: "open-pr", sha: "c0ffee1" });
+      assert.equal(m[0].payload.outcome, "passed");
+    });
+
+    test("CI failed on the commit with no check still running: the factory answers that CI failed", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "failure");
+      const w = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1" });
+      await poll();
+      assert.match((await question(w.question)).answer, /^CI failed on c0ffee1\b/);
+      assert.equal(await state(w.id), "Queued");
+    });
+
+    test("CI still running, cancelled, failing while a check still runs, or unread leaves the question open", async () => {
+      host.checks.set(`${REPO}@run1`, "pending");
+      host.checks.set(`${REPO}@can1`, "cancelled");
+      host.checks.set(`${REPO}@mix1`, "failure");
+      host.pendingChecks.set(`${REPO}@mix1`, ["ci"]);
+      const ws = [];
+      for (const sha of ["run1", "can1", "mix1", "none1"]) ws.push(await waiting(BODY(sha), { stageId: "open-pr", sha }));
+      await poll();
+      for (const w of ws) {
+        assert.equal((await question(w.question)).answer, null);
+        assert.equal(await state(w.id), "NeedsInput");
+      }
+    });
+
+    test("a question asked before #941 names its commit in its body alone, and its answer gives it the wait the next claim reads", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      const w = await waiting(BODY("c0ffee1", 90), null);
+      await poll();
+      const q = await question(w.question);
+      assert.match(q.answer, /^CI passed on c0ffee1\b/);
+      assert.deepEqual(q.pending_ci, { stageId: "open-pr", sha: "c0ffee1" });
+      assert.equal(await state(w.id), "Queued");
+    });
+
+    test("a question that isn't the pending-CI question, or one on a held item, isn't answered, and a released one is", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      const other = await waiting("Which currency should totals round in?", null);
+      const hold = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1" });
+      await db.pool.query("update item set held = true where id = $1", [hold.id]);
+      await poll();
+      assert.equal((await question(other.question)).answer, null);
+      assert.equal((await question(hold.question)).answer, null);
+      await db.pool.query("update item set held = false where id = $1", [hold.id]);
+      await poll();
+      assert.equal((await question(other.question)).answer, null);
+      assert.equal(await state(other.id), "NeedsInput");
+      assert.notEqual((await question(hold.question)).answer, null);
+    });
+
+    test("a question about a re-run stays open while the re-run check still shows its old failed run", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "failure");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/1" }]);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1", rerun: { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit/1" }] } });
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      assert.equal(await state(w.id), "NeedsInput");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "unit", conclusion: "failure", url: "https://ci/unit/2" }]);
+      await poll();
+      assert.match((await question(w.question)).answer, /^CI failed on c0ffee1\b/);
+    });
+
+    test("a question about a re-run stays open while the re-run check isn't listed yet, though the others passed", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "success", url: "https://ci/lint" }]);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1", rerun: { checks: ["unit"], old: [{ name: "unit", url: "https://ci/unit/1" }] } });
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "lint", conclusion: "success", url: "https://ci/lint" }, { name: "unit", conclusion: "success", url: "https://ci/unit/2" }]);
+      await poll();
+      assert.match((await question(w.question)).answer, /^CI passed on c0ffee1\b/);
+    });
+
+    test("the claim after the answer resumes address's own wait, so the run's reviews-seen mark stays put (#808)", async () => {
+      const marked = new Date(Date.now() - 3_600_000);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "address", sha: "c0ffee1" });
+      await db.pool.query("update run set next_stage = 'address', reviews_seen_at = $2 where id = $1", [w.run, marked]);
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      await poll();
+      assert.ok(await withTx(db.pool, (c) => claimNext(c, "cell-b", new Date())));
+      const seen = (await db.pool.query("select reviews_seen_at from run where id = $1", [w.run])).rows[0].reviews_seen_at;
+      assert.equal(seen.toISOString(), marked.toISOString());
+    });
+
+    test("a question a person already answered gets no answer from the factory", async () => {
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      const w = await waiting(BODY("c0ffee1"), { stageId: "open-pr", sha: "c0ffee1" });
+      await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = now() where id = $1", [w.question]);
+      await poll();
+      assert.equal((await question(w.question)).answer, "carry on");
+      assert.deepEqual(await moves(w.id), []);
     });
   });
 });

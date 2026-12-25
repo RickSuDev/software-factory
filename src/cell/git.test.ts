@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { gitNetworkFault, shellGit, type GitExec } from "./git.ts";
-import { NetworkError } from "./retry.ts";
+import { NetworkError, RateLimitedCall, rateLimitedLine } from "./retry.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -202,6 +202,42 @@ describe("shellGit", () => {
     assert.equal(git(fresh, "rev-parse", "HEAD"), before);
   });
 
+  test("dropSkipMarkers rewords only the commits origin doesn't hold, keeping their files, authors and merges (#1132)", async () => {
+    const { pusher, work } = repos();
+    const g = shellGit(work, "feature");
+    git(work, "commit", "-q", "--allow-empty", "-m", "Pushed already [skip ci]");
+    git(work, "push", "-q", "origin", "HEAD:refs/heads/feature");
+    const pushed = git(work, "rev-parse", "HEAD");
+    const onMain = commit(pusher, "m.txt", "main\n");
+    git(pusher, "commit", "-q", "--amend", "-m", "Add refund rules [skip ci]");
+    git(pusher, "push", "-q", "origin", "main");
+    const mainSha = git(pusher, "rev-parse", "HEAD");
+    assert.notEqual(onMain, mainSha);
+    await g.mergeAt("main", await g.fetchBase("main"));
+    writeFileSync(join(work, "b.txt"), "b\n");
+    git(work, "add", "-A");
+    git(work, "commit", "-q", "--author", "Ann <ann@example.com>", "-m", "Add b [skip ci]\n\nRefs #482\nskip-checks: true");
+    commit(work, "c.txt", "c\n");
+    const tree = git(work, "rev-parse", "HEAD^{tree}");
+    const head = await g.dropSkipMarkers(pushed);
+    assert.equal(head, git(work, "rev-parse", "HEAD"));
+    assert.equal(git(work, "rev-parse", "HEAD^{tree}"), tree);
+    assert.equal(git(work, "status", "--porcelain"), "");
+    assert.equal(git(work, "log", "-1", "--format=%B", "HEAD~1"), "Add b skip ci\n\nRefs #482");
+    assert.equal(git(work, "log", "-1", "--format=%an <%ae>", "HEAD~1"), "Ann <ann@example.com>");
+    assert.equal(git(work, "log", "-1", "--format=%s", "HEAD"), "c.txt");
+    git(work, "merge-base", "--is-ancestor", pushed, "HEAD");
+    git(work, "merge-base", "--is-ancestor", mainSha, "HEAD");
+    assert.equal(git(work, "rev-list", "--count", "--merges", "HEAD"), "1");
+  });
+
+  test("dropSkipMarkers leaves HEAD as it was when no commit to push holds a marker (#1132)", async () => {
+    const { work } = repos();
+    const g = shellGit(work, "feature");
+    const head = commit(work, "b.txt", "b\n");
+    assert.equal(await g.dropSkipMarkers(null), head);
+  });
+
   test("fetchBase fetches the base and returns the commit it fetched", async () => {
     const { pusher, work } = repos();
     const b1 = commit(pusher, "b.txt", "base\n");
@@ -319,6 +355,19 @@ test("a fetch that fails on the network every time ends with NetworkError naming
   assert.ok(s.slept.reduce((a, b) => a + b, 0) >= 120_000);
 });
 
+// #1167: the credential helper runs as its own process, so its refusal for the rate limit reaches the cell as a line
+// in git's stderr, which comes back as the RateLimitedCall it was and isn't tried again.
+for (const [what, call] of [["push", (g: ReturnType<typeof scripted>["git"]) => g.push()], ["fetch", (g: ReturnType<typeof scripted>["git"]) => g.fetchBase("main")]] as const) {
+  test(`a ${what} whose token the rate limit refused throws the helper's RateLimitedCall, untried again`, async () => {
+    const helper = new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T10:00:00.000Z"));
+    const s = scripted([`RateLimitedCall: ${helper.message}\n${rateLimitedLine(helper)}\nfatal: could not read Username for 'https://github.com': terminal prompts disabled`]);
+    await assert.rejects(call(s.git), (e: unknown) =>
+      e instanceof RateLimitedCall && e.what === "POST /github-token" && e.tries === 5 && e.resetAt.toISOString() === "2026-12-25T10:00:00.000Z");
+    assert.equal(s.runs.filter((a) => a[0] === what).length, 1);
+    assert.equal(s.slept.length, 0);
+  });
+}
+
 test("a push rejected after a network failure isn't tried again", async () => {
   const s = scripted([NETWORK[2], NOT[0]]);
   await assert.rejects(s.git.push(), (e: unknown) => !(e instanceof NetworkError) && /rejected/.test(String(e)));
@@ -359,4 +408,102 @@ test("a push checks the lease before each retry, and a lease check that fails pu
   await assert.rejects(git.push({ beforeRetry: async () => { if (++checks === 2) throw lost; } }), (e: unknown) => e === lost);
   assert.equal(runs.length, 2);
   assert.equal(checks, 2);
+});
+
+describe("head without a git process (PBI 1136)", () => {
+  /** A repo whose HEAD is read by `shellGit`, behind an exec that records each git command it runs. */
+  function counted(dir: string) {
+    const ran: string[][] = [];
+    const exec: GitExec = async (args, opts) => {
+      ran.push(args);
+      return { stdout: execFileSync("git", args, { cwd: opts.cwd, encoding: "utf8" }), stderr: "" };
+    };
+    return { g: shellGit(dir, "feature", { exec }), ran };
+  }
+
+  function repo(): string {
+    const dir = mkdtempSync(join(tmpdir(), "git-head-"));
+    roots.push(dir);
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "config", "user.name", "t");
+    return dir;
+  }
+
+  test("head reads a branch's loose ref, then its packed ref, starting no git process", async () => {
+    const dir = repo();
+    const first = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.equal(await g.head(), first);
+    git(dir, "pack-refs", "--all");
+    assert.equal(await g.head(), first);
+    const second = commit(dir, "b.txt", "b\n");
+    assert.equal(await g.head(), second);
+    assert.deepEqual(ran, []);
+  });
+
+  test("dropSkipMarkers starts no git process when nothing is to push, and one when no message to push holds a marker (#1132)", async () => {
+    const dir = repo();
+    const tip = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.equal(await g.dropSkipMarkers(tip), tip);
+    assert.deepEqual(ran, []);
+    const head = commit(dir, "b.txt", "b\n");
+    assert.equal(await g.dropSkipMarkers(tip), head);
+    assert.equal(ran.length, 1);
+  });
+
+  test("head reads a detached HEAD, starting no git process", async () => {
+    const dir = repo();
+    const first = commit(dir, "a.txt", "a\n");
+    commit(dir, "b.txt", "b\n");
+    git(dir, "checkout", "-q", "--detach", first);
+    const { g, ran } = counted(dir);
+    assert.equal(await g.head(), first);
+    assert.deepEqual(ran, []);
+  });
+
+  test("commitAll returns the new HEAD, read from the files", async () => {
+    const dir = repo();
+    commit(dir, "a.txt", "a\n");
+    writeFileSync(join(dir, "c.txt"), "c\n");
+    const { g, ran } = counted(dir);
+    const sha = await g.commitAll("c");
+    assert.equal(sha, git(dir, "rev-parse", "HEAD"));
+    assert.ok(!ran.some((a) => a[0] === "rev-parse"), `commitAll ran ${JSON.stringify(ran)}`);
+  });
+
+  test("onTopOf the commit HEAD already is changes nothing, starting no git process", async () => {
+    const dir = repo();
+    const tip = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.deepEqual(await g.onTopOf(tip), []);
+    assert.deepEqual(ran, []);
+  });
+
+  test("historyFrom the commit HEAD already is only adds, starting no git process", async () => {
+    const dir = repo();
+    const tip = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.equal(await g.historyFrom(tip), "adds");
+    assert.deepEqual(ran, []);
+  });
+
+  test("head asks git when the files don't say it plainly, as on a branch with no commit yet", async () => {
+    const dir = repo();
+    const { g, ran } = counted(dir);
+    await assert.rejects(g.head());
+    assert.deepEqual(ran, [["rev-parse", "HEAD"]]);
+  });
+
+  test("head asks git in a checkout whose .git is a file, as a worktree's is", async () => {
+    const dir = repo();
+    const sha = commit(dir, "a.txt", "a\n");
+    const wt = join(dir, "..", `${dir.split(/[\\/]/).pop()}-wt`);
+    roots.push(wt);
+    git(dir, "worktree", "add", "-q", "--detach", wt);
+    const { g, ran } = counted(wt);
+    assert.equal(await g.head(), sha);
+    assert.deepEqual(ran, [["rev-parse", "HEAD"]]);
+  });
 });

@@ -11,7 +11,15 @@ export type RepoConfig = {
   webTools: WebTool[];
   bdd: { parse: string; run: string; report: string };
   /** `setup` installs the repo's dependencies in a fresh checkout. The engine runs it before any stage. */
-  commands: { test: string; lint: string; setup?: string };
+  commands: {
+    test: string; lint: string; setup?: string;
+    /**
+     * PBI 1076: `setup_cache`, the folder, relative to the cell user's home, the repo's package manager keeps its
+     * cache in, such as `.npm`. A starting cell copies the worker's filled cache for the repo into it before `setup`
+     * runs. Left out, the cell has no cache mount and starts as before.
+     */
+    setupCache?: string;
+  };
   /** PBI 369: how many hours apart the factory re-checks an item that failed its Definition of Done on main. */
   failedRecheckHours: number;
   /**
@@ -30,6 +38,13 @@ export type RepoConfig = {
    * before it asks the pending-CI question, DEFAULT_CI_PENDING_MINUTES when the key is missing.
    */
   ciPendingMinutes?: number;
+  /**
+   * #1073: `merge_check`, the name of a GitHub check, such as "merge-check". Before the poller merges a PR whose head
+   * doesn't hold the base's tip, it has GitHub merge the head into that tip on a temporary branch and waits for this
+   * check to pass on the merged commit. It names a check, not a command: the factory runs nothing for it. Unset, a PR
+   * behind its base merges as before.
+   */
+  mergeCheck?: string;
 };
 
 /** `failed_recheck_hours` when the key is missing (PBI 369). */
@@ -86,6 +101,21 @@ function setup(doc: Record<string, unknown>): { setup?: string } {
   if (v === undefined) return {};
   if (typeof v !== "string" || v.trim() === "") throw new ConfigError("commands.setup");
   return { setup: v };
+}
+
+/**
+ * PBI 1076: `commands.setup_cache` may be left out, but a present one must name a folder under the cell user's home, such
+ * as `.npm`: relative, with no `..`, so neither a cell's copy of the cache nor a fill's read of it can leave the home
+ * folder. It lies outside the clone, so a stage's commit never picks the copy up.
+ */
+function setupCache(doc: Record<string, unknown>): { setupCache?: string } {
+  const v = (doc.commands as Record<string, unknown> | undefined)?.setup_cache;
+  if (v === undefined) return {};
+  const parts = typeof v === "string" ? v.trim().split(/[\\/]+/).filter((p) => p !== "" && p !== ".") : [];
+  if (typeof v !== "string" || parts.length === 0 || /^([\\/]|[A-Za-z]:)/.test(v.trim()) || parts.includes("..")) {
+    throw new ConfigError("commands.setup_cache", "commands.setup_cache must name a folder under the cell user's home, relative and with no .., such as .npm");
+  }
+  return { setupCache: parts.join("/") };
 }
 
 /**
@@ -156,6 +186,44 @@ export function ciPendingCapMs(yamlText: string | null): number {
   return minutes * 60_000;
 }
 
+/** #1073: `merge_check` trimmed, or nothing when the key is missing. A value that isn't a check's name is invalid. */
+function mergeCheck(doc: Record<string, unknown>): { mergeCheck?: string } {
+  if (!("merge_check" in doc)) return {};
+  const v = doc.merge_check;
+  if (typeof v !== "string" || v.trim() === "") throw new ConfigError("merge_check", `merge_check must name a GitHub check, not ${JSON.stringify(v)}`);
+  return { mergeCheck: v.trim() };
+}
+
+/**
+ * Only `merge_check` from config.yml (#1073), null when it's missing or wrong or the repo has no config. The poller reads
+ * it alone at the tip of the PR's base: a config wrong elsewhere fails the readiness check, and shouldn't change how a
+ * PR already in review merges.
+ */
+export function mergeCheckName(yamlText: string | null): string | null {
+  try {
+    return mergeCheck(parseYaml(yamlText)).mergeCheck ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * #1031: the line the worker prints as it starts, naming the minutes its own repo's config.yml gives each command a cell
+ * runs. The limit acts only when a command runs past it, so this line is the live evidence of the limit the factory
+ * runs with. A missing key or file names the default 15, as a cell would use. A wrong value, or YAML that won't parse,
+ * names the ConfigError instead, since a cell blocks its run on that config rather than run any command.
+ */
+export function commandTimeoutLine(yamlText: string | null): string {
+  let minutes: number;
+  try {
+    minutes = commandTimeout(parseYaml(yamlText));
+  } catch (e) {
+    if (!(e instanceof ConfigError)) throw e;
+    return `worker: ${e.message}, so a cell blocks its run (#1031)`;
+  }
+  return `worker: the factory's own .factory/config.yml gives each command a cell runs ${minutes} minutes (#1031)`;
+}
+
 function parseYaml(yamlText: string | null): Record<string, unknown> {
   let doc: unknown = null;
   if (yamlText !== null) {
@@ -184,10 +252,11 @@ export function parseRepoConfig(yamlText: string | null): RepoConfig {
     reviewers: strings(d, "reviewers"),
     webTools: webTools(d),
     bdd: section(d, "bdd", ["parse", "run", "report"] as const),
-    commands: { ...section(d, "commands", ["test", "lint"] as const), ...setup(d) },
+    commands: { ...section(d, "commands", ["test", "lint"] as const), ...setup(d), ...setupCache(d) },
     failedRecheckHours: recheckHours(d),
     commandTimeoutMinutes: commandTimeout(d),
     liveEvidenceHours: liveEvidence(d),
     ciPendingMinutes: ciPending(d),
+    ...mergeCheck(d),
   };
 }

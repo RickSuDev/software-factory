@@ -23,6 +23,7 @@ import { main as apiMain } from "../../src/api/main.ts";
 import { main as bffMain } from "../../src/bff/main.ts";
 import { keepProcess } from "../../src/bdd/scenario-processes.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { tryWaitFor } from "../../src/testing/wait.ts";
 
 const repo = process.cwd();
 const APPHOST_FILE = join(repo, "aspire-apphost", "apphost.mts");
@@ -91,7 +92,6 @@ export function ctx(world: object): Ctx {
   return w.pbi281;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const failed = (o: Outcome | undefined): o is { error: string } | undefined => !o || "error" in o;
 
 After({ tags: "@pbi-281", ...long }, async function () {
@@ -403,8 +403,7 @@ When("the BFF starts", long, async function () {
   child.once("exit", (code) => (c.childExit = { code }));
   // The BFF names the port it listens on in its startup log line, so the Then checks its own choice.
   const listening = /the BFF is listening on port (\d+)/;
-  const end = Date.now() + 30_000;
-  while (c.childExit === undefined && !listening.test(c.childOut) && Date.now() < end) await sleep(100);
+  await tryWaitFor("the BFF logs the port it listens on, or exits", () => c.childExit !== undefined || listening.test(c.childOut));
   const m = listening.exec(c.childOut);
   if (m) c.defaultPort = Number(m[1]);
 });

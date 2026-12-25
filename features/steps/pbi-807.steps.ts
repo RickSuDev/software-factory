@@ -41,6 +41,7 @@ import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { start as start389, type Ctx as Ctx389 } from "./pbi-389.steps.ts";
+import { pbi1074 } from "./pbi-1074.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const T0 = Date.parse("2026-12-06T09:00:00Z");
@@ -437,6 +438,7 @@ Given("the check {string} is still running on {string} when Open PR reads CI on 
 });
 
 Given("the item's PR {int} is open at commit {string}", function (n: number, label: string) {
+  if (pbi1074.active(this)) return pbi1074.prOpenAt(this, n, label);
   const m = mine(this);
   m.pr = n;
   m.prHead = label;
@@ -532,6 +534,7 @@ Then("line {int}'s reason doesn't name {string}", function (n: number, text: str
 });
 
 Then("the cell didn't run {string} at {string}", function (cmd: string, label: string) {
+  if (pbi1074.active(this)) return pbi1074.didntRun(this, cmd, label);
   claimRan(this);
   const sha = shaOf(this, label);
   const ran = ranInClaim(this).filter((r) => r.cmd === key(cmd) && r.head === sha);

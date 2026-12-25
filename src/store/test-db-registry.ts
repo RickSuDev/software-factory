@@ -6,7 +6,7 @@
 // A server started with no registry set, such as one a unit test or a person starts, is left to whoever started it.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, type Dirent } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -30,14 +30,23 @@ export function register(server: Record, env: NodeJS.ProcessEnv = process.env): 
   return () => rm(file, { force: true });
 }
 
-/** Stops every server recorded in `registry`, removes its directory, and takes its record out. */
+/**
+ * Stops every server recorded in `registry`, removes its directory, and takes its record out. A directory inside the
+ * registry is a nested run's registry (src/bdd/nested-run.ts, #695): its servers are stopped too, and it is removed.
+ */
 export async function stopRegistered(registry: string): Promise<void> {
-  let names: string[];
+  let entries: Dirent[];
   try {
-    names = (await readdir(registry)).filter((n) => n.endsWith(".json"));
+    entries = await readdir(registry, { withFileTypes: true });
   } catch {
     return;
   }
+  const names = entries.filter((e) => e.isFile() && e.name.endsWith(".json")).map((e) => e.name);
+  const nested = entries.filter((e) => e.isDirectory()).map((e) => join(registry, e.name));
+  await Promise.all(nested.map(async (dir) => {
+    await stopRegistered(dir);
+    await rm(dir, { recursive: true, force: true });
+  }));
   await Promise.all(names.map(async (name) => {
     const file = join(registry, name);
     try {

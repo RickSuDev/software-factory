@@ -9,8 +9,8 @@
 // - A stand-in is a file of the repo and edits to its source, each a text and what replaces it. The run starts with
 //   NODE_OPTIONS importing features/fixtures/pbi-1210/stand-in-hook.ts and PBI1210_STAND_IN holding the stand-in, so
 //   every Node process of the run loads that file with the edits made and the rest of the code as it is.
-// - STAND_INS names each stand-in the feature describes by its text, gathered from features/fixtures/pbi-1210/groups. One
-//   not there yet is not built: a run with it starts nothing and reports no scenario and no test, so a Then that needs one fails.
+// - STAND_INS names each stand-in the feature describes by its text, gathered from features/fixtures/pbi-1210/groups. The
+//   Given that describes a stand-in fails, naming it, when STAND_INS holds none by its text.
 // - "The #<item> scenarios that check <behaviour>" are the scenarios of the item's feature file, not tagged @local,
 //   with a step that CHECKS says checks that behaviour, read from the feature file as it is when the step runs. A
 //   scenario "failed, on the step that checks <behaviour>" when its first step that didn't pass failed, and is such a
@@ -191,7 +191,7 @@ type Ctx = {
   /** @ac-1: each file read, with the lines of the checks the guard found in it. */
   read?: { file: string; checks: number[] }[];
   /** The stand-in the scenario describes, and the stand-in built for it, if any. */
-  standIn?: { text: string; built?: StandIn };
+  standIn?: { text: string; built: StandIn };
   /** The nested run: the scenarios it was asked to run and the step that checks their behaviour. */
   nested?: { selected: string[]; check?: RegExp; behaviour: string; scenarios: Scenario[]; out: string; why?: string; holds: Hold[] };
   /** The unit-test run: each test's name and whether it passed. */
@@ -234,9 +234,11 @@ Then("the guard's allowlist names none of them", function () {
 
 // ---- the stand-ins ----
 
-/** Notes the stand-in the scenario describes, with the one built for it. */
+/** Notes the stand-in the scenario describes, with the one built for it, and fails when none is built by that text. */
 function describeStandIn(world: object, text: string): void {
-  ctx(world).standIn = { text, built: STAND_INS[text] };
+  const built = STAND_INS[text];
+  assert.ok(built, `no stand-in is built in which ${text}`);
+  ctx(world).standIn = { text, built };
 }
 
 Given(re(`a stand-in in which (.+)`), function (broken: string) {
@@ -267,7 +269,6 @@ async function runChecking(world: object, item: string, behaviour: string): Prom
   const none = (why: string) => {
     c.nested = { selected: [], check, behaviour, scenarios: [], out: "", why, holds: [] };
   };
-  if (!s.built) return none(`the stand-in in which ${s.text} isn't built, so nothing ran`);
   if (!check || !feature) return none(`no step of #${item}'s is known to check ${behaviour}, so nothing ran`);
   const selected = scenariosChecking(feature, check);
   if (selected.length === 0) return none(`no scenario of ${feature} has a step that checks ${behaviour}`);
@@ -382,10 +383,6 @@ When(re(`the unit tests in "([^"]+)" run against it`), unit, async function (fil
   const s = c.standIn;
   assert.ok(s, "the scenario describes no stand-in");
   assert.ok(existsSync(join(repo, file)), `there's no ${file}`);
-  if (!s.built) {
-    c.unit = { file, behaviour: "", tests: [], out: "", why: `the stand-in in which ${s.text} isn't built, so no test ran` };
-    return;
-  }
   const out = await runTests(file, standInEnv(s.built, process.env));
   c.unit = { file, behaviour: "", tests: tapTests(out), out };
 });

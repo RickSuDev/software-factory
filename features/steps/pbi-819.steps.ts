@@ -84,25 +84,32 @@ function theStream(world: object) {
 
 Given("the stand-in API starts its answer to the event stream {int} milliseconds after the call comes", function (ms: number) {
   ctx(this).env.PBI819_API_START_AFTER_MS = String(ms);
+  assert.equal(ctx(this).env.PBI819_API_START_AFTER_MS, String(ms), "the scenario didn't keep when the stand-in API starts its answer");
 });
 
 Given("the stand-in API starts its answer to the event stream straight away", function () {
   ctx(this).env.PBI819_API_START_AFTER_MS = "0";
+  assert.equal(ctx(this).env.PBI819_API_START_AFTER_MS, "0", "the scenario didn't keep that the stand-in API starts its answer straight away");
 });
 
 Given("a BFF that closes the event stream to the API {int} milliseconds after its answer starts", function (ms: number) {
   ctx(this).env.PBI819_BFF_CLOSE_AFTER_MS = String(ms);
+  assert.equal(ctx(this).env.PBI819_BFF_CLOSE_AFTER_MS, String(ms), "the scenario didn't keep when the BFF closes the stream");
 });
 
 Given("the stand-in API ends the event stream {int} milliseconds after its answer starts", function (ms: number) {
   ctx(this).env.PBI819_API_END_AFTER_MS = String(ms);
+  assert.equal(ctx(this).env.PBI819_API_END_AFTER_MS, String(ms), "the scenario didn't keep when the stand-in API ends the stream");
 });
 
 // ---- When ----
 
 When("the test {string} runs", { timeout: RUN_LIMIT_MS + 10_000 }, async function (name: string) {
   const c = ctx(this);
-  c.run = await runTest(name, c.env);
+  const run = await runTest(name, c.env);
+  c.run = run;
+  assert.notEqual(run.code, null, `the run of "${name}" was killed after ${RUN_LIMIT_MS} ms:\n${run.out.slice(-3000)}`);
+  assert.ok(run.ok !== undefined, `the test "${name}" didn't run exactly once:\n${run.out.slice(-3000)}`);
 });
 
 // ---- Thens ----

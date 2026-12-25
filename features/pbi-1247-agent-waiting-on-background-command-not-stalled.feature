@@ -12,13 +12,16 @@ Feature: An agent that ends its turn to wait for a background command isn't fail
   running returns at once, and an agent call that is silent with no tool call open and no background command running
   is still failed as stalled once the stall timeout passes, as today.
   This item covers calls the cell didn't interrupt. A background test run is run by the cell itself (PBI 437), and a
-  call the cell interrupts goes on past the commands its agent left running (#1173). So the commands here are not test
-  runs, and no scenario starts a test run.
+  call the cell interrupts goes on past the commands its agent left running (#1173). So no scenario starts a real test
+  run. One scenario covers a test run the agent ran in the foreground, which Claude Code moved to the background once
+  it passed its 600-second limit for a foreground command, and the agent then ended its turn to wait. The cell doesn't
+  run that test run itself, and the scenario's command is a stand-in like the others.
   The scenarios run the cell engine with the cell's own agent call, `runAgent`, against a fake control plane, a fake
   repo and a fake agent process that stands in for the Agent SDK's query. As the real one does, the fake process sends
   its messages, its result message included, keeps its message stream open while a background command the agent
   started still runs, and tells the agent when such a command ends, which starts the agent's next turn in the same
-  session. The background commands are stand-ins, and each scenario sets how long one runs and how it ends. The stall
+  session. When a scenario says the fake process moves a foreground command to the background, it sends the messages
+  the Agent SDK sends when Claude Code does that, taken from the SDK's own types. The background commands are stand-ins, and each scenario sets how long one runs and how it ends. The stall
   check is the factory's, applied to the progress the cell reported. Time passes on one fake clock, which serves as both
   the factory's and the cell's, so no scenario waits for real minutes. When the fake clock has nothing left to run and
   a call still hasn't returned, "the cell runs Green" ends anyway, so a call that never returns fails a scenario on a
@@ -90,6 +93,19 @@ Feature: An agent that ends its turn to wait for a background command isn't fail
       And the stall check runs every minute until Green ends
       Then the cell didn't stop "npm run build"
       And Green's agent hears that "npm run build" ended
+      And Green's agent's next turn is in session "sess-green-1"
+      And no stall check recorded Green's attempt as failed
+      And Green's attempt ends with success
+
+    @ac-1 @ac-2
+    Scenario: A foreground test run that Claude Code moved to the background keeps the attempt alive, and the agent hears it ended
+      Given Green's agent runs "npm test" in the foreground, and the fake agent process moves it to the background after 10 minutes, as Claude Code does
+      And Green's agent's turn ends with its result message 11 minutes after Green started, while "npm test" still runs
+      And "npm test" ends with exit 0 14 minutes after Green's agent's turn ends
+      And Green's agent ends its stage with success 2 minutes after it hears that "npm test" ended
+      When the cell runs Green
+      And the stall check runs every minute until Green ends
+      Then Green's agent hears that "npm test" ended
       And Green's agent's next turn is in session "sess-green-1"
       And no stall check recorded Green's attempt as failed
       And Green's attempt ends with success

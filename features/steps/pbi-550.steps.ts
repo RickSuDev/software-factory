@@ -124,7 +124,7 @@ Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053 or @pb
   enter550(this);
 });
 
-/** Puts a scenario on this harness, as the Before does for the tags it names. #1209's Green after CI starts here. */
+/** Puts a scenario on this harness, as the Before does for the tags it names. #1209's Green after CI and #1150's Green scenarios run on it. */
 export function enter550(world: object): void {
   (world as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),

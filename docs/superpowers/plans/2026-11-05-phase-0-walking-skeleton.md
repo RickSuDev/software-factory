@@ -1595,6 +1595,29 @@ A task that touches one of them follows this section and does not restate it.
     then throws `NetworkError`,
     whose message is `<call> failed on a network or GitHub error after <n> tries: <last error>`.
     Any other failure is thrown at once.
+    - **A failing read of CI (#1150).**
+      In `waitForChecks`, a `NetworkError` from `api.checks` on a first wait,
+      the read of CI on a commit a stage pushed,
+      counts as CI still running,
+      whatever its last try got: a 5xx or no answer.
+      The wait for the other checks before a re-run (`rerunOnce`) passes the stage's first wait as `failing`,
+      so a read that fails there ends the claim under the same cap.
+      Before the cap it throws `CiRunning` with `failedRead`,
+      the `NetworkError`'s message,
+      so the attempt ends `stopped` with `ciPending`,
+      charging nothing,
+      and its message, sent ahead of the attempt's notes, names the call, the commit and the last answer.
+      The failed read is the cap's last read,
+      so past the cap `pendingCiQuestion` gets `failedRead`,
+      reads no `pendingChecks`,
+      and its question says the last read of CI on the commit failed with that answer.
+      Its `PendingCi` carries `readFailed`,
+      so the claim's exit reports the attempt `stopped`, not `failed`, with `questionFollows`,
+      before it sends `blocked`.
+      `POST /stage` then keeps the claim for the question, under a restart or a red main too,
+      and `GET /context` gives no `resume` to a claim it hands a CI wait.
+      A 400, a 409, a rate-limit refusal (#1167),
+      and a `NetworkError` from any other call go on as before.
     - **Cell API calls.**
       `httpCellApi` retries every call on a 5xx answer or a fetch that rejects,
       which covers a refused or reset connection and a try with no answer within `CALL_TIMEOUT_MS`,

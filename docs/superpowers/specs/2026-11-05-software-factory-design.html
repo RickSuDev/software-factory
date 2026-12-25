@@ -2515,7 +2515,13 @@ stateDiagram-v2
 
       and only CI still running then is asked about.
 
-      When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
+      CI counts as still running while a check suite on the commit that holds a check run hasn't completed, even when every check run listed so far has passed (#1175).
+
+      GitHub Actions lists a workflow's later jobs only once its first job ends, so in that gap the gate ends the attempt to wait for CI and the scheduler doesn't claim the item.
+
+      A suite that holds no check run, such as one an installed app opens and never runs, doesn't hold CI back, and a failed check run reads as failure whatever the suites say.
+
+      When no CI ran on the commit, none of the checks <code>dod.md</code> names did once every suite holding a run has completed, or its checks can't be read, the gate runs in the cell,
 
       as it does for a <code>dod.md</code> that names no CI check.</td>
       
@@ -3530,6 +3536,18 @@ stateDiagram-v2
 
       and this stage hands the PR back once its review passes (PBI 258).
 
+      An address attempt that carries findings from an earlier attempt, such as a failed Definition of Done line, still runs the PR addresser,
+
+      with each finding, and the judge's answers on a failed line, in its brief,
+
+      and posts nothing on the PR when no trusted comment waits.
+
+      It passes only when the Definition of Done check at its head passes every line that failed.
+
+      A line still failing there fails the attempt with its finding,
+
+      and once address's retries are spent the item moves to NeedsInput on a question that quotes the line and the judge's answers (#980).
+
       An address run whose agent runs passes only when the agent ends with the stage's completion result.
 
       When the agent ends any other way,
@@ -3729,6 +3747,10 @@ stateDiagram-v2
       The poller merges an In review or Needs input item's PR itself,
 
       with a squash merge at the head it read,
+
+      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker,
+
+      when it sends the message GitHub would write with the marker taken out, so CI still runs on main's commit (#1132),
 
       once GitHub reports the PR as <code>clean</code>,
 
@@ -4078,6 +4100,22 @@ Feature: Export invoices to CSV
 
     and fails the attempt the same way when it doesn't.
 
+    The commits a push adds lose any of GitHub's skip-CI markers from their messages first (#1132):
+
+    "[skip ci]", "[ci skip]", "[no ci]", "[skip actions]" or "[actions skip]", in any case, loses its brackets,
+
+    and a "skip-checks: true" trailer is dropped,
+
+    so a message that only quotes a marker doesn't stop CI on the branch.
+
+    Each such commit keeps its files, its authors and the rest of its message.
+
+    Commits already on GitHub, the branch's tip or any commit of main a base merge took in, keep their SHAs,
+
+    so the push stays a fast-forward,
+
+    and the cell reads CI on the commit it pushed.
+
     The self-reviewer is also told that the messages of commits already pushed aren't findings,
 
     and which commit is the last one pushed,
@@ -4196,9 +4234,15 @@ Feature: Export invoices to CSV
 
     and the note waits for the next pr-review, whose addresser gets it in its brief.
 
-    An address with no trusted review comment runs no agent,
+    An address with no trusted review comment runs no agent only when it carries no findings.
 
-    so its attempt says the findings it carried went unread.
+    One that carries findings,
+
+    a turned-down request's note or a failed Definition of Done line among them,
+
+    runs its addresser on them,
+
+    so no carried finding goes unread (#980).
 
     A request that names a file the stage didn't change,
 
@@ -4460,6 +4504,36 @@ Feature: Export invoices to CSV
 
     So a run that passes under that fault shows which way the news got past it.
 
+    Each run loads from <code>features/steps</code> only the step files the scenario needs, as a nested run does (#681).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Nested runs load only what they run.</b>
+
+    Some scenarios start a cucumber-js run inside them, a nested run, to check how other scenarios behave.
+
+    Each starts it through one shared helper, <code>nestedRun</code> in <code>src/bdd/nested-run.ts</code>,
+
+    which loads <code>features/support</code>, as every run does,
+
+    and from <code>features/steps</code> only the step files that define the steps of the scenarios it runs,
+
+    not the close to 300 others.
+
+    It reads the step files as text and loads none to choose:
+
+    a file that defines one of the steps, has a hook the scenarios' tags select, or defines a parameter type a chosen file uses is loaded.
+
+    A step no file defines still fails the run, which names it as undefined, as a run that loads every file does.
+
+    A step file that starts cucumber-js some other way is named, with its reason, in the helper's own list,
+
+    such as a step that checks <code>npm run bdd</code> itself.
+
+    And no scenario CI runs repeats one of the suite's own scenarios more than 3 times;
+
+    a repeat of 20 runs in a row is tagged <code>@local</code>, for the owner to run (#681).
+
     <span class="tag call">My call</span></li>
 
     <li><b>A coverage baseline for the suite.</b>
@@ -4708,6 +4782,12 @@ Feature: Export invoices to CSV
 
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
+    A step that sets no time limit of its own gets 60 seconds, not cucumber-js's default of 5 (#1190),
+
+    so a step that starts a worker or a nested run on a busy machine isn't ended with nothing wrong.
+
+    A step that sets its own limit keeps it.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,
@@ -4816,6 +4896,30 @@ Feature: Export invoices to CSV
     once a BFF has exited, its port is the machine's again,
 
     and a server another scenario starts beside the run may take it (PBI 829).
+
+    A scenario that runs the cell engine runs it in a real git repo:
+
+    a bare origin holding main, for a signed-off run the run's branch with its feature file, and a checkout cloned from it.
+
+    Each cucumber worker builds that starting repo once,
+
+    the first time a scenario asks for it,
+
+    and every such scenario runs in a copy of its own, origin and checkout both,
+
+    so a commit, a branch or an edit one scenario makes never reaches the next, even when it failed (PBI 1136).
+
+    The copy is made with file copies, so it starts no git process.
+
+    The cell's git reads HEAD from the checkout's files rather than starting <code>git rev-parse HEAD</code>,
+
+    and asks git only when the files don't say it plainly.
+
+    It skips the history check before a push, and the check before a stage's commit, when HEAD is already the branch's tip on origin.
+
+    So a scenario that resumes at Green, whose agent makes one commit, and goes on to open its PR,
+
+    starts 27 git processes between its setup and the engine, where it started 66 on main at b668862.
 
     Every worker writes into the one Cucumber Messages report,
 
@@ -9349,6 +9453,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     While that commit is older than the merge, nothing moves.
 
     Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
+
+    The worker keeps the first 2,000 lines of its output, stdout and stderr together, as well as its newest 20,000, oldest first and each line once, so a line it printed as it started still counts after a busy log (PBI 1128).
 
     The worker asks the route of the API's own app, which it builds in its own process, so the answer is the one the commit it runs gives.
 

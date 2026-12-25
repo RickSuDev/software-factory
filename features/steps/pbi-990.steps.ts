@@ -24,7 +24,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, appendFileSyn
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { DEADLOCK, missingFix, putBackWithoutFix, type WithoutFix } from "../../src/bdd/deadlock.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun as startNestedRun } from "../../src/bdd/nested-run.ts";
 import { cleanEnv, ctx as pbi390, run, runInScratch, scratchRepo, type Run } from "./pbi-390.steps.ts";
 import { describeOutcome, passed, runRegression, tally, testsFailed, testsRan, type Outcome } from "./pbi-649.steps.ts";
 
@@ -161,21 +161,9 @@ function readNested(report: string, name: string): { count: number; verdict?: st
 
 async function runNested(world: object): Promise<void> {
   const dir = scratchClone(world);
-  const report = join(dir, "reports", "pbi990.ndjson");
-  const bin = join(dir, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const args = [
-    bin,
-    "--import", "features/support/**/*.ts",
-    "--import", "features/steps/**/*.ts",
-    "--format", `message:${report}`,
-    "--format", "progress",
-    "--parallel", "1",
-    "--force-exit",
-    "--name", `^${escape(SCENARIO)}$`,
-    FEATURE,
-  ];
-  const out = await inNestedSlot(() => run(process.execPath, args, dir, cleanEnv(null), NESTED_LIMIT_MS));
-  const text = existsSync(report) ? readFileSync(report, "utf8") : "";
+  // The shared helper (#681) loads the step files the scenario needs and takes one of the suite's nested-run slots.
+  const out = await startNestedRun({ cwd: dir, paths: [FEATURE], args: ["--name", `^${escape(SCENARIO)}$`], env: cleanEnv(null), timeoutMs: NESTED_LIMIT_MS });
+  const text = out.report;
   const r = readNested(text, SCENARIO);
   console.log(`[pbi-990] "${SCENARIO}": ${out.stopped ? "killed at its time limit" : `exit ${out.status}`}, ${r.verdict ?? "not run"}${r.failure ? `: ${r.failure.split("\n")[0]}` : ""}`);
   ctx(world).nested = { out, report: text, verdict: r.verdict, failure: r.failure };

@@ -17,6 +17,7 @@
 //
 // PBI 419's step file defines "the two practice scenarios run one after the other in a single cucumber worker" and
 // "{string} is reported as failed" too. Those hand a scenario of this item's to runTwoPractices and practiceResult.
+// PBI 1136's scenarios use "{string} is reported as passed" too, which hands them to its step file.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -30,6 +31,7 @@ import { freePort } from "../../src/bdd/ports.ts";
 import { runEndCheck, type RunEnd } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { answers } from "./pbi-288.steps.ts";
+import { isPbi1136, reportedPassed } from "./pbi-1136.steps.ts";
 
 const repo = process.cwd();
 export const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
@@ -554,6 +556,8 @@ When("{string} runs in a single cucumber worker and ends", innerRun, async funct
 });
 
 Then("{string} is reported as passed", function (name: string) {
+  // PBI 1136's scenarios use this step too, for practice scenarios of their own.
+  if (isPbi1136(this)) return reportedPassed(this, name);
   const r = practiceResult(this, name);
   assert.equal(r.verdict, "green", `"${name}" is reported ${r.verdict}${r.reason ? `: ${r.reason}` : ""}`);
 });

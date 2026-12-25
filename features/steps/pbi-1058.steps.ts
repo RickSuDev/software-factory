@@ -35,6 +35,7 @@ import { ctx as dashCtx, text } from "./pbi-175.steps.ts";
 import { itemOf, newItem } from "./pbi-265.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { pbi1175 } from "./pbi-1175.steps.ts";
 
 const REPO = "acme/widgets";
 const REPO_URL = `https://github.com/${REPO}`;
@@ -154,6 +155,8 @@ When("the factory reads CI on commit {string}", long, async function (sha: strin
 });
 
 When(/^the factory reads CI on "([^"]+)"(?: again)?$/, long, async function (branch: string) {
+  // #1175 reads CI on a commit through the GitHub adapter on its stand-in for GitHub.
+  if (pbi1175.active(this)) return pbi1175.readCiOn(this, branch);
   assert.equal(branch, MAIN);
   await readCi(this);
 });

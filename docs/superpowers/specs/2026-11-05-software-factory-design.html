@@ -4778,7 +4778,9 @@ Feature: Export invoices to CSV
 
     When the 4th fails too, the run stops before any test, with a message that names the image and Docker's last error.
 
-    With <code>FACTORY_PG_BIN</code> set, as in a cell, the suite needs no image, so Docker is asked for nothing,
+    With <code>FACTORY_PG_BIN</code> set, as in a cell, the suite needs no image, so Docker is asked for nothing.
+
+    With <code>FACTORY_DB_TESTS=skip</code>, as on a machine with the <code>docker</code> command but no daemon, the DB tests are skipped and need no image, so Docker is asked for nothing there either,
 
     and on a machine with no <code>docker</code> command the fetch says so and lets the tests start.
 

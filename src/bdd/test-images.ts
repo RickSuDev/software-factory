@@ -4,8 +4,9 @@
 // PATH, whether the machine has each image in TEST_IMAGES, and downloads only those it lacks. A failed download is
 // tried again after a wait longer than the one before, up to TRIES tries in all. When the last try fails too, the fetch
 // exits with an error that names the image and Docker's last error, so no test runs. With FACTORY_PG_BIN set, as in a
-// cell, the suite needs no image, and Docker is asked for nothing. On a machine with no `docker` command at all, the
-// fetch says so and lets the tests start, since a test that needs Docker fails there on its own.
+// cell, the suite needs no image, and Docker is asked for nothing. The same holds with FACTORY_DB_TESTS=skip, which
+// skips the DB tests on a machine with the `docker` command but no daemon. On a machine with no `docker` command at
+// all, the fetch says so and lets the tests start, since a test that needs Docker fails there on its own.
 //
 // Its waits go through a clock. When CLOCK_ENV names a file, as in #1197's scenarios, each wait appends its length in
 // milliseconds to that file, as a line of its own, and returns at once, so no scenario waits in real time.

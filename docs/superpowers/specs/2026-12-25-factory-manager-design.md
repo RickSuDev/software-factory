@@ -1,6 +1,6 @@
 # Factory manager design
 
-Epic: #1228. Written 25 December 2026. Status: waiting for the Product Owner's approval. Nothing here is built.
+Epic: #1228. Written 25 December 2026. Status: the Product Owner answered both open questions on 25 December, and the build plan comes next. Nothing here is built.
 
 "The owner" below is the Product Owner. "The watching session" is the Claude Code session that watches the Floor today and signs in as the owner. Lines marked **My call** are the author's proposals. Everything under "What the owner decided" is the owner's.
 
@@ -102,11 +102,11 @@ The tools use the functions the API already uses, such as `decide()` in `src/con
 
 - `decide()` lets only a Product Owner sign off scenarios, so it has to accept the manager for the groups the owner has turned on.
 - `decide()`, `approveRuleChange()` and `changeSetting()` save every decision as made by a `human`. They need a third kind of actor, so the history names the manager and never the owner.
-- Nothing sets an item's priority on the board or approves a PR today.
+- Nothing in the factory sets an item's priority on the board or approves a PR today.
 
 **Limits are in code, not in the prompt.** The manager's role can't use the kill switch, change its own rules, budget or measures, discard a collection, or turn on its own powers. A rule change that touches any of these waits for the owner.
 
-**The manager can't approve a change to itself.** These places are protected: the manager's section of the spec, `policy/manager.md` with its rules and measures, `src/manager/`, the migrations for its tables, and the code that checks these limits. Code compares each PR's changed files with that list. A PR that touches one needs the owner's approval, even when its item has no rules section. **My call.**
+**The manager can't approve a change to itself.** These places are protected: the manager's section of the spec, `policy/manager.md` with its rules and measures, `src/manager/`, the migrations for its tables, and the code that checks these limits. Code compares each PR's changed files with that list. A PR that touches one needs the owner's own approval, even when its item has no rules section. The reviewer only comments on such a PR, because its approval would carry the owner's name. **My call.**
 
 **Outside text is data.** Issues, PRs, comments and logs reach the agent fenced, as they reach other agents today (`src/core/fence.ts`). The repo is public, so anyone can write some of that text. The fixed tools and the limits in code are the real protection, because a fence can fail.
 
@@ -199,11 +199,19 @@ The owner turns on the manager's powers one group at a time:
 
 The Floor suggests a group once at least 19 of the last 20 decisions in it match. The owner can turn a group off at any time.
 
-## The second PR review
+## PR reviews, approvals and merges
 
-The factory reviews each PR in its `pr-review` stage. The watching session then starts another reviewer, which reads the PR with fresh eyes, opens a thread for each finding, and checks each fix until it approves. On 25 December it raised 8 findings on #1206 and 8 on #1195, and the factory fixed all of them before merging.
+**The owner decided.** The manager approves a PR with the owner's GitHub account, through the `/review-until-merged` skill, and merges it once it's approved.
 
-This continues as a new stage after `pr-review`, in its own cell, for every PR. Its approval is evidence for the manager and never merges a PR by itself. **My call.**
+This is how PRs merge today. The factory's own app reviews each PR in its `pr-review` stage. The watching session then runs the skill, whose reviewer reads the PR with fresh eyes, opens a thread for each finding and checks each fix. When nothing is open, it approves as the owner. The factory's app then merges, once GitHub reports the PR clean and every Definition of Done line is ticked (`mergeBlocker` in `src/watcher/merge.ts`). On 25 December the reviewer raised 8 findings on #1206 and 8 on #1195, and the factory fixed all of them first.
+
+With the manager:
+
+- The manager starts one reviewer for each PR that reaches InReview. It runs the skill in its own cell and holds no WIP slot, because the item is only waiting. **My call.**
+- The skill's reviewer instructions move into the repo, so the cell and the owner's machine use the same text. **My call.**
+- The cell never holds the owner's GitHub token. It runs code from the PR, so it sends its findings and its verdict to the manager's code, which posts them. That code approves only the commit the reviewer read. **My call.**
+- The factory's app still does the merge, under the same checks as today.
+- GitHub shows these approvals under the owner's name. The Floor shows each one as the manager's, with Reverse.
 
 ## Logs
 
@@ -219,7 +227,7 @@ Each item below quotes its own Before and After text.
 
 - **Spec §2.** The manager orders the backlog and files items, which "Writing or ordering the backlog. The Product Owner keeps that." rules out today.
 - **Spec §5.** Who can sign off scenarios, answer questions and approve rule changes.
-- **Spec §6.** The new review stage, and whether the manager can approve a PR. Today the factory's app can't approve one, "which keeps an agent out of every human slot".
+- **Spec §6.** The second review, and the manager's approval with the owner's account. Today the spec keeps the factory's app from approving a PR, "which keeps an agent out of every human slot".
 - **Spec §8.** The Floor's new section, the `manager` role and Reverse.
 - **Spec §4, §10, §11 and §12.** The new service, how it fails, how it runs and its tables.
 
@@ -233,7 +241,7 @@ Each item below quotes its own Before and After text.
 6. Add the `manager` service with its agent, brief and reading tools, in trial.
 7. Build the Flow tools, restarts included, for the owner to turn on.
 8. Build the Items tools.
-9. Add the second PR review as a stage.
+9. Let the manager start the second PR review, in a cell.
 10. Build the Settings and merges tools, and then the Rules tools.
 11. Add the morning and evening reports.
 12. Add lessons, and join the Retro's repeated follow-ups.
@@ -246,7 +254,7 @@ Pieces 1 to 5 help the owner before the agent exists. Piece 3 also starts the co
 - Whether the saved conversation uses the SDK's `sessionStore`, which is marked alpha in 0.3.318, or the transcript upload that cells use
 - Which model and effort the agent runs at, as long as each call's tokens and cost are recorded
 
-## Questions for the owner
+## What the owner answered
 
-1. **PR approvals.** GitHub needs one approving review before a PR merges, and the factory's app can't give one, by design. Should the manager be able to approve and merge PRs once you turn that group on? It would need its own GitHub App, which only you can create.
-2. **The trial.** Are you happy to start with it, and with 19 of the last 20 decisions as the mark for each group?
+1. **PR approvals.** The manager approves PRs with the owner's account through `/review-until-merged`, and merges them once approved.
+2. **The trial.** Yes, with 19 of the last 20 decisions as the mark for each group.

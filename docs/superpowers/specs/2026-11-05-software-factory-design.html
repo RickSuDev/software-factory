@@ -4790,6 +4790,30 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Fetching the suite's Docker images first.</b>
+
+    <code>npm test</code> and <code>npm run bdd</code> first run <code>scripts/fetch-test-images.ts</code> (#1197),
+
+    which downloads every Docker image the suite uses, <code>postgres:17</code> and Testcontainers' reaper, before the first test starts,
+
+    so one bad answer from Docker Hub can't fail a single test and turn main red.
+
+    An image the machine already has isn't downloaded again.
+
+    A failed download is tried again after 5, then 10, then 20 seconds, 4 tries in all.
+
+    One still running after 10 minutes is stopped and counts as failed.
+
+    When the 4th fails too, the run stops before any test, with a message that names the image and Docker's last error.
+
+    With <code>FACTORY_PG_BIN</code> set, as in a cell, the suite needs no image, so Docker is asked for nothing.
+
+    With <code>FACTORY_DB_TESTS=skip</code>, as on a machine with the <code>docker</code> command but no daemon, the DB tests are skipped and need no image, so Docker is asked for nothing there either,
+
+    and on a machine with no <code>docker</code> command the fetch says so and lets the tests start.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Running the suite in parallel.</b>
 
     <code>npm run bdd</code> runs the scenarios in cucumber-js's own parallel workers (PBI 390),
@@ -4813,6 +4837,8 @@ Feature: Export invoices to CSV
     The suite's parallel rule starts it only when no other scenario runs,
 
     and starts no other while it runs.
+
+    The suite queues the <code>@serial</code> scenarios last.
 
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
@@ -4994,6 +5020,66 @@ Feature: Export invoices to CSV
     so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
 
     A server another run, or no run, started is in no registry of this run's, so it keeps running.
+
+    The full suite stays under a cell's 4 GiB (#661).
+
+    A scenario that starts a nested suite or factory run,
+
+    such as a run of <code>bdd:repeat</code> or the workers of #157's own standby-takeover scenarios,
+
+    runs it in a child process of its own,
+
+    started with an explicit heap cap of 1536 MiB, below 4 GiB,
+
+    whatever cap the test process itself was started with.
+
+    That process has exited by the time its scenario finishes:
+
+    one still running then is killed, and its scenario fails, naming it.
+
+    Other features' scenarios that start workers through #157's steps, as #158's, #435's, #581's, #582's, #798's and #377's do,
+
+    still start them in the test process, as a call, not as a nested run:
+
+    their faults patch the test process's own <code>pg.Client</code> or hand each worker a synchronous function of the test process,
+
+    which a child process can't share.
+
+    The test faults that #157's own scenarios run under are set in the worker host, where its workers run:
+
+    #376's first-keeps-working and #435's late lock-loss notice, both at once when a run sets both,
+
+    and #396's real-timer record, which the host loads before any factory code.
+
+    A run with the late notice fails when the notice never reached the first worker's lock client,
+
+    or when that client heard of the loss sooner than the delay set.
+
+    A nested run killed by a signal, as the out-of-memory killer kills a process, or one that runs out of heap,
+
+    fails only its own scenario.
+
+    While a nested run runs, it says every 2 minutes that it is still running, naming its process and its scenario,
+
+    so the run's watchdog doesn't read a long nested run as a stalled suite.
+
+    The harness reads the test process's resident memory just before and just after each scenario,
+
+    and a scenario that started a nested run and grew it by more than 384 MiB fails, naming the threshold, the increase and the scenario.
+    On GitHub Actions, as with the budget below, the run reports that growth without failing the scenario, unless the run is given a budget of its own.
+
+    The increase leaves out what the other worker threads' own isolates grew by over the scenario, since their scenarios grow the same process at the same time,
+    and over a scenario that ran for minutes on a CI runner their growth alone went past the threshold.
+
+    The run samples the resident memory of the test process and its child processes together while it runs,
+
+    each child counted by its share of the pages it shares with other processes, as a cell's memory limit counts each page once,
+
+    and records the peak, the scenarios running at the peak, and each scenario's growth and nested runs in <code>reports/bdd-memory.json</code>.
+
+    A run whose peak reaches the suite's memory budget, 3584 MiB, fails, naming the budget, the peak and the scenarios at the peak.
+
+    On GitHub Actions, whose runners have more memory than a cell, the run reports that without failing.
 
     A run never hangs silently (#649).
 

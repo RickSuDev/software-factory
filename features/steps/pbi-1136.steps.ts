@@ -345,6 +345,8 @@ function cleanEnv(): NodeJS.ProcessEnv {
  * started it, the directory it ran in, its physical path, and its arguments, split by \x1f. It runs the real git with $PBI1136_IN_GIT set, so a git process that
  * git itself starts through PATH, such as a newer git's background maintenance, is marked, and isn't counted (#1232).
  * The whole line goes in one write, so lines that git processes started at once write don't run into each other.
+ * The milliseconds are cut from `%N`, since the `date` of Ubuntu 26.04, uutils 0.10.0, drops the leading zeros of `%3N`:
+ * a process that started 4 ms into a second was logged at 421 ms, so it fell outside its scenario's window (#1232).
  */
 function gitStandIn(bin: string): void {
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -353,7 +355,7 @@ function gitStandIn(bin: string): void {
   const file = join(bin, "git");
   writeFileSync(
     file,
-    `#!/bin/sh\nline="$(date +%s%3N)$(printf '\\037%s' "\${PBI1232_LEFT_RUNNING:-}" "\${PBI1136_SCENARIO:-}" "\${PBI1136_IN_GIT:+1}" "$(pwd -P)" "$@")"\nprintf '%s\\n' "$line" >> "$PBI1136_GIT_LOG"\nPBI1136_IN_GIT=1 exec ${JSON.stringify(real)} "$@"\n`,
+    `#!/bin/sh\nns="$(date +%s%N)"\nline="\${ns%??????}$(printf '\\037%s' "\${PBI1232_LEFT_RUNNING:-}" "\${PBI1136_SCENARIO:-}" "\${PBI1136_IN_GIT:+1}" "$(pwd -P)" "$@")"\nprintf '%s\\n' "$line" >> "$PBI1136_GIT_LOG"\nPBI1136_IN_GIT=1 exec ${JSON.stringify(real)} "$@"\n`,
   );
   chmodSync(file, 0o755);
 }

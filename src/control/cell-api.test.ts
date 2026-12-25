@@ -11,7 +11,7 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { cellApi, PUSH_FAILURES_TO_FAIL, runToken } from "./cell-api.ts";
+import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -2052,4 +2052,15 @@ describe("cell API", dbTest, () => {
     assert.equal(shown?.closed, true);
     assert.ok(!shown?.labels.includes("factory:in-progress"));
   });
+});
+
+test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and rejects a malformed report", () => {
+  assert.deepEqual(
+    rateLimitReportOf({ status: 429, headers: { "Retry-After": "300", "x-ratelimit-remaining": 0, "set-cookie": "x" }, message: "API rate limit exceeded" }),
+    { status: 429, headers: { "retry-after": "300", "x-ratelimit-remaining": "0" }, message: "API rate limit exceeded" },
+  );
+  assert.throws(() => rateLimitReportOf({ status: "429", headers: {} }), /status must be an HTTP status/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: [] }), /headers must map/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: { "retry-after": {} } }), /headers must map/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
 });

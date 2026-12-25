@@ -1,0 +1,79 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { RateLimitedCall } from "../../cell/retry.ts";
+import { cellRepoHost } from "./repo-host.ts";
+import type { CellPacing } from "./cell-pacing.ts";
+
+const at = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00Z`);
+
+/** A cell's repo host on a fake cell API and a fake GitHub, on a clock the test moves; sleeps move it at once. */
+function cell(opts: { hold?: () => Date | null; refuse?: { status: number; headers: Record<string, string>; message: string } } = {}) {
+  const t = { now: at("14:20"), sent: [] as string[], reports: [] as unknown[], sleeps: [] as number[] };
+  let refuse = opts.refuse;
+  const api: CellPacing["api"] = {
+    rateLimitHold: async () => {
+      const until = opts.hold?.() ?? null;
+      return until && until > t.now ? { until: until.toISOString(), remaining: 0, limit: 5000 } : null;
+    },
+    reportRateLimit: async (a) => void t.reports.push(a),
+  };
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    t.sent.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    if (refuse) {
+      const r = refuse;
+      refuse = undefined;
+      return new Response(JSON.stringify({ message: r.message }), { status: r.status, headers: { "content-type": "application/json", ...r.headers } });
+    }
+    const body = url.pathname.endsWith("/reviews") ? (init?.method === "POST" ? { id: 1 } : []) : { number: 57, state: "open", merged: false, mergeable: true, head: { sha: "abc" } };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof globalThis.fetch;
+  const host = cellRepoHost(async () => "ghs_test", {
+    api, fetch, now: () => t.now, log: () => {},
+    sleep: async (ms) => {
+      t.sleeps.push(ms);
+      t.now = new Date(t.now.getTime() + ms);
+    },
+  });
+  return { t, host };
+}
+
+test("#1166: with no hold, the cell's read of its PR reaches GitHub", async () => {
+  const { t, host } = cell();
+  assert.equal((await host.prState("acme/widgets", 57, [])).open, true);
+  assert.deepEqual(t.sent, ["GET /repos/acme/widgets/pulls/57", "GET /repos/acme/widgets/pulls/57/reviews"]);
+});
+
+test("#1166: under a hold longer than a minute, a read sends GitHub nothing and stops the attempt until the hold's time", async () => {
+  const { t, host } = cell({ hold: () => at("14:30") });
+  await assert.rejects(host.prState("acme/widgets", 57, []), (e: unknown) => e instanceof RateLimitedCall && e.resetAt.getTime() === at("14:30").getTime());
+  assert.deepEqual(t.sent, []);
+});
+
+test("#1166: a read waits out a hold of a minute or less, then goes", async () => {
+  const { t, host } = cell({ hold: () => new Date(at("14:20").getTime() + 30_000) });
+  assert.equal((await host.prState("acme/widgets", 57, [])).open, true);
+  assert.deepEqual(t.sleeps, [30_000]);
+});
+
+test("#1166: a write waits out a long hold and is sent once after it", async () => {
+  const { t, host } = cell({ hold: () => at("14:30") });
+  await host.postReview({ repo: "acme/widgets", prNumber: 57, commitSha: "abc", body: "ok", comments: [] });
+  assert.deepEqual(t.sent, ["POST /repos/acme/widgets/pulls/57/reviews"]);
+  assert.equal(t.now.getTime(), at("14:30").getTime());
+});
+
+test("#1166: a refusal GitHub gives the cell is reported to the cell API and held by the cell itself", async () => {
+  const { t, host } = cell({ refuse: { status: 429, headers: { "retry-after": "300" }, message: "API rate limit exceeded" } });
+  await assert.rejects(host.prState("acme/widgets", 57, []), (e: unknown) => e instanceof RateLimitedCall && e.resetAt.getTime() === at("14:25").getTime());
+  assert.deepEqual(t.reports, [{ status: 429, headers: { "retry-after": "300", "content-type": "application/json" }, message: "API rate limit exceeded" }]);
+  // The cell API answers no hold here, so the cell keeps to its own.
+  await assert.rejects(host.prState("acme/widgets", 57, []), RateLimitedCall);
+  assert.equal(t.sent.length, 1);
+});
+
+test("#1166: a cell API that can't be asked leaves the cell to its own holds", async () => {
+  const { t, host } = cell({ hold: () => { throw new Error("cell API down"); } });
+  assert.equal((await host.prState("acme/widgets", 57, [])).open, true);
+  assert.equal(t.sent.length, 2);
+});

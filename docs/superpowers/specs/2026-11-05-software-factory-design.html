@@ -9896,6 +9896,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
+    A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).
+    A cell can't reach the database, so it learns of a hold, and reports one, only through the cell API: before each request it asks the cell API for the hold its installation keeps to, whichever part of the factory GitHub announced it to.
+    While one stands the cell sends GitHub nothing for the installation: a read waits out a hold of a minute or less and, for a longer one, stops the stage attempt as a refused call does, and a write waits the hold out and then goes once.
+    A refusal GitHub gives the cell is reported to the cell API, which keeps it as a hold and saves it, so the worker's board poll and CI reads, and the scheduler's claims, wait it out too.
+    The cell is untrusted, so a hold a cell reports lasts at most an hour from its report, whatever reset or <code>retry-after</code> it names.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
     It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
 

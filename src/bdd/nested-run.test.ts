@@ -1,11 +1,12 @@
-// runNested's coordinator time limit (#695). Each test runs a small stand-in for cucumber-js: a script whose main
+// The shared nested-run helper (#681): the arguments it gives cucumber-js, and its coordinator time limit (#695).
+// Each time-limit test runs a small stand-in for cucumber-js: a script whose main
 // thread starts worker threads, as cucumber-js's coordinator does with --parallel, and then ends, or keeps running.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
-import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, NestedRunUnfinished, runNested } from "./nested-run.ts";
+import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, nestedArgs, nestedRun, NestedRunUnfinished, WITHOUT_HELPER } from "./nested-run.ts";
 import { running } from "./scenario-processes.ts";
 import { REGISTRY_ENV } from "../store/test-db-registry.ts";
 
@@ -41,31 +42,28 @@ for (let i = 0; i < ${o.workers}; i++) {
   return file;
 }
 
-const run = (files: string[], tags?: string) => ({
-  files,
-  args: [...files, ...(tags ? ["--tags", tags] : [])],
-  cwd: scratch,
-  env: process.env,
-});
+/** A nested run of the stand-in `bin` over `files`, outside the suite's nested-run slots. */
+const run = (bin: string, files: string[], tags?: string) =>
+  nestedRun({ bin, cwd: scratch, paths: files, args: tags ? ["--tags", tags] : [], env: process.env, slot: false });
 
 test("a coordinator that ends within the time limit once its workers have exited isn't killed", async () => {
   NESTED_RUN_LIMITS.coordinatorMs = 1_000;
-  const r = await runNested(coordinator({ workers: 2, workerMs: 50, afterMs: 200 }), run(["a.feature"]));
-  assert.equal(r.code, 0);
+  const r = await run(coordinator({ workers: 2, workerMs: 50, afterMs: 200 }), ["a.feature"]);
+  assert.equal(r.status, 0);
   assert.equal(r.signal, null);
 });
 
 test("workers that run past the time limit aren't cut short", async () => {
   NESTED_RUN_LIMITS.coordinatorMs = 200;
-  const r = await runNested(coordinator({ workers: 1, workerMs: 800, afterMs: 0 }), run(["a.feature"]));
-  assert.equal(r.code, 0);
+  const r = await run(coordinator({ workers: 1, workerMs: 800, afterMs: 0 }), ["a.feature"]);
+  assert.equal(r.status, 0);
 });
 
 test("a coordinator still running past the time limit after its workers have exited is killed, and the run named", async () => {
   NESTED_RUN_LIMITS.coordinatorMs = 300;
   const began = Date.now();
-  const error = await runNested(coordinator({ workers: 2, workerMs: 50, afterMs: "never" }), run(["one.feature", "two.feature"], "not @local")).then(
-    () => assert.fail("runNested returned"),
+  const error = await run(coordinator({ workers: 2, workerMs: 50, afterMs: "never" }), ["one.feature", "two.feature"], "not @local").then(
+    () => assert.fail("nestedRun returned"),
     (e: unknown) => e,
   );
   assert.ok(error instanceof NestedRunUnfinished, String(error));
@@ -80,7 +78,7 @@ test("a coordinator still running past the time limit after its workers have exi
 
 test("the processes the coordinator started are killed with it", async () => {
   NESTED_RUN_LIMITS.coordinatorMs = 200;
-  const error = (await runNested(coordinator({ workers: 1, workerMs: 50, afterMs: "never", child: true }), run(["a.feature"])).catch((e: unknown) => e)) as NestedRunUnfinished;
+  const error = (await run(coordinator({ workers: 1, workerMs: 50, afterMs: "never", child: true }), ["a.feature"]).catch((e: unknown) => e)) as NestedRunUnfinished;
   assert.ok(error instanceof NestedRunUnfinished, String(error));
   const pid = Number(/child (\d+)/.exec(error.result.out)?.[1]);
   assert.ok(pid > 0, error.result.out);
@@ -90,17 +88,49 @@ test("the processes the coordinator started are killed with it", async () => {
 
 test("a coordinator that starts no worker has no time limit", async () => {
   NESTED_RUN_LIMITS.coordinatorMs = 100;
-  const r = await runNested(coordinator({ workers: 0, workerMs: 0, afterMs: 0 }), run(["a.feature"]));
+  const r = await run(coordinator({ workers: 0, workerMs: 0, afterMs: 0 }), ["a.feature"]);
   // With no worker, nothing ends the stand-in but its own event loop running dry.
-  assert.equal(r.code, 0);
+  assert.equal(r.status, 0);
 });
 
 test("a nested run records its test servers in a registry of its own inside the run's, removed once it ends", async () => {
   const outer = mkdtempSync(join(scratch, "registry-"));
   const bin = join(scratch, "registry.mjs");
   writeFileSync(bin, `console.log("registry " + process.env.${REGISTRY_ENV});`);
-  const r = await runNested(bin, { ...run(["a.feature"]), env: { ...process.env, [REGISTRY_ENV]: outer } });
+  const r = await nestedRun({ bin, cwd: scratch, paths: ["a.feature"], env: { ...process.env, [REGISTRY_ENV]: outer }, slot: false });
   const nested = /registry (\S+)/.exec(r.out)?.[1] ?? "";
   assert.ok(nested.startsWith(`${outer}/`), r.out);
   assert.equal(existsSync(nested), false);
+});
+
+test("a nested run loads features/support and the chosen step files, in one worker, with its report in the file given", () => {
+  const args = nestedArgs({ cwd: "/repo", paths: ["features/a.feature"], args: ["--name", "^A$"] }, ["features/steps/a.steps.ts"], "/tmp/r.ndjson");
+  assert.deepEqual(args, [
+    "--import", "features/support/**/*.ts",
+    "--import", "features/steps/a.steps.ts",
+    "--format", "message:/tmp/r.ndjson",
+    "--format", "progress",
+    "--parallel", "1",
+    "--force-exit",
+    "--name", "^A$",
+    "features/a.feature",
+  ]);
+});
+
+test("a caller's own --parallel and stdout --format win, and its further imports are loaded", () => {
+  const args = nestedArgs({ cwd: "/repo", paths: [], args: ["--parallel", "2", "--format", "summary"], imports: ["/tmp/practice.steps.mjs"] }, [], "/tmp/r.ndjson");
+  assert.deepEqual(args, [
+    "--import", "features/support/**/*.ts",
+    "--import", "/tmp/practice.steps.mjs",
+    "--format", "message:/tmp/r.ndjson",
+    "--force-exit",
+    "--parallel", "2", "--format", "summary",
+  ]);
+});
+
+test("every place the helper's list names is a step file, with a reason", () => {
+  for (const w of WITHOUT_HELPER) {
+    assert.match(w.file, /^features\/steps\/[\w.-]+\.ts$/);
+    assert.ok(w.reason.split(/\s+/).length >= 5, `${w.file} gives no reason`);
+  }
 });

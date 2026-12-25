@@ -1,7 +1,7 @@
 // Step definitions for features/pbi-695-nested-run-coordinator-hang.feature.
 //
 // A nested run is started the way PBI 396's steps start theirs: through its runSuite, which runs cucumber-js as
-// `npm run bdd` does through src/bdd/nested-run.ts's runNested. "A scenario starts ..." is this file's stand-in for a
+// `npm run bdd` does through src/bdd/nested-run.ts's nestedRun. "A scenario starts ..." is this file's stand-in for a
 // scenario of the suite's own: it runs the nested runs one after another, as a step would, and its failure is the
 // first error one of them throws. "The coordinator time limit is N seconds" sets NESTED_RUN_LIMITS.coordinatorMs, and
 // an After hook puts it back.

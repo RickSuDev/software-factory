@@ -1,96 +1,260 @@
-// A nested cucumber run: cucumber-js started by one of the suite's own steps, over other scenarios, as PBI 396's steps
-// start PBI 157's, PBI 158's and PBI 376's (#695). The process the step starts is the run's coordinator; with
-// --parallel, its workers are threads of that process that the coordinator hands scenarios to.
+// The shared helper that starts a nested run (#681): a cucumber-js run a step starts inside a scenario, to check how
+// other scenarios behave. It runs the given feature files or scenarios from `cwd` with every file under
+// features/support, as every run loads, and from features/steps only the step files that define the steps of the
+// scenarios it runs, and gives back the run's exit code, its output and its Cucumber Messages report.
 //
-// Once every worker of a nested run has exited, its coordinator has NESTED_RUN_LIMITS.coordinatorMs to end. A
-// coordinator still running when that time passes is killed, with every process under it, and runNested fails with
-// a NestedRunUnfinished that names the run by the feature files and tags it was started with. A run whose workers are
-// still running isn't killed for it, and a coordinator that ends within the time limit isn't killed.
+// Every place in the suite's step files that starts cucumber-js, through its bin, `npx cucumber-js`, `npm run bdd`,
+// `npm run bdd:repeat` or `npm run coverage`, in its own code or through a function another step file exports, goes through nestedRun, apart
+// from the places WITHOUT_HELPER lists by name, each with its reason, such as a step that checks `npm run bdd` itself.
+//
+// The run is cucumber-js's bin, started as `npm run bdd` starts it (src/bdd/run.ts): from `cwd`, with every file under
+// features/support, and from features/steps only what src/bdd/step-files.ts chooses for the scenarios the run selects.
+// It runs in one worker unless the arguments say otherwise, with --force-exit, writes its Cucumber Messages report to a
+// temp file it reads back, and prints progress. It's started in a process group of its own, so its time limit kills
+// everything under it. It takes one of the suite's nested-run slots (features/support/nested-runs.ts) unless told not
+// to, so a caller that holds one already doesn't wait on itself.
+//
+// Once every worker of a nested run has exited, its coordinator, the cucumber-js process the helper starts, whose
+// --parallel workers are threads of its own, has NESTED_RUN_LIMITS.coordinatorMs to end (#695). A coordinator still
+// running when that time passes is killed, with every process under it, and nestedRun fails with a NestedRunUnfinished
+// that names the run by the feature files and tags it was started with. A run whose workers are still running isn't
+// killed for it, and a coordinator that ends within the time limit isn't killed. The run's test servers go in a
+// registry of its own, and those its scenarios left running are stopped once it has ended.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inNestedSlot } from "../../features/support/nested-runs.ts";
 import { PROBE_FD } from "./nested-run-probe.ts";
 import { running } from "./scenario-processes.ts";
+import { stepFilesFor } from "./step-files.ts";
 import { descendants } from "./watchdog.ts";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 
 const PROBE = fileURLToPath(new URL("./nested-run-probe.ts", import.meta.url));
 
+/** What to run, and where. */
+export type NestedRunOptions = {
+  /** The directory the run starts in, the repo or a scratch copy of it. */
+  cwd: string;
+  /** The feature files, or `file:line` scenarios, to run, relative to `cwd`. */
+  paths: string[];
+  /** Further cucumber-js arguments, such as `--tags` or `--name`. */
+  args?: string[];
+  /** The run's environment; the helper's caller's process environment when unset. */
+  env?: NodeJS.ProcessEnv;
+  /** How long the run may take before it's killed, with everything it started. */
+  timeoutMs?: number;
+  /** Further support or step files to load, outside features/steps, relative to `cwd`, such as a practice step file. */
+  imports?: string[];
+  /** Whether the run takes one of the suite's nested-run slots; true when unset. */
+  slot?: boolean;
+  /** The cucumber-js bin to start; the one under `cwd`'s node_modules when unset. A test sets a stand-in. */
+  bin?: string;
+};
+
+/** How long a run may take when its caller sets no limit. */
+export const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+
 /** How long a nested run's coordinator has to end once its workers have all exited, unless a test sets less. */
 export const DEFAULT_COORDINATOR_MS = 60_000;
 
-/** The coordinator time limit runNested applies. A test may set it, and puts it back once its scenario ends. */
+/** The coordinator time limit nestedRun applies. A test may set it, and puts it back once its scenario ends. */
 export const NESTED_RUN_LIMITS = { coordinatorMs: DEFAULT_COORDINATOR_MS };
 
+/** A finished nested run. */
 export type NestedRun = {
-  /** The feature files the run was started with. */
-  files: string[];
-  /** cucumber-js's whole argument list, files included. */
-  args: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
+  /** cucumber-js's exit code, null when it was killed. */
+  status: number | null;
+  /** The signal that ended it, if one did. */
+  signal: NodeJS.Signals | null;
+  /** Whether the run was killed at its time limit. */
+  stopped: boolean;
+  /** Its stdout and stderr together. */
+  out: string;
+  /** Its Cucumber Messages report, as ndjson. */
+  report: string;
+  /** The step files under features/steps it loaded, relative to `cwd`. */
+  stepFiles: string[];
 };
-
-export type NestedResult = { code: number | null; signal: NodeJS.Signals | null; out: string };
 
 /** The failure of a nested run whose coordinator was still running past its time limit after its workers had all exited. */
 export class NestedRunUnfinished extends Error {
   override name = "NestedRunUnfinished";
-  /** How the killed coordinator ended, and all it printed. */
-  readonly result: NestedResult;
-  constructor(message: string, result: NestedResult) {
+  /** How the killed coordinator ended, all it printed and the report it wrote. */
+  readonly result: NestedRun;
+  constructor(message: string, result: NestedRun) {
     super(message);
     this.result = result;
   }
 }
 
 /** The nested run as its failure names it: its feature files, and the tags it was started with. */
-export function describeRun(run: NestedRun): string {
-  const at = run.args.lastIndexOf("--tags");
-  const tags = at >= 0 && at + 1 < run.args.length ? ` with --tags "${run.args[at + 1]}"` : "";
-  return `the nested cucumber run of ${run.files.join(" ")}${tags}`;
+export function describeRun(options: Pick<NestedRunOptions, "paths" | "args">): string {
+  const args = options.args ?? [];
+  const at = args.lastIndexOf("--tags");
+  const tags = at >= 0 && at + 1 < args.length ? ` with --tags "${args[at + 1]}"` : "";
+  return `the nested cucumber run of ${options.paths.join(" ")}${tags}`;
 }
 
 const seconds = (ms: number) => `${Number((ms / 1_000).toFixed(3))} seconds`;
 
-/**
- * Runs cucumber-js's bin with `run.args`, and gives back how it ended and all it printed. Once every worker the
- * coordinator started has exited, it has NESTED_RUN_LIMITS.coordinatorMs to end; if it hasn't, it's killed with every
- * process under it, and this rejects with a NestedRunUnfinished naming the run. The test servers its scenarios left
- * running are stopped once it has ended.
- */
-export async function runNested(bin: string, run: NestedRun): Promise<NestedResult> {
-  const limitMs = NESTED_RUN_LIMITS.coordinatorMs;
+/** A place in a step file that starts a nested run without the helper, and why. */
+export type WithoutHelper = { file: string; reason: string };
+
+/** The places that start a nested run without the helper, each a step file under features/steps, with its reason. */
+export const WITHOUT_HELPER: WithoutHelper[] = [
+  {
+    file: "features/steps/pbi-89.steps.ts",
+    reason: "A @local step that runs PBI 2's AppHost scenarios with `npx cucumber-js` on the owner's machine, as the owner runs them; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-208.steps.ts",
+    reason: "A @local step that runs the AppHost suites of PBI 6, 89 and 156 with `npx cucumber-js` on the owner's machine, as the owner runs them; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-376.steps.ts",
+    reason: "It checks `npm run bdd:repeat` itself, so it starts that script; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
+    file: "features/steps/pbi-390.steps.ts",
+    reason: "It checks `npm run bdd` itself, its worker count and its report, so it starts `npm run bdd` and cucumber-js's bin over practice suites.",
+  },
+  {
+    file: "features/steps/pbi-418.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the BFF suites 10 times in a scratch copy of the repo, through PBI 390's runInScratch, as the owner runs them; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-419.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the whole suite 5 times through PBI 390's runInScratch, as the owner runs it, which CI never runs; and the step PBI 468's scenarios share, which hands them to PBI 468's runTwoPractices, on this list for its own reason.",
+  },
+  {
+    file: "features/steps/pbi-468.steps.ts",
+    reason: "It checks that `npm run bdd` and cucumber-js end the BFFs their scenarios start, so it starts them itself and watches their process tree as they run.",
+  },
+  {
+    file: "features/steps/pbi-486.steps.ts",
+    reason: "It checks that `npm run bdd` stops every Postgres server its run started, however the run ends, so it starts `npm run bdd` itself.",
+  },
+  {
+    file: "features/steps/pbi-503.steps.ts",
+    reason: "A dry run of one practice feature in an empty temp directory, which loads no step file at all, only to read the feature's report.",
+  },
+  {
+    file: "features/steps/pbi-519.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the whole suite inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-548.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the whole suite inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-649.steps.ts",
+    reason: "It checks `npm run bdd`'s watchdog over practice suites, so it starts `npm run bdd` itself.",
+  },
+  {
+    file: "features/steps/pbi-681.steps.ts",
+    reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
+  },
+  {
+    file: "features/steps/pbi-726.steps.ts",
+    reason: "It checks `npm run coverage` itself, which starts scripts/bdd.ts under coverage (src/coverage/run.ts), so it has to start that script.",
+  },
+  {
+    file: "features/steps/pbi-775.steps.ts",
+    reason: "It checks that PBI 582's takeover scenarios pass every time under `npm run bdd:repeat` and the faults it hands its run, so it starts bdd:repeat through PBI 376's repeat; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
+    file: "features/steps/pbi-798.steps.ts",
+    reason: "A @local step that runs `npm run bdd` and `npm run bdd:repeat` over the suite or some of its scenarios inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-990.steps.ts",
+    reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
+  },
+  {
+    file: "features/steps/pbi-1190.steps.ts",
+    reason: "It passes Node an `--import` of its own, a fixture that speeds up timers, before cucumber-js's bin, which the helper has no option for; and it loads only a fixture step file, nothing from features/steps.",
+  },
+];
+
+/** The arguments cucumber-js's bin gets for a nested run that loads `stepFiles`, writing its report to `report`. */
+export function nestedArgs(options: NestedRunOptions, stepFiles: string[], report: string): string[] {
+  const args = options.args ?? [];
+  const has = (flag: string) => args.some((a) => a === flag || a.startsWith(`${flag}=`));
+  return [
+    "--import", "features/support/**/*.ts",
+    ...stepFiles.flatMap((f) => ["--import", f]),
+    ...(options.imports ?? []).flatMap((f) => ["--import", f]),
+    "--format", `message:${report}`,
+    ...(stdoutFormat(args) ? [] : ["--format", "progress"]),
+    ...(has("--parallel") ? [] : ["--parallel", "1"]),
+    ...(has("--force-exit") ? [] : ["--force-exit"]),
+    ...args,
+    ...options.paths,
+  ];
+}
+
+/** Whether `args` name a --format that writes to stdout, one without `:<file>`, of which cucumber-js takes only one. */
+function stdoutFormat(args: string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const m = /^--format(?:=(.*))?$/.exec(args[i]!);
+    if (!m) continue;
+    const v = m[1] ?? args[i + 1] ?? "";
+    if (!/^[\w@./-]+:/.test(v) || /^\w:[\\/]/.test(v)) return true;
+  }
+  return false;
+}
+
+/** The step files a nested run of `options` loads: those its scenarios need, or every one when its features can't be read. */
+export function nestedStepFiles(options: NestedRunOptions): string[] {
+  try {
+    return stepFilesFor({ cwd: options.cwd, paths: options.paths, args: options.args });
+  } catch {
+    // A feature file that doesn't parse: cucumber-js reports it, as a run that loads every step file would.
+    return ["features/steps/**/*.ts"];
+  }
+}
+
+/** Starts a nested run of `options.paths` that loads features/support and only the step files that define its steps. */
+export async function nestedRun(options: NestedRunOptions): Promise<NestedRun> {
+  const stepFiles = nestedStepFiles(options);
+  const start = () => startRun(options, stepFiles);
+  return options.slot === false ? start() : inNestedSlot(start);
+}
+
+async function startRun(options: NestedRunOptions, stepFiles: string[]): Promise<NestedRun> {
   // The run's test servers go in a registry of its own, inside the outer run's when there is one, so the outer run's
   // guard still stops them should it be killed first. A server can outlive a coordinator that was killed, since a
   // daemon is no longer under it, so whatever is left there is stopped once the coordinator has ended.
-  const outer = run.env[REGISTRY_ENV];
+  const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
+  const outer = env[REGISTRY_ENV];
   const registry = mkdtempSync(join(outer && existsSync(outer) ? outer : tmpdir(), "nested-run-"));
   try {
-    return await coordinate(bin, run, limitMs, registry);
+    return await coordinate(options, stepFiles, { ...env, [REGISTRY_ENV]: registry });
   } finally {
     await stopRegistered(registry);
     rmSync(registry, { recursive: true, force: true });
   }
 }
 
-async function coordinate(bin: string, run: NestedRun, limitMs: number, registry: string): Promise<NestedResult> {
-  const child = spawn(process.execPath, ["--import", PROBE, bin, ...run.args], {
-    cwd: run.cwd,
-    env: { ...run.env, [REGISTRY_ENV]: registry },
+function coordinate(options: NestedRunOptions, stepFiles: string[], env: NodeJS.ProcessEnv): Promise<NestedRun> {
+  const limitMs = NESTED_RUN_LIMITS.coordinatorMs;
+  const dir = mkdtempSync(join(tmpdir(), "bdd-nested-run-"));
+  const report = join(dir, "report.ndjson");
+  delete env.CUCUMBER_WORKER_ID;
+  const bin = options.bin ?? join(options.cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
+  const child = spawn(process.execPath, ["--import", PROBE, bin, ...nestedArgs(options, stepFiles, report)], {
+    cwd: options.cwd,
+    env,
     stdio: ["ignore", "pipe", "pipe", ...Array.from({ length: PROBE_FD - 2 }, () => "pipe" as const)],
+    detached: true,
   });
-  let out = "";
-  for (const s of [child.stdout, child.stderr]) s?.on("data", (b: Buffer) => void (out += b.toString()));
-  const workers = new Set<number>();
-  let started = 0;
-  let timer: NodeJS.Timeout | undefined;
-  let killed = false;
-  const kill = () => {
-    killed = true;
-    // Every process under the coordinator first, while they can still be found by their parent.
+  const out: string[] = [];
+  for (const s of [child.stdout, child.stderr]) s?.on("data", (b: Buffer) => out.push(b.toString()));
+  // Every process under the coordinator first, while they can still be found by their parent, then its process group.
+  const killAll = () => {
     for (const pid of [...descendants(child.pid!), child.pid!]) {
       try {
         if (running(pid)) process.kill(pid, "SIGKILL");
@@ -98,9 +262,25 @@ async function coordinate(bin: string, run: NestedRun, limitMs: number, registry
         // gone
       }
     }
+    try {
+      process.kill(-child.pid!, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
   };
+  let stopped = false;
+  const timer = setTimeout(() => {
+    stopped = true;
+    killAll();
+  }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  // The probe reports each worker thread the coordinator starts and each that exits. Once they've all exited, the
+  // coordinator has limitMs to end.
+  const workers = new Set<number>();
+  let started = 0;
+  let coordinatorTimer: NodeJS.Timeout | undefined;
+  let unfinished = false;
   let buffered = "";
-  child.stdio[PROBE_FD]!.on("data", (b: Buffer) => {
+  child.stdio[PROBE_FD]?.on("data", (b: Buffer) => {
     buffered += b.toString();
     const lines = buffered.split("\n");
     buffered = lines.pop() ?? "";
@@ -114,20 +294,39 @@ async function coordinate(bin: string, run: NestedRun, limitMs: number, registry
       if (m.workerStarted !== undefined) {
         started++;
         workers.add(m.workerStarted);
-        clearTimeout(timer);
-        timer = undefined;
+        clearTimeout(coordinatorTimer);
+        coordinatorTimer = undefined;
       }
       if (m.workerExited !== undefined) workers.delete(m.workerExited);
-      if (started > 0 && workers.size === 0 && timer === undefined && !killed) timer = setTimeout(kill, limitMs);
+      if (started > 0 && workers.size === 0 && coordinatorTimer === undefined && !unfinished && !stopped) {
+        coordinatorTimer = setTimeout(() => {
+          unfinished = true;
+          killAll();
+        }, limitMs);
+      }
     }
   });
-  const result = await new Promise<NestedResult>((resolve) => child.on("close", (code, signal) => resolve({ code, signal, out })));
-  clearTimeout(timer);
-  if (killed) {
-    throw new NestedRunUnfinished(
-      `${describeRun(run)} didn't finish: its workers had all exited and its coordinator was still running after ${seconds(limitMs)}, so it was killed. What it printed:\n${out.slice(-4_000)}`,
-      result,
-    );
-  }
-  return result;
+  return new Promise<NestedRun>((resolve, reject) => {
+    const done = () => {
+      clearTimeout(timer);
+      clearTimeout(coordinatorTimer);
+      const text = existsSync(report) ? readFileSync(report, "utf8") : "";
+      rmSync(dir, { recursive: true, force: true });
+      return text;
+    };
+    child.on("error", (e) => {
+      done();
+      reject(e);
+    });
+    child.on("close", (status, signal) => {
+      const result: NestedRun = { status, signal, stopped, out: out.join(""), report: done(), stepFiles };
+      if (!unfinished) return resolve(result);
+      reject(
+        new NestedRunUnfinished(
+          `${describeRun(options)} didn't finish: its workers had all exited and its coordinator was still running after ${seconds(limitMs)}, so it was killed. What it printed:\n${result.out.slice(-4_000)}`,
+          result,
+        ),
+      );
+    });
+  });
 }

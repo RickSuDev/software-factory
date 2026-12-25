@@ -31,9 +31,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cucumberArgs, DEFAULT_WORKERS } from "../../src/bdd/run.ts";
-import { runNested } from "../../src/bdd/nested-run.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { NestedRunUnfinished, nestedRun, type NestedRun } from "../../src/bdd/nested-run.ts";
+import { DEFAULT_WORKERS, SERIAL_LAST } from "../../src/bdd/run.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { realTimers, trackTimers } from "../support/real-timers.ts";
@@ -665,30 +664,29 @@ export function featureFiles(pbi: number): string[] {
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Runs cucumber-js as `npm run bdd` does, but with its message report in a temp file, and reads that report. It runs as
- * a nested run (src/bdd/nested-run.ts), so it fails, naming the run, when its coordinator outlives its workers (#695).
- * `env` is added to this process's environment for the run.
+ * Runs `files` as `npm run bdd` does, in its default worker count with @serial scenarios last, through the shared
+ * helper (#681), which loads the step files they need and takes one of the suite's nested-run slots, and reads the
+ * run's report. It fails, naming the run, when its coordinator outlives its workers (#695). `env` is added to this
+ * process's environment for the run.
  */
 export async function runSuite(world: object, files: string[], extra: string[], recordTimers: boolean, env: NodeJS.ProcessEnv = {}): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pbi396-suite-"));
-  const report = join(dir, "report.ndjson");
   const timers = join(dir, "timers.ndjson");
-  const args = cucumberArgs(DEFAULT_WORKERS, [...files, ...extra]).map((a) => (a === "message:reports/bdd.ndjson" ? `message:${report}` : a));
-  const bin = join(process.cwd(), "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
+  const parallel = extra.some((a) => a === "--parallel" || a.startsWith("--parallel=")) ? [] : ["--parallel", String(DEFAULT_WORKERS)];
   const runEnv = { ...process.env, ...env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
-  // Each nested run loads the whole suite, so it takes one of the suite's few nested-run slots (features/support/nested-runs.ts).
   // A run that fails still has its report read and kept, so a scenario can read what it reported before it failed.
   let failure: { error: unknown } | undefined;
-  const { code, out } = await inNestedSlot(() => runNested(bin, { files, args, cwd: process.cwd(), env: runEnv })).catch((error: unknown) => {
+  const r: NestedRun = await nestedRun({ cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env: runEnv, timeoutMs: 60 * 60_000 }).catch((error: unknown) => {
     failure = { error };
-    return { code: null, out: "" };
+    return error instanceof NestedRunUnfinished ? error.result : { status: null, signal: null, stopped: false, out: "", report: "", stepFiles: [] };
   });
+  const { status: code, out } = r;
   const suite: Suite = { code, out, cases: [], pickles: 0, finished: false };
-  if (existsSync(report)) {
+  if (r.report) {
     const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[]; byId: Map<string, string> }>();
     const cases = new Map<string, { pickleId: string; stepIds: Set<string>; pickleStep: Map<string, string> }>();
     const started = new Map<string, Case & { stepIds: Set<string>; pickleStep: Map<string, string>; byId: Map<string, string> }>();
-    for (const line of readFileSync(report, "utf8").split("\n").filter(Boolean)) {
+    for (const line of r.report.split("\n").filter(Boolean)) {
       const m = JSON.parse(line);
       if (m.testRunFinished) suite.finished = true;
       if (m.pickle) pickles.set(m.pickle.id, { name: m.pickle.name, uri: m.pickle.uri, steps: new Set(m.pickle.steps.map((s: { id: string }) => s.id)), texts: m.pickle.steps.map((s: { text: string }) => s.text), byId: new Map(m.pickle.steps.map((s: { id: string; text: string }) => [s.id, s.text])) });

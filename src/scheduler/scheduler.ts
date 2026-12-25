@@ -1096,6 +1096,9 @@ type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?:
  * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started.
  */
 async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
+  // #1165: a read in this tick, of CI, a PR or the item, may have started a hold after the tick's own check, so every
+  // claim asks again.
+  if (d.rateLimits && scopeHold(d.rateLimits)) return "halt";
   let started: string | null | false;
   try {
     started = await claimAndStart(d, opts, claimed);

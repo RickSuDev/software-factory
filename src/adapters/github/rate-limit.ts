@@ -47,8 +47,8 @@ export type RateLimitHold = {
  */
 export type RateLimitScope = { limits: GitHubRateLimits; installation: string; board?: string; boards?: readonly string[] };
 
-/** The tracker's key for the owner's board token of `login`, whose budget is the owner's, not an installation's. */
 const BOARD_PREFIX = "board:";
+/** The tracker's key for the owner's board token of `login`, whose budget is the owner's, not an installation's. */
 export const boardKey = (login: string) => `${BOARD_PREFIX}${login}`;
 
 /**

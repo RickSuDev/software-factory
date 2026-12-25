@@ -1150,7 +1150,9 @@ stateDiagram-v2
 
     While CI on the PR runs at PR review (PBI 735),
 
-    or at address or Green (#921),
+    at address or Green (#921),
+
+    or at Open PR once its PR is open,
 
     while the item is InReview and its PR waits on a reviewer (PBI 897),
 
@@ -1212,7 +1214,7 @@ stateDiagram-v2
 
     then to those waiting only on CI,
 
-    at PR review, address or Green alike (PBI 899),
+    at Open PR, PR review, address or Green alike (PBI 899),
 
     then to those waiting on a person,
 
@@ -4790,6 +4792,30 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Fetching the suite's Docker images first.</b>
+
+    <code>npm test</code> and <code>npm run bdd</code> first run <code>scripts/fetch-test-images.ts</code> (#1197),
+
+    which downloads every Docker image the suite uses, <code>postgres:17</code> and Testcontainers' reaper, before the first test starts,
+
+    so one bad answer from Docker Hub can't fail a single test and turn main red.
+
+    An image the machine already has isn't downloaded again.
+
+    A failed download is tried again after 5, then 10, then 20 seconds, 4 tries in all.
+
+    One still running after 10 minutes is stopped and counts as failed.
+
+    When the 4th fails too, the run stops before any test, with a message that names the image and Docker's last error.
+
+    With <code>FACTORY_PG_BIN</code> set, as in a cell, the suite needs no image, so Docker is asked for nothing.
+
+    With <code>FACTORY_DB_TESTS=skip</code>, as on a machine with the <code>docker</code> command but no daemon, the DB tests are skipped and need no image, so Docker is asked for nothing there either,
+
+    and on a machine with no <code>docker</code> command the fetch says so and lets the tests start.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Running the suite in parallel.</b>
 
     <code>npm run bdd</code> runs the scenarios in cucumber-js's own parallel workers (PBI 390),
@@ -4945,6 +4971,10 @@ Feature: Export invoices to CSV
 
     and the failure names each one by its process id, its port and the scenario that started it.
 
+    It also gives the run's exit code, or the signal that ended it, and the last lines the run printed,
+
+    so the failure tells why the BFFs were left (#1180).
+
     They don't ask whether each port such a BFF listened on is free:
 
     once a BFF has exited, its port is the machine's again,
@@ -4990,6 +5020,24 @@ Feature: Export invoices to CSV
     and the test database records each server there before it starts it and takes the record out when it is stopped.
 
     Once cucumber-js exits, the run stops each server still recorded.
+
+    The run cleans up in steps: it stops its test databases, then every other process it started, its BFFs among them.
+
+    Each step runs whether or not the one before it failed,
+
+    so a failure to stop the test databases still leaves no BFF running (#1180).
+
+    A step that fails is named in the run's output with why it failed,
+
+    and a run that would otherwise have passed exits 1, so it doesn't pass.
+
+    A process the run started that is still running once the run has killed it and given up waiting fails its step too,
+
+    so a BFF left running fails the run rather than only being mentioned (#1180).
+
+    Each listed process the run leaves alone gets a line in the run's output saying why:
+
+    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
     A guard in a session of its own does the same once the pipe from the run's main process closes,
 

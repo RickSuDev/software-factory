@@ -415,6 +415,17 @@ describe("head without a git process (PBI 1136)", () => {
     assert.deepEqual(ran, []);
   });
 
+  test("dropSkipMarkers starts no git process when nothing is to push, and one when no message to push holds a marker (#1132)", async () => {
+    const dir = repo();
+    const tip = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.equal(await g.dropSkipMarkers(tip), tip);
+    assert.deepEqual(ran, []);
+    const head = commit(dir, "b.txt", "b\n");
+    assert.equal(await g.dropSkipMarkers(tip), head);
+    assert.equal(ran.length, 1);
+  });
+
   test("head reads a detached HEAD, starting no git process", async () => {
     const dir = repo();
     const first = commit(dir, "a.txt", "a\n");

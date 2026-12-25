@@ -158,6 +158,7 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       { transient: gitNetworkFault, sleep, ...fence });
   // PBI 1136: HEAD is read from the files when they say it plainly, so the engine's many reads of it start no git process.
   const head = async () => headFromFiles(dir) ?? git("rev-parse", "HEAD");
+  const readHead = head;
   const unmerged = async () => (await git("diff", "--name-only", "--diff-filter=U")).split("\n").filter(Boolean);
   return {
     async fetchBase(base, fence = {}) {
@@ -234,9 +235,14 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       return [...new Set(paths)];
     },
     async dropSkipMarkers(keep) {
-      const head = await git("rev-parse", "HEAD");
-      const shas = (await git("rev-list", "--reverse", "--topo-order", "HEAD", "--not", "--remotes", ...(keep ? [keep] : [])))
-        .split("\n").filter(Boolean);
+      // PBI 1136 counts the git processes a run starts, and this runs before every push, so the common case, no marker,
+      // starts at most one: HEAD comes from the files, a push that adds nothing reads no history, and one rev-list
+      // prints every message to push. Its "commit <sha>" lines hold no marker, so a marker in its output is in a message.
+      const head = await readHead();
+      if (head === keep) return head;
+      const range = ["HEAD", "--not", "--remotes", ...(keep ? [keep] : [])];
+      if (!holdsSkipMarker(await git("rev-list", "--format=%B", ...range))) return head;
+      const shas = (await git("rev-list", "--reverse", "--topo-order", ...range)).split("\n").filter(Boolean);
       const raws = new Map<string, string>();
       for (const sha of shas) raws.set(sha, (await exec(["cat-file", "commit", sha], { cwd: dir })).stdout);
       const bodyOf = (raw: string) => raw.slice(raw.indexOf("\n\n") + 2);

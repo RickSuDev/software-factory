@@ -9465,6 +9465,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     One with the section goes to the judge with the summary.
 
+    The cell first reads a "Live evidence" section as the factory will read it after merge, and checks that the factory can find what it reads (#1139).
+    A log line passes when it has at least three words and a code file on the branch prints it, as written or from a template string, so text under three words, such as <code>main()</code>, fails even when the branch holds it.
+    The check reads no test, feature or prose file, since none of them prints a line the worker logs.
+    A route, or what its answer holds, that holds a placeholder such as <code>&lt;id&gt;</code> fails the line.
+    A failed check fails the line without the judge, and its finding names the log line the factory would look for, or the placeholder.
+    A section that names nothing in backticks goes to the judge as before.
+    When the section names a log line or a route, the judge's prompt holds the check in the words Floor uses for it.
+
     A failed line about the PR body stays at Open PR, which writes the body again, as §6's Open PR row says (#1075).
 
     Green never judges a line about the PR body: its Definition of Done check stores no verdict for one, and its judge never sees a PR body.

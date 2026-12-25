@@ -1,4 +1,6 @@
-// Step definitions for features/pbi-826-github-rate-limit-pacing.feature.
+// Step definitions for features/pbi-826-github-rate-limit-pacing.feature. Its hooks also run for #1165's scenarios,
+// features/steps/pbi-1165.steps.ts, which build on this harness. There the scheduler's tick names the owner's board
+// token's key too, once a step says the board's calls go on it.
 //
 // Each scenario has one rate-limit tracker, src/adapters/github/rate-limit.ts's GitHubRateLimits, on the scenario's
 // clock, with its log lines kept. "GitHub's last answer for installation X reported ..." and "GitHub answered a request
@@ -61,8 +63,8 @@ const SECONDARY = "You have exceeded a secondary rate limit. Please wait a few m
 const PRIMARY = "API rate limit exceeded for installation ID 826.";
 const re = (s: string) => new RegExp(`^${s}$`);
 const pool = () => need().pool;
-const at = (hhmm: string) => new Date(`${DAY}T${hhmm}:00Z`);
-const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
+export const at = (hhmm: string) => new Date(`${DAY}T${hhmm}:00Z`);
+export const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
 const MIN = 60_000;
 
 type By = "poll" | "poller" | "scheduler" | "cell";
@@ -81,6 +83,8 @@ type Ctx = {
   /** What each item's state was, and what had been charged, when the first When began. */
   before: { states: Map<string, string>; charged: string } | null;
   errors: unknown[];
+  /** #1165: the key of the owner's board token the board's calls go on, when a step says so. */
+  board?: string;
   /** The @ac-6 scenario's fake GitHub, on its own clock. */
   gh: {
     t: number;
@@ -93,13 +97,13 @@ type Ctx = {
   };
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi826?: Ctx };
   assert.ok(w.pbi826, "this isn't a #826 scenario");
   return w.pbi826;
 }
 
-Before({ tags: "@pbi-826" }, function () {
+Before({ tags: "@pbi-826 or @pbi-1165" }, function () {
   const w = this as { pbi826?: Ctx; cellApiDeps?: object };
   const c: Ctx = {
     now: at("14:00"), logs: [], calls: [], mark: 0, boards: new Map(), answeredAt: null, before: null, errors: [],
@@ -111,7 +115,7 @@ Before({ tags: "@pbi-826" }, function () {
   w.cellApiDeps = { rateLimits: { limits: c.limits, installation: "acme" } };
 });
 
-Before({ tags: "@pbi-826 and @db", ...long }, async function () {
+Before({ tags: "(@pbi-826 or @pbi-1165) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -130,12 +134,12 @@ Before({ tags: "@pbi-826 and @db", ...long }, async function () {
   p17(this).ticked = true;
 });
 
-After({ tags: "@pbi-826" }, function () {
+After({ tags: "@pbi-826 or @pbi-1165" }, function () {
   delete (this as { cellApiDeps?: object }).cellApiDeps;
 });
 
 // Each When starts the calls its Thens read. The first one notes the items' states and what was charged.
-BeforeStep({ tags: "@pbi-826" }, async function ({ pickleStep }) {
+BeforeStep({ tags: "@pbi-826 or @pbi-1165" }, async function ({ pickleStep }) {
   if (pickleStep.type !== "Action") return;
   const c = ctx(this);
   c.mark = c.calls.length;
@@ -171,7 +175,7 @@ function answered(world: object, inst: string, answer: RateLimitAnswer, secondsA
   }
 }
 
-function budget(world: object, inst: string, limit: number, remaining: number, reset: Date): void {
+export function budget(world: object, inst: string, limit: number, remaining: number, reset: Date): void {
   answered(world, inst, {
     status: 200,
     headers: { "x-ratelimit-limit": String(limit), "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": epoch(reset), "x-ratelimit-resource": "core" },
@@ -383,7 +387,7 @@ async function schedulerTick(world: object): Promise<void> {
       pool: pool(), now: c.now, killFlag: false, repoHost: watched(world, b.host, "acme", "scheduler"),
       backlogFor: () => watched(world, b.fake.adapter, "acme", "scheduler"),
       secret: CELL_SECRET, controlUrl: "http://control.test", sopVersion: "0.1.0",
-      rateLimits: { limits: c.limits, installation: "acme" },
+      rateLimits: { limits: c.limits, installation: "acme", ...(c.board ? { board: c.board } : {}) },
       launcher: {
         async start(env) {
           m.started.push(env.ITEM_ID);

@@ -53,6 +53,7 @@ export type WorkerDeps = {
   /**
    * #826: the rate-limit tracker the App's requests feed, and the installation `repoHost` goes to. Each board's poll is
    * held back by its source's installation, and the scheduler's CI reads by `installation`. Unset, nothing holds them.
+   * #1165: the scheduler claims nothing while `installation` or any source's owner's board token is held.
    */
   rateLimits?: GitHubRateLimits;
   installation?: string;
@@ -573,6 +574,9 @@ function jobs(
     passing = p.catch(() => {});
     return p;
   };
+  // #1165: a new cell spends the board token of the owner of each user's board as well as the installation's budget, so
+  // a hold on any source's board token stops the tick claiming, as a hold on the installation does.
+  const boardTokens = [...new Set(d.sources.flatMap((s) => (s.board ? [s.board] : [])))];
   const schedulerPass = async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
@@ -581,7 +585,7 @@ function jobs(
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
-        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation } } : {}),
+        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation, boards: boardTokens } } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,

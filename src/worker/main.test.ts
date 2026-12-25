@@ -7,6 +7,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { format } from "node:util";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { boardKey, GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
@@ -428,6 +429,43 @@ describe("the worker lock", dbTest, () => {
     assert.equal(returnedFirst, true, "the worker exited while its launch was under way");
     const r = await db.pool.query<{ execution_name: string | null }>("select execution_name from run where id = $1", [runId]);
     assert.equal(r.rows[0].execution_name, "slow-cell", "the worker exited before it recorded the cell it launched");
+  });
+
+  // #1165: the worker gives its tick every source's board token, so a hold on the owner's token alone claims nothing.
+  test("a worker whose source's owner's board token is held claims no item, and claims it once nothing is held", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user" cascade');
+    await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 3, usage_paused_until = null");
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'board-hold') returning id")).rows[0].id;
+    const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/held') returning id")).rows[0].id;
+    const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
+    await db.pool.query("insert into run (item_id, next_stage, config_sha, repo_id, sop_version) values ($1, 'green', 'pinned', $2, 'v0')", [itemId, repo]);
+    const reset = new Date(Date.now() + 3_600_000);
+    const budget = (remaining: number) => ({
+      status: 200,
+      headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": String(Math.floor(reset.getTime() / 1000)) },
+    });
+    const run = async (app: string, octoLeft: number) => {
+      const holds: string[] = [];
+      const rateLimits = new GitHubRateLimits({ log: (l) => void holds.push(l) });
+      rateLimits.record("acme", budget(4800));
+      rateLimits.record(boardKey("octo"), budget(octoLeft));
+      const started: string[] = [];
+      const launcher = { start: async (env: Record<string, string>) => (started.push(env.ITEM_ID), "cell"), stop: async () => {} };
+      const one = deps(app);
+      const w = await start({
+        ...one.d, launcher, tickMs: 600_000, pollMs: 600_000, rateLimits, installation: "acme",
+        sources: [{ id: source, adapter: fakeBacklog().adapter, installation: "acme", board: boardKey("octo") }],
+      });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await w.stop();
+      return { started, holds };
+    };
+    const held = await run("board-held", 400);
+    assert.deepEqual(held.started, [], "a cell started under a hold on the owner's board token");
+    assert.equal((await db.pool.query<{ state: string }>("select state from item where id = $1", [itemId])).rows[0].state, "Queued");
+    assert.ok(held.holds.some((l) => l.includes("owner octo's board token") && l.includes("the scheduler claims no item")), held.holds.join("\n"));
+    const free = await run("board-free", 4800);
+    assert.deepEqual(free.started, [itemId], "a worker with nothing held claims the item");
   });
 
   test("each way of hearing of a lost lock has its words", () => {

@@ -391,8 +391,10 @@ type TaskControls = { stopTask?: (taskId: string) => Promise<void>; close?: () =
  */
 async function* untilInterruptedTurnEnds(q: AsyncIterable<SDKMessage> & TaskControls, interrupted: AbortSignal, stopped: string[]): AsyncGenerator<SDKMessage> {
   const it = q[Symbol.asyncIterator]();
-  // The background tasks running, by id, with the command each runs.
+  // The background tasks running, by id, with the command each runs. A task's `description` is the Bash tool's own
+  // description input, not its command, so the command comes from the tool_use block the task's tool_use_id names.
   const tasks = new Map<string, string>();
+  const commands = new Map<string, string>();
   let turnOver = false;
   let stopping = false;
   const interruptedNow = new Promise<"interrupted">((res) => {
@@ -420,7 +422,12 @@ async function* untilInterruptedTurnEnds(q: AsyncIterable<SDKMessage> & TaskCont
       pending = null;
       if (next.done) return;
       const m = next.value;
-      if (m.type === "system" && m.subtype === "task_started") tasks.set(m.task_id, m.description);
+      if (m.type === "assistant") {
+        for (const b of m.message?.content ?? []) {
+          const cmd = b.type === "tool_use" ? (b.input as { command?: unknown } | null)?.command : undefined;
+          if (b.type === "tool_use" && typeof cmd === "string") commands.set(b.id, cmd);
+        }
+      } else if (m.type === "system" && m.subtype === "task_started") tasks.set(m.task_id, (m.tool_use_id && commands.get(m.tool_use_id)) || m.description);
       else if (m.type === "system" && m.subtype === "task_notification") tasks.delete(m.task_id);
       else if (m.type === "result") turnOver = true;
       yield m;

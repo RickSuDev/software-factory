@@ -184,7 +184,10 @@ function leftRunning(commands: string[]) {
   let turnOver = false;
   commands.forEach((c, i) => {
     live.set(`b${i}`, c);
-    push({ type: "system", subtype: "task_started", task_id: `b${i}`, description: c, task_type: "local_bash" });
+    // As the CLI does: the Bash call, then its task, whose description is the call's description input, not its command.
+    push({ type: "assistant", parent_tool_use_id: null, message: { id: `msg_bg${i}`, type: "message", role: "assistant", model: "claude-opus-5-5",
+      content: [{ type: "tool_use", id: `toolu_bg${i}`, name: "Bash", input: { command: c, description: `Background step ${i}`, run_in_background: true } }] } });
+    push({ type: "system", subtype: "task_started", task_id: `b${i}`, tool_use_id: `toolu_bg${i}`, description: `Background step ${i}`, task_type: "local_bash" });
   });
   const end = (id: string, status: string) => {
     if (!live.delete(id)) return;

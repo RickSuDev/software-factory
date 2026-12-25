@@ -256,7 +256,9 @@ class FakeQuery implements AsyncIterable<any> {
 
   /** A Bash call in the background, through the PreToolUse hooks the call's options carry, as the SDK runs them. */
   async background(command: string, options: { cwd?: string; hooks?: Record<string, { matcher?: string; hooks: Hook[] }[]> }, left: Left | null): Promise<void> {
-    const input = { command, run_in_background: true };
+    // The CLI names a task by the Bash call's description input, not its command, so the description differs.
+    const description = "Run a background step";
+    const input = { command, description, run_in_background: true };
     const id = this.toolUse("Bash", input);
     for (const m of options.hooks?.PreToolUse ?? []) {
       if (m.matcher && !new RegExp(`^(?:${m.matcher})$`).test("Bash")) continue;
@@ -275,7 +277,7 @@ class FakeQuery implements AsyncIterable<any> {
     l.taskId = `b${randomUUID().slice(0, 8)}`;
     l.how = "running";
     this.mine.push(l);
-    this.push({ type: "system", subtype: "task_started", task_id: l.taskId, tool_use_id: id, description: command, task_type: "local_bash", is_backgrounded: true });
+    this.push({ type: "system", subtype: "task_started", task_id: l.taskId, tool_use_id: id, description, task_type: "local_bash", is_backgrounded: true });
     this.toolResult(id, `Command running in background with ID: ${l.taskId}. Output is being written to: /tmp/claude/tasks/${l.taskId}.output`);
     this.tasksChanged();
   }
@@ -288,7 +290,7 @@ class FakeQuery implements AsyncIterable<any> {
 
   private tasksChanged(): void {
     this.push({ type: "system", subtype: "background_tasks_changed",
-      tasks: this.mine.filter((l) => l.how === "running").map((l) => ({ task_id: l.taskId, task_type: "local_bash", description: l.cmd })) });
+      tasks: this.mine.filter((l) => l.how === "running").map((l) => ({ task_id: l.taskId, task_type: "local_bash", description: "Run a background step" })) });
   }
 
   /** The agent's turn ends with its result message: an error result on an interrupt or abort, else a success. */

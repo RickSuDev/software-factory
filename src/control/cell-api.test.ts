@@ -1204,6 +1204,121 @@ describe("cell API", dbTest, () => {
     assert.equal((await context()).ciWait, undefined);
   });
 
+  // #1102: the person who answers a question; the poller's own answers leave answered_by null.
+  const person = async () => (await db.pool.query(
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('test', 'rick', 'rick', 'owner', true)
+     on conflict do nothing returning id`)).rows[0]?.id
+    ?? (await db.pool.query(`select id from "user" where issuer = 'test' and subject = 'rick'`)).rows[0].id;
+  const answer = async (itemId: string) => db.pool.query(
+    "insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values ($1, 'needs_input', 'Which?', 'This one.', 'answer', $2, '2099-01-01T12:30:00Z')",
+    [itemId, await person()]);
+
+  // #1102: the question and the owner's answer reach each claim's context until an attempt briefed with them passes.
+  test("the newest answered question rides in the context's answered until an attempt that carried its answer passes (#1102)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    const answered = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.answered;
+    assert.equal(await answered(), undefined);
+    await db.pool.query(
+      `insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values
+         ($1, 'needs_input', 'Older?', 'No.', 'answer', $2, '2099-01-01T10:15:00Z'),
+         ($1, 'needs_input', 'Newer?', 'Yes.', 'answer', $2, '2099-01-01T12:30:00Z')`,
+      [cell.itemId, await person()],
+    );
+    const want = { question: "Newer?", answer: "Yes.", at: "2099-01-01T12:30:00.000Z" };
+    assert.deepEqual(await answered(), want);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "failed", answeredAt: "2099-01-01T12:30:00Z" })).status, 200);
+    assert.deepEqual(await answered(), want, "a failed attempt leaves the answer for its retry");
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 2, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 2, status: "passed", answeredAt: "2099-01-01T12:30:00Z" })).status, 200);
+    assert.equal(await answered(), undefined, "a passed attempt used it");
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 3, status: "passed", answeredAt: "not a time" })).status, 400);
+  });
+
+  // #1102: Green's work usually passes only in the claim that takes over its CI wait, with no agent and no answeredAt.
+  test("a briefed attempt that stopped on running CI uses the answer once the claim that takes over its wait passes (#1102)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    await answer(cell.itemId);
+    const want = { question: "Which?", answer: "This one.", at: "2099-01-01T12:30:00.000Z" };
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2099-01-01T12:30:00Z",
+      ciPending: { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" }, message: "CI on f1x0001 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const send2 = (method: string, route: string, body?: unknown) => send(next.runId, runToken(secret, next.runId, next.generation), method, route, body);
+    const ctx = (await send2("GET", "/context")).body;
+    assert.deepEqual(ctx.answered, want, "the claim that only waits on CI still carries the answer");
+    assert.equal(ctx.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "the wait names the answer its commit's attempt was briefed with");
+    assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" })).status, 200);
+    assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "passed" })).status, 200);
+    assert.equal((await send2("GET", "/context")).body.answered, undefined, "the pass that took over the briefed attempt's wait used the answer");
+  });
+
+  test("two CI-only claims after a briefed attempt: the second wait still names the answer (#1102)", async () => {
+    const cell = await claimed("green");
+    await answer(cell.itemId);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    const wait = { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" };
+    const as = (n: { runId: string; generation: number }) => (method: string, route: string, body?: unknown) => send(n.runId, runToken(secret, n.runId, n.generation), method, route, body);
+    let go = as(cell);
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2099-01-01T12:30:00Z", ciPending: wait, message: "CI is still running" });
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!);
+    assert.equal((await go("GET", "/context")).body.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "claim 2");
+    // Claim 2 runs no agent, so its engine reports no answeredAt.
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "stopped", ciPending: wait, message: "CI is still running" });
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-c", at)))!);
+    assert.equal((await go("GET", "/context")).body.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "claim 3");
+  });
+
+  test("a wait taken up after the pending-CI question still names the answer its commit was briefed with (#1102)", async () => {
+    const cell = await claimed("green");
+    await answer(cell.itemId);
+    // Dated before the poller's answer below, as a real one would be.
+    await db.pool.query("update question set answered_at = '2026-12-20T12:30:00Z' where item_id = $1", [cell.itemId]);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    const as = (n: { runId: string; generation: number }) => (method: string, route: string, body?: unknown) => send(n.runId, runToken(secret, n.runId, n.generation), method, route, body);
+    let go = as(cell);
+    // Claim 1: Green's agent is briefed with the answer, pushes f1x0001 and stops while CI on it runs.
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2026-12-20T12:30:00Z", ciPending: { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" }, message: "CI is still running" });
+    // Claim 2: no agent runs, the wait reaches the cap, and Green asks the pending-CI question.
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!);
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "failed", message: "CI on f1x0001 stayed pending" });
+    await go("POST", "/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending", pendingCi: { stageId: "green", sha: "f1x0001" } } });
+    // The poller answers it once CI passed.
+    await db.pool.query("update question set answer = 'CI passed on f1x0001.', decision = 'answer', answered_at = now() where item_id = $1 and answer is null", [cell.itemId]);
+    await db.pool.query("update item set state = 'Queued' where id = $1", [cell.itemId]);
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-c", at)))!);
+    const ctx = (await go("GET", "/context")).body;
+    assert.equal(ctx.ciWait.sha, "f1x0001");
+    assert.equal(ctx.ciWait.answeredAt, "2026-12-20T12:30:00.000Z", "claim 3's wait");
+  });
+
+  test("the poller's own answer doesn't replace the owner's unused one (#1102)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query(
+      `insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values
+         ($1, 'needs_input', 'Round half up or half to even?', 'Half to even.', 'answer', $2, '2099-01-01T10:15:00Z'),
+         ($1, 'needs_input', 'CI is still pending on f1x0001', 'CI failed on f1x0001.', 'answer', null, '2099-01-01T12:30:00Z')`, [cell.itemId, await person()]);
+    const ctx = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(ctx.answered?.answer, "Half to even.");
+  });
+
+  test("an answer to a question asked before sign-off isn't handed to Green (#1102)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_by, asked_at, answered_at) values ($1, 'needs_input', 'Understand asks: which report?', 'The PDF one.', 'answer', $2, '2099-01-01T08:00:00Z', '2099-01-01T08:30:00Z')", [cell.itemId, await person()]);
+    await db.pool.query("update run set signed_off_at = '2099-01-01T09:00:00Z' where id = $1", [cell.runId]);
+    const ctx = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(ctx.answered, undefined);
+  });
+
   test("a claim at address after the pending-CI question was answered keeps the reviews-seen mark and gets address's threads back (#941, #808)", async () => {
     const cell = await claimed("address");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);

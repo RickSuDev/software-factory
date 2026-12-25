@@ -66,7 +66,8 @@ Feature: A CI read that GitHub keeps failing counts as CI still running, so it s
     Scenario: A failing CI read on address's commit doesn't send the item back to Green
       Given the cell API answers 503 to every one of the cell's tries at asking for checks on "m3rge01"
       When the cell runs
-      Then the cell ran these stages, in order:
+      Then the address attempt is recorded as stopped
+      And the cell ran these stages, in order:
         | stage   |
         | address |
       And Green ran 0 times
@@ -120,7 +121,8 @@ Feature: A CI read that GitHub keeps failing counts as CI still running, so it s
       Given <stage> pushed the commit "<commit>"
       And the cell API answers 503 to every one of the cell's tries at asking for checks on "<commit>"
       When the cell runs
-      Then no attempt in the run says CI failed on "<commit>"
+      Then the <stage> attempt is recorded as stopped
+      And no attempt in the run says CI failed on "<commit>"
       And the item doesn't move to Failed
       And the owner is asked no question
       And the item's run resumes from "<stage>"

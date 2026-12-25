@@ -61,13 +61,15 @@ Feature: A GitHub rate-limit refusal makes a stage attempt, a Retro filing or an
   Rule: A cell call that fails after its tries for any other reason is handled as it is today
     Today a call that keeps failing on a network or GitHub error ends the attempt failed and charges it, so these
     scenarios pass before the build and guard that only a rate-limit refusal stops an attempt.
+    Since #1150 a read of CI through "GET /checks" that keeps failing counts as CI still running, so these scenarios
+    plan their 502 on "POST /policy-results", a call #1150 leaves alone.
 
     @ac-2 @regression
     Scenario: A PR review attempt whose call GitHub answers 502 on every try ends failed and is charged
       Given a run for item 482 at pr-review
-      And the cell API answers every try of the call "GET /checks" with 502
+      And the cell API answers every try of the call "POST /policy-results" with 502
       When the cell runs
-      Then the cell made the call "GET /checks" at least 4 times
+      Then the cell made the call "POST /policy-results" at least 4 times
       And the pr-review attempt ends failed
       And the pr-review attempt counts against the stage's retries
       And the pr-review attempt's message says the call failed on a network or GitHub error after the number of tries the cell made
@@ -75,7 +77,7 @@ Feature: A GitHub rate-limit refusal makes a stage attempt, a Retro filing or an
     @ac-2 @regression
     Scenario: A call refused for the rate limit at first but answered 502 on its last try is handled as a 502
       Given a run for item 482 at pr-review
-      And the cell API answers the first tries of the call "GET /checks" with 503, saying GitHub's rate limit was reached and that it resets at 14:30
+      And the cell API answers the first tries of the call "POST /policy-results" with 503, saying GitHub's rate limit was reached and that it resets at 14:30
       And answers 502 to the last try of that call
       When the cell runs
       Then the pr-review attempt ends failed

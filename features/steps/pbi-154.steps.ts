@@ -14,6 +14,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { cellModelEnv } from "../../src/control/model-gateway.ts";
 import { long } from "./pbi-8.steps.ts";
+import { tryWaitFor, waitFor } from "../../src/testing/wait.ts";
 import { ctx as ctx134, type Ctx as Ctx134 } from "./pbi-134.steps.ts";
 
 type Behaviour =
@@ -98,7 +99,7 @@ After({ tags: "@pbi-154", ...long }, async function () {
   const c = (this as { pbi154?: Ctx }).pbi154;
   if (!c) return;
   for (const s of c.sent) s.abort.abort();
-  await Promise.race([Promise.allSettled(c.sent.map((s) => s.promise)), new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  await tryWaitFor("the cells' model requests end", () => c.sent.every((s) => s.done));
   c.upstream.closeAllConnections();
   await new Promise<void>((resolve) => c.upstream.close(() => resolve()));
 });
@@ -177,12 +178,11 @@ When("item {string}'s cell sends a model request to {string}", long, async funct
   c.sent.push(sent);
   // The gateway has forwarded it once the upstream has it.
   const want = c.sent.length;
-  const until = Date.now() + 15_000;
-  while (c.received.length < want) {
+  await waitFor(`the gateway forwards item ${ext}'s model request to ${path}`, () => {
+    if (c.received.length >= want) return true;
     assert.ok(!sent.done, `the gateway answered item ${ext}'s model request with ${sent.status ?? String(sent.error)} instead of forwarding it`);
-    assert.ok(Date.now() < until, `the gateway never forwarded item ${ext}'s model request to ${path}`);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
+    return false;
+  });
   c.forwardedAt = c134.clock.now().getTime();
 });
 
@@ -193,7 +193,7 @@ When(/^item "([^"]*)"'s cell disconnects (\d+) seconds later$/, long, async func
   await ctx134(this).clock.advance(Number(n) * 1000);
   assert.ok(!sent.done, `item ${ext}'s model request ended before its cell disconnected`);
   sent.abort.abort();
-  await Promise.race([sent.promise, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+  await tryWaitFor(`item ${ext}'s model request ends`, () => sent.done);
   // Let the gateway see the closed connection before the clock moves on.
   await new Promise((resolve) => setTimeout(resolve, 100));
 });
@@ -210,8 +210,7 @@ When(/^(\d+) (seconds?|minutes?) pass after the gateway forwards (?:it|them)$/, 
   for (const drop of c.drops.filter((d) => d.at > clock.now().getTime() && d.at <= target).sort((a, b) => a.at - b.at)) {
     await clock.advance(drop.at - clock.now().getTime());
     const sent = c.sent.filter((x) => x.ext === drop.ext);
-    const until = Date.now() + 10_000;
-    while (sent.some((x) => !x.done) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 20));
+    await tryWaitFor(`item ${drop.ext}'s dropped model request ends`, () => sent.every((x) => x.done));
   }
   await clock.advance(target - clock.now().getTime());
   assert.equal(clock.now().getTime(), target, `the clock is at ${clock.now().getTime()} ms, not ${target}`);
@@ -295,7 +294,6 @@ Then("the log has a {string} line from the model gateway naming the path {string
 Then("item {string}'s cell got a failed response", long, async function (ext: string) {
   const sent = ctx(this).sent.find((s) => s.ext === ext);
   assert.ok(sent, `item ${ext}'s cell sent no model request`);
-  await Promise.race([sent.promise, new Promise((resolve) => setTimeout(resolve, 5_000))]);
-  assert.ok(sent.done, `item ${ext}'s model request is still open`);
+  assert.ok(await tryWaitFor(`item ${ext}'s model request ends`, () => sent.done), `item ${ext}'s model request is still open`);
   assert.ok(sent.error !== undefined || (sent.status ?? 0) >= 500, `item ${ext}'s cell got ${sent.status}, not a failure`);
 });

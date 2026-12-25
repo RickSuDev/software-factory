@@ -4708,6 +4708,12 @@ Feature: Export invoices to CSV
 
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
+    A step that sets no time limit of its own gets 60 seconds, not cucumber-js's default of 5 (#1190),
+
+    so a step that starts a worker or a nested run on a busy machine isn't ended with nothing wrong.
+
+    A step that sets its own limit keeps it.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,
@@ -4812,6 +4818,30 @@ Feature: Export invoices to CSV
     once a BFF has exited, its port is the machine's again,
 
     and a server another scenario starts beside the run may take it (PBI 829).
+
+    A scenario that runs the cell engine runs it in a real git repo:
+
+    a bare origin holding main, for a signed-off run the run's branch with its feature file, and a checkout cloned from it.
+
+    Each cucumber worker builds that starting repo once,
+
+    the first time a scenario asks for it,
+
+    and every such scenario runs in a copy of its own, origin and checkout both,
+
+    so a commit, a branch or an edit one scenario makes never reaches the next, even when it failed (PBI 1136).
+
+    The copy is made with file copies, so it starts no git process.
+
+    The cell's git reads HEAD from the checkout's files rather than starting <code>git rev-parse HEAD</code>,
+
+    and asks git only when the files don't say it plainly.
+
+    It skips the history check before a push, and the check before a stage's commit, when HEAD is already the branch's tip on origin.
+
+    So a scenario that resumes at Green, whose agent makes one commit, and goes on to open its PR,
+
+    starts 27 git processes between its setup and the engine, where it started 66 on main at b668862.
 
     Every worker writes into the one Cucumber Messages report,
 
@@ -9335,6 +9365,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     While that commit is older than the merge, nothing moves.
 
     Once it contains the merge, the factory looks for the line in the worker's output since the current worker started, or asks the route.
+
+    The worker keeps the first 2,000 lines of its output, stdout and stderr together, as well as its newest 20,000, oldest first and each line once, so a line it printed as it started still counts after a busy log (PBI 1128).
 
     The worker asks the route of the API's own app, which it builds in its own process, so the answer is the one the commit it runs gives.
 

@@ -1,6 +1,8 @@
 // The cell's git, through the git CLI in its checkout (plan Task 14). Tokens never touch .git/config: main.ts
 // configures a credential helper that asks the cell API for a fresh token on demand.
 import { execFile } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { rateLimitedFrom, realSleep, type RetryFence, withRetries } from "./retry.ts";
 
@@ -102,6 +104,39 @@ export type GitDeps = {
 
 const execGit: GitExec = (args, opts) => run("git", args, { cwd: opts.cwd, timeout: opts.timeout, signal: opts.signal, maxBuffer: 64 * 1024 * 1024 });
 
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/**
+ * PBI 1136: the commit HEAD points at, read from the checkout's files without starting a git process: a detached
+ * HEAD's id, or the branch it names, from the branch's own ref file or from packed-refs. Null whenever the files don't
+ * say it plainly, as in a checkout whose .git is a file, a branch with no commit yet, a ref that points at another ref,
+ * or a repo that keeps its refs in a reftable, so the caller asks git instead.
+ */
+export function headFromFiles(dir: string): string | null {
+  try {
+    const gitDir = join(dir, ".git");
+    if (!statSync(gitDir).isDirectory()) return null;
+    const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+    if (OBJECT_ID.test(head)) return head;
+    const ref = /^ref: (refs\/\S+)$/.exec(head)?.[1];
+    if (!ref) return null;
+    const loose = join(gitDir, ref);
+    if (existsSync(loose)) {
+      const id = readFileSync(loose, "utf8").trim();
+      return OBJECT_ID.test(id) ? id : null;
+    }
+    const packed = join(gitDir, "packed-refs");
+    if (!existsSync(packed)) return null;
+    for (const line of readFileSync(packed, "utf8").split("\n")) {
+      const [id, name] = line.trim().split(" ");
+      if (name === ref && OBJECT_ID.test(id ?? "")) return id!;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
   const exec = deps.exec ?? execGit;
   const sleep = deps.sleep ?? realSleep;
@@ -114,6 +149,8 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
     withRetries(`git ${args[0]}`, (signal) => exec(args, { cwd: dir, timeout: REMOTE_TIMEOUT_MS, signal }).catch((e: unknown) => {
       throw rateLimitedFrom(e) ?? e;
     }), { transient: gitNetworkFault, sleep, ...fence });
+  // PBI 1136: HEAD is read from the files when they say it plainly, so the engine's many reads of it start no git process.
+  const head = async () => headFromFiles(dir) ?? git("rev-parse", "HEAD");
   const unmerged = async () => (await git("diff", "--name-only", "--diff-filter=U")).split("\n").filter(Boolean);
   return {
     async fetchBase(base, fence = {}) {
@@ -150,18 +187,19 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       } catch {
         await git("commit", "-q", "-m", msg);
       }
-      return git("rev-parse", "HEAD");
+      return head();
     },
     async push(fence = {}) {
       await remote(fence, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
     },
-    head: () => git("rev-parse", "HEAD"),
+    head,
     async branchHead(fence = {}) {
       const out = (await remote(fence, "ls-remote", "origin", `refs/heads/${branch}`)).stdout.trim();
       return out ? out.split(/\s/)[0] : null;
     },
     pushedTip: () => git("rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}^{commit}`).catch(() => null),
     async onTopOf(tip) {
+      if (headFromFiles(dir) === tip) return [];
       const ok = (...args: string[]) => git(...args).then(() => true, () => false);
       if (await ok("merge-base", "--is-ancestor", tip, "HEAD")) return [];
       const base = await git("merge-base", tip, "HEAD").catch(() => "");
@@ -189,6 +227,7 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
       return [...new Set(paths)];
     },
     async historyFrom(tip) {
+      if (headFromFiles(dir) === tip) return "adds";
       if (await git("merge-base", "--is-ancestor", tip, "HEAD").then(() => true, () => false)) return "adds";
       const base = await git("merge-base", tip, "HEAD").catch(() => "");
       if (!base) return "rewrites";

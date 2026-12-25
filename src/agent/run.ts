@@ -24,6 +24,11 @@ export type AgentResult = {
   lastMessage?: string;
   /** #756: the exit code of a Claude Code process that exited non-zero before the call got any message. */
   exitCode?: number;
+  /**
+   * #1173: the command of each background task the agent left running that the cell stopped once the interrupted call's
+   * turn had ended, so the call returned without waiting on it. Absent when it stopped none.
+   */
+  stoppedTasks?: string[];
 };
 
 /** PBI 545: one tool call the agent was denied, by its tool and the input it gave. */
@@ -364,8 +369,65 @@ export async function runAgent(a: AgentArgs, send: Send = query): Promise<AgentR
   const interrupt = () => void q.interrupt?.().catch((e) => console.error("interrupting the call failed:", e));
   if (a.interrupt?.aborted) interrupt();
   else a.interrupt?.addEventListener("abort", interrupt, { once: true });
-  const r = await foldMessages(q, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
-  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model };
+  const stopped: string[] = [];
+  const msgs = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, stopped) : q;
+  const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
+  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model, ...(stopped.length ? { stoppedTasks: stopped } : {}) };
+}
+
+/** #1173's live evidence: the worker prints it as it starts, since a call the cell interrupts past a left task is rare. */
+export const LEFT_TASKS_LINE = "worker: an interrupted agent call returns once its turn ends, and the cell stops each background command the agent left running (#1173)";
+
+/** The controls of the SDK's query that #1173 uses to end a call past a background task its agent left running. */
+type TaskControls = { stopTask?: (taskId: string) => Promise<void>; close?: () => void };
+
+/**
+ * #1173: a call's messages, ending once the cell has interrupted it and its turn has ended with its result message. The
+ * SDK keeps a call's stream open while a background task its agent started still runs, such as a loop waiting on a log
+ * for a line that never comes, so an interrupted call would never return. Here each task still running then is stopped,
+ * its command added to `stopped`, and the stream ends once their notifications have come, or at once if a stop fails;
+ * the query is then closed, which ends any task left with its process. A call the cell didn't interrupt reads on to the
+ * stream's end, as before, so it returns once its tasks have ended.
+ */
+async function* untilInterruptedTurnEnds(q: AsyncIterable<SDKMessage> & TaskControls, interrupted: AbortSignal, stopped: string[]): AsyncGenerator<SDKMessage> {
+  const it = q[Symbol.asyncIterator]();
+  // The background tasks running, by id, with the command each runs.
+  const tasks = new Map<string, string>();
+  let turnOver = false;
+  let stopping = false;
+  const interruptedNow = new Promise<"interrupted">((res) => {
+    if (interrupted.aborted) res("interrupted");
+    else interrupted.addEventListener("abort", () => res("interrupted"), { once: true });
+  });
+  let pending: Promise<IteratorResult<SDKMessage>> | null = null;
+  try {
+    for (;;) {
+      if (turnOver && interrupted.aborted && !stopping) {
+        stopping = true;
+        const running = [...tasks];
+        stopped.push(...running.map(([, cmd]) => cmd));
+        const ok = await Promise.all(running.map(([id]) => q.stopTask ? q.stopTask(id).then(() => true, (e) => {
+          console.error(`stopping the background task ${id} failed:`, e);
+          return false;
+        }) : Promise.resolve(false)));
+        if (ok.includes(false)) return;
+      }
+      if (stopping && tasks.size === 0) return;
+      pending ??= it.next();
+      // Only a call whose turn is over waits on the interrupt too, as it would otherwise wait on its tasks alone.
+      const next = turnOver && !interrupted.aborted ? await Promise.race([pending, interruptedNow]) : await pending;
+      if (next === "interrupted") continue;
+      pending = null;
+      if (next.done) return;
+      const m = next.value;
+      if (m.type === "system" && m.subtype === "task_started") tasks.set(m.task_id, m.description);
+      else if (m.type === "system" && m.subtype === "task_notification") tasks.delete(m.task_id);
+      else if (m.type === "result") turnOver = true;
+      yield m;
+    }
+  } finally {
+    if (stopping) q.close?.();
+  }
 }
 
 // Typed by the fields the judge reads, so Task 9's Sop and Policy fit without importing them.

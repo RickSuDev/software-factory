@@ -168,6 +168,123 @@ test("a call's interrupt signal interrupts the query, which still ends with its 
   assert.equal(r.costUsd, 3);
 });
 
+/**
+ * #1173: a fake query whose stream stays open while a background task it started still runs, as the SDK's does. `turn`
+ * pushes the agent's result message; `stopTask` ends a task with a task_notification; `close` ends the stream.
+ */
+function leftRunning(commands: string[]) {
+  const queue: object[] = [];
+  let waiter: (() => void) | null = null;
+  let done = false;
+  const live = new Map<string, string>();
+  const stopped: string[] = [];
+  let closed = 0;
+  const push = (m: object) => { queue.push({ ...m, ...ids }); waiter?.(); };
+  const maybeEnd = (over: boolean) => { if (over && live.size === 0) { done = true; waiter?.(); } };
+  let turnOver = false;
+  commands.forEach((c, i) => {
+    live.set(`b${i}`, c);
+    push({ type: "system", subtype: "task_started", task_id: `b${i}`, description: c, task_type: "local_bash" });
+  });
+  const end = (id: string, status: string) => {
+    if (!live.delete(id)) return;
+    push({ type: "system", subtype: "task_notification", task_id: id, status, output_file: "", summary: "" });
+    maybeEnd(turnOver);
+  };
+  const q = {
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        if (queue.length) { yield queue.shift(); continue; }
+        if (done) return;
+        await new Promise<void>((res) => { waiter = res; });
+        waiter = null;
+      }
+    },
+    async interrupt() { turn(false); },
+    async stopTask(id: string) { stopped.push(live.get(id) ?? id); end(id, "stopped"); },
+    close() { closed++; done = true; waiter?.(); },
+  };
+  const turn = (ok: boolean) => {
+    if (turnOver) return;
+    turnOver = true;
+    push(result(ok ? "success" : "error_during_execution", !ok, { "claude-opus-5-5": usage(0.42, 12000, 800) }, ok ? {} : { errors: ["[Request interrupted by user]"] }));
+    maybeEnd(true);
+  };
+  return { q, turn, end, stopped, closed: () => closed, live };
+}
+
+const settled = () => new Promise((res) => setTimeout(res, 20));
+
+test("an interrupted call returns once its turn ends, stopping each background task its agent left running (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log", "while true; do sleep 10; done"]);
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  await settled();
+  stop.abort();
+  const r = await ran;
+  assert.deepEqual(f.stopped, ["tail -f test.log", "while true; do sleep 10; done"]);
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log", "while true; do sleep 10; done"]);
+  assert.equal(f.live.size, 0);
+  assert.equal(r.costUsd, 0.42);
+  assert.equal(r.tokensIn, 12000);
+  assert.equal(r.tokensOut, 800);
+  assert.equal(r.sessionId, "s1");
+});
+
+test("a call whose turn ended on its own, then interrupted while a task runs on, stops it and returns (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log"]);
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  f.turn(true);
+  await settled();
+  let back = false;
+  void ran.then(() => { back = true; });
+  await settled();
+  assert.equal(back, false, "the call returned while its task still ran, though no one interrupted it");
+  stop.abort();
+  const r = await ran;
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+});
+
+test("a call no one interrupted returns only once the background task its agent left has ended (#1173)", async () => {
+  const f = leftRunning(["sleep 120"]);
+  const ran = runAgent({ ...base, mode: "cell", interrupt: new AbortController().signal }, (() => f.q) as never);
+  f.turn(true);
+  let back = false;
+  void ran.then(() => { back = true; });
+  await settled();
+  assert.equal(back, false);
+  f.end("b0", "completed");
+  const r = await ran;
+  assert.equal(r.ok, true);
+  assert.deepEqual(f.stopped, []);
+  assert.equal(r.stoppedTasks, undefined);
+});
+
+test("a task that ended before the interrupt isn't stopped or named (#1173)", async () => {
+  const f = leftRunning(["sleep 1", "tail -f test.log"]);
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  f.end("b0", "completed");
+  await settled();
+  stop.abort();
+  const r = await ran;
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+});
+
+test("an interrupted call whose stopTask fails closes its query and returns (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log"]);
+  f.q.stopTask = async () => { throw new Error("no such task"); };
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  await settled();
+  stop.abort();
+  const r = await ran;
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+  assert.equal(f.closed(), 1);
+});
+
 test("a call's options name its model and its effort (PBI 319)", () => {
   for (const mode of ["judge", "cell"] as const) {
     const o = agentOptions({ ...base, effort: "xhigh", mode });

@@ -5541,6 +5541,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and it carries on with its stage.
     The note names no command and is the same whether the interrupt landed between tool calls or during one.
     A call that ended on its own gets the results with no note.
+    Since #1173 an interrupted call returns once its turn has ended with its result message,
+    even while a background command the agent left running, such as an `until grep ...` wait on a log, never ends:
+    the SDK keeps a call's stream open while such a task runs,
+    so `runAgent` reads the call's messages through `untilInterruptedTurnEnds`,
+    which tracks each task by its `task_started` and `task_notification` messages,
+    and once the interrupt has fired and the result has come, stops each task still running with the query's `stopTask`,
+    ends the stream when their notifications have come, or at once if a stop fails,
+    and closes the query.
+    The call returns its result message's cost, tokens and session, and lists the commands it stopped in `stoppedTasks`.
+    The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
+    A call the cell didn't interrupt still returns only once its tasks have ended.
+    The worker prints `LEFT_TASKS_LINE` from `src/agent/run.ts` as it starts, as #1173's live evidence.
     The hook passes the agent's `cwd` to `backgroundRun`,
     and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),
     and at the checkout root otherwise.

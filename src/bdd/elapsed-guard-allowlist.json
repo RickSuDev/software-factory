@@ -83,10 +83,6 @@
     "checks": 1,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
-  "features/steps/pbi-290.steps.ts": {
-    "checks": 1,
-    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
-  },
   "features/steps/pbi-33.steps.ts": {
     "checks": 1,
     "reason": "Waits for a real gateway container to answer, in a loop that counts its sleeps and gives up after 20 seconds. It held the wait before #1209 read counted loops as waits."

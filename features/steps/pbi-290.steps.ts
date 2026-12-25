@@ -190,7 +190,7 @@ Given("the API is down", long, async function () {
   const api = forwarding(this).api;
   assert.ok(api, "no stand-in API is running");
   api.refuse();
-  const answer = await fetch(new URL("/v1/ping", api.url), { signal: AbortSignal.timeout(5_000) }).then(
+  const answer = await fetch(new URL("/v1/ping", api.url), { signal: AbortSignal.timeout(LEAST_LIMIT_MS) }).then(
     (r) => r.status,
     () => null,
   );

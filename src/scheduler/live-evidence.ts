@@ -7,6 +7,7 @@
 // the factory's own repo are held: a change merged into a repo the factory serves never runs in the factory, so such
 // an item is Done when CI passes on main, as before.
 import type pg from "pg";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { DEFAULT_LIVE_EVIDENCE_HOURS, liveEvidenceHours } from "../config/repo-config.ts";
 import { BASE } from "../control/cell-api.ts";
@@ -234,6 +235,8 @@ async function currentReading(d: LiveEvidenceDeps, repo: string, row: Row): Prom
   try {
     body = (await d.repoHost.mergeView(repo, row.pr_number)).body;
   } catch (e) {
+    // #826: a rate-limit refusal is thrown, so this check waits for a later tick rather than going on an old reading.
+    if (rateLimited(e)) throw e;
     console.error(`live evidence: reading PR ${repo}#${row.pr_number}'s body failed, so the check looks for what it kept:`, e);
     return row.live_evidence;
   }
@@ -304,6 +307,8 @@ async function hoursOf(d: LiveEvidenceDeps, repo: string): Promise<number> {
   try {
     hours = liveEvidenceHours(await d.repoHost.readFile(repo, BASE, ".factory/config.yml"));
   } catch (e) {
+    // #826: a rate-limit refusal isn't the repo's setting, so the read is thrown and tried again on a later tick.
+    if (rateLimited(e)) throw e;
     console.error(`live evidence: reading live_evidence_hours for ${repo} failed, so it waits ${DEFAULT_LIVE_EVIDENCE_HOURS} hours:`, e);
   }
   d.memo?.hours.set(key, { hours, at: now });
@@ -312,13 +317,17 @@ async function hoursOf(d: LiveEvidenceDeps, repo: string): Promise<number> {
 
 /**
  * The evidence the merged PR's body names, read when CI passes on main. Null when it names none, or the PR can't be
- * read: an item whose PR can't be read is Done as it was before PBI 960, so it's never held for good.
+ * read: an item whose PR can't be read is Done as it was before PBI 960, so it's never held for good. A rate-limit
+ * refusal (#826) is thrown instead, so the read is tried again once GitHub lets it.
  */
 export async function evidenceOfPr(repoHost: RepoHost, repo: string, prNumber: number | null): Promise<LiveEvidence | null> {
   if (prNumber === null) return null;
   try {
     return parseLiveEvidence((await repoHost.mergeView(repo, prNumber)).body);
   } catch (e) {
+    // #826: a rate-limit refusal is thrown, so the item stays Accepted and a later tick reads its PR again, rather
+    // than going to Done unchecked.
+    if (rateLimited(e)) throw e;
     console.error(`live evidence: reading PR ${repo}#${prNumber}'s body failed, so its item is Done without live evidence:`, e);
     return null;
   }

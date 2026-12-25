@@ -1154,8 +1154,14 @@ A task that touches one of them follows this section and does not restate it.
       The script unsets `GH_TOKEN`, then runs `commands.setup` under the larger of the repo's `command_timeout_minutes` and 120 minutes,
       and copies `$HOME/<setup_cache>` onto the fresh volume `cacheVolume(repo, sha)`,
       mounted writable at `/factory-cache`.
+      The fill's mount sets the `factory.cache-filled` label (`CACHE_FILLED_LABEL`) on the volume as Docker creates it.
       The keeper records the new volume in its store only once the fill exits 0,
       and removes the volume it replaced once no running cell mounts it.
+      Each poll lists the volumes with that label (`filledVolumes`).
+      A recorded volume that's gone from the host or has no label counts as an empty cache,
+      since Docker makes a missing volume empty, with no label, for a cell that mounts it.
+      It's filled again, under a new name when `main` is still at the recorded commit, so the fill never lands on that empty volume.
+      A list that fails is logged, and the recorded volumes are taken as they are.
       A failed fill keeps the old volume, is logged with the last lines the container printed,
       and is tried again at the next poll.
       The store is the `setup_cache` table (`pgCacheStore`), so a restart keeps each repo's filled cache,

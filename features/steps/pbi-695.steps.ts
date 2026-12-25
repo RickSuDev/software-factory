@@ -493,9 +493,7 @@ const PREPARE = `set -u; mkdir -p /tmp/repo && cd /checkout && tar --exclude=./n
 // "the factory runs in the owner's Docker" is pbi-548's step, which checks Docker, the image, the cell network and
 // the egress proxy. Defining it here too made this scenario ambiguous.
 
-// The step mounts the checkout it runs from and never checks out a branch. The locked file still says "on this
-// item's branch"; the FEATURE CHANGE put to the owner says "on a copy of the checkout it runs from". Both texts run
-// the same step, so the scenario stays defined whichever wording the owner keeps. Drop the old text once it's gone.
+// The step mounts the checkout it runs from and never checks out a branch.
 async function runInFreshCell(this: object, tags: string): Promise<void> {
   const c = ctx(this);
   const timeoutMs = parseRepoConfig(existsSync(".factory/config.yml") ? readFileSync(".factory/config.yml", "utf8") : null).commandTimeoutMinutes! * 60_000;
@@ -515,7 +513,6 @@ async function runInFreshCell(this: object, tags: string): Promise<void> {
 }
 
 When("a fresh cell, under the cell's caps, runs `npm run bdd -- --tags {string}` on a copy of the checkout it runs from", CELL, runInFreshCell);
-When("a fresh cell, under the cell's caps, runs `npm run bdd -- --tags {string}` on this item's branch", CELL, runInFreshCell);
 
 function cellRun(world: object): NonNullable<Ctx["cellRun"]> {
   const r = ctx(world).cellRun;

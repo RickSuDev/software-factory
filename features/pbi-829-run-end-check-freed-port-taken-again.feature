@@ -111,7 +111,7 @@ Feature: The BDD run-end check doesn't call a BFF's freed port leaked when anoth
 
     # Three runs often miss a flake that comes about one run in 20, so the owner keeps the 20-run check, outside CI.
     @ac-3 @local @serial
-    Scenario: The scenario passes on each of 20 runs in a row beside the rest of the suite, as the owner runs it
+    Scenario: The scenario passes on each of 20 runs in a row beside the rest of the suite, as CI runs it
       When the owner runs bdd:repeat 20 times on "A BDD run whose cucumber worker dies leaves no BFF running"
       Then the script exits with code 0
       And the script reports that 20 of 20 runs passed

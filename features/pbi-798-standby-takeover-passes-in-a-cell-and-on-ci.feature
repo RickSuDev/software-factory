@@ -76,7 +76,7 @@ Feature: The #157 standby takeover scenario passes every time in a cell and on C
 
     # CI runs it 3 times, as no scenario CI runs repeats one more often (#681). The owner keeps the 20-run check.
     @ac-2 @db @regression @local @serial
-    Scenario: The standby takeover scenario passes on each of 20 runs back to back, as the owner runs it
+    Scenario: The standby takeover scenario passes on each of 20 runs back to back, as CI runs it
       When the owner runs bdd:repeat 20 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
       Then the script exits with code 0
       And the script reports that 20 of 20 runs passed

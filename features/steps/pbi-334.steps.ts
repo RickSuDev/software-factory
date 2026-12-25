@@ -36,7 +36,8 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { githubFailed } from "../../src/adapters/github/errors.ts";
 import { githubRepoHost, type AppLike } from "../../src/adapters/github/repo-host.ts";
-import { GITHUB_REQUEST_TIMEOUT_MS, timedOctokit } from "../../src/adapters/github/timed.ts";
+import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS } from "../../src/adapters/github/timed.ts";
+import { timedOctokit } from "../../src/adapters/github/rate-limit.ts";
 import type { DiffRange } from "../../src/adapters/types.ts";
 import { ctx as p16ctx } from "./pbi-16.steps.ts";
 import { ctx as p222ctx } from "./pbi-222.steps.ts";
@@ -262,7 +263,7 @@ async function standIn(world: object): Promise<Ctx> {
 
 /** The factory's own GitHub adapter, on an App whose clients are built as TimedOctokit is, on the scenario's clock. */
 function adapter(c: Ctx) {
-  const Kit = timedOctokit(c.clock.timeout, noteHeaders(c));
+  const Kit = timedOctokit({ cache: GITHUB_ETAG_CACHE, timeout: c.clock.timeout, fetch: noteHeaders(c) });
   const app: AppLike = {
     octokit: new Kit({ baseUrl: c.url }),
     getInstallationOctokit: async () => new Kit({ baseUrl: c.url, auth: "ghs_standin" }),

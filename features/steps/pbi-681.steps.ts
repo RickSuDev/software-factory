@@ -23,13 +23,16 @@
 // when its code starts cucumber-js through its bin, `npx cucumber-js`, `npm run bdd` or `npm run bdd:repeat`
 // (NAMED_WAYS), or some other way: cucumber-js's own API, the scripts behind npm run bdd, or src/bdd/run.ts's main
 // (OTHER_WAYS). Step texts that quote `npm run bdd` start nothing, so a string counts only as a command or its arguments.
+// A file is a place too when it calls a function another step file exports that starts one, however many calls down,
+// such as PBI 390's runInScratch or PBI 376's repeat: placesIn follows each file's top-level functions and its imports
+// from other step files until no more are found.
 //
 // @ac-4's practice features are text only: the check reads text and starts no run. The suite it checks them against is
 // every feature file under features/, the repo's own.
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nestedRun, WITHOUT_HELPER, type NestedRun, type WithoutHelper } from "../../src/bdd/nested-run.ts";
 import { AstBuilder, GherkinClassicTokenMatcher, Parser } from "@cucumber/gherkin";
@@ -464,8 +467,6 @@ const OTHER_WAYS: { way: string; re: RegExp }[] = [
   { way: "src/bdd/run.ts's main", re: /import\s*\{[^}]*\bmain\b[^}]*\}\s*from\s*["'][^"']*src\/bdd\/run\.ts["']/ },
 ];
 
-type Place = { file: string; named: string[]; other: string[] };
-
 /** `src` with its // and block comments taken out, and its strings and template literals kept. */
 export function withoutComments(src: string): string {
   let out = "";
@@ -491,15 +492,99 @@ export function withoutComments(src: string): string {
   return out;
 }
 
-/** Each step file under `root`/features/steps whose code starts cucumber-js, and how. */
+type Place = { file: string; named: string[]; other: string[]; through: string[] };
+
+/** `code` with the text inside its strings blanked, so a name a string holds isn't read as a call. */
+function withoutStrings(code: string): string {
+  return code.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, (s) => s[0] + " ".repeat(s.length - 2) + s[0]);
+}
+
+/** A step file read for its top-level functions and what it imports from other step files. */
+type Unit = {
+  file: string;
+  code: string;
+  /** Each top-level function or const, by name: its text, and whether the file exports it. */
+  decls: Map<string, { text: string; exported: boolean }>;
+  /** Each name the file imports from another step file: the file, relative to the repo, and the name it exports. */
+  imports: Map<string, { file: string; name: string }>;
+};
+
+const DECL = /^(export\s+)?(?:async\s+)?(?:function\s*\*?\s*([\w$]+)|(?:const|let)\s+([\w$]+)\s*[=:])/;
+
+function unitOf(root: string, f: string): Unit {
+  const file = relative(root, f).split(sep).join("/");
+  const code = withoutComments(readFileSync(f, "utf8"));
+  const decls: Unit["decls"] = new Map();
+  // A declaration runs from its line at column 0 to the next line at column 0 that starts anything but its own close.
+  const lines = code.split("\n");
+  let open: { name: string; exported: boolean; from: number } | null = null;
+  const close = (to: number) => {
+    if (open) decls.set(open.name, { text: lines.slice(open.from, to).join("\n"), exported: open.exported });
+    open = null;
+  };
+  lines.forEach((line, i) => {
+    if (!/^[^\s})\]]/.test(line)) return;
+    close(i);
+    const m = DECL.exec(line);
+    if (m) open = { name: (m[2] ?? m[3])!, exported: !!m[1], from: i };
+  });
+  close(lines.length);
+  const imports: Unit["imports"] = new Map();
+  for (const m of code.matchAll(/import\s*\{([^}]*)\}\s*from\s*["'](\.\.?\/[^"']+\.ts)["']/g)) {
+    const target = relative(root, join(dirname(f), m[2]!)).split(sep).join("/");
+    for (const part of m[1]!.split(",")) {
+      const p = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(part);
+      if (p && !/^\s*type\s/.test(part)) imports.set(p[2] ?? p[1]!, { file: target, name: p[1]! });
+    }
+  }
+  return { file, code, decls, imports };
+}
+
+const uses = (text: string, name: string) => new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}\\b(?!\\s*:)`).test(withoutStrings(text));
+const startsDirectly = (text: string) => NAMED_WAYS.some((w) => w.re.test(text)) || OTHER_WAYS.some((w) => w.re.test(text));
+
+/**
+ * Each step file under `root`/features/steps whose code starts cucumber-js, and how: in its own code, or through a
+ * function another step file exports that starts it, however many calls down (pbi-376's repeat, pbi-390's runInScratch).
+ */
 export function placesIn(root: string): Place[] {
   const steps = join(root, "features", "steps");
-  const places: Place[] = [];
+  const units = new Map<string, Unit>();
   for (const f of filesUnder(steps).filter((x) => x.endsWith(".ts")).sort()) {
-    const code = withoutComments(readFileSync(f, "utf8"));
-    const named = [...new Set(NAMED_WAYS.filter((w) => w.re.test(code)).map((w) => w.way))];
-    const other = [...new Set(OTHER_WAYS.filter((w) => w.re.test(code)).map((w) => w.way))];
-    if (named.length || other.length) places.push({ file: relative(root, f).split(sep).join("/"), named, other });
+    const u = unitOf(root, f);
+    units.set(u.file, u);
+  }
+  // The functions that start a run, as "file#name": those whose own text starts one, then, until nothing changes, those
+  // that call one, in their own file or through an import.
+  const starting = new Set<string>();
+  for (const u of units.values()) for (const [name, d] of u.decls) if (startsDirectly(d.text)) starting.add(`${u.file}#${name}`);
+  const startsVia = (u: Unit, text: string, self?: string): string[] => {
+    const via: string[] = [];
+    for (const name of u.decls.keys()) if (name !== self && starting.has(`${u.file}#${name}`) && uses(text, name)) via.push(name);
+    for (const [local, from] of u.imports) if (starting.has(`${from.file}#${from.name}`) && uses(text, local)) via.push(`${from.file}'s ${from.name}`);
+    return via;
+  };
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const u of units.values()) {
+      for (const [name, d] of u.decls) {
+        const key = `${u.file}#${name}`;
+        if (!starting.has(key) && startsVia(u, d.text, name).length) {
+          starting.add(key);
+          grew = true;
+        }
+      }
+    }
+  }
+  const places: Place[] = [];
+  for (const u of units.values()) {
+    const named = [...new Set(NAMED_WAYS.filter((w) => w.re.test(u.code)).map((w) => w.way))];
+    const other = [...new Set(OTHER_WAYS.filter((w) => w.re.test(u.code)).map((w) => w.way))];
+    const code = u.code.replace(/import\s*(?:type\s*)?\{[^}]*\}\s*from\s*["'][^"']+["'];?/g, "");
+    const through = [...u.imports]
+      .filter(([local, from]) => starting.has(`${from.file}#${from.name}`) && uses(code, local))
+      .map(([, from]) => `${from.file}'s ${from.name}`);
+    if (named.length || other.length || through.length) places.push({ file: u.file, named, other, through });
   }
   return places;
 }
@@ -526,9 +611,9 @@ function places(world: object): Place[] {
 
 Then("each one starts it through the shared helper, unless the helper's own file lists it by name", function () {
   const listed = listedFiles();
-  const unlisted = places(this).filter((p) => p.named.length && !listed.has(p.file));
+  const unlisted = places(this).filter((p) => (p.named.length || p.through.length) && !listed.has(p.file));
   assert.deepEqual(
-    unlisted.map((p) => `${p.file} (${p.named.join(", ")})`),
+    unlisted.map((p) => `${p.file} (${[...p.named, ...p.through.map((t) => `through ${t}`)].join(", ")})`),
     [],
     `${unlisted.length} step files start a nested run without the shared helper and aren't on src/bdd/nested-run.ts's list`,
   );

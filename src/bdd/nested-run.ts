@@ -4,8 +4,8 @@
 // scenarios it runs, and gives back the run's exit code, its output and its Cucumber Messages report.
 //
 // Every place in the suite's step files that starts cucumber-js, through its bin, `npx cucumber-js`, `npm run bdd` or
-// `npm run bdd:repeat`, goes through nestedRun, apart from the places WITHOUT_HELPER lists by name, each with its
-// reason, such as a step that checks `npm run bdd` itself.
+// `npm run bdd:repeat`, in its own code or through a function another step file exports, goes through nestedRun, apart
+// from the places WITHOUT_HELPER lists by name, each with its reason, such as a step that checks `npm run bdd` itself.
 //
 // The run is cucumber-js's bin, started as `npm run bdd` starts it (src/bdd/run.ts): from `cwd`, with every file under
 // features/support, and from features/steps only what src/bdd/step-files.ts chooses for the scenarios the run selects.
@@ -77,6 +77,14 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "It checks `npm run bdd` itself, its worker count and its report, so it starts `npm run bdd` and cucumber-js's bin over practice suites.",
   },
   {
+    file: "features/steps/pbi-418.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the BFF suites 10 times in a scratch copy of the repo, through PBI 390's runInScratch, as the owner runs them; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-419.steps.ts",
+    reason: "A @local step that runs `npm run bdd` over the whole suite 5 times through PBI 390's runInScratch, as the owner runs it, which CI never runs; and the step PBI 468's scenarios share, which hands them to PBI 468's runTwoPractices, on this list for its own reason.",
+  },
+  {
     file: "features/steps/pbi-468.steps.ts",
     reason: "It checks that `npm run bdd` and cucumber-js end the BFFs their scenarios start, so it starts them itself and watches their process tree as they run.",
   },
@@ -105,8 +113,16 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
   },
   {
+    file: "features/steps/pbi-775.steps.ts",
+    reason: "It checks that PBI 582's takeover scenarios pass every time under `npm run bdd:repeat` and the faults it hands its run, so it starts bdd:repeat through PBI 376's repeat; bdd:repeat loads only the step files its scenario needs (src/bdd/repeat.ts).",
+  },
+  {
     file: "features/steps/pbi-798.steps.ts",
     reason: "A @local step that runs `npm run bdd` and `npm run bdd:repeat` over the suite or some of its scenarios inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
+  },
+  {
+    file: "features/steps/pbi-990.steps.ts",
+    reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
   },
 ];
 

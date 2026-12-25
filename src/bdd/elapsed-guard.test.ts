@@ -46,6 +46,32 @@ test("a time on a fake clock, or inside a quote with escaped quotes, bounds no e
   assert.deepEqual(featureChecks(text), []);
 });
 
+test("a Scenario Outline step whose time limit comes from its Examples table is a check", () => {
+  const text = [
+    "Feature: x",
+    "  Scenario Outline: y",
+    "    Then it finishes in under <limit>",
+    "    And the data arrives within <ms> ms",
+    "    And it shows <state>",
+    "",
+    "    Examples:",
+    "      | limit       | ms   | state |",
+    "      | 1.5 seconds | 1500 | green |",
+    "",
+    "  Scenario Outline: z",
+    "    Then it shows <state> in under <what>",
+    "    Examples:",
+    "      | state | what       |",
+    "      | green | two items  |",
+    "  Scenario: w",
+    "    Then it shows <limit>",
+    "    Examples:",
+    "      | limit       |",
+    "      | in under 1 second |",
+  ].join("\n");
+  assert.deepEqual(featureChecks(text), [3, 4]);
+});
+
 test("a step definition comparing a clock difference to a limit, inline or kept in a name, is a check", () => {
   const code = [
     "assert.ok(performance.now() - from < 1500);",

@@ -6,7 +6,8 @@
 // - A feature file's step bounds elapsed time when it says something finishes, arrives or is done within a time:
 //   "in under 1.5 seconds", "within 500 ms", "less than 2 seconds", "at most 30 seconds", "no more than 1 minute". A
 //   time that bounds nothing, such as "began waiting 5 minutes ago" or "the step's time limit is 60 seconds", isn't
-//   one, nor is a time on a fake clock, the step saying "fake clock" or "on its clock".
+//   one, nor is a time on a fake clock, the step saying "fake clock" or "on its clock". A Scenario Outline's step is
+//   also read with each Examples row put in for its `<placeholders>`, so a limit set through a placeholder counts.
 // - A step definition bounds elapsed time when it compares a difference of two clock readings, `Date.now()` or
 //   `performance.now()`, or a name holding one's reading, less an earlier reading, to a limit: inline, or through a
 //   name or property it kept the difference in, bare or wrapped in a call such as `Math.round(`. A difference it only
@@ -47,15 +48,72 @@ const FAKE_CLOCK = /\bfake clock\b|\bon its clock\b/i;
 /** Text in double quotes, with any `\"` inside it. */
 const QUOTED = /"(?:[^"\\]|\\.)*"/g;
 
-/** The lines, by number, of a feature file's steps that bound elapsed time. */
+const OUTLINE = /^\s*Scenario (?:Outline|Template):/;
+const EXAMPLES = /^\s*(?:Examples|Scenarios):/;
+/** A keyword that ends a Scenario Outline: the next scenario, background, rule or feature. */
+const ENDS_OUTLINE = /^\s*(?:Scenario|Background|Rule|Feature|Example):/;
+const ROW = /^\s*\|/;
+
+/** A table row's cells, trimmed, with each `\|` kept as a bar inside its cell. */
+function cells(row: string): string[] {
+  return row.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+
+/** Whether a step's text bounds elapsed time. */
+function boundsTime(step: string): boolean {
+  const claim = step.replace(QUOTED, '""');
+  return BOUNDS_TIME.test(claim) && !FAKE_CLOCK.test(claim);
+}
+
+/**
+ * The lines, by number, of a feature file's steps that bound elapsed time. A Scenario Outline's step is read once as
+ * written and once with each of its Examples rows put in for its `<placeholders>`, so `in under <limit>` with
+ * `| 1.5 seconds |` in its table is a check, as `in under <ms> ms` with `| 1500 |` is.
+ */
 export function featureChecks(text: string): number[] {
-  const out: number[] = [];
+  const out = new Set<number>();
+  /** The current outline's steps, by line number, while one is open. */
+  let outline: { line: number; text: string }[] | null = null;
+  /** The current Examples table's header, once read; null outside a table or before its header. */
+  let header: string[] | null = null;
+  let inExamples = false;
   text.split("\n").forEach((l, i) => {
-    if (!STEP.test(l)) return;
-    const claim = l.replace(QUOTED, '""');
-    if (BOUNDS_TIME.test(claim) && !FAKE_CLOCK.test(claim)) out.push(i + 1);
+    if (OUTLINE.test(l)) {
+      outline = [];
+      inExamples = false;
+      header = null;
+      return;
+    }
+    if (ENDS_OUTLINE.test(l)) {
+      outline = null;
+      inExamples = false;
+      header = null;
+      return;
+    }
+    if (EXAMPLES.test(l)) {
+      inExamples = outline !== null;
+      header = null;
+      return;
+    }
+    if (STEP.test(l)) {
+      if (boundsTime(l)) out.add(i + 1);
+      if (outline && !inExamples) outline.push({ line: i + 1, text: l });
+      return;
+    }
+    if (inExamples && outline && ROW.test(l)) {
+      const row = cells(l);
+      if (!header) {
+        header = row;
+        return;
+      }
+      const values = new Map(header.map((h, k) => [h, row[k] ?? ""]));
+      for (const step of outline) {
+        const filled = step.text.replace(/<([^<>]+)>/g, (m, name: string) => values.get(name) ?? m);
+        if (boundsTime(filled)) out.add(step.line);
+      }
+    }
   });
-  return out;
+  return [...out].sort((a, b) => a - b);
 }
 
 /** Keywords after which a `/` opens a regex literal rather than dividing. */

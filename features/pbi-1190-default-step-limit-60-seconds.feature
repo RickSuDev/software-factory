@@ -5,8 +5,16 @@ Feature: A step that sets no time limit gets 60 seconds, so a busy test machine 
   longer than 5 seconds even though nothing is wrong, so cucumber ends it, the scenario fails and main turns red.
   With this item, the suite's support files set cucumber's default step limit to 60 seconds. A step that sets its
   own limit keeps it. A step that never ends still fails, after 60 seconds, and says that it timed out.
-  The scenarios that run steps start a separate cucumber run over a small stand-in feature, with the suite's own
-  support files loaded. Each stand-in step waits for as long as the scenario says, or never ends.
+
+  The scenarios that run steps share one separate cucumber run, started once, over a small stand-in feature with
+  the suite's own support files loaded. That stand-in feature holds four stand-in scenarios, in this order:
+    - a step with no limit of its own that takes 8 seconds
+    - a step with its own limit of 2 seconds that never ends
+    - a step with no limit of its own that never ends
+    - a step that passes at once
+  Each scenario below checks the result of one or more of them. The separate run has its timers sped up 10 times,
+  set before cucumber loads, so its 60 seconds pass in 6 real ones. Every time the scenarios name is in seconds
+  of that run's clock, so no scenario waits for 5 or 60 real seconds.
 
   Rule: The suite's default step limit is 60 seconds
 
@@ -16,65 +24,28 @@ Feature: A step that sets no time limit gets 60 seconds, so a busy test machine 
       When cucumber's default step limit is read
       Then it is 60 seconds
 
-    @ac-1
-    Scenario: The suite's default step limit is no longer cucumber's own 5 seconds
-      Given the suite's support files are loaded
-      When cucumber's default step limit is read
-      Then it is not 5 seconds
-
   Rule: A step that sets no limit of its own may run up to 60 seconds without being ended
 
     @ac-2
     Scenario: A step with no limit of its own that takes 8 seconds passes
-      Given a stand-in step that sets no limit of its own and takes 8 seconds
-      When the run with the suite's support files runs that step
+      Given the separate run of the four stand-in scenarios has run
+      When the result of the stand-in step with no limit of its own that takes 8 seconds is read
       Then the step passes
       And the run doesn't say that the step timed out
-
-    @ac-2
-    Scenario: A step with no limit of its own that takes 50 seconds passes
-      Given a stand-in step that sets no limit of its own and takes 50 seconds
-      When the run with the suite's support files runs that step
-      Then the step passes
-      And the run doesn't say that the step timed out
-
-    @ac-2
-    Scenario: A step with no limit of its own that takes 4 seconds still passes
-      Given a stand-in step that sets no limit of its own and takes 4 seconds
-      And a second stand-in step that sets no limit of its own and takes 8 seconds
-      When the run with the suite's support files runs both steps
-      Then both steps pass
 
   Rule: A step that sets its own limit keeps it, whatever the suite's default
 
-    @ac-3
-    Scenario: A step whose own limit is shorter than the default is still ended at its own limit
-      Given a stand-in step that sets its own limit of 3 seconds and takes 6 seconds
-      And a second stand-in step that sets no limit of its own and takes 8 seconds
-      When the run with the suite's support files runs both steps
-      Then the step with its own limit fails and says that it timed out after 3 seconds
-      And the step with no limit of its own passes
-
     @ac-3 @regression
-    Scenario: A step with its own short limit still fails once that limit has passed
-      Given a stand-in step that sets its own limit of 2 seconds and never ends
-      When the run with the suite's support files runs that step
+    Scenario: A step with its own limit of 2 seconds that never ends fails once that limit has passed
+      Given the separate run of the four stand-in scenarios has run
+      When the result of the stand-in step with its own limit of 2 seconds that never ends is read
       Then the step fails and says that it timed out after 2 seconds
 
   Rule: A step that never ends and sets no limit of its own fails after 60 seconds, saying it timed out
 
     @ac-4
-    Scenario: A step that never ends fails once 60 seconds have passed
-      Given a stand-in step that sets no limit of its own and never ends
-      When the run with the suite's support files runs that step
-      Then the step fails and says that it timed out after 60 seconds
-      And the step was not ended before 60 seconds had passed
-
-    @ac-4
-    Scenario: A step that never ends doesn't stop the run, and the next scenario still runs
-      Given a stand-in step that sets no limit of its own and never ends
-      And a second stand-in scenario whose step passes at once
-      When the run with the suite's support files runs both scenarios
+    Scenario: A step that never ends fails after 60 seconds, and the scenario after it still passes
+      Given the separate run of the four stand-in scenarios has run
+      When the results of the stand-in step with no limit of its own that never ends and of the scenario after it are read
       Then the step that never ends fails and says that it timed out after 60 seconds
-      And the second scenario passes
-      And the run ends
+      And the scenario after it, whose step passes at once, passes

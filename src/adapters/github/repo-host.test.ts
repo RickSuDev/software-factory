@@ -36,6 +36,21 @@ describe("githubRepoHost", () => {
     assert.ok(!("statuses" in p.permissions) && !("checks" in p.permissions));
   });
 
+  test("readToken asks for read on contents of one repo and nothing else (PBI 1076)", async () => {
+    const { calls, host } = stubGitHub({ "POST /app/installations/{installation_id}/access_tokens": () => ({ token: "ghs_r", expires_at: "2026-11-06T10:00:00Z" }) });
+    assert.deepEqual(await host.readToken!("ricksu978/software-factory"), { token: "ghs_r", expiresAt: "2026-11-06T10:00:00Z" });
+    assert.deepEqual(calls[0].params.repositories, ["software-factory"]);
+    assert.deepEqual(calls[0].params.permissions, { contents: "read" });
+  });
+
+  test("changedPaths lists every path a compare of two commits names, in any folder (PBI 1076)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ files: [{ filename: "web/package-lock.json" }, { filename: "b.md", previous_filename: "a.md" }] }),
+    });
+    assert.deepEqual(await host.changedPaths!("acme/app", "a1", "b2"), { paths: ["web/package-lock.json", "b.md", "a.md"], complete: true });
+    assert.equal(calls[0].params.basehead, "a1...b2");
+  });
+
   test("missingPermissions names each permission the installation holds below what the factory needs (PBI 264)", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/installation": () => ({ permissions: { contents: "admin", pull_requests: "read", metadata: "read" } }),

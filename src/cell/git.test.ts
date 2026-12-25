@@ -382,3 +382,90 @@ test("a push checks the lease before each retry, and a lease check that fails pu
   assert.equal(runs.length, 2);
   assert.equal(checks, 2);
 });
+
+describe("head without a git process (PBI 1136)", () => {
+  /** A repo whose HEAD is read by `shellGit`, behind an exec that records each git command it runs. */
+  function counted(dir: string) {
+    const ran: string[][] = [];
+    const exec: GitExec = async (args, opts) => {
+      ran.push(args);
+      return { stdout: execFileSync("git", args, { cwd: opts.cwd, encoding: "utf8" }), stderr: "" };
+    };
+    return { g: shellGit(dir, "feature", { exec }), ran };
+  }
+
+  function repo(): string {
+    const dir = mkdtempSync(join(tmpdir(), "git-head-"));
+    roots.push(dir);
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "config", "user.name", "t");
+    return dir;
+  }
+
+  test("head reads a branch's loose ref, then its packed ref, starting no git process", async () => {
+    const dir = repo();
+    const first = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.equal(await g.head(), first);
+    git(dir, "pack-refs", "--all");
+    assert.equal(await g.head(), first);
+    const second = commit(dir, "b.txt", "b\n");
+    assert.equal(await g.head(), second);
+    assert.deepEqual(ran, []);
+  });
+
+  test("head reads a detached HEAD, starting no git process", async () => {
+    const dir = repo();
+    const first = commit(dir, "a.txt", "a\n");
+    commit(dir, "b.txt", "b\n");
+    git(dir, "checkout", "-q", "--detach", first);
+    const { g, ran } = counted(dir);
+    assert.equal(await g.head(), first);
+    assert.deepEqual(ran, []);
+  });
+
+  test("commitAll returns the new HEAD, read from the files", async () => {
+    const dir = repo();
+    commit(dir, "a.txt", "a\n");
+    writeFileSync(join(dir, "c.txt"), "c\n");
+    const { g, ran } = counted(dir);
+    const sha = await g.commitAll("c");
+    assert.equal(sha, git(dir, "rev-parse", "HEAD"));
+    assert.ok(!ran.some((a) => a[0] === "rev-parse"), `commitAll ran ${JSON.stringify(ran)}`);
+  });
+
+  test("onTopOf the commit HEAD already is changes nothing, starting no git process", async () => {
+    const dir = repo();
+    const tip = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.deepEqual(await g.onTopOf(tip), []);
+    assert.deepEqual(ran, []);
+  });
+
+  test("historyFrom the commit HEAD already is only adds, starting no git process", async () => {
+    const dir = repo();
+    const tip = commit(dir, "a.txt", "a\n");
+    const { g, ran } = counted(dir);
+    assert.equal(await g.historyFrom(tip), "adds");
+    assert.deepEqual(ran, []);
+  });
+
+  test("head asks git when the files don't say it plainly, as on a branch with no commit yet", async () => {
+    const dir = repo();
+    const { g, ran } = counted(dir);
+    await assert.rejects(g.head());
+    assert.deepEqual(ran, [["rev-parse", "HEAD"]]);
+  });
+
+  test("head asks git in a checkout whose .git is a file, as a worktree's is", async () => {
+    const dir = repo();
+    const sha = commit(dir, "a.txt", "a\n");
+    const wt = join(dir, "..", `${dir.split(/[\\/]/).pop()}-wt`);
+    roots.push(wt);
+    git(dir, "worktree", "add", "-q", "--detach", wt);
+    const { g, ran } = counted(wt);
+    assert.equal(await g.head(), sha);
+    assert.deepEqual(ran, [["rev-parse", "HEAD"]]);
+  });
+});

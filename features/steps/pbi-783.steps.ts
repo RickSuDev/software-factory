@@ -13,7 +13,8 @@
 //   scenario's. Its failure says "the repo host held at most <k> read(s) of CI at once, not <n>".
 //
 // @ac-2, @ac-3 and @ac-4 run #728's feature, `features/pbi-728-floor-reads-ci-at-once.feature`, in a nested run:
-// cucumber-js with the suite's own support code and step definitions, writing its messages to a report.
+// cucumber-js started through the shared helper (src/bdd/nested-run.ts, #681), with the suite's support code and only
+// the step files #728's scenarios need, writing its messages to a report.
 // - "The Floor reads CI for one item at a time" sets PBI783_SERIAL in the nested run, so #728's fake repo host takes
 //   the reads of CI one at a time, each after the one before was answered. "Every item at the same time" doesn't.
 // - "#728's scenario of the Floor loading with ten items waiting on CI" is the one scenario of that feature whose name
@@ -33,12 +34,11 @@
 // 3 before 2. "It suggests fake timers or a count of the work in flight" is every finding saying both.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ALLOWLIST_FILE, elapsedGuard, readAllowlist, type GuardResult } from "../../src/bdd/elapsed-guard.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun as startNestedRun } from "../../src/bdd/nested-run.ts";
 import { ctx as p175, get } from "./pbi-175.steps.ts";
 import { rowFor } from "./pbi-430.steps.ts";
 import { floorApi } from "./pbi-515-db.steps.ts";
@@ -370,7 +370,6 @@ async function runNested(world: object, names: string[] | null, record: { timers
   assert.ok(serial !== undefined, "the scenario didn't say how the Floor reads CI");
   const dir = mkdtempSync(join(tmpdir(), "pbi783-nested-"));
   c.cleanup.push(dir);
-  const reportFile = join(dir, "report.ndjson");
   const timersFile = join(dir, "timers.ndjson");
   const readsFile = join(dir, "reads.ndjson");
   const env = cleanEnv();
@@ -383,32 +382,15 @@ async function runNested(world: object, names: string[] | null, record: { timers
     env.PBI783_READS = readsFile;
     writeFileSync(readsFile, "");
   }
-  const bin = join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const args = [
-    bin,
-    "--import", "features/support/**/*.ts",
-    "--import", "features/steps/**/*.ts",
-    "--format", `message:${reportFile}`,
-    "--format", "progress",
-    "--force-exit",
-    ...(names ? ["--name", `^(?:${names.map(escapeRe).join("|")})$`] : []),
-    FEATURE_728,
-  ];
-  const out = await inNestedSlot(() => new Promise<{ status: number | null; out: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: string[] = [];
-    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => chunks.push(b.toString()));
-    const timer = setTimeout(() => child.kill("SIGKILL"), NESTED_LIMIT_MS);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (status) => {
-      clearTimeout(timer);
-      resolve({ status, out: chunks.join("") });
-    });
-  }));
-  const report = existsSync(reportFile) ? readFileSync(reportFile, "utf8") : "";
+  const run = await startNestedRun({
+    cwd: repo,
+    paths: [FEATURE_728],
+    args: names ? ["--name", `^(?:${names.map(escapeRe).join("|")})$`] : [],
+    env,
+    timeoutMs: NESTED_LIMIT_MS,
+  });
+  const out = { status: run.status, out: run.out };
+  const report = run.report;
   const lines = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const n: Nested = {
     serial,

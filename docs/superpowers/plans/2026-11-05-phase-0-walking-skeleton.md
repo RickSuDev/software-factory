@@ -6763,6 +6763,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   the stand-in git logs it with each process's arguments, and `countedGitProcesses` in `src/bdd/git-processes.ts` leaves out one that came from another scenario.
   `checkGitProcessLimit` fails a count over its limit with a message that lists each counted process, one `git` line each, in the order they started.
   `src/bdd/git-processes.test.ts` covers it.
+  A practice scenario that follows one which left git running waits, through `waitFor` in `src/testing/wait.ts`, until that process has started git since it began, so a busy CI machine can't start it too early.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,

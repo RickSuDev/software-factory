@@ -126,6 +126,7 @@ import { join } from "node:path";
 import { setUp, runTheCell } from ${url("features/steps/pbi-18.steps.ts")};
 import { branchesOf } from ${url("features/support/starting-repo.ts")};
 import { checkGitProcessLimit, countedGitProcesses, parseGitLog } from ${url("src/bdd/git-processes.ts")};
+import { waitFor } from ${url("src/testing/wait.ts")};
 
 const BRANCH = ${JSON.stringify(BRANCH)};
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -139,36 +140,37 @@ Before(function ({ pickle }) {
 });
 
 /**
- * For #1232: when an earlier practice scenario in this run left a process running, waits, up to 5 seconds, until that
- * process has started a git process since \`since\`, so it surely starts git while this scenario runs. It starts no git
- * process of its own.
+ * For #1232: when an earlier practice scenario in this run left a process running, waits, through the suite's shared
+ * wait helper, until that process has started a git process since \`since\`, so it surely starts git while this
+ * scenario runs. On a busy machine the left-running process can take seconds to start its next one, so it waits as long
+ * as any real wait in the suite does. It starts no git process of its own.
  */
-function awaitLeftRunning(since) {
+async function awaitLeftRunning(since) {
   const left = readFileSync(process.env.PBI1136_RECORDS, "utf8").split("\\n").filter(Boolean).some((l) => JSON.parse(l).event === "left");
   if (!left) return;
-  const until = Date.now() + 5000;
-  while (Date.now() < until) {
-    const lines = readFileSync(process.env.PBI1136_GIT_LOG, "utf8").split("\\n").filter(Boolean).map((l) => l.split("\\x1f"));
-    if (lines.some(([at, by]) => by && Number(at) >= since)) return;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-  }
+  await waitFor("the process an earlier practice scenario left running has started a git process since this scenario began", () =>
+    readFileSync(process.env.PBI1136_GIT_LOG, "utf8").split("\\n").filter(Boolean).map((l) => l.split("\\x1f")).some(([at, by]) => by && Number(at) >= since),
+  );
 }
 
-function begin(world, name, nextStage) {
+async function begin(world, name, nextStage) {
   const at = Date.now();
   write({ event: "start", scenario: name, at });
   world.pbi1136Name = name;
-  awaitLeftRunning(at);
+  await awaitLeftRunning(at);
   const c = setUp(world, nextStage, true);
   write({ event: "repo", scenario: name, root: c.root, origin: c.origin, dir: c.dir, refs: branchesOf(c.origin, ["main", BRANCH]) });
 }
 
-Given("the PBI 1136 practice scenario {string} sets up a signed-off run", function (name) {
-  begin(this, name, "red");
+// Room for awaitLeftRunning's wait, which can take the wait helper's whole 60 seconds, and the setup after it.
+const SETUP_LIMIT = { timeout: 120_000 };
+
+Given("the PBI 1136 practice scenario {string} sets up a signed-off run", SETUP_LIMIT, async function (name) {
+  await begin(this, name, "red");
 });
 
-Given("the PBI 1136 practice scenario {string} sets up a run that resumes at Green", function (name) {
-  begin(this, name, "green");
+Given("the PBI 1136 practice scenario {string} sets up a run that resumes at Green", SETUP_LIMIT, async function (name) {
+  await begin(this, name, "green");
 });
 
 Given("the PBI 1136 practice scenario records its checkout", function () {
@@ -254,7 +256,7 @@ After(function () {
   if (this.pbi1232Scratch) rmSync(this.pbi1232Scratch, { recursive: true, force: true });
 });
 
-Given("the PBI 1136 practice scenario {string} sets up a scratch repo", async function (name) {
+Given("the PBI 1136 practice scenario {string} sets up a scratch repo", SETUP_LIMIT, async function (name) {
   const dir = mkdtempSync(join(tmpdir(), "pbi1232-scratch-"));
   this.pbi1232Scratch = dir;
   git(dir, "init", "-q", "-b", "main");
@@ -265,7 +267,7 @@ Given("the PBI 1136 practice scenario {string} sets up a scratch repo", async fu
   this.pbi1232Start = Date.now();
   write({ event: "start", scenario: name, at: this.pbi1232Start });
   this.pbi1136Name = name;
-  awaitLeftRunning(this.pbi1232Start);
+  await awaitLeftRunning(this.pbi1232Start);
 });
 
 When("the PBI 1136 practice scenario starts its git processes", { timeout: 60_000 }, async function () {

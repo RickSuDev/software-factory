@@ -160,9 +160,21 @@ type FakePr = {
   mergeAs?: string;
   /** PBI 181: GitHub's messages for the next merges it refuses, the first one first. */
   refusals?: string[];
+  /** #1132: each of the PR's commits' messages, oldest first, with no merge commit. */
+  commits?: string[];
+  /**
+   * #1132: the squash commit's whole message once merged: the commit title the merge sent, or GitHub's own, the PR's
+   * title and number, then a blank line and the commit message the merge sent, or GitHub's own, each commit's message
+   * as a `* ` item. GitHub's own for a PR with one commit is that commit's subject and number, then the rest of it.
+   */
+  mergeMessage?: string;
 };
 /** A merge mergePr was asked for, and what it answered. */
-type MergeCall = { repo: string; prNumber: number; method: string; headSha: string | null; merged: boolean };
+type MergeCall = {
+  repo: string; prNumber: number; method: string; headSha: string | null; merged: boolean;
+  /** #1132: the squash commit's subject and body the merge sent, when it sent them. */
+  commitTitle?: string; commitMessage?: string;
+};
 /** CI's verdict on a commit, as checksOnSha answers it; a commit with no entry answers `none`. */
 type Status = Exclude<CiStatus, "none">;
 /** A review postReview recorded. Its event is always COMMENT, as on GitHub. */
@@ -359,7 +371,7 @@ export function fakeRepoHost(): RepoHost & {
       // A comment belongs to the review its author submitted at its submittedAt. Only one in a thread still unresolved
       // gives the review text (PBI 258).
       const withText = (r: FakePr["reviews"][number]) => (r.body ?? "").trim() !== "" || own.some((c) => !c.resolved && c.submittedAt === r.submittedAt && loginKey(c.author) === loginKey(r.author));
-      const cause = newestCause<Exclude<ChangeCause, { kind: "not_mergeable" | "ci_failed" }>>([
+      const cause = newestCause<Exclude<ChangeCause, { kind: "not_mergeable" | "ci_failed" | "merge_check_failed" }>>([
         // A change request its reviewer approved over asks for nothing (PBI 490).
         ...notApprovedOver(p.reviews.filter((r) => r.state === "changes_requested" && trusted.has(loginKey(r.author)) && withText(r)),
           p.reviews.filter((r) => r.state === "approved"))
@@ -447,16 +459,25 @@ export function fakeRepoHost(): RepoHost & {
         if (r.state !== "commented") latest.set(loginKey(r.author), r);
       }
       const approvedBy = [...latest.values()].filter((r) => r.state === "approved").map((r) => r.author);
-      return { mergeState: p.mergeState ?? "unknown", headSha: p.headSha, body: p.body, approvedBy };
+      return { mergeState: p.mergeState ?? "unknown", headSha: p.headSha, body: p.body, approvedBy, title: p.title };
+    },
+    async prCommitMessages(repo, n) {
+      return [...(pr(repo, n).commits ?? [])];
     },
     // Merges any open PR it isn't told to refuse, as an admin's token could, so only the factory's own checks hold one.
-    async mergePr(repo, n, { method, headSha }) {
+    async mergePr(repo, n, { method, headSha, commitTitle, commitMessage }) {
       const p = pr(repo, n);
       const refusal = p.refusals?.shift()
         ?? (!p.open ? "Pull Request is not mergeable" : headSha !== null && headSha !== p.headSha ? "Head branch was modified. Review and try the merge again." : null);
-      mergeCalls.push({ repo, prNumber: n, method, headSha, merged: refusal === null });
+      const sent = { ...(commitTitle !== undefined ? { commitTitle } : {}), ...(commitMessage !== undefined ? { commitMessage } : {}) };
+      mergeCalls.push({ repo, prNumber: n, method, headSha, merged: refusal === null, ...sent });
       if (refusal !== null) return { merged: false, reason: refusal };
-      Object.assign(p, { open: false, merged: true, mergeSha: p.mergeAs ?? `merge-${n}` });
+      // GitHub's own: a PR with one commit reads as that commit, with the PR's number; otherwise the PR's title, then
+      // each commit as a `* ` item. `commits` holds no merge commit, as prCommitMessages returns none.
+      const only = p.commits?.length === 1 ? p.commits[0].split("\n") : null;
+      const subject = commitTitle ?? (only ? `${only[0]} (#${n})` : `${p.title} (#${n})`);
+      const body = commitMessage ?? (only ? only.slice(1).join("\n").trim() : (p.commits ?? []).map((m) => `* ${m}`).join("\n\n"));
+      Object.assign(p, { open: false, merged: true, mergeSha: p.mergeAs ?? `merge-${n}`, mergeMessage: body ? `${subject}\n\n${body}` : subject });
       return { merged: true, sha: p.mergeSha! };
     },
     async checkRuns(repo, sha) {
@@ -467,6 +488,12 @@ export function fakeRepoHost(): RepoHost & {
     },
     async firstParent(repo, sha) {
       return parents.get(`${repo}@${sha}`) ?? null;
+    },
+    // #1073: the first run, once the check reported, and one more for each re-run of it `reruns` records.
+    async checkAttempts(repo, sha, check) {
+      const key = `${repo}@${sha}`;
+      const reported = (ciChecks.get(key) ?? []).some((c) => c.name === check) || (runs.get(key) ?? []).some((r) => r.name === check);
+      return reported ? 1 + reruns.filter((r) => r.key === key && r.checks.includes(check)).length : 0;
     },
   };
 }

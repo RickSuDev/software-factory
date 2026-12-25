@@ -48,6 +48,7 @@ import { ctx as pr128, newPass, type Ctx as ReviewCtx } from "./pbi-128.steps.ts
 import { ctx as ci292, shaOf } from "./pbi-292.steps.ts";
 import { nextClaim } from "./pbi-423.steps.ts";
 import { mine as mine515 } from "./pbi-515.steps.ts";
+import { pbi1074 } from "./pbi-1074.steps.ts";
 import { ciRunning, host as host515, utc, waitingOnCi } from "./pbi-515-db.steps.ts";
 import { itemOf, poll, user } from "./pbi-265.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
@@ -227,6 +228,7 @@ Given("the PR addresser fixes the person's thread with the commit {string}", fun
   assert.ok(person, "no person's thread was set up");
   newPass(c).actions.set(person.body, { kind: "fix", reported: true });
   ci292(this).roles.set(label, { kind: "address" });
+  if (pbi1074.active(this)) pbi1074.firstFix(this, label);
 });
 
 Given("no review or comment came on the PR since that claim's address attempt", function () {

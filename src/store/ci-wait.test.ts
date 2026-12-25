@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CiCheck, CommitStatus } from "../adapters/types.ts";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import { capsOf, ciOnHead, heldOnCi, heldOnHead, withinCap, type CiWait, type HeadWait } from "./ci-wait.ts";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
@@ -59,6 +60,17 @@ describe("heldOnCi", () => {
       new Set(["checksOnSha acme/shop@c1", "ciChecksOnSha acme/shop@c2"]));
     const held = await heldOnCi([wait("1", "c1"), wait("2", "c2"), wait("3", "c3")], host, NOW);
     assert.deepEqual([...held], ["3"]);
+  });
+
+  it("holds an item whose CI read GitHub's rate limit refused, as while CI runs (#826)", async () => {
+    const limited = new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 120_000), remaining: 4200, limit: 5000 });
+    const host = {
+      async checksOnSha(): Promise<"pending"> { throw limited; },
+      async ciChecksOnSha(): Promise<CiCheck[]> { throw limited; },
+    };
+    assert.deepEqual([...await heldOnCi([wait("1", "c1")], host, NOW)], ["1"]);
+    const checksRefused = { ...host, async checksOnSha() { return "failure" as const; } };
+    assert.deepEqual([...await heldOnCi([wait("2", "c2")], checksRefused, NOW)], ["2"]);
   });
 
   it("holds an item whose re-run check still shows its old failed run, and frees it once CI shows the re-run (#974)", async () => {

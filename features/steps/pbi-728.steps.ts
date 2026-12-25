@@ -58,8 +58,8 @@ type Ctx = {
   /** Every call made to the repo host since its methods were wrapped. */
   calls: Call[];
   wrapped: boolean;
-  /** By method, the reads of CI open now, the most that were open at once, and the time all of them took added up, in ms. */
-  reads: Map<string, { open: number; most: number; ms: number }>;
+  /** By method, how many reads of CI were made, how many are open now, the most open at once, and the longest one's delay, in ms. */
+  reads: Map<string, { made: number; open: number; most: number; longest: number }>;
   /** What `waitingOnCi` answered. */
   held?: Set<string>;
   /** The other items of "N other items wait on CI". */
@@ -91,10 +91,11 @@ function host(world: object) {
       m.calls.push({ method: key, repo, sha });
       if (!CI_READS.has(key)) return fn.apply(h, args);
       const failsAfter = m.failures.get(`${key} ${repo}@${sha}`);
-      const reads = m.reads.get(key) ?? { open: 0, most: 0, ms: 0 };
+      const reads = m.reads.get(key) ?? { made: 0, open: 0, most: 0, longest: 0 };
       m.reads.set(key, reads);
       reads.most = Math.max(reads.most, ++reads.open);
-      reads.ms += failsAfter ?? m.delay;
+      reads.made++;
+      reads.longest = Math.max(reads.longest, failsAfter ?? m.delay);
       await new Promise((resolve) => setTimeout(resolve, failsAfter ?? m.delay));
       reads.open--;
       if (failsAfter !== undefined) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
@@ -377,13 +378,13 @@ When(re(`the factory works out which items wait on CI`), long, async function ()
 // ---- Thens ----
 
 /**
- * The least time the repo host's answers can take, given the most reads of each kind that were open at once. The two
- * kinds add up, since an item's checks are read only after its CI is.
+ * How long the repo host's answers take: the rounds each kind of read needs, given the most that were open at once,
+ * times one answer. The two kinds add up, since an item's checks are read only after its CI is.
  */
 function under(world: object, seconds: string, what: string): void {
   const reads = [...ctx(world).reads];
   assert.ok(reads.length > 0, `${what} read no CI`);
-  const ms = reads.reduce((sum, [, r]) => sum + r.ms / r.most, 0);
+  const ms = reads.reduce((sum, [, r]) => sum + Math.ceil(r.made / r.most) * r.longest, 0);
   const most = reads.map(([method, r]) => `at most ${r.most} ${method} at once`).join(" and ");
   assert.ok(ms < Number(seconds) * 1000, `${what} waits ${(ms / 1000).toFixed(2)} seconds for the repo host, not under ${seconds}: ${most}`);
 }

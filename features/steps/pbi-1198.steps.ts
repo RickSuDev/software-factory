@@ -105,10 +105,11 @@ Given("item {string} has a run with snapshots", long, async function (title: str
 
 // ---- the plan: another program takes a picked port, or a server fails for another reason ----
 
-const TAKE = /^another program will take (the port|the first port|every port|each of the first (\d+) ports) (.+?) picks for (.+?), after (?:the|each) pick and before (.+?) listens on it$/;
+// One capture group per argument, none nested: cucumber drops a group that holds another.
+const TAKE = /^another program will take (the port|the first port|every port|each of the first \d+ ports) (.+?) picks for (.+?), after (?:the|each) pick and before .+? listens on it$/;
 
-Given(TAKE, function (which: string, n: string | undefined, _step: string, server: string) {
-  const take = which === "every port" ? Infinity : n ? Number(n) : 1;
+Given(TAKE, function (which: string, _step: string, server: string) {
+  const take = which === "every port" ? Infinity : Number(/\d+/.exec(which)?.[0] ?? 1);
   const c = portClash(this);
   const s = named(server);
   assert.ok(SERVERS.includes(s), `PBI 1198's steps don't know the server ${server}`);

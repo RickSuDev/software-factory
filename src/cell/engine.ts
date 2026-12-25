@@ -1370,9 +1370,9 @@ export function prBodySection(line: string): string | null {
  * show the factory it runs sends such a body back to Open PR and keeps the line from Green. It isn't printed as this
  * module loads, so a process that only imports it, such as cucumber's dry run, keeps a clean stdout.
  */
+export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
 // #980: the worker prints this as it starts, the live evidence that address runs the PR addresser on a carried line.
 export const CARRIED_DOD_LINE = "worker: an address attempt that carries a failed Definition of Done line runs the PR addresser on it, and passes only once the line holds at its head (#980)";
-export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
 
 /** #1075: whether a Definition of Done line is about the PR body, judging the body the PR opens with, not the branch. */
 export const aboutBody = (c: Criterion): boolean => !c.run && prBodySection(c.text) !== null;

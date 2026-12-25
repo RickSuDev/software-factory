@@ -30,6 +30,8 @@ import { ctx as p468, FAKE_BFF, portCheck, readRecords, recordsIn, running, type
 import { freePort } from "../../src/bdd/ports.ts";
 import { livenessCheckFailed, livenessCheckPassed, madeLivenessCheck } from "./pbi-993.steps.ts";
 
+export { ctx as pbi829 };
+
 const repo = process.cwd();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const PRACTICES = 4;
@@ -38,6 +40,8 @@ type Other = { child: ChildProcess; port: number };
 type Ctx = {
   /** Whether the scenario's finished run is one this file makes, not yet made. */
   finished?: boolean;
+  /** The exit code the finished run this file makes ends with: 1, a run that didn't pass, unless a step sets 0 (#1180). */
+  status?: number;
   /** The run's BFFs kept running after the run ended. */
   kept: BffRecord[];
   /** The servers other processes opened on ports the run's BFFs freed. */
@@ -188,8 +192,11 @@ When("another process opens a server on each port the run's BFFs listened on, af
 
 // ---- the check ----
 
+// #1180's check "no BFF process the run started is still running" is the same check: both call #468's portCheck.
+const CHECKS = ["every port a BFF in the run listened on is free", "no BFF process the run started is still running"];
+
 When("the check {string} is made", { timeout: 60_000 }, async function (name: string) {
-  assert.equal(name, "every port a BFF in the run listened on is free", `PBI 829's steps make no check "${name}"`);
+  assert.ok(CHECKS.includes(name), `PBI 829's steps make no check "${name}"`);
   ctx(this).check = { failure: await portCheck(this) };
 });
 
@@ -254,12 +261,20 @@ Then("the server the other process opened is still answering on that port", asyn
 
 // ---- @ac-2: a finished run the test makes itself ----
 
-Given("a finished BDD run of practice scenarios, each of which started a BFF", function () {
+Given(/^a finished BDD run of practice scenarios, each of which started a BFF(, whose exit code says it passed)?$/, function (passed: string | undefined) {
+  if (passed) ctx(this).status = 0;
   const h = p468(this);
   assert.equal(h.practices.length, 0, "the BDD run already has practice scenarios");
   for (let i = 1; i <= PRACTICES; i++) h.practices.push({ name: `Practice ${i}`, kind: "passes" });
   ctx(this).finished = true;
 });
+
+/** What the finished run this file makes printed: lines of its own, each with a token no other run prints (#1180). */
+function madeOutput(): string {
+  const token = Math.random().toString(36).slice(2, 10);
+  const lines = Array.from({ length: 60 }, (_, i) => `practice run ${token} printed line ${i + 1} of 60`);
+  return `${lines.join("\n")}\n`;
+}
 
 /** Starts one stand-in BFF per practice scenario, then stops all but the first `keep`, and stores the run. */
 async function makeRun(world: object, keep: number, listening: boolean): Promise<void> {
@@ -305,7 +320,7 @@ async function makeRun(world: object, keep: number, listening: boolean): Promise
     }
     c.kept.push(b);
   }
-  h.run = { status: 0, signal: null, out: "", report: "", results: [], records: readRecords(records), forced: false };
+  h.run = { status: c.status ?? 1, signal: null, out: madeOutput(), report: "", results: [], records: readRecords(records), forced: false };
 }
 
 Given("one of the run's BFFs is still running and listening on its port after the run ended", { timeout: 120_000 }, async function () {

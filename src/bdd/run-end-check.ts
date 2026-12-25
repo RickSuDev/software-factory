@@ -7,11 +7,14 @@
 /** What the check needs to know of one BFF the run started. */
 export type RunBff = { pid: number; port: number; scenario: string | null };
 
+/** How the run ended and what it printed, for the check's message (#1180). */
+export type RunEnd = { status: number | null; signal: string | null; output: string };
+
 /**
  * Undefined when no BFF in `bffs` is still running by `running`, and otherwise a message naming each one that is: its
  * process id, the port it listened on and the scenario that started it.
  */
-export function runEndCheck(bffs: readonly RunBff[], running: (pid: number) => boolean): string | undefined {
+export function runEndCheck(bffs: readonly RunBff[], running: (pid: number) => boolean, _run?: RunEnd): string | undefined {
   const left = bffs.filter((b) => running(b.pid));
   if (left.length === 0) return undefined;
   const named = left.map((b) => `process ${b.pid} on port ${b.port}, started by ${b.scenario === null ? "no recorded scenario" : `"${b.scenario}"`}`);

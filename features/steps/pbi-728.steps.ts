@@ -11,24 +11,25 @@
 //   `since` when the item began waiting, 5 minutes ago unless the scenario names when. R is "acme/shop" unless the
 //   scenario names it. An item named by number is that issue on the board, as PBI 430's are.
 // - "The factory works out which items wait on CI" calls `waitingOnCi` from src/store/ci-wait.ts with the pool, the
-//   fake repo host and the real clock, and times it. "It holds back" an item when the set it answers holds the item.
+//   fake repo host and the real clock, and releases each read of CI the gate holds as it arrives, on setImmediate's
+//   turns, until the answer comes. "Starts working out" calls it without releasing anything, and "has worked out" waits
+//   for its answer once the scenario has released the reads. "It holds back" an item when the set it answers holds it.
 // - The fake repo host is PBI 89's, the same object the API, the cell API and the scheduler hold, with each of its
-//   methods wrapped in place: each call is counted, by method, repo and commit. The reads of CI, `checksOnSha` ("asked
-//   about CI") and `ciChecksOnSha` ("asked for the checks"), answer after the delay the scenario gives, and a read the
-//   scenario fails throws after its own delay. The repo host's other methods answer at once: the scheduler's claim and
-//   the Floor ask it other things, and this item is about the reads of CI.
+//   methods wrapped in place: each call is counted, by method, repo and commit. The repo host's other methods answer
+//   at once: the scheduler's claim and the Floor ask it other things, and this item is about the reads of CI.
 // - CI on a commit is the fake's `checks`, `ciChecks` and `pendingChecks`: a check still running is pending, and a
 //   commit with a failed check answers failure even while another runs, as GitHub's does.
-// - The Floor's data arrives when PBI 215's "opens the Floor" step has read the Floor from the API, timed around it.
-// - #783: once a scenario says the repo host holds every read of CI open until it is released, `gate` is set, and a
-//   read of CI waits in `gate.held` until a step releases it, with no delay and no timer: features/steps/pbi-783.steps.ts
-//   counts and releases them. A nested run with PBI783_SERIAL set makes the reads of CI one at a time, each waiting
+// - #783: every scenario of #728's says the repo host holds every read of CI open until it is released, so `gate` is
+//   set, and a read of CI, `checksOnSha` ("asked about CI") or `ciChecksOnSha` ("asked for the checks"), waits in
+//   `gate.held` until a step releases it, with no delay and no timer. A read the scenario fails throws when released.
+//   features/steps/pbi-783.steps.ts counts and releases them, and starts opening the Floor. The scheduler's tick, run
+//   through PBI 89's `runTick`, releases each read as it arrives, as "works out" does. Without the gate a read of CI
+//   answers at once, for the other features that reuse these steps. A nested run with PBI783_SERIAL set makes the reads of CI one at a time, each waiting
 //   for the one before to be answered, as a Floor that reads one item at a time would ask them. One with PBI783_READS
 //   set appends each read of CI the host answers to that file, one JSON line each.
 import { appendFileSync } from "node:fs";
-import { After, AfterStep, Before, BeforeStep, Given, Then, When } from "@cucumber/cucumber";
+import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { performance } from "node:perf_hooks";
 import type { CiCheck } from "../../src/adapters/types.ts";
 import { waitingOnCi } from "../../src/store/ci-wait.ts";
 import { withTx } from "../../src/store/db.ts";
@@ -37,7 +38,7 @@ import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p175 } from "./pbi-175.steps.ts";
 import { ctx as p265, itemOf, newItem } from "./pbi-265.steps.ts";
 import { rowFor } from "./pbi-430.steps.ts";
-import { BEFORE, floorApi } from "./pbi-515-db.steps.ts";
+import { BEFORE } from "./pbi-515-db.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
@@ -68,21 +69,13 @@ type Ctx = {
   items: Map<string, { repo: string; sha: string }>;
   /** The items the last group step set up, which "those commits" name. */
   those: string[];
-  /** How long the repo host takes to answer each read of CI, in ms. */
-  delay: number;
-  /** The reads of CI that fail, as `<method> <repo>@<sha>`, and how long each takes to fail, in ms. */
-  failures: Map<string, number>;
   /** Every call made to the repo host since its methods were wrapped. */
   calls: Call[];
   wrapped: boolean;
-  /** What `waitingOnCi` answered, and how long it took, in ms. */
+  /** What `waitingOnCi` answered. */
   held?: Set<string>;
-  ms?: number;
-  /** How long the scheduler's last tick took, in ms. */
-  tickMs?: number;
-  /** When the Floor opening began, and how long it took, in ms. */
-  floorFrom?: number;
-  floorMs?: number;
+  /** The work "starts working out" began, and whether it has ended, which #783's steps wait on as they settle. */
+  work?: { answer: Promise<Set<string>>; done: boolean };
   /** The other items of "N other items wait on CI". */
   others: string[];
   /** #783: set once the repo host holds every read of CI open until it is released. */
@@ -93,7 +86,7 @@ type Ctx = {
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi728?: Ctx };
-  w.pbi728 ??= { items: new Map(), those: [], delay: 0, failures: new Map(), calls: [], wrapped: false, others: [] };
+  w.pbi728 ??= { items: new Map(), those: [], calls: [], wrapped: false, others: [] };
   return w.pbi728;
 }
 
@@ -114,7 +107,36 @@ function heldRead(g: Gate, method: string, repo: string | null, sha: string | nu
   });
 }
 
-/** PBI 89's fake repo host, with every method wrapped in place to count its calls and delay, hold or fail the reads of CI. */
+/** #783: releases every read `g` holds, counting each as released. */
+export function releaseAll(g: Gate): void {
+  const all = g.held.splice(0);
+  g.peak.clear();
+  for (const h of all) {
+    g.released.set(h.method, (g.released.get(h.method) ?? 0) + 1);
+    h.release();
+  }
+}
+
+const SETTLE_TURNS = 200;
+const turn = () => new Promise<void>((r) => setImmediate(r));
+
+/** #783: waits for `work`, releasing each read of CI the gate holds as it arrives, on setImmediate's turns. */
+async function releasingUntil<T>(world: object, work: Promise<T>): Promise<T> {
+  const g = ctx(world).gate;
+  if (!g) return work;
+  let done = false;
+  const settled = work.finally(() => {
+    done = true;
+  });
+  settled.catch(() => undefined);
+  while (!done) {
+    releaseAll(g);
+    await turn();
+  }
+  return settled;
+}
+
+/** PBI 89's fake repo host, with every method wrapped in place to count its calls and hold or fail the reads of CI. */
 export function host(world: object) {
   const h = p89(world).host;
   assert.ok(h, "the control plane isn't running");
@@ -138,10 +160,7 @@ export function host(world: object) {
           if (g.fails.has(`${key} ${repo}@${sha}`)) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
           return fn.apply(h, args);
         }
-        const failsAfter = m.failures.get(`${key} ${repo}@${sha}`);
-        await new Promise((resolve) => setTimeout(resolve, failsAfter ?? m.delay));
-        recordRead({ method: key, repo, sha, released: false, timer: true, delayMs: failsAfter ?? m.delay });
-        if (failsAfter !== undefined) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
+        recordRead({ method: key, repo, sha, released: false, timer: false, delayMs: 0 });
         return fn.apply(h, args);
       };
       if (!process.env.PBI783_SERIAL) return read();
@@ -164,19 +183,18 @@ Before({ tags: "(@pbi-728 or @pbi-783) and @db", ...long }, async function () {
   w.ciRepo = SHOP;
   // Items named by number are those issues on the board, as PBI 430's Floor reads them.
   w.extByName = true;
-  // PBI 89's "the scheduler ticks once" keeps the WIP limit, so a free slot claims an item, and is timed here.
+  // PBI 89's "the scheduler ticks once" keeps the WIP limit, so a free slot claims an item, and releases each read of
+  // CI the gate holds as it arrives.
   p89(this).runTick = async (once) => {
-    const from = performance.now();
-    try {
-      await once();
-    } finally {
-      ctx(this).tickMs = performance.now() - from;
-    }
+    await releasingUntil(this, once());
   };
   p17(this).ticked = true;
 });
 
 After({ tags: "(@pbi-728 or @pbi-783) and @db", ...long }, async function () {
+  // Work still waiting on a held read is let go, so the API and the pool can close.
+  const g = ctx(this).gate;
+  if (g) releaseAll(g);
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -184,25 +202,6 @@ After({ tags: "(@pbi-728 or @pbi-783) and @db", ...long }, async function () {
     await new Promise<void>((resolve) => c.server!.close(() => resolve()));
   }
   await p175(this).close?.();
-});
-
-// The Floor reads CI through the same fake repo host, so its API is built with it before PBI 215's step opens it.
-BeforeStep({ tags: "@pbi-728" }, async function ({ pickleStep }) {
-  if (!/ opens the Floor$/.test(pickleStep.text)) return;
-  host(this);
-  await floorApi(this);
-  ctx(this).floorFrom = performance.now();
-});
-
-// PBI 430's rows read the Floor PBI 89's context holds, so the Floor PBI 215's step opened goes there too.
-AfterStep({ tags: "@pbi-728" }, function ({ pickleStep }) {
-  if (!/ opens the Floor$/.test(pickleStep.text)) return;
-  const m = ctx(this);
-  if (m.floorFrom !== undefined) m.floorMs = performance.now() - m.floorFrom;
-  const f = p175(this);
-  const c = p89(this);
-  c.status = f.status;
-  c.html = f.page;
 });
 
 // ---- items ----
@@ -392,68 +391,54 @@ Given(re(`"([^"]+)" has no checks yet`), function (sha: string) {
 
 // ---- the repo host ----
 
-Given(re(`the repo host takes (\\d+) ms to answer each request`), function (ms: string) {
-  host(this);
-  ctx(this).delay = Number(ms);
-});
-
 const commitOf = (world: object, n: string | number) => {
   const x = ctx(world).items.get(String(n));
   assert.ok(x, `no item ${n} waits on CI`);
   return x;
 };
 
-function fails(world: object, method: string, repo: string, sha: string, ms: number): void {
-  host(world);
-  ctx(world).failures.set(`${method} ${repo}@${sha}`, ms);
+function gate(world: object): Gate {
+  const g = ctx(world).gate;
+  assert.ok(g, "the repo host doesn't hold the reads of CI open");
+  return g;
 }
 
-Given(re(`the repo host fails the read of CI on item (\\d+)'s commit after (\\d+) ms`), function (n: string, ms: string) {
+Given(re(`the repo host fails the read of the checks on item (\\d+)'s commit when it is released`), function (n: string) {
   const x = commitOf(this, n);
-  fails(this, "checksOnSha", x.repo, x.sha, Number(ms));
+  gate(this).fails.add(`ciChecksOnSha ${x.repo}@${x.sha}`);
 });
 
-Given(re(`the repo host fails the read of the checks on item (\\d+)'s commit after (\\d+) ms`), function (n: string, ms: string) {
-  const x = commitOf(this, n);
-  fails(this, "ciChecksOnSha", x.repo, x.sha, Number(ms));
-});
-
-Given(re(`the repo host fails the read of CI on "([^"]+)" after (\\d+) ms`), function (sha: string, ms: string) {
-  fails(this, "checksOnSha", SHOP, sha, Number(ms));
-});
-
-Given(re(`the repo host fails the read of CI on "([^"]+)"`), function (sha: string) {
-  fails(this, "checksOnSha", SHOP, sha, 0);
+Given(re(`the repo host fails the read of CI on "([^"]+)" when it is released`), function (sha: string) {
+  gate(this).fails.add(`checksOnSha ${SHOP}@${sha}`);
 });
 
 // ---- working it out ----
 
 When(re(`the factory works out which items wait on CI`), long, async function () {
   const m = ctx(this);
-  const h = host(this);
-  const from = performance.now();
-  m.held = await waitingOnCi(pool(), h, new Date());
-  m.ms = performance.now() - from;
+  m.held = await releasingUntil(this, waitingOnCi(pool(), host(this), new Date()));
+});
+
+When(re(`the factory starts working out which items wait on CI`), long, function () {
+  const m = ctx(this);
+  const work = { answer: waitingOnCi(pool(), host(this), new Date()), done: false };
+  work.answer.then(() => (work.done = true), () => (work.done = true));
+  m.work = work;
+});
+
+Then(re(`the factory has worked out which items wait on CI`), long, async function () {
+  const m = ctx(this);
+  assert.ok(m.work, "the factory didn't start working out which items wait on CI");
+  // A read still held won't be answered: once one has stayed held for SETTLE_TURNS turns, the step fails at once.
+  for (let stuck = 0; !m.work.done && stuck < SETTLE_TURNS; ) {
+    await turn();
+    stuck = (m.gate?.held.length ?? 0) > 0 ? stuck + 1 : 0;
+  }
+  assert.ok(m.work.done, `the factory hasn't worked out which items wait on CI: the repo host still holds ${m.gate?.held.length ?? 0} reads`);
+  m.held = await m.work.answer;
 });
 
 // ---- Thens ----
-
-function under(ms: number | undefined, seconds: string, what: string): void {
-  assert.ok(ms !== undefined, `${what} wasn't timed`);
-  assert.ok(ms < Number(seconds) * 1000, `${what} took ${(ms / 1000).toFixed(2)} seconds, not under ${seconds}`);
-}
-
-Then(re(`it finishes in under ([0-9.]+) seconds`), function (s: string) {
-  under(ctx(this).ms, s, "working out which items wait on CI");
-});
-
-Then(re(`the scheduler's tick finishes in under ([0-9.]+) seconds`), function (s: string) {
-  under(ctx(this).tickMs, s, "the scheduler's tick");
-});
-
-Then(re(`the Floor's data arrives in under ([0-9.]+) seconds`), function (s: string) {
-  under(ctx(this).floorMs, s, "the Floor");
-});
 
 const nameOf = (world: object) => new Map([...p265(world).items].map(([n, it]) => [it.id, n]));
 

@@ -8,7 +8,7 @@
 // - "Starts opening the Floor" opens it as PBI 215's "opens the Floor" does, without waiting for the answer. "The
 //   Floor's data arrives" waits for that answer and hands it to PBI 430's rows.
 // - A step that counts the reads in flight waits until the work settles: the gate holds a read, or the Floor has
-//   answered, the API's pool has no query running or waiting, and nothing new reached the host for SETTLE_TURNS turns
+//   answered, or #728's "starts working out" has its answer, the API's pool has no query running or waiting, and nothing new reached the host for SETTLE_TURNS turns
 //   of the event loop. The turns are setImmediate's, which wait on no timer. Then it compares the count to the
 //   scenario's. Its failure says "the repo host held at most <k> read(s) of CI at once, not <n>".
 //
@@ -42,7 +42,7 @@ import { inNestedSlot } from "../support/nested-runs.ts";
 import { ctx as p175, get } from "./pbi-175.steps.ts";
 import { rowFor } from "./pbi-430.steps.ts";
 import { floorApi } from "./pbi-515-db.steps.ts";
-import { ctx as p728, group, host, list, ownSha, range, setChecks, thoseCommits, type Gate } from "./pbi-728.steps.ts";
+import { ctx as p728, group, host, list, ownSha, range, releaseAll, setChecks, thoseCommits, type Gate } from "./pbi-728.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
 
@@ -143,18 +143,9 @@ async function settle(world: object, method?: string): Promise<void> {
     await new Promise<void>((r) => setImmediate(r));
     const asked = m.calls.length;
     const busy = p.totalCount - p.idleCount > 0 || p.waitingCount > 0;
-    const ready = c.floorDone || (method ? heldOf(g, method).length > 0 : g.held.length > 0);
+    const ready = c.floorDone || m.work?.done || (method ? heldOf(g, method).length > 0 : g.held.length > 0);
     stable = !busy && ready && asked === last ? stable + 1 : 0;
     last = asked;
-  }
-}
-
-function releaseAll(g: Gate): void {
-  const all = g.held.splice(0);
-  g.peak.clear();
-  for (const h of all) {
-    g.released.set(h.method, (g.released.get(h.method) ?? 0) + 1);
-    h.release();
   }
 }
 
@@ -504,7 +495,8 @@ Then(re(`it fails on a step that counts the reads of CI in flight`), function ()
 
 Then(re(`its failure says the repo host held at most (\\d+) reads? of CI at once, not (\\d+)`), function (k: string, n: string) {
   const f = failedStep(only(this));
-  const want = `the repo host held at most ${k} read${k === "1" ? "" : "s"} of CI at once, not ${n}`;
+  // Cucumber gives a `(\d+)` capture as a number.
+  const want = `the repo host held at most ${k} read${String(k) === "1" ? "" : "s"} of CI at once, not ${n}`;
   assert.ok(f?.message?.includes(want), `the failure doesn't say "${want}": ${f?.message ?? "no step failed"}`);
 });
 

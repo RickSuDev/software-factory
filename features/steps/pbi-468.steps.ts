@@ -26,6 +26,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { freePort } from "../../src/bdd/ports.ts";
 import { runEndCheck } from "../../src/bdd/run-end-check.ts";
@@ -73,7 +74,7 @@ export type Run = {
   forced: boolean;
 };
 
-type Live = { child: ChildProcess; dir: string; out: string[]; ended: Promise<{ status: number | null; signal: string | null }> };
+type Live = { child: ChildProcess; nested: NestedRun; dir: string; out: string[]; ended: Promise<{ status: number | null; signal: string | null }> };
 
 type Ctx = {
   practices: Practice[];
@@ -85,11 +86,13 @@ type Ctx = {
   dirs: string[];
   pids: number[];
   children: ChildProcess[];
+  /** The BDD runs the scenario started, as nested runs (#661). */
+  nested: NestedRun[];
 };
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi468?: Ctx };
-  w.pbi468 ??= { practices: [], dirs: [], pids: [], children: [] };
+  w.pbi468 ??= { practices: [], dirs: [], pids: [], children: [], nested: [] };
   return w.pbi468;
 }
 
@@ -108,6 +111,7 @@ After({ tags: "@pbi-468", timeout: 60_000 }, async function () {
   const c = (this as { pbi468?: Ctx }).pbi468;
   if (!c) return;
   for (const ch of c.children) if (ch.pid !== undefined && ch.exitCode === null && ch.signalCode === null) kill(ch.pid);
+  for (const n of c.nested) if (n.child.exitCode === null && n.child.signalCode === null) n.kill("SIGKILL");
   // A BFF a practice run started may outlive the run: today nothing ends a BFF of a scenario with no BFF item's tag.
   for (const r of recordsIn(c)) if (r.event === "bff") kill(r.pid);
   for (const pid of c.pids) kill(pid);
@@ -403,17 +407,18 @@ export function recordsIn(c: Ctx): Rec[] {
   return c.dirs.flatMap((d) => readRecords(join(d, "records.ndjson")));
 }
 
-/** Starts `args` from `dir` and keeps its output. */
+/**
+ * Starts `args` from `dir` and keeps its output. A BDD run is a nested suite run, so it runs through
+ * src/bdd/nested-runs.ts, with the harness's heap cap, and the steps signal it through the nested run (#661).
+ */
 function launch(c: Ctx, dir: string, args: string[], env: NodeJS.ProcessEnv): Live {
-  const child = spawn(process.execPath, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
-  c.children.push(child);
+  const nested = startNestedRun({ command: process.execPath, args, cwd: dir, env });
+  const child = nested.child;
+  c.nested.push(nested);
   const out: string[] = [];
   for (const s of [child.stdout!, child.stderr!]) s.on("data", (b: Buffer) => out.push(b.toString()));
-  const ended = new Promise<{ status: number | null; signal: string | null }>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (status, signal) => resolve({ status, signal }));
-  });
-  const live = { child, dir, out, ended };
+  const ended = nested.ended.then(({ code, signal }) => ({ status: code, signal: signal as string | null }));
+  const live = { child, nested, dir, out, ended };
   c.live = live;
   return live;
 }
@@ -427,7 +432,7 @@ async function finish(c: Ctx, ms = RUN_TIMEOUT_MS): Promise<Run> {
     forced = true;
     if (live.child.pid !== undefined) {
       for (const k of childrenOf(live.child.pid)) if (!recordsIn(c).some((r) => r.event === "bff" && r.pid === k)) kill(k);
-      kill(live.child.pid);
+      live.nested.kill("SIGKILL");
     }
   }, ms);
   const { status, signal } = await live.ended;
@@ -680,7 +685,8 @@ When("the BDD run ends", innerRun, async function () {
 When(/^the run is sent (SIGINT|SIGTERM)$/, function (signal: NodeJS.Signals) {
   const live = ctx(this).live;
   assert.ok(live, "no BDD run is running");
-  assert.ok(live.child.kill(signal), `the run couldn't be sent ${signal}`);
+  assert.ok(live.child.exitCode === null && live.child.signalCode === null, `the run couldn't be sent ${signal}: it has ended`);
+  live.nested.kill(signal);
 });
 
 When("one cucumber worker's process is killed outright", function () {

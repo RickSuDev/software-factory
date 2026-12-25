@@ -9,7 +9,7 @@ const at = (hhmm: string) => new Date(`2026-12-24T${hhmm}:00Z`);
 
 /** A cell's repo host on a fake cell API and a fake GitHub, on a clock the test moves; sleeps move it at once. */
 function cell(opts: { hold?: () => Date | null; refuse?: { status: number; headers: Record<string, string>; message: string }; lease?: (now: Date) => { stop: boolean } } = {}) {
-  const t = { now: at("14:20"), sent: [] as string[], reports: [] as unknown[], sleeps: [] as number[], leases: 0 };
+  const t = { now: at("14:20"), sent: [] as string[], auth: [] as (string | null)[], reports: [] as unknown[], sleeps: [] as number[], leases: 0, mints: 0 };
   let refuse = opts.refuse;
   const api: CellPacing["api"] = {
     rateLimitHold: async () => {
@@ -25,6 +25,7 @@ function cell(opts: { hold?: () => Date | null; refuse?: { status: number; heade
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     t.sent.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    t.auth.push(new Headers(init?.headers).get("authorization"));
     if (refuse) {
       const r = refuse;
       refuse = undefined;
@@ -33,7 +34,15 @@ function cell(opts: { hold?: () => Date | null; refuse?: { status: number; heade
     const body = url.pathname.endsWith("/reviews") ? (init?.method === "POST" ? { id: 1 } : []) : { number: 57, state: "open", merged: false, mergeable: true, head: { sha: "abc" } };
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   }) as typeof globalThis.fetch;
-  const host = cellRepoHost(async () => "ghs_test", {
+  // As the cell API does, POST /github-token is refused while a hold stands.
+  const token = async () => {
+    let until: Date | null = null;
+    try { until = opts.hold?.() ?? null; } catch { /* a cell API that can't be asked holds nothing here */ }
+    if (until && until > t.now) throw new RateLimitedCall("POST /github-token", 5, until);
+    t.mints++;
+    return "ghs_test";
+  };
+  const host = cellRepoHost(token, {
     api, fetch, now: () => t.now, log: () => {},
     sleep: async (ms) => {
       t.sleeps.push(ms);
@@ -47,6 +56,9 @@ test("#1166: with no hold, the cell's read of its PR reaches GitHub", async () =
   const { t, host } = cell();
   assert.equal((await host.prState("acme/widgets", 57, [])).open, true);
   assert.deepEqual(t.sent, ["GET /repos/acme/widgets/pulls/57", "GET /repos/acme/widgets/pulls/57/reviews"]);
+  // One token for the method's client, as before the pacing.
+  assert.deepEqual(t.auth, ["token ghs_test", "token ghs_test"]);
+  assert.equal(t.mints, 1);
 });
 
 test("#1166: under a hold longer than a minute, a read sends GitHub nothing and stops the attempt until the hold's time", async () => {
@@ -66,6 +78,9 @@ test("#1166: a write waits out a long hold and is sent once after it", async () 
   await host.postReview({ repo: "acme/widgets", prNumber: 57, commitSha: "abc", body: "ok", comments: [] });
   assert.deepEqual(t.sent, ["POST /repos/acme/widgets/pulls/57/reviews"]);
   assert.equal(t.now.getTime(), at("14:30").getTime());
+  // Its token was asked for only after the wait, when the cell API no longer refuses it.
+  assert.deepEqual(t.auth, ["token ghs_test"]);
+  assert.equal(t.mints, 1);
   // It slept a minute at a time and checked the lease after each.
   assert.equal(t.sleeps.length, 10);
   assert.equal(t.leases, 10);

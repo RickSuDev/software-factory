@@ -54,7 +54,11 @@ function headersOf(h: Record<string, string | number | undefined>): Record<strin
   return out;
 }
 
-/** The Octokit a cell's PR methods run on, with every request kept to the factory's rate-limit holds as above. */
+/**
+ * The Octokit a cell's PR methods run on, with every request kept to the factory's rate-limit holds as above. Given
+ * `cellToken` in place of `auth`, it asks for the token on its first request, once that request's wait is over, so a
+ * write held past the cell API's own retries isn't refused its token by the hold it is waiting out.
+ */
 export function cellOctokit(pacing: CellPacing): typeof Octokit {
   const now = pacing.now ?? (() => new Date());
   const sleep = pacing.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -107,7 +111,10 @@ export function cellOctokit(pacing: CellPacing): typeof Octokit {
   const Base = Octokit.defaults({ request: { fetch: fetcher } });
   return class CellPacedOctokit extends Base {
     constructor(...args: any[]) {
-      super(...args);
+      const { cellToken, ...rest } = (args[0] ?? {}) as { cellToken?: () => Promise<string> };
+      super(rest);
+      let minted: Promise<string> | undefined;
+      const token = cellToken && (() => (minted ??= cellToken().catch((e: unknown) => { minted = undefined; throw e; })));
       this.hook.wrap("request", (async (request: HookRequest, options: Record<string, unknown>) => {
         let method = String(options.method ?? "GET").toUpperCase();
         let url = String(options.url ?? "");
@@ -122,6 +129,8 @@ export function cellOctokit(pacing: CellPacing): typeof Octokit {
         // A GraphQL query is a POST that only reads; the cell's mutations are writes.
         const write = graphql ? /^\s*mutation\b/.test(String(options.query ?? "")) : method !== "GET" && method !== "HEAD";
         await paced(what, write);
+        // The token is minted only now, after the wait: the cell API refuses POST /github-token while a hold stands.
+        if (token) options = { ...options, headers: { ...(options.headers as Record<string, string> | undefined), authorization: `token ${await token()}` } };
         let res: ErrorResponse;
         try {
           res = (await request(options)) as ErrorResponse;

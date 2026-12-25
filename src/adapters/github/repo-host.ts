@@ -832,6 +832,10 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
  * #1166: with `pacing`, every request keeps to the factory's rate-limit holds, learnt and reported through the cell API.
  */
 export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
-  const Kit = pacing ? cellOctokit(pacing) : TimedOctokit;
-  return prMethods(async () => new Kit({ auth: await getToken() }) as unknown as GitHubClient);
+  if (pacing) {
+    // The token comes after the pacing wait, inside the request hook: the cell API refuses it while a hold stands.
+    const Kit = cellOctokit(pacing);
+    return prMethods(async () => new Kit({ cellToken: getToken } as never) as unknown as GitHubClient);
+  }
+  return prMethods(async () => new TimedOctokit({ auth: await getToken() }) as unknown as GitHubClient);
 }

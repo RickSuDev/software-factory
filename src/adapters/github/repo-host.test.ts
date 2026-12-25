@@ -475,8 +475,34 @@ describe("githubRepoHost", () => {
       const { host } = stubGitHub({
         "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
         "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: statuses }),
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: [] }),
       });
       assert.equal(await host.checksOnSha("o/r", "abc"), want);
+    }
+  });
+
+  test("checksOnSha reads pending while an unfinished check suite holds a check run, even with every listed run passed (#1175)", async () => {
+    const run = (conclusion: string, suite: number) => ({ status: "completed", conclusion, check_suite: { id: suite } });
+    const suite = (id: number, status: string, count: number) => ({ id, status, latest_check_runs_count: count });
+    const cases: [object[], object[], string][] = [
+      // The workflow's first job passed and its test jobs aren't listed yet.
+      [[run("success", 1)], [suite(1, "in_progress", 1)], "pending"],
+      [[run("success", 1), run("skipped", 1), run("neutral", 1)], [suite(1, "queued", 3)], "pending"],
+      [[run("success", 1), run("success", 2)], [suite(1, "completed", 1), suite(2, "in_progress", 1)], "pending"],
+      // A suite holding a listed run is unfinished even when GitHub's count lags.
+      [[run("success", 1)], [suite(1, "in_progress", 0)], "pending"],
+      // An unfinished suite that holds no check run doesn't hold CI back.
+      [[run("success", 1)], [suite(1, "completed", 1), suite(2, "queued", 0), suite(3, "in_progress", 0)], "success"],
+      // A failed run reads as failure whatever the suites say.
+      [[run("failure", 1), run("success", 2)], [suite(1, "completed", 1), suite(2, "in_progress", 1)], "failure"],
+      [[run("success", 1)], [suite(1, "completed", 1)], "success"],
+    ];
+    for (const [runs, suites, want] of cases) {
+      const { host } = stubGitHub({
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: suites }),
+      });
+      assert.equal(await host.checksOnSha("o/r", "abc"), want, JSON.stringify({ runs, suites }));
     }
   });
 

@@ -3763,7 +3763,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       A completed run whose conclusion is `cancelled` neither failed nor passed,
       in every read of a commit's checks.
       `checksOnSha` answers `failure` when a run failed,
-      then `pending` while one still runs,
+      then `pending` while one still runs
+      or while a check suite on the commit that holds a run hasn't completed (#1175),
       then `cancelled` when one was cancelled,
       and `success` only when every run passed,
       was skipped or ended neutral.
@@ -3774,6 +3775,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `pollMergedCi` takes a merge commit that reads `cancelled` as one whose only unpassed runs were cancelled,
       so it waits on main uncharged,
       as `compareWithParent`'s `cancelled` does.
+    - **An unfinished check suite (#1175).**
+      Once every listed run has completed,
+      `checksOnSha` reads `GET .../commits/{sha}/check-suites`.
+      A suite whose status isn't `completed` and that holds a run,
+      by its `latest_check_runs_count` or a listed run's `check_suite.id`,
+      makes the commit `pending`,
+      since GitHub Actions lists a workflow's later jobs only once its first job ends.
+      A suite holding no run,
+      such as one an installed app opens and never runs,
+      doesn't count.
+      So the scheduler doesn't claim an item waiting on that CI,
+      and Green's gate ends its attempt through `ci_pending` instead of running the suite in the cell.
     - **`failedChecksOnSha` (PBI 232).**
       A failed check is a check run that completed with a conclusion other than `success`,
       `neutral`,

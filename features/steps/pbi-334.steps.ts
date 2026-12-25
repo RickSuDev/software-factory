@@ -45,7 +45,7 @@ const cellStep = { timeout: 900_000 };
 
 type Mode = "whole" | "stall" | "half" | "cut" | "slow";
 /** The stand-in's routes: compare for onBranch (`sha...branch`) and for diffLines (`base...sha`), and the rest. */
-type Route = "compare-branch" | "compare-diff" | "check-runs" | "status" | "pull" | "reviews" | "graphql" | "other";
+type Route = "compare-branch" | "compare-diff" | "check-runs" | "check-suites" | "status" | "pull" | "reviews" | "graphql" | "other";
 type Plan = { status: number; mode: Mode; /** Plans for the first answers, then `then` for every later one. */ first?: number };
 type Sent = { route: Route; status: number; mode: Mode; headersAt: number };
 type File = { filename: string; status: string; additions: number; deletions: number; changes: number; patch?: string };
@@ -95,6 +95,7 @@ function routeOf(method: string, path: string): Route {
     return /^[0-9a-f]{40}$/.test(base) ? "compare-branch" : "compare-diff";
   }
   if (/\/commits\/[^/]+\/check-runs$/.test(path)) return "check-runs";
+  if (/\/commits\/[^/]+\/check-suites$/.test(path)) return "check-suites";
   if (/\/commits\/[^/]+\/status$/.test(path)) return "status";
   if (/\/pulls\/\d+$/.test(path)) return "pull";
   if (/\/pulls\/\d+\/reviews$/.test(path)) return "reviews";
@@ -114,6 +115,9 @@ function bodyOf(c: Ctx, route: Route, path: string, status: number): unknown {
       return { status: "ahead", ahead_by: 1, behind_by: 0, total_commits: 1, commits: [{ sha: HEAD, parents: [{ sha: "0".repeat(40) }] }], files: c.files };
     case "check-runs":
       return { total_count: 1, check_runs: [{ id: 4711, name: "ci", status: "completed", conclusion: "success", html_url: "https://github.com/acme/app/runs/4711", details_url: null, completed_at: "2026-11-29T10:00:00Z", app: { slug: "github-actions" } }] };
+    case "check-suites":
+      // #1175: every suite has completed, so the check runs alone decide.
+      return { total_count: 0, check_suites: [] };
     case "status":
       return { state: "success", total_count: 0, statuses: [] };
     case "pull":

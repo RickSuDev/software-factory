@@ -2515,7 +2515,13 @@ stateDiagram-v2
 
       and only CI still running then is asked about.
 
-      When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
+      CI counts as still running while a check suite on the commit that holds a check run hasn't completed, even when every check run listed so far has passed (#1175).
+
+      GitHub Actions lists a workflow's later jobs only once its first job ends, so in that gap the gate ends the attempt to wait for CI and the scheduler doesn't claim the item.
+
+      A suite that holds no check run, such as one an installed app opens and never runs, doesn't hold CI back, and a failed check run reads as failure whatever the suites say.
+
+      When no CI ran on the commit, none of the checks <code>dod.md</code> names did once every suite holding a run has completed, or its checks can't be read, the gate runs in the cell,
 
       as it does for a <code>dod.md</code> that names no CI check.</td>
       

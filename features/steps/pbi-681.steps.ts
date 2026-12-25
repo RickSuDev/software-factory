@@ -435,12 +435,12 @@ const NAMED_WAYS: { way: string; re: RegExp }[] = [
   // A string that is the command itself: `npx cucumber-js` or a path to the bin. A bare "cucumber-js" counts only as the
   // program a call starts or the argument npx gets, since elsewhere it's a value compared against, which starts nothing.
   { way: "cucumber-js's bin", re: /(["'`])(?:npx\s+(?:[\w.@/-]*\/)?|[\w.@/-]*\/)cucumber-js(?:\.js)?\1/ },
-  { way: "cucumber-js's bin", re: /(?:\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*|["'`]npx["'`]\s*,\s*\[?\s*)(["'`])cucumber-js\1/ },
+  { way: "cucumber-js's bin", re: /(?:\b(?:run|exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*|["'`]npx["'`]\s*,\s*\[?\s*)(["'`])cucumber-js\1/ },
   { way: "cucumber-js's bin", re: /["'`]npx\s+cucumber-js\s/ },
   { way: "cucumber-js's bin", re: /node_modules\/\.bin\/cucumber-js|@cucumber\/cucumber\/bin/ },
   { way: "cucumber-js's bin", re: /["'`]@cucumber["'`]\s*,\s*["'`]cucumber["'`]\s*,\s*["'`]bin["'`]/ },
   { way: "npm run bdd", re: /["'`]run["'`]\s*,\s*(?:["'`]-[\w-]+["'`]\s*,\s*)*["'`]bdd(?::repeat)?["'`]/ },
-  { way: "npm run bdd", re: /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](?:npx\s+cucumber-js|npm\s+run\s+bdd)/ },
+  { way: "npm run bdd", re: /\b(?:run|exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](?:npx\s+cucumber-js|npm\s+run\s+bdd)/ },
   // Inside a shell string: at the start of a string a call takes, at a line's start in a script, or after `;`, `&&`,
   // `||`, `|` or `$(`, and followed by its arguments, a redirect or the string's end. Config strings such as
   // `run: npm run bdd` or a setting's value, step texts that quote the command mid-sentence, and messages that name it
@@ -452,9 +452,9 @@ const NAMED_WAYS: { way: string; re: RegExp }[] = [
 const OTHER_WAYS: { way: string; re: RegExp }[] = [
   { way: "cucumber-js's API", re: /["']@cucumber\/cucumber\/api["']/ },
   // The scripts' path only where something runs it: the first argument of a call that starts a process, an argument after
-  // `node` or `tsx` and their flags, or a shell string that runs it. A list of paths whose history is read starts nothing.
-  { way: "the scripts behind npm run bdd", re: /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`\s]/ },
-  { way: "the scripts behind npm run bdd", re: /["'`](?:node|tsx|npx\s+tsx)["'`]\s*,\s*\[?\s*(?:["'`]-[^"'`]*["'`]\s*,\s*)*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`]/ },
+  // `node`, `tsx` or `process.execPath` and their flags, or a shell string that runs it. A list of paths whose history is read starts nothing.
+  { way: "the scripts behind npm run bdd", re: /\b(?:run|exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`\s]/ },
+  { way: "the scripts behind npm run bdd", re: /(?:["'`](?:node|tsx|npx\s+tsx)["'`]|process\.execPath)\s*,\s*\[?\s*(?:["'`]-[^"'`]*["'`]\s*,\s*)*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`]/ },
   { way: "the scripts behind npm run bdd", re: /\b(?:node|tsx)\s+(?:-\S+\s+)*(?:\.\/)?scripts\/bdd(?:-repeat)?\.ts(?=[\s"'`;&|]|$)/m },
   { way: "src/bdd/run.ts's main", re: /import\s*\{[^}]*\bmain\b[^}]*\}\s*from\s*["'][^"']*src\/bdd\/run\.ts["']/ },
 ];

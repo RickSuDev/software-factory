@@ -672,15 +672,26 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       return {
         mergeState: (pr.mergeable_state ?? "unknown") as MergeState, headSha: pr.head?.sha ?? null, body: pr.body ?? "",
         approvedBy: [...latest.values()].filter((v) => v.state === "APPROVED").map((v) => v.login),
+        title: pr.title ?? "",
       };
     },
 
+    // #1132: each commit's message, which GitHub's squash commit carries, so a skip-CI marker in one can be kept out of
+    // main. Read only just before a merge, so a poll pays no extra request. ponytail: one page of 100 commits, as the
+    // reviews; a PR with more misses the newest.
+    async prCommitMessages(repo, prNumber) {
+      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string }; parents?: unknown[] }[];
+      // GitHub's squash message leaves out merge commits, such as a cell's merge of the base.
+      return data.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => c.commit.message);
+    },
+
     // GitHub answers a merge it refuses with 405 (not mergeable), 409 (the head moved) or 422, and its message says why.
-    async mergePr(repo, prNumber, { method, headSha }) {
+    async mergePr(repo, prNumber, { method, headSha, commitTitle, commitMessage }) {
       const gh = await client();
       try {
         const res = (await gh.request("PUT /repos/{owner}/{repo}/pulls/{pull_number}/merge", {
           ...split(repo), pull_number: prNumber, merge_method: method, ...(headSha ? { sha: headSha } : {}),
+          ...(commitTitle !== undefined ? { commit_title: commitTitle } : {}), ...(commitMessage !== undefined ? { commit_message: commitMessage } : {}),
         })).data as { merged: boolean; sha: string; message?: string };
         return res.merged ? { merged: true, sha: res.sha } : { merged: false, reason: res.message ?? "GitHub didn't merge the PR" };
       } catch (e) {

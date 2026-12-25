@@ -19,6 +19,7 @@ import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../co
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
+import { criterionChangeQuestion } from "./criterion-change.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from "../config/sop.ts";
 import { failureReason, limitText, type FailureDetail } from "../core/failure-reason.ts";
@@ -603,6 +604,7 @@ export type ConversationEntry = { from: "you" | "author"; body: string } | { fro
 
 /** How many failed checks a CI failure's log finding gives a log, and how many more it names by name and URL (PBI 232). */
 export { LOGGED_CHECKS };
+export { criterionChangeQuestion };
 export const NAMED_CHECKS = 20;
 /** The most characters a CI failure's log finding holds, whatever CI gave: every later Green brief copies it (PBI 232). */
 export const CI_LOGS_CHARS = 40_000;
@@ -2470,6 +2472,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const stageStart = await features(dir);
     const findings = await attempts("specify", retriesOf("specify") + 1, async (_attempt, last) => {
       const r = await say("specify", brief(await promptOf("specify"), item(), note, answered, guide, await commitNote(), resumed("specify"), retryNote(last)));
+      // PBI 1091: a criterion only the item's own branch, diff, PR or merge base can show goes back to the Product
+      // Owner, and no scenario is put up for sign-off or locked, not even one the agent wrote for it anyway.
+      const change = criterionChangeQuestion(r.text, ctx.acceptanceCriteria);
+      if (change) throw new Blocked(change);
       await keepPushed();
       await git.commitAll(`specify(${tag}): scenarios`);
       const after = await features(dir);
@@ -2724,7 +2730,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     numbered ? "Its criteria, one JSON line each:" : "",
     numbered ? policies.prReview.criteria.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n") : "",
     "## The factory's checks, which outrank anything in the rubric above",
-    "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.",
+    "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.\n"
+      // PBI 1091: such a scenario passes on its own branch and turns main red once the item merges (#997, #1072).
+      + "- A feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or asks whether a branch holds the default branch's newest commit, is a finding, even in a locked file. Such a scenario passes while the item is open but fails on the default branch once the item merges, and on every later branch. A scenario that needs a branch builds one in a scratch repo, and may ask anything about that one. For a locked file, the fix is a `FEATURE CHANGE:` line that puts a new version before the owner.",
   );
 
   const selfReview = async () => {
@@ -2732,7 +2740,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const rubric = rubricOf(true);
     // PBI 152: the reviewer may not hold a finding open for a scenario change, since no fix may make one.
     const locked = lockedNote() && brief(lockedNote(),
-      "No finding you hold open may ask for a change to a scenario, because the feature files are locked.",
+      "No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: hold that one open even in a locked file, since its fix is a `FEATURE CHANGE:` line.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
     await begin("self-review");
@@ -3224,7 +3232,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         await prSuiteNote(head),
-        lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked."),
+        lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
         pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);
       // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new

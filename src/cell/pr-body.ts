@@ -4,6 +4,12 @@
  */
 export const NEW_SUMMARY_KEY = "prSummary";
 
+/**
+ * #1202: the key of the new summary's line that names the threads it answers, `{"prSummary":"...","threadIds":["PT-1"]}`.
+ * Only those threads count as fixed by the summary alone, with no commit.
+ */
+export const SUMMARY_THREADS_KEY = "threadIds";
+
 /** Whether `body` has a Markdown heading named `section`, at any level. */
 export function hasSection(body: string, section: string): boolean {
   const want = section.trim().toLowerCase();
@@ -42,6 +48,16 @@ export function factoryPartsOut(summary: string): string {
 export function newSummaryIn(lines: Record<string, unknown>[]): string | null {
   const last = lines.findLast((l) => typeof l[NEW_SUMMARY_KEY] === "string");
   return last ? (last[NEW_SUMMARY_KEY] as string) : null;
+}
+
+/**
+ * #1202: the threads the new summary answers: the string ids in the `threadIds` of the last `{"prSummary":"..."}` line.
+ * Empty when no line gives a summary or that line names none.
+ */
+export function summaryThreadsIn(lines: Record<string, unknown>[]): string[] {
+  const last = lines.findLast((l) => typeof l[NEW_SUMMARY_KEY] === "string");
+  const ids = last?.[SUMMARY_THREADS_KEY];
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
 }
 
 /**
@@ -293,3 +309,13 @@ function spacing(lines: string[], i: number): "opening" | "closing" | "either" {
  * keeps a clean stdout.
  */
 export const DESCRIPTION_LINE = "worker: the PR addresser can write a new summary for a PR's description, and a passing PR review keeps a person's edit to the summary (#1202)";
+
+/**
+ * #1202: the threads the reply file's `{"threadId","fixed":true}` lines fix, out of those the brief `asked` about. With a
+ * commit since address started, each counts (PBI 258). With none, there's no fix for CI to pass on, so only a thread the
+ * written new summary answers, one in `described`, counts: any other `fixed` line resolves nothing.
+ */
+export function fixedThreadsIn(lines: Record<string, unknown>[], asked: Set<string>, committed: boolean, described: Set<string>): string[] {
+  return lines.filter((r) => typeof r.threadId === "string" && r.fixed === true && asked.has(r.threadId) && (committed || described.has(r.threadId)))
+    .map((r) => r.threadId as string);
+}

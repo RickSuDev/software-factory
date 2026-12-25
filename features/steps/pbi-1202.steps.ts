@@ -14,7 +14,7 @@
 // - "The run resumes at pr-review": a claim at pr-review taking up the CI wait an earlier claim ended on at the PR's
 //   head, with what that claim wrote the description from carried on the wait (PBI 515), so a passing review writes
 //   the description again and hands the PR over.
-// - The PR addresser. It writes its new summary to the reply file its brief names, as a line `{"prSummary":"..."}`
+// - The PR addresser. It writes its new summary to the reply file its brief names, as a line `{"prSummary":"...","threadIds":["PT-1"]}`
 //   (NEW_SUMMARY_KEY), a `{"threadId":"PT-1","fixed":true}` line for octo's thread, and the reply a step gives it, and
 //   makes no commit. "First ... then, given the failed check, ..." answers its first call with one summary and every
 //   later call with the other. It ends with ADDRESS DONE. Each of its calls is kept with its brief and the attempt of
@@ -32,7 +32,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
-import { NEW_SUMMARY_KEY } from "../../src/cell/pr-body.ts";
+import { NEW_SUMMARY_KEY, SUMMARY_THREADS_KEY } from "../../src/cell/pr-body.ts";
 import { setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, ordinal } from "./pbi-128.steps.ts";
 
@@ -138,7 +138,8 @@ function addresser(world: object, a: { prompt: string; model: string }) {
       appendFileSync(replyFile, JSON.stringify({ threadId: THREAD, fixed: true }) + "\n");
       if (m.reply !== null) appendFileSync(replyFile, JSON.stringify({ threadId: THREAD, body: m.reply }) + "\n");
     }
-    if (summary !== null) appendFileSync(replyFile, JSON.stringify({ [NEW_SUMMARY_KEY]: summary }) + "\n");
+    // The summary names octo's thread as the one it answers, as the brief asks, so that thread alone needs no commit.
+    if (summary !== null) appendFileSync(replyFile, JSON.stringify({ [NEW_SUMMARY_KEY]: summary, ...(m.thread !== null ? { [SUMMARY_THREADS_KEY]: [THREAD] } : {}) }) + "\n");
   }
   const text = `Wrote a new summary and marked the thread fixed.\n${ADDRESS_DONE}`;
   return { ok: true, text, costUsd: 0.5, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n", sessionId: `addresser-${k + 1}` };

@@ -18,7 +18,7 @@ import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoC
 import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { factoryPartsOut, hasSection, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, summaryOf, summaryPart } from "./pr-body.ts";
+import { factoryPartsOut, fixedThreadsIn, hasSection, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { checkLiveEvidenceFindable } from "./live-evidence-check.ts";
 import { describeCheck, parseLiveEvidence } from "../core/live-evidence-reading.ts";
 import { criterionChangeQuestion } from "./criterion-change.ts";
@@ -3548,13 +3548,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const now = (typeof hostBody === "string" ? summaryPart(hostBody) : null) ?? lastWritten?.summary ?? null;
     const sections = requiredSections().map((r) => `\`## ${r.section}\``);
     return [
-      `## The PR's description\n\nThe PR's description starts with a summary. The factory's own parts follow it, from its \`Refs\` line on: the review rounds, the scenario table, the Definition of Done list and the shadow risk tier. When a comment asks for a change to the summary, write the whole new summary as one JSON line, \`{"${NEW_SUMMARY_KEY}":"## Problem\\n\\n..."}\`, to the reply file, and mark the thread fixed. It needs no commit. The summary must start with a \`## Problem\` heading${sections.length ? ` and hold ${sections.length === 1 ? "the section" : "the sections"} ${sections.join(", ")} the Definition of Done requires` : ""}. Leave the factory's own parts out: it writes them itself.`,
+      `## The PR's description\n\nThe PR's description starts with a summary. The factory's own parts follow it, from its \`Refs\` line on: the review rounds, the scenario table, the Definition of Done list and the shadow risk tier. When a comment asks for a change to the summary, write the whole new summary as one JSON line, \`{"${NEW_SUMMARY_KEY}":"## Problem\\n\\n...","${SUMMARY_THREADS_KEY}":["<threadId>"]}\`, to the reply file, naming in \`${SUMMARY_THREADS_KEY}\` each thread it answers, and mark those threads fixed. Those threads need no commit; any other thread marked fixed still needs one. The summary must start with a \`## Problem\` heading${sections.length ? ` and hold ${sections.length === 1 ? "the section" : "the sections"} ${sections.join(", ")} the Definition of Done requires` : ""}. Leave the factory's own parts out: it writes them itself.`,
       now ? `The summary as the PR holds it now:\n\n${fenced(now, "markdown")}` : "",
     ].filter(Boolean).join("\n\n");
   };
   // #1202: the hand-back to the PR addresser of a new summary that failed the cell's check, in the same attempt.
   const summaryFailedNote = (failed: string[]) =>
-    `## Your new summary for the PR's description fails the cell's check\n\nThe factory left the PR's description as it was. Each line below is a finding: deal with each, and write the whole summary again, as a new \`{"${NEW_SUMMARY_KEY}":"..."}\` line in the reply file.\n\n${failed.map((f) => `- ${f}`).join("\n")}`;
+    `## Your new summary for the PR's description fails the cell's check\n\nThe factory left the PR's description as it was. Each line below is a finding: deal with each, and write the whole summary again, as a new \`{"${NEW_SUMMARY_KEY}":"...","${SUMMARY_THREADS_KEY}":[...]}\` line in the reply file.\n\n${failed.map((f) => `- ${f}`).join("\n")}`;
   // #1202: writes the PR addresser's new summary, checked already, into the PR's description, above the factory's own
   // parts written from what the factory last wrote the description from. Returns the finding the attempt fails on when
   // GitHub still refuses the write after the cell's tries, naming the write.
@@ -3704,21 +3704,35 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // #1202: a new summary for the PR's description, checked as Open PR's is. One that fails leaves the description
         // as it was and goes back to the PR addresser with the failed check, in this attempt, at most PRE_PUSH_RETURNS
         // times. Then the attempt fails on it. Any of the factory's own parts it wrote are cut off: they stay the factory's.
+        // It is read again after any run of the addresser at holdFailingPush, so a summary rewritten there is the one
+        // checked and posted. `summaryThreads` are the threads the summary's line names as the ones it answers.
         let newSummary: string | null = null;
-        for (let n = 0; runs && !unfinished; n++) {
-          const given = newSummaryIn(existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : []);
-          if (given === null) break;
-          const summary = factoryPartsOut(given);
-          const failed = newSummaryFindings(summary, requiredSections());
-          if (!failed.length) {
-            newSummary = summary;
-            break;
+        let summaryThreads: string[] = [];
+        let summaryNoted = false;
+        const checkSummary = async (): Promise<string[]> => {
+          newSummary = null;
+          summaryThreads = [];
+          for (let n = 0; runs && !unfinished; n++) {
+            const read = existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : [];
+            const given = newSummaryIn(read);
+            if (given === null) break;
+            const summary = factoryPartsOut(given);
+            const failed = newSummaryFindings(summary, requiredSections());
+            if (!failed.length) {
+              newSummary = summary;
+              summaryThreads = summaryThreadsIn(read);
+              break;
+            }
+            if (!summaryNoted) note("The PR addresser's new summary for the PR's description failed the cell's check, so the factory left the description as it was and handed the check back.");
+            summaryNoted = true;
+            if (n >= PRE_PUSH_RETURNS) return failed;
+            const stop = await runAddresser(summaryFailedNote(failed));
+            if (stop.length) return stop;
           }
-          if (n === 0) note("The PR addresser's new summary for the PR's description failed the cell's check, so the factory left the description as it was and handed the check back.");
-          if (n >= PRE_PUSH_RETURNS) return failed;
-          const stop = await runAddresser(summaryFailedNote(failed));
-          if (stop.length) return stop;
-        }
+          return [];
+        };
+        const summaryFailed = await checkSummary();
+        if (summaryFailed.length) return summaryFailed;
         const undone = await keepLock("address", `address(${tag}): review fixes`, said);
         if (undone.length) return undone;
         // An unfinished agent's commits aren't pushed: the next attempt's agent carries on from them.
@@ -3727,6 +3741,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           const held = await holdFailingPush(async (failed) => {
             const stop = await runAddresser(failedLinesNote(failed));
             if (stop.length) return stop;
+            const again = await checkSummary();
+            if (again.length) return again;
             const kept = await keepLock("address", `address(${tag}): review fixes`, said);
             if (kept.length) return kept;
             return unfinished ? [unfinished] : [];
@@ -3752,16 +3768,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           typeof r.threadId === "string" && typeof r.body === "string" && r.body.trim() !== "" && asked.has(r.threadId)));
         // #1202: the new summary goes on the PR before any thread is resolved. A write GitHub still refuses after the
         // cell's tries fails the attempt, naming the write, and resolves nothing.
-        const described = newSummary !== null;
+        const described = new Set<string>();
         if (newSummary !== null) {
           const failed = await describeAtAddress(newSummary);
           if (failed.length) return failed;
+          for (const id of summaryThreads) described.add(id);
         }
         // A thread the addresser fixed, as it says with `"fixed": true`, is resolved like one it replied to (PBI 258).
         // With no commit since address started there's no fix for CI to have passed on, so a `fixed` line alone
         // resolves nothing: the thread needs a reply, or it stays open. #1202: unless the attempt wrote the addresser's
-        // new summary into the PR's description, which is the fix.
-        fixed = new Set([...carried, ...(head === start && !described ? [] : lines.filter((r) => typeof r.threadId === "string" && r.fixed === true && asked.has(r.threadId)).map((r) => r.threadId as string))]);
+        // new summary into the PR's description, which is the fix, and only for the threads the summary's line names.
+        fixed = new Set([...carried, ...fixedThreadsIn(lines, asked, head !== start, described)]);
         // A retry that left the head CI failed on as it was goes back to Green, without reading CI on it again.
         const failedBefore = failedHeads.get(head);
         if (failedBefore) {

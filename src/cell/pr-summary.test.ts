@@ -1,7 +1,7 @@
 // #1202: the PR addresser's new summary for a PR's description, and a person's edit to the summary kept.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { factoryPartsOut, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, summaryPart } from "./pr-body.ts";
+import { factoryPartsOut, fixedThreadsIn, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
 
 const SUMMARY = "## Problem\n\nOrders time out.\n\n## Live evidence\n\nThe worker prints `orders saved`.";
 const PARTS = "Refs #482\n\nSelf-review took 1 round.\n\n## Shadow risk tier\n\n**Medium**. Recorded only.";
@@ -41,6 +41,38 @@ describe("newSummaryIn", () => {
 
   test("is null when no line gives one", () => {
     assert.equal(newSummaryIn([{ threadId: "PT-1", fixed: true }, { [NEW_SUMMARY_KEY]: 3 }]), null);
+  });
+});
+
+describe("summaryThreadsIn", () => {
+  test("is the threads the last summary line names", () => {
+    assert.deepEqual(summaryThreadsIn([
+      { [NEW_SUMMARY_KEY]: "a", [SUMMARY_THREADS_KEY]: ["PT-1"] },
+      { [NEW_SUMMARY_KEY]: "b", [SUMMARY_THREADS_KEY]: ["PT-2", 3] },
+      { threadId: "PT-3", fixed: true },
+    ]), ["PT-2"]);
+  });
+
+  test("is empty when the summary line names no threads", () => {
+    assert.deepEqual(summaryThreadsIn([{ [NEW_SUMMARY_KEY]: "a" }, { threadId: "PT-1", fixed: true }]), []);
+    assert.deepEqual(summaryThreadsIn([{ threadId: "PT-1", fixed: true }]), []);
+  });
+});
+
+describe("fixedThreadsIn", () => {
+  const lines = [{ threadId: "PT-1", fixed: true }, { threadId: "PT-2", fixed: true }, { threadId: "PT-9", fixed: true }, { threadId: "PT-3", body: "ok" }];
+  const asked = new Set(["PT-1", "PT-2", "PT-3"]);
+
+  test("with a commit, is every thread asked about that a line marks fixed", () => {
+    assert.deepEqual(fixedThreadsIn(lines, asked, true, new Set()), ["PT-1", "PT-2"]);
+  });
+
+  test("with no commit, is only the threads the written summary answers", () => {
+    assert.deepEqual(fixedThreadsIn(lines, asked, false, new Set(["PT-1"])), ["PT-1"]);
+  });
+
+  test("with no commit and no summary written, is none", () => {
+    assert.deepEqual(fixedThreadsIn(lines, asked, false, new Set()), []);
   });
 });
 

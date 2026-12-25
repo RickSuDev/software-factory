@@ -13,15 +13,33 @@ Feature: Test steps wait at least 60 seconds for something real, through one sha
   The scenarios that run the helper give it a real clock the test controls. "40 real seconds after the wait
   starts" means the test moves that clock on by 40 seconds, so no scenario waits 40 or 60 seconds of real time.
 
-  The files this item covers are the ones that keep their own wait helper, or a real-time wait limit under 60
-  seconds, today:
+  The files this item covers are the ones that keep their own wait helper, or give up on a real-time wait after
+  less than 60 seconds some other way, today. A file gives up early if it calls a wait helper with a short limit,
+  loops until a deadline under 60 seconds away (such as Date.now() + 10_000), or races the wait against a short
+  sleep or timer. A file that turns out to hold no such wait stays in the list, and simply passes:
     - features/support/worker-clocks.ts
+    - features/steps/pbi-133.steps.ts
+    - features/steps/pbi-134.steps.ts
+    - features/steps/pbi-154.steps.ts
     - features/steps/pbi-156.steps.ts
     - features/steps/pbi-157.steps.ts
     - features/steps/pbi-158.steps.ts
+    - features/steps/pbi-281.steps.ts
+    - features/steps/pbi-286.steps.ts
+    - features/steps/pbi-288.steps.ts
+    - features/steps/pbi-290.steps.ts
+    - features/steps/pbi-376.steps.ts
     - features/steps/pbi-377.steps.ts
     - features/steps/pbi-396.steps.ts
     - features/steps/pbi-435.steps.ts
+    - features/steps/pbi-468.steps.ts
+    - features/steps/pbi-503.steps.ts
+    - features/steps/pbi-582.steps.ts
+    - features/steps/pbi-739.steps.ts
+    - features/steps/pbi-798.steps.ts
+    - features/steps/pbi-829.steps.ts
+    - features/steps/pbi-944.steps.ts
+    - src/worker/main.test.ts
 
   Rule: The helper keeps waiting for something real for at least 60 seconds
 
@@ -96,20 +114,99 @@ Feature: Test steps wait at least 60 seconds for something real, through one sha
       And the test moves the real clock on by 10 seconds
       Then the wait passes
 
-  Rule: The covered step files wait only through the shared helper, and never give up under 60 real seconds
+  Rule: The covered files wait only through the shared helper, and never give up under 60 real seconds
 
     @ac-4
-    Scenario: None of the covered files gives up on a wait after less than 60 real seconds
-      Given the files this item covers
+    Scenario: None of the covered files gives up on a wait after less than 60 real seconds, in any way
+      Given the files this item covers:
+        | file |
+        | features/support/worker-clocks.ts |
+        | features/steps/pbi-133.steps.ts |
+        | features/steps/pbi-134.steps.ts |
+        | features/steps/pbi-154.steps.ts |
+        | features/steps/pbi-156.steps.ts |
+        | features/steps/pbi-157.steps.ts |
+        | features/steps/pbi-158.steps.ts |
+        | features/steps/pbi-281.steps.ts |
+        | features/steps/pbi-286.steps.ts |
+        | features/steps/pbi-288.steps.ts |
+        | features/steps/pbi-290.steps.ts |
+        | features/steps/pbi-376.steps.ts |
+        | features/steps/pbi-377.steps.ts |
+        | features/steps/pbi-396.steps.ts |
+        | features/steps/pbi-435.steps.ts |
+        | features/steps/pbi-468.steps.ts |
+        | features/steps/pbi-503.steps.ts |
+        | features/steps/pbi-582.steps.ts |
+        | features/steps/pbi-739.steps.ts |
+        | features/steps/pbi-798.steps.ts |
+        | features/steps/pbi-829.steps.ts |
+        | features/steps/pbi-944.steps.ts |
+        | src/worker/main.test.ts |
       When their code is read
-      Then none of them gives up on a wait after less than 60 real seconds
+      Then none of them gives up on a wait after less than 60 real seconds, counting each of these ways of giving up:
+        | way of giving up                                                           |
+        | calling a wait helper with a limit under 60 seconds                        |
+        | looping until a deadline under 60 seconds away, such as Date.now() + 10_000 |
+        | racing the wait against a sleep or timer of under 60 seconds               |
+      And a limit counted in a worker's own fake time is not counted as giving up
 
     @ac-4
     Scenario: None of the covered files keeps its own copy of the wait helper
-      Given the files this item covers
+      Given the files this item covers:
+        | file |
+        | features/support/worker-clocks.ts |
+        | features/steps/pbi-133.steps.ts |
+        | features/steps/pbi-134.steps.ts |
+        | features/steps/pbi-154.steps.ts |
+        | features/steps/pbi-156.steps.ts |
+        | features/steps/pbi-157.steps.ts |
+        | features/steps/pbi-158.steps.ts |
+        | features/steps/pbi-281.steps.ts |
+        | features/steps/pbi-286.steps.ts |
+        | features/steps/pbi-288.steps.ts |
+        | features/steps/pbi-290.steps.ts |
+        | features/steps/pbi-376.steps.ts |
+        | features/steps/pbi-377.steps.ts |
+        | features/steps/pbi-396.steps.ts |
+        | features/steps/pbi-435.steps.ts |
+        | features/steps/pbi-468.steps.ts |
+        | features/steps/pbi-503.steps.ts |
+        | features/steps/pbi-582.steps.ts |
+        | features/steps/pbi-739.steps.ts |
+        | features/steps/pbi-798.steps.ts |
+        | features/steps/pbi-829.steps.ts |
+        | features/steps/pbi-944.steps.ts |
+        | src/worker/main.test.ts |
       When their code is read
       Then none of them defines its own wait helper
       And each of them that waits for something real does so through the shared wait helper
+
+    @ac-4
+    Scenario Outline: The code check catches each way of giving up on a real wait too early
+      Given a scratch file whose only wait <gives up early>
+      When the code check for this item reads the scratch file
+      Then it reports that the scratch file gives up on a wait after less than 60 real seconds
+
+      Examples:
+        | gives up early                                                    |
+        | calls a wait helper with a limit of 10 seconds                    |
+        | loops until Date.now() + 10_000                                   |
+        | races the thing it waits for against a 5-second sleep             |
+        | races the thing it waits for against a 30-second timer            |
+
+    @ac-4
+    Scenario Outline: The code check lets through a wait that keeps going for 60 real seconds or more, or a fake-time limit
+      Given a scratch file whose only wait <waits>
+      When the code check for this item reads the scratch file
+      Then it reports nothing for the scratch file
+
+      Examples:
+        | waits                                                                  |
+        | goes through the shared wait helper with no limit of its own           |
+        | goes through the shared wait helper with a limit of 90 seconds         |
+        | loops until Date.now() + 60_000                                        |
+        | checks a limit of 10 seconds in a worker's own fake time               |
 
   Rule: A limit in a worker's own fake time still holds
 

@@ -4953,7 +4953,7 @@ Feature: Export invoices to CSV
 
     A scenario that starts a nested suite or factory run,
 
-    such as a run of <code>bdd:repeat</code> or the workers of a standby takeover,
+    such as a run of <code>bdd:repeat</code> or the workers of #157's own standby-takeover scenarios,
 
     runs it in a child process of its own,
 
@@ -4964,6 +4964,14 @@ Feature: Export invoices to CSV
     That process has exited by the time its scenario finishes:
 
     one still running then is killed, and its scenario fails, naming it.
+
+    Other features' scenarios that start workers through #157's steps, as #158's, #435's, #581's, #582's, #798's and #377's do,
+
+    still start them in the test process, as a call, not as a nested run:
+
+    their faults patch the test process's own <code>pg.Client</code> or hand each worker a synchronous function of the test process,
+
+    which a child process can't share.
 
     A nested run killed by a signal, as the out-of-memory killer kills a process, or one that runs out of heap,
 

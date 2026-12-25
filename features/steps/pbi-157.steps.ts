@@ -815,7 +815,10 @@ export async function setUpSingle(world: object): Promise<void> {
 }
 
 Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3) or (@pbi-377 and not @local)", ...long }, async function ({ pickle }) {
-  // #157's own scenarios run their workers in a worker host process (#661).
+  // #157's own scenarios run their workers in a worker host process (#661). The other features' scenarios this hook
+  // covers start their workers here in the test process: their faults patch this process's pg.Client (#435, #581, #798),
+  // or hand a worker a synchronous `now` of this process (#158, #435, #582), or start a worker of their own (#377), and a
+  // child process can't share any of those.
   ctx(this).hosted = pickle.tags.some((t) => t.name === "@pbi-157");
   await setUpSingle(this);
 });

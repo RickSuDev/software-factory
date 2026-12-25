@@ -11,7 +11,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
-import { NetworkError, RateLimitedCall } from "./retry.ts";
+import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
@@ -1779,12 +1779,32 @@ describe("runCell", () => {
   });
 
   // #1150: a read of CI that GitHub kept failing past all the cell's tries counts as CI still running.
-  const failingRead = (h: ReturnType<typeof harness>) => {
+  const failingRead = (h: ReturnType<typeof harness>, status = 503) => {
     h.deps.api.checks = async (sha) => {
       h.calls.push({ route: "/checks", body: { sha } });
-      throw new NetworkError("GET /checks", 5, new Error(`GET /checks?sha=${sha}: 503 {"error":"GitHub answered 502 Bad Gateway"}`));
+      throw new NetworkError("GET /checks", 5, new Transient(`GET /checks?sha=${sha}: ${status} {"error":"GitHub answered 502 Bad Gateway"}`, { status }));
     };
   };
+
+  test("a read of CI whose last try the cell API answered 502, not 503, still fails the attempt, with no ci_pending (#1150, #1167)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    failingRead(h, 502);
+    await h.run().catch(() => {});
+    const last = stopReport(h, "open-pr");
+    assert.equal(last.status, "failed");
+    assert.equal(last.ciPending, undefined);
+  });
+
+  test("a read of CI whose connection was refused on every try still fails the attempt, with no ci_pending (#1150)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    h.deps.api.checks = async (sha) => {
+      throw new NetworkError("GET /checks", 5, new Transient(`GET /checks?sha=${sha}: connection refused`));
+    };
+    await h.run().catch(() => {});
+    const last = stopReport(h, "open-pr");
+    assert.equal(last.status, "failed");
+    assert.equal(last.ciPending, undefined);
+  });
 
   test("a read of CI on open-pr's head that fails on every try ends the claim through ci_pending, charging nothing (#1150)", async () => {
     const t0 = Date.parse("2026-12-06T09:00:00Z");

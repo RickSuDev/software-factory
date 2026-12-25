@@ -2260,12 +2260,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let lastRead = false;
     for (;;) {
       // #1150: on a commit a stage pushed, a read GitHub kept failing past all the cell's tries counts as CI still
-      // running. Its NetworkError names the call, the commit and the last answer.
+      // running. Its NetworkError names the call, the commit and the last answer. Only a last try the cell API answered
+      // 503, its answer when GitHub fails behind it, counts: a 502 or a failed connection fails the attempt (#1167).
       let failedRead: string | undefined;
       const s = await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
         if (e instanceof LeaseLost) throw e;
-        if (first && e instanceof NetworkError) {
+        if (first && e instanceof NetworkError && e.lastStatus === 503) {
           failedRead = e.message;
           return null;
         }

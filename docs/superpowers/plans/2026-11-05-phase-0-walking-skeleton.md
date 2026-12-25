@@ -1598,7 +1598,11 @@ A task that touches one of them follows this section and does not restate it.
     - **A failing read of CI (#1150).**
       In `waitForChecks`, a `NetworkError` from `api.checks` on a first wait,
       the read of CI on a commit a stage pushed,
-      counts as CI still running.
+      counts as CI still running
+      when its `lastStatus` is 503,
+      the cell API's answer when GitHub fails behind it.
+      `httpCellApi` gives each 5xx `Transient` its `status`,
+      and `NetworkError.lastStatus` reads the last try's.
       Before the cap it throws `CiRunning` with `failedRead`,
       the `NetworkError`'s message,
       so the attempt ends `stopped` with `ciPending`,
@@ -1611,7 +1615,8 @@ A task that touches one of them follows this section and does not restate it.
       Its `PendingCi` carries `readFailed`,
       so the claim's exit reports the attempt `stopped`, not `failed`,
       before it sends `blocked`.
-      A 400, a 409 and a `NetworkError` from any other call go on as before.
+      A 400, a 409, a read whose last try got a 502 or no answer (#1167),
+      and a `NetworkError` from any other call go on as before.
     - **Cell API calls.**
       `httpCellApi` retries every call on a 5xx answer or a fetch that rejects,
       which covers a refused or reset connection and a try with no answer within `CALL_TIMEOUT_MS`,

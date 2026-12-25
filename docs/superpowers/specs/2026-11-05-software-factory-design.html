@@ -9774,7 +9774,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The stage's work is done and pushed, and only the read failed,
 
-    so a read still failing after its tries counts as CI still running on that commit.
+    so a read the cell API still answers 503 after its tries, its answer when GitHub fails behind it, counts as CI still running on that commit.
 
     The attempt ends stopped through <code>ci_pending</code>, as for a first CI wait, and counts against no retries.
 
@@ -9792,7 +9792,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     That attempt is recorded as stopped too.
 
-    A 400 for a commit the branch doesn't hold and a 409 for a lost lease are handled as before.
+    A 400 for a commit the branch doesn't hold, a 409 for a lost lease, and a read whose last try got a 502 or no answer at all are handled as before.
 
     When that call is the fetch of the claim's opening base merge,
 

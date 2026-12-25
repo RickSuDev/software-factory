@@ -184,7 +184,7 @@ function wrap(world: object) {
         logRead(world, run, sha, at);
         log259(world, t);
         t.text = JSON.stringify(answer.body ?? DEFAULT_BODY);
-        if (answer.status >= 500) throw new Transient(`GET /checks?sha=${encodeURIComponent(sha)}: ${answer.status} ${t.text}`);
+        if (answer.status >= 500) throw new Transient(`GET /checks?sha=${encodeURIComponent(sha)}: ${answer.status} ${t.text}`, { status: answer.status });
         throw rejectedReport("GET /checks", answer.status, t.text);
       }, { transient: (e) => e instanceof Transient, sleep });
     };
@@ -203,7 +203,7 @@ function wrap(world: object) {
         const t: Try = { claim: m.claim, call: "POST /pr", callId, sha: "", stage: run.stage, at: now(), index: run.calls.length - 1, status: 503, text: JSON.stringify(DEFAULT_BODY) };
         m.tries.push(t);
         log259(world, t);
-        throw new Transient(`POST /pr: 503 ${t.text}`);
+        throw new Transient(`POST /pr: 503 ${t.text}`, { status: 503 });
       }, { transient: (e) => e instanceof Transient, sleep });
     }) as (() => Promise<never>) & { [WRAPPED]?: boolean };
     pr[WRAPPED] = true;
@@ -474,9 +474,18 @@ function attemptOf(world: object, stage: string): Record<string, any> {
   return ended.body;
 }
 
-Then(/^the (address|green|open-pr|pr-review) attempt is recorded as stopped$/, function (stage: string) {
-  const b = attemptOf(this, stage);
+/** Asserts the attempt of `stage` that read CI on the scenario's commit ended stopped. */
+export function assertStopped(world: object, stage: string): void {
+  const b = attemptOf(world, stage);
   assert.equal(b.status, "stopped", `the ${stage} attempt ${b.attempt} ended ${b.status}: ${b.message ?? ""}`);
+}
+
+/** True in a #1150 scenario, whose world holds this file's state. */
+export const isPbi1150 = (world: object): boolean => (world as { pbi1150?: Mine }).pbi1150 !== undefined;
+
+// PBI 1167 defines "the pr-review attempt is recorded as stopped", and calls assertStopped in a #1150 scenario.
+Then(/^the (address|green|open-pr) attempt is recorded as stopped$/, function (stage: string) {
+  assertStopped(this, stage);
 });
 
 Then("the address attempt doesn't end as failed", function () {

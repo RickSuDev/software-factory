@@ -268,7 +268,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     if (res.status >= 500) {
       const text = await res.text().catch(() => "");
       const resetAt = res.status === 503 ? rateLimitReset(text) : null;
-      throw resetAt ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt) : new Transient(`${method} ${path}: ${res.status} ${text}`);
+      throw resetAt ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt) : new Transient(`${method} ${path}: ${res.status} ${text}`, { status: res.status });
     }
     if (res.status >= 400) {
       const e = rejectedReport(`${method} ${path.split("?")[0]}`, res.status, await res.text().catch(() => ""));

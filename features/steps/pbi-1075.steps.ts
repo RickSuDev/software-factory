@@ -14,6 +14,8 @@
 // - Open PR's agent. Its own calls, other than the Definition of Done judge and the risk classifier, answer with the
 //   PR body the scenario names: "first ... then ..." answers the first call with one body and every later call with
 //   the other, and "each time it's asked" answers every call with the same body. Every brief it gets is kept.
+// - The branch. A body naming a worker log line comes with a file on the branch that prints it, committed at the head
+//   the run starts at, since Open PR fails a log line no file on the branch prints (#1139).
 // - The Definition of Done judge. The engine itself fails the "Live evidence" line on a body with no such section, and
 //   hands it to the judge only on a body that has one, where the judge passes it. The judge fails the line about the
 //   spec at each commit a scenario says it fails at, and passes every other line.
@@ -157,6 +159,16 @@ Given("Open PR's agent first writes a PR body with no {string} section", functio
 Given("Open PR's agent then writes a PR body whose {string} section names the worker log line {string}", function (section: string, line: string) {
   assert.equal(section, SECTION);
   mine(this).laterBody = withEvidence(line);
+  // #1139: Open PR fails a log line no file on the branch prints, so the branch the run starts at prints this one.
+  const c = cell(this);
+  const m = mine(this);
+  mkdirSync(join(c.dir, "src"), { recursive: true });
+  writeFileSync(join(c.dir, "src", "dod-evidence.ts"), `console.log(${JSON.stringify(line)});\n`);
+  commitWork(c.dir, "print the live evidence line", "src/dod-evidence.ts");
+  git(c.dir, "push", "-q", "origin", "HEAD");
+  const head = git(c.dir, "rev-parse", "HEAD");
+  for (const [label, at] of m.labels) if (at === c.startHead) m.labels.set(label, head);
+  c.startHead = head;
 });
 
 Given("Open PR's agent writes a PR body with no {string} section each time it's asked", function (section: string) {

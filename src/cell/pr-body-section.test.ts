@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { aboutBody, checkDefinitionOfDone, hasSection, prBodySection } from "./engine.ts";
+import { aboutBody, checkDefinitionOfDone, hasSection, liveEvidenceNote, prBodySection } from "./engine.ts";
 import type { Policy } from "../policy/policy.ts";
 
 const LINE = `The PR body's "Live evidence" section names a log line or an API answer that proves the change in the running factory.`;
@@ -54,7 +54,20 @@ describe("checkDefinitionOfDone with a PR body line", () => {
   });
 
   test("a body with the section goes to the judge", async () => {
-    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\n`a line`");
+    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\nNone. The change touches only docs.");
+    assert.equal(v.status, "passed");
+    assert.equal(judged, 1);
+  });
+
+  test("#1139: live evidence the factory couldn't find fails the line with the check's problem, and asks no judge", async () => {
+    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\nOnce `main()` starts.");
+    assert.equal(v.status, "failed");
+    assert.match(v.reason, /would look for the log line `main\(\)`/);
+    assert.equal(judged, 0);
+  });
+
+  test("#1139: live evidence the factory can find goes to the judge", async () => {
+    const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\n`GET /v1/floor` answers with a body that holds `startNowFrom`.");
     assert.equal(v.status, "passed");
     assert.equal(judged, 1);
   });
@@ -64,5 +77,16 @@ describe("checkDefinitionOfDone with a PR body line", () => {
     assert.equal(v.status, "passed");
     assert.match(v.reason, /Open PR checks/);
     assert.equal(judged, 0);
+  });
+});
+
+describe("liveEvidenceNote (#1139)", () => {
+  test("names the check the factory will wait for, in Floor's words", () => {
+    const note = liveEvidenceNote("## Live evidence\n\n`GET /v1/floor` answers with a body that holds `startNowFrom`.");
+    assert.ok(note.includes("`GET /v1/floor` answering with a body that holds `startNowFrom`"), note);
+  });
+
+  test("is empty for a section that names nothing in backticks", () => {
+    assert.equal(liveEvidenceNote("## Live evidence\n\nNone."), "");
   });
 });

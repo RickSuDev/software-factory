@@ -1,6 +1,7 @@
 // #1065: a CI re-run that passes files each test its first run failed as flaky, or comments on the open flaky issue.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import { codeSpan, fileFlaky, flakyIssue, flakyMarker, FLAKY_LABEL, FLAKY_LABEL_DEF, namesTest, type FlakyIssue, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 type Issue = FlakyIssue & { comments: string[] };
@@ -170,4 +171,15 @@ describe("fileFlaky", () => {
     assert.notEqual(flakyMarker(rerun, "totals"), flakyMarker(rerun, "totals include VAT"));
     assert.ok(!flakyMarker(rerun, "a --> b").slice(4, -3).includes("-->"));
   });
+});
+
+describe("fileFlaky and GitHub's rate limit (#826)", () => {
+  const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+  for (const refused of ["issuesWithLabel", "fileIssue"] as const) {
+    test(`throws the rate-limit refusal of ${refused}, so the cell API answers 503 and the cell retries`, async () => {
+      const h = host();
+      const tracker = { ...h.tracker, [refused]: async () => { throw limited; } };
+      await assert.rejects(fileFlaky(tracker, "acme/widgets", "#482", [rerun]), (e) => e === limited);
+    });
+  }
 });

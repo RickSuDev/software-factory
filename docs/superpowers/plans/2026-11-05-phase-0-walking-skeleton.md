@@ -1707,6 +1707,23 @@ A task that touches one of them follows this section and does not restate it.
       and the cell retries.
       Without the limit a hung GitHub fails only after undici's 300 seconds,
       so the cell gives up on the call first and the hung handler holds the run's row lock.
+    - **GitHub rate-limit pacing (#826).**
+      `GitHubRateLimits` in `src/adapters/github/rate-limit.ts` keeps each installation's budget from the `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset` headers on GitHub's answers,
+      and a refusal's `retry-after`, a minute when a 429 or the secondary rate limit's message names none.
+      It keeps each `x-ratelimit-resource` apart, REST's `core` and `graphql` among them, since GitHub counts each on its own, and holds on whichever runs low.
+      The worker and the cell API build one App per installation with `pacedApps` in `src/sources.ts`,
+      whose Octokit, `githubOctokit`, waits out a hold of a minute or less before a request goes,
+      starts the 30-second limit only then,
+      and records GitHub's answer.
+      Its plain reads ask again with the ETag (#1106) from `GITHUB_ETAG_CACHE`, outside the pacing,
+      so the tracker records GitHub's 304 and its rate-limit headers, not the remembered answer's.
+      `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
+      The tracker logs one line per hold, naming the installation, what is left and the reset time.
+      A held poll returns before it lists the board, so no item moves.
+      A held tick reads no CI on merged or Failed items, and passes over every item waiting on CI, as `waitingOnCi` does while CI runs.
+      `limitReached` holds the cell API only once GitHub says the limit is reached:
+      `cellApi` then calls neither the repo host nor a board, and answers 503 with `{ error, resetAt }`, the error saying GitHub's rate limit was reached and naming the reset time.
+      The worker prints `RATE_LIMIT_LINE` as it starts.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
       over one `GITHUB_ETAG_CACHE` per process.
@@ -1745,9 +1762,10 @@ aspire-apphost/apphost.mts         Aspire app host for Phase 0a, with aspire.con
 config/sources.yml                 the repos and boards migrate upserts
 .factory/config.yml, dod.md, dor.md   this repo's own policy as a target
 features/*.feature, features/steps/*.ts   Gherkin scenarios and step definitions
-.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push, each run titled "CI - #<run number>"
+.github/workflows/ci.yml           typecheck, tests, scenarios and the AppHost build on every push except those to merge-check/ branches, each run titled "CI - #<run number>"
+.github/workflows/merge-check.yml  the merge check on merge-check/ branches (#1073), each run titled "Merge check - #<run number>"
 .github/workflows/deploy.yml       amd64 images to ACR, bicep deploy, each run titled "Deploy - #<run number>"
-.github/workflows/prose.yml        the prose lint on every push, each run titled "Prose - #<run number>"
+.github/workflows/prose.yml        the prose lint on every push except those to merge-check/ branches, each run titled "Prose - #<run number>"
 infra/main.bicep, infra/main.bicepparam
 db/migrations/001_init.sql
 src/core/states.ts                 state machine, pure
@@ -1868,6 +1886,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Any other failure fails at once.
   PBI 876's scenarios start the container through a stand-in for Docker in `features/support/stand-in-docker.ts`,
   which refuses a host port another program holds, as Docker does, so cells and CI both run them.
+  The stand-in, "the other program", that a taken-port scenario of PBI 466, PBI 418 or PBI 876 starts takes its port through `takePort` in `features/steps/start-step.steps.ts` (PBI 815), which each item passes the function that makes its stand-in's server.
+  It tries the picked port first, and when that listen fails with EADDRINUSE, it picks another free port and tries there, up to 5 ports.
+  The start step's `picked` hook gives back the port the stand-in took, and the step offers the program under test that port.
+  When the stand-in can't take any port, `takePort` throws a `SetupError` that says "the scenario's setup failed: the stand-in couldn't take a port".
+  The start step and the Before hook's start pass it on rather than recording it as their own failure.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.
@@ -4321,7 +4344,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `mergeIntoBranch` has GitHub make that merge there through its API,
     never pushing the branch at the base's tip or the head.
     Its scratch commit and GitHub's merge carry `[skip ci]`, so only the last commit, the one with the pair as parents, runs CI,
-    and a run that `ci.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
+    and a run that `merge-check.yml`'s `concurrency` rule cancels on the branch's next push lands only on such a last commit from an earlier pair, never reading `cancelled` on main's tip.
     When GitHub can't merge the pair, as on a conflict, `mergeIntoBranch` deletes the branch before it rethrows, and the next poll reads the PR again.
     Once the merge is made, the poller logs
     `poller: PR #<n> in <repo> is behind main, so the merge check "<check>" runs on <sha>, ...`, and the PR waits.
@@ -7766,6 +7789,23 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   which adds a "Commit messages" section quoting each paragraph or list item of the repo's root `CLAUDE.md` that mentions commit messages, read as the brief is written (`src/cell/commit-rules.ts`, PBI 741).
   Its fix pass runs `keepPushed` after the addresser's session ends and before `keepLock`,
   and when that put rewritten work back, the next round's reviewer brief carries the note naming the rewritten commits as `rewroteNote`, under "Edits the factory undid".
+  Before address or pr-review pushes the PR addresser's commit, `holdFailingPush` runs `prePushFindings` at it (#1074).
+  `prePushFailures` runs each `dod.md` line with a `run:` command and no `ci:` check in the checkout, and gives each failed line with its reason and the failing tests its output names.
+  `prePushFindings` words one `dodFindings` finding per failed line, with what its command printed.
+  On a standing break's bug item (`ctx.fixesBreak`), a failed line that names failing tests fails the attempt at once, running nothing on the base, as PBI 564 has it.
+  Otherwise, when every failed line names failing tests and `onBase` fails each line's tests too, it throws `BaseFails` marked `held`, as PBI 215 has it, but pushing nothing: `finish` skips `pushWorkInProgress` for a held `BaseFails`, and `baseQuestion(…, "held")` says the latest commit wasn't pushed, so the branch holds only what was pushed before.
+  A head that equals `pushedTip` runs nothing, as when the addresser only replied.
+  A failed line holds the push, and the addresser runs again in the same attempt, on a fresh brief carrying `failedLinesNote(failed)`, and its commit goes through `keepLock` again.
+  It gets a failed line at most `PRE_PUSH_RETURNS` (2) times in one attempt.
+  A commit that still fails after that isn't pushed, and the attempt fails on the failed lines.
+  At address that is a finding for `attempts()`, so address retries.
+  At pr-review it goes to `failOn`, so the run goes back to Green, and the PR reviewer never reviews that commit.
+  The claim's base merge goes through `holdFailingPush` too, before pr-review pushes it and before address pushes it when no trusted comment is left to brief.
+  With no addresser to hand a line to, its `again` returns the failed lines: pr-review sends them to `failOn`, and address sets `ciBack`, so the run goes back to Green.
+  A hand-back reuses the round's reply file, so `lastPerThread` keeps the last line for each thread, and one round posts and counts one reply per thread.
+  At pr-review the `rewroteNote` gathers every call's undone rewrite in the round, so a clean hand-back keeps the earlier call's note.
+  A line naming a CI check is left to CI on the pushed commit.
+  The check acts only when an addresser commits, so the worker's `main` prints `PRE_PUSH_DOD_LINE` from `src/core/pre-push.ts` once as it starts, as #1074's live evidence.
   Understand and specify skip the lock restore,
   since no lock exists until sign-off and `restoreLock` throws on an empty file list.
   Every brief from red on,

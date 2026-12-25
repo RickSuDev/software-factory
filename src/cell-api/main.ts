@@ -3,6 +3,7 @@
 // PBI 2's probes. Today's control plane, src/main.ts, no longer serves the cell routes or the gateway. A cell reaches
 // this service through the egress proxy, and nothing else of the factory's (step 4b). The worker mirrors the
 // transitions its routes commit from their outbox rows (PBI 219).
+import { GitHubRateLimits, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { App } from "@octokit/app";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { TimedOctokit } from "../adapters/github/timed.ts";
@@ -17,8 +18,9 @@ import { stageAfter } from "../config/sop.ts";
 import { blobUploadUrl, cellApi } from "../control/cell-api.ts";
 import { platformProbes } from "../control/probes.ts";
 import { startServer, type Handler } from "../http/server.ts";
-import { githubSources, missing, sop, type Source } from "../sources.ts";
+import { githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { createPool } from "../store/db.ts";
+import { pgHoldStore } from "../store/rate-holds.ts";
 
 /** The cell API's port when PORT doesn't set one (design §10). */
 export const CELL_API_PORT = 7401;
@@ -36,6 +38,8 @@ export type CellApiDeps = {
   uploadUrl: (path: string) => Promise<string>;
   /** On the local platform, the cell API serves PBI 2's probes as well (redesign step 4b). Off by default. */
   local?: boolean;
+  /** #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. */
+  rateLimits?: RateLimitScope;
   /** #1065: the issue host flaky-test issues are filed through, the App's installation on GitHub. */
   flakyTracker?: FlakyTracker;
 };
@@ -45,10 +49,12 @@ export function cellApiHandler(d: CellApiDeps): Handler {
   return cellApi({
     pool: d.pool, secret: d.secret, repoHost: d.repoHost,
     backlogFor: (id) => d.sources.find((s) => s.id === id)?.adapter ?? missing<BacklogAdapter>(`no backlog source ${id}`),
+    boardOf: (id) => d.sources.find((s) => s.id === id)?.board,
     stageAfter: (_version, stageId) => stageAfter(sop, stageId),
     uploadUrl: d.uploadUrl,
     gateway: { upstream: d.modelUpstream, ownerToken: () => d.claudeToken },
     webToolsOf: (text) => parseRepoConfig(text).webTools,
+    ...(d.rateLimits ? { rateLimits: d.rateLimits } : {}),
     ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
   });
 }
@@ -83,13 +89,19 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
 
   const pool = createPool(dbUri);
   try {
-    const app = new App({ appId, privateKey: appKey, Octokit: TimedOctokit });
-    const { sources, installationId } = await githubSources(pool, app, env.GITHUB_PROJECT_TOKEN || null);
-    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
+    // #826: the installation's requests go through an App paced by the rate-limit tracker, so once GitHub says the
+    // limit is reached, a cell's call gets 503 naming the reset rather than reaching GitHub. The holds are shared with
+    // the worker and the API through the database.
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    const appFor = pacedApps(limits, appId, appKey);
+    const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
+    const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
+    // #1065: flaky-test issues are filed through the same paced installation.
     const flakyTracker = installationId === null ? undefined
-      : githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
+      : githubFlakyTracker(() => appFor(installationId).getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>);
     const served = await serveCellApi({
       pool, sources, repoHost, flakyTracker, secret, claudeToken, modelUpstream: "https://api.anthropic.com",
+      ...(installationId === null ? {} : { rateLimits: { limits, installation: String(installationId) } }),
       uploadUrl: blobUploadUrl(blob, env.CELL_BLOB_HOST), local: env.FACTORY_ENV === "local",
     }, port);
     console.log(`The cell API answers on port ${port}.`);

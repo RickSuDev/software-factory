@@ -26,8 +26,10 @@ import { freePort } from "../../src/bdd/ports.ts";
 import type { StartedPg } from "../../src/bdd/pg-container.ts";
 import { standInDocker, type StandInContainer, type StandInDocker } from "../support/stand-in-docker.ts";
 import { nestedRun, type NestedRun as HelperRun } from "../../src/bdd/nested-run.ts";
+import { probe } from "../support/pbi-815-probe.ts";
 import { ownPostgres } from "./pbi-133.steps.ts";
 import { cleanEnv } from "./pbi-390.steps.ts";
+import { SetupError, takePort } from "./start-step.steps.ts";
 
 type Output = HelperRun;
 import { long } from "./pbi-8.steps.ts";
@@ -67,7 +69,8 @@ function ctx(world: object): Ctx {
 
 // ---- other programs ----
 
-async function takePort(c: Ctx, port: number): Promise<void> {
+/** PBI 876's other program on `port`: a TCP server that counts the connections it gets and ends each at once. */
+function tcpOther(port: number): Other {
   const o: Other = { port, server: createServer(), connections: 0, sockets: new Set() };
   o.server.on("connection", (s) => {
     o.connections++;
@@ -75,12 +78,7 @@ async function takePort(c: Ctx, port: number): Promise<void> {
     s.on("error", () => undefined);
     s.destroy();
   });
-  const err = await new Promise<Error | null>((resolve) => {
-    o.server.once("error", resolve);
-    o.server.listen({ port, exclusive: true }, () => resolve(null));
-  });
-  assert.ok(!err, `the other program couldn't take port ${port}: ${err?.message}`);
-  c.others.push(o);
+  return o;
 }
 
 const taken = (c: Ctx) => c.others.map((o) => o.port);
@@ -89,8 +87,9 @@ const taken = (c: Ctx) => c.others.map((o) => o.port);
 function picker(c: Ctx): () => Promise<number> {
   let picked = 0;
   return async () => {
-    const port = await freePort();
-    if (picked++ < c.take) await takePort(c, port);
+    let port = await freePort();
+    if (picked++ < c.take) port = await takePort(c, port, tcpOther);
+    await probe.offered(c, port);
     return port;
   };
 }
@@ -110,13 +109,21 @@ After({ tags: "@pbi-876", ...long }, async function () {
 async function startHook(world: object): Promise<void> {
   const c = ctx(world);
   c.docker = standInDocker();
+  let setup: SetupError | undefined;
   try {
     c.pg = await ownPostgres({ docker: c.docker, pick: picker(c) });
     c.hook = null;
+    await probe.runs(c, portOf(c.pg.url));
   } catch (e) {
-    c.hook = e as Error;
-    console.log(`[pbi-876] the PBI 133 Before hook's start failed: ${c.hook.message}`);
+    // A stand-in that couldn't take a port is the scenario's setup failing, not the Before hook (PBI 815).
+    if (e instanceof SetupError) setup = e;
+    else {
+      c.hook = e as Error;
+      console.log(`[pbi-876] the PBI 133 Before hook's start failed: ${c.hook.message}`);
+    }
   }
+  await probe.started(c, c.docker.containers.length);
+  if (setup) throw setup;
 }
 
 function hookPassed(c: Ctx): StartedPg {
@@ -293,7 +300,7 @@ Then("a query on that URL is answered by the Postgres container the hook started
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The last result cucumber-js's message report gives for the scenario `name`. */
-function readNested(text: string, name: string): { count: number; verdict?: string; failure?: string } {
+export function readNested(text: string, name: string): { count: number; verdict?: string; failure?: string } {
   const pickles = new Map<string, string>();
   const cases = new Map<string, string>();
   const started = new Map<string, string>();
@@ -327,9 +334,7 @@ When("the PBI 133 scenario {string} runs", nested, async function (name: string)
   const c = ctx(this);
   const first: number[] = [];
   for (let i = 0; i < c.take; i++) {
-    const port = await freePort();
-    await takePort(c, port);
-    first.push(port);
+    first.push(await takePort(c, await freePort(), tcpOther));
   }
   const env = { ...cleanEnv(null), PBI876_STAND_IN_DOCKER: "1", PBI876_FIRST_PICKS: first.join(",") };
   // The shared helper (#681) loads the step files the scenario needs and takes one of the suite's nested-run slots.

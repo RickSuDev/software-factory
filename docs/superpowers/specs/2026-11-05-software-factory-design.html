@@ -4714,6 +4714,18 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
+    A step or test that waits for something real, such as a worker taking the lock or a row reaching the database,
+
+    waits through the suite's one shared wait helper, <code>waitFor</code> in <code>src/testing/wait.ts</code> (#1211).
+
+    It gives up only after at least 60 real seconds, refuses a limit under that,
+
+    and when it gives up, its message names what it was waiting for.
+
+    A limit counted in a worker's own fake time stays in force,
+
+    so a scenario that checks one still fails when the behaviour comes too late in fake time.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,

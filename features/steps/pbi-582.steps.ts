@@ -31,7 +31,7 @@
 // takeover is free when the new holder's first tick claims, but another session can hold its row lock for a moment
 // then, and the claim's pick skips a locked row. So the patch holds the second worker's first claim pick after
 // "the second worker takes the lock" back until no session holds the row lock of any item the pick could choose, for
-// up to SETTLE_MS on the real clock, then sends it as it was. Every pick of that first tick waits so, item J's in the
+// up to the shared wait helper's 60 real seconds (#1211), then sends it as it was. Every pick of that first tick waits so, item J's in the
 // two item scenarios too, until "the second worker runs its first tick" turns the wait off. The worker's own claim doesn't change. Before the takeover,
 // the step also waits for the backends of a lock session Postgres ended to exit.
 //
@@ -52,6 +52,7 @@ import pg from "pg";
 import type { Clock } from "../../src/clock.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { passUntil, workerClock } from "../support/worker-clocks.ts";
+import { tryWaitFor, waitFor, type WaitOptions } from "../../src/testing/wait.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17, newItem } from "./pbi-17.steps.ts";
 import { ctx as w156, learnItems, rehome, startWorker as startWorker156 } from "./pbi-156.steps.ts";
@@ -61,8 +62,6 @@ import { start as start396, standingBy, type W } from "./pbi-396.steps.ts";
 /** claimNext's pick: the one query of a tick that row locks the item it claims. */
 const PICK = (text: string) => /\bfor update of i\b/i.test(text) && /\bskip locked\b/i.test(text);
 const SECOND_TICK_MS = 15_000;
-/** The longest the second worker's first claim pick is held back for the queued items' row locks to be let go. */
-const SETTLE_MS = 3_000;
 
 type Gate = {
   /** The application_name of the paused worker's connections. */
@@ -123,8 +122,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // ---- Moving the clocks on past a paused tick ----
 //
 // A fake clock's advance() waits for the work of each timer it fires, so a tick paused at the claim would hold up
-// worker-clocks.ts's passUntil, and every move of every clock after it, until the pause is let go. These steps move the
-// scenario's clocks on themselves instead: each clock a chunk at a time, and a clock whose last move hasn't ended, as the
+// worker-clocks.ts's passUntil, and every move of every clock after it, until the pause is let go. These steps wait
+// through the shared wait helper (#1211) and move the scenario's clocks on themselves instead: each clock a chunk at a time, and a clock whose last move hasn't ended, as the
 // paused worker's, is left where it is until it has, while the others go on.
 
 const CHUNK_MS = 250;
@@ -147,14 +146,17 @@ function nudge(world: object): void {
   }
 }
 
-/** Waits until `ok` holds, within `realMs` real milliseconds, moving every clock on that isn't held by a paused tick. */
-async function moveUntil(world: object, what: string, ok: () => boolean | Promise<boolean>, realMs = 30_000): Promise<void> {
-  const end = Date.now() + realMs;
-  while (!(await ok())) {
-    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
-    nudge(world);
-    await sleep(10);
-  }
+/**
+ * The shared wait helper's options for a wait that moves every clock on that isn't held by a paused tick, a chunk after
+ * each check that finds what it waits for not yet so.
+ */
+function nudging(world: object): WaitOptions {
+  return {
+    between: async () => {
+      nudge(world);
+      await sleep(10);
+    },
+  };
 }
 
 // ---- The pause ----
@@ -196,21 +198,18 @@ function patchClaims(world: object): void {
 }
 
 /**
- * Waits until no session holds the row lock of any item the claim pick `text` could choose, or SETTLE_MS on the real
- * clock has passed. A pick whose form isn't known isn't waited for.
+ * Waits until no session holds the row lock of any item the claim pick `text` could choose, or the shared wait helper's
+ * limit has passed, and then lets the pick go either way. A pick whose form isn't known isn't waited for.
  */
 async function settle(text: string, args: unknown[]): Promise<void> {
   const all = text.replace(/\blimit\s+1\s+for\s+update\s+of\s+i\s+skip\s+locked\b/i, "");
   if (all === text) return;
   const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
-  const end = Date.now() + SETTLE_MS;
-  while (Date.now() < end) {
+  await tryWaitFor("no session holds the row lock of an item the claim could choose", async () => {
     const ids = (await pool().query<{ id: string }>(all, values).catch(() => ({ rows: [] as { id: string }[] }))).rows.map((r) => r.id);
-    let locked = false;
-    for (const id of ids) if (await rowLocked(id).catch(() => false)) locked = true;
-    if (!locked) return;
-    await sleep(10);
-  }
+    for (const id of ids) if (await rowLocked(id).catch(() => false)) return false;
+    return true;
+  });
 }
 
 function reach(world: object, g: Gate): void {
@@ -316,7 +315,7 @@ function gate(world: object): Gate {
 async function reachPause(world: object): Promise<void> {
   const g = gate(world);
   await rehome(world);
-  await moveUntil(world, `${g.who}'s tick reaches the pause`, () => g.reached);
+  await waitFor(`${g.who}'s tick reaches the pause`, () => g.reached, nudging(world));
 }
 
 /** Lets the paused claim go on, and waits for the tick it was in to end. */
@@ -324,7 +323,7 @@ async function goOn(world: object): Promise<void> {
   const g = gate(world);
   g.release();
   const n = g.ticksAtReach ?? 0;
-  await moveUntil(world, `${g.who}'s paused tick ends`, () => ticksOf(world, g.who) > n);
+  await waitFor(`${g.who}'s paused tick ends`, () => ticksOf(world, g.who) > n, nudging(world));
   await learnItems(world);
 }
 
@@ -336,13 +335,10 @@ async function endLockSession(app: string, who: string): Promise<number[]> {
   return pids;
 }
 
-/** Waits, within 10 real seconds, for the backends `pids` to exit. pg_terminate_backend returns before they have. */
+/** Waits for the backends `pids` to exit. pg_terminate_backend returns before they have. */
 async function exited(pids: number[]): Promise<void> {
-  const end = Date.now() + 10_000;
-  while ((await pool().query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount) {
-    assert.ok(Date.now() < end, `the ended lock sessions' backends ${JSON.stringify(pids)} never exited`);
-    await sleep(5);
-  }
+  await waitFor(`the ended lock sessions' backends ${JSON.stringify(pids)} exit`, async () =>
+    !(await pool().query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount);
 }
 
 /** Each session that holds a row lock on items `ids`, by every pid pgrowlocks gives, multixact members included. */
@@ -375,7 +371,8 @@ async function watchRowLocks(ids: string[]): Promise<Watcher> {
         const all = seen.get(r.id)!;
         if (!all.some((x) => x.pid === r.pid && x.app === r.app)) all.push({ pid: r.pid, app: r.app, query: r.query });
       }
-      if (!rows.length) await sleep(0);
+      // A turn of the event loop, so the watcher reads over and over with no pause but lets the rest run.
+      if (!rows.length) await new Promise<void>((resolve) => setImmediate(resolve));
     }
   })();
   return {
@@ -523,7 +520,7 @@ Given("the first worker's claim stays paused until the test lets it go", functio
 Given("a second worker has started beside it and is standing by", long, async function () {
   const w = await start396(this, { name: "second", clock: workerClock(this), intervals: { tickMs: SECOND_TICK_MS } });
   ctx(this).second = w;
-  if (w.running) await passUntil(this, "the second worker says it is standing by", () => standingBy(w), 10_000);
+  if (w.running) await passUntil(this, "the second worker says it is standing by", () => standingBy(w));
 });
 
 // ---- When ----
@@ -578,13 +575,8 @@ When("the test lets the first worker's claim go on", long, async function () {
 
 When("the worker's claim transaction has ended", long, async function () {
   const app = gate(this).app;
-  const end = Date.now() + 15_000;
-  for (;;) {
-    const open = (await pool().query("select 1 from pg_stat_activity where application_name = $1 and xact_start is not null", [app])).rowCount!;
-    if (!open) return;
-    assert.ok(Date.now() < end, "the worker's claim transaction never ended");
-    await sleep(25);
-  }
+  await waitFor("the worker's claim transaction ends", async () =>
+    !(await pool().query("select 1 from pg_stat_activity where application_name = $1 and xact_start is not null", [app])).rowCount);
 });
 
 When("the second worker takes the lock", long, async function () {
@@ -597,14 +589,14 @@ When("the second worker takes the lock", long, async function () {
   c.claimPids = undefined;
   c.settle = true;
   await rehome(this);
-  await moveUntil(this, "the second worker takes the worker lock", async () => (c.claimPids = await lockSessions(w.app)).length > 0, 60_000);
+  await waitFor("the second worker takes the worker lock", async () => (c.claimPids = await lockSessions(w.app)).length > 0, nudging(this));
 });
 
 When("the second worker runs its first tick", long, async function () {
   const c = ctx(this);
   const w = c.second!;
   const ticks = () => w.running?.runs.get("scheduler tick") ?? 0;
-  await moveUntil(this, "the second worker ends its first tick", () => ticks() >= 1, 60_000);
+  await waitFor("the second worker ends its first tick", () => ticks() >= 1, nudging(this));
   c.firstTick = [...w.launched];
   if (c.watcher) c.rowLockHolders = await c.watcher.stop();
   c.settle = false;
@@ -617,7 +609,7 @@ When("the worker ticks once more", long, async function () {
   // The tick under way now, if any, started before the item was queued. "That tick" is the next to start, or that one.
   const q = c.tickStarts;
   const from = c.launches.length;
-  await passUntil(this, "the worker ends the tick after the item was queued", () => c.tickStarts >= q + 2, 30_000);
+  await passUntil(this, "the worker ends the tick after the item was queued", () => c.tickStarts >= q + 2);
   c.thatTick = c.launches.slice(from).filter((l) => l.tick <= q + 1);
   await learnItems(this);
 });

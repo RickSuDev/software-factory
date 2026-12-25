@@ -16,6 +16,7 @@ import type { ApiCall, ApiStream, StreamPlan } from "../fixtures/pbi-289-api.ts"
 import { bffHost, bffUrl, browser, ctx as shared, providerOf, stopBff, type Seen } from "./pbi-288.steps.ts";
 import { ctx as forwarding } from "./pbi-289.steps.ts";
 import { long } from "./pbi-8.steps.ts";
+import { LEAST_LIMIT_MS, tryWaitFor, waitForSettled } from "../../src/testing/wait.ts";
 
 /** The secret the API checks deliveries against. The stand-in doesn't check it: the API's real routes aren't built yet. */
 const WEBHOOK_SECRET = "pbi-290-webhook-secret";
@@ -348,9 +349,10 @@ When("alice's browser opens the event stream at {string}", long, async function 
     redirect: "manual",
     signal: controller.signal,
   });
-  const r = await Promise.race([opening, sleep(20_000).then(() => null)]);
-  if (!r) controller.abort();
-  assert.ok(r, `the BFF didn't answer GET ${path} within 20 seconds`);
+  const answered = await waitForSettled(`the BFF answers GET ${path}`, opening).then(() => true, () => false);
+  if (!answered) controller.abort();
+  assert.ok(answered, `the BFF didn't answer GET ${path} within ${LEAST_LIMIT_MS / 1000} seconds`);
+  const r = await opening;
   const stream: EventStream = { controller, askedAt, openedAt: Date.now(), status: r.status, received: [] };
   ctx(this).stream = stream;
   if (r.body) void read(stream, r.body);
@@ -371,9 +373,13 @@ function eventStream(world: object): EventStream {
   return s;
 }
 
-/** Waits until `done` holds, the stream ends, or `until` (epoch milliseconds) passes. */
-async function waitFor(s: EventStream, done: () => boolean, until: number): Promise<void> {
-  while (!done() && !s.ended && Date.now() < until) await sleep(100);
+/**
+ * Resolves once `done` holds or the stream ends, through the shared wait helper (#1211), or once `until` (epoch
+ * milliseconds) passes, but never before the helper's 60 seconds. The steps then hold the times events came at
+ * against what they expect.
+ */
+async function streamed(s: EventStream, what: string, done: () => boolean, until: number): Promise<void> {
+  await tryWaitFor(what, () => done() || !!s.ended, { limitMs: Math.max(until - Date.now(), LEAST_LIMIT_MS) });
 }
 
 const describe = (s: EventStream) =>
@@ -398,7 +404,7 @@ function apiStream(world: object): ApiStream {
 Then("alice's browser receives the event {string} after about {int} seconds", long, async function (event: string, secs: number) {
   const s = eventStream(this);
   const seen = () => s.received.find((e) => e.event === event);
-  await waitFor(s, () => !!seen(), s.askedAt + secs * 1000 + ABOUT_MS * 2);
+  await streamed(s, `alice's browser receives "${event}"`, () => !!seen(), s.askedAt + secs * 1000 + ABOUT_MS * 2);
   const e = seen();
   assert.ok(e, `alice's browser didn't receive "${event}": ${describe(s)}`);
   const after = e.at - s.askedAt;
@@ -417,7 +423,7 @@ Then("alice's browser receives each event at about the time the API sent it", lo
   const s = eventStream(this);
   const p = apiPlan(this);
   const last = Math.max(...p.events.map((e) => e.afterMs));
-  await waitFor(s, () => s.received.length >= p.events.length, s.askedAt + last + ABOUT_MS * 2);
+  await streamed(s, "alice's browser receives every event", () => s.received.length >= p.events.length, s.askedAt + last + ABOUT_MS * 2);
   const sent = apiStream(this).sent;
   for (const planned of p.events) {
     const out = sent.find((x) => x.event === planned.event);
@@ -432,7 +438,7 @@ Then("alice's browser receives {string}, {string} and {string} in that order", l
   const s = eventStream(this);
   const p = apiPlan(this);
   const last = Math.max(...p.events.map((e) => e.afterMs));
-  await waitFor(s, () => s.received.length >= 3, s.askedAt + last + ABOUT_MS * 2);
+  await streamed(s, "alice's browser receives three events", () => s.received.length >= 3, s.askedAt + last + ABOUT_MS * 2);
   assert.deepEqual(s.received.map((e) => e.event), [a, b, c], describe(s));
 });
 
@@ -441,13 +447,13 @@ Then("alice's browser receives the event {string}", long, async function (event:
   const p = apiPlan(this);
   const planned = p.events.find((e) => e.event === event);
   assert.ok(planned, `the API wasn't told to send "${event}"`);
-  await waitFor(s, () => s.received.some((e) => e.event === event), s.askedAt + planned.afterMs + ABOUT_MS * 2);
+  await streamed(s, `alice's browser receives "${event}"`, () => s.received.some((e) => e.event === event), s.askedAt + planned.afterMs + ABOUT_MS * 2);
   assert.ok(s.received.some((e) => e.event === event), `alice's browser didn't receive "${event}": ${describe(s)}`);
 });
 
 Then("alice's event stream ends after about {int} seconds without an error", long, async function (secs: number) {
   const s = eventStream(this);
-  await waitFor(s, () => false, s.askedAt + secs * 1000 + ABOUT_MS * 2);
+  await streamed(s, "alice's event stream ends", () => false, s.askedAt + secs * 1000 + ABOUT_MS * 2);
   assert.ok(s.ended, `alice's event stream hadn't ended after ${secs} seconds: ${describe(s)}`);
   assert.equal(s.ended.error, undefined, `alice's event stream ended with an error: ${describe(s)}`);
   const after = s.ended.at - s.askedAt;
@@ -464,8 +470,8 @@ Then("the API's stream to the BFF closes within {int} seconds of the browser clo
   const s = eventStream(this);
   assert.ok(s.closedAt, "alice's browser didn't close its stream");
   const a = apiStream(this);
-  while (a.closedAt === undefined && Date.now() < s.closedAt + secs * 1000 + 500) await sleep(100);
-  assert.ok(a.closedAt !== undefined, `the API's stream to the BFF was still open ${secs} seconds after the browser closed its own`);
+  await tryWaitFor("the API's stream to the BFF closes", () => a.closedAt !== undefined);
+  assert.ok(a.closedAt !== undefined, `the API's stream to the BFF was still open ${LEAST_LIMIT_MS / 1000} seconds after the browser closed its own`);
   const gap = a.closedAt - s.closedAt;
   assert.ok(gap >= 0, `the API's stream to the BFF closed ${(-gap / 1000).toFixed(1)} seconds before the browser closed its own, by the ${a.closedBy}`);
   assert.ok(gap <= secs * 1000, `the API's stream to the BFF closed ${(gap / 1000).toFixed(1)} seconds after the browser closed its own`);

@@ -14,9 +14,11 @@
 // worker, so their steps for launched cells, stopping the first worker and ending a lock connection hold here too.
 //
 // Each worker starts under features/support/real-timers.ts's trackTimers, so the timers it sets on the process's real
-// clock are kept under its name. "The worker settles" waits, with no timed wait, until the worker's pool has no client
+// clock are kept under its name. "The worker settles" waits, with no pause between its checks, until the worker's pool has no client
 // out, none of its connections waits on a reply, and its counts stay the same across many turns of the event loop.
 // "The fake clock moves N on" moves the clock with advance() and then lets the worker settle.
+// Each wait for something real goes through the shared wait helper, src/testing/wait.ts, which gives up only after at
+// least 60 real seconds (#1211). A wait bounded in the workers' own fake time keeps that bound.
 //
 // Each heartbeat write runs a trigger that logs the tick's time, and the real time the write began and ended, to
 // pbi396_heartbeat_log. Every tick writes the heartbeat as it ends (PBI 158), so the log holds each tick's time in
@@ -37,6 +39,7 @@ import { inNestedSlot } from "../support/nested-runs.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { realTimers, trackTimers } from "../support/real-timers.ts";
+import { LEAST_LIMIT_MS, tryWaitFor, waitFor, waitForSettled } from "../../src/testing/wait.ts";
 import { moved } from "../support/worker-clocks.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
@@ -77,19 +80,6 @@ export function ctx(world: object): Ctx {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const turn = () => new Promise((resolve) => setImmediate(resolve));
-
-async function within(ms: number, ok: () => boolean | Promise<boolean>): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    if (Date.now() >= end) return false;
-    await sleep(25);
-  }
-  return true;
-}
-
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
-  assert.ok(await within(ms, ok), `timed out waiting until ${what}`);
-}
 
 const iso = (ms: number | undefined) => (ms === undefined ? "none" : new Date(ms).toISOString());
 
@@ -309,20 +299,16 @@ export function started(world: object, w: W): void {
 }
 
 /**
- * Waits, with no timed wait, until the worker's work has finished: no client of its pool is out or awaited, no
- * connection of its waits on a reply, and nothing it counts has moved for many turns of the event loop. Fails with what
- * was still busy when the worker hasn't settled within 10 real seconds.
+ * Waits, with no timed wait between its checks, until the worker's work has finished: no client of its pool is out or
+ * awaited, no connection of its waits on a reply, and nothing it counts has moved for many turns of the event loop. It
+ * waits through the shared wait helper, checking once each turn of the event loop, and fails with what was still busy
+ * when the worker hasn't settled within the helper's 60 real seconds (#1211).
  */
 export async function settle(w: W): Promise<void> {
-  const end = Date.now() + 10_000;
   let calm = 0;
   let last = "";
   let still: string[] = [];
-  while (calm < 50) {
-    if (Date.now() >= end) {
-      assert.fail(`${w.name} never settled; still busy: ${still.join("; ") || "nothing it counts stood still"}`);
-    }
-    await turn();
+  const calmed = () => {
     const snap = JSON.stringify([[...(w.running?.runs ?? [])], w.polls, w.launched.length, w.log.lines.length, queries(w), w.exit !== undefined]);
     still = [];
     const out = w.pool.totalCount - w.pool.idleCount;
@@ -332,6 +318,12 @@ export async function settle(w: W): Promise<void> {
     if (snap !== last) still.push(`its counts still moving: ${snap}`);
     calm = !still.length ? calm + 1 : 0;
     last = snap;
+    return calm >= 50;
+  };
+  try {
+    await waitFor(`${w.name} settles`, calmed, { between: turn });
+  } catch {
+    assert.fail(`${w.name} never settled; still busy: ${still.join("; ") || "nothing it counts stood still"}`);
   }
 }
 
@@ -351,22 +343,33 @@ async function fakeClock(at: string): Promise<FakeClock | undefined> {
   return mod?.fakeClock(new Date(at));
 }
 
-/** Waits for the first run of `job`, moving the worker's fake clock on a second at a time while it hasn't run. */
+/**
+ * Waits for the first run of `job`: once the worker has settled, it moves the worker's fake clock on a second at a time,
+ * up to a minute, while the job hasn't run, and then waits on the real clock alone.
+ */
 async function firstRun(w: W, job: Job): Promise<void> {
   if (!w.running) return;
-  if (await within(2_000, () => count(w, job) >= 1)) return;
-  for (let i = 0; i < 60 && count(w, job) < 1; i++) {
-    await w.clock?.advance(1_000);
-    await settle(w);
-  }
-  await until(`${SINGLE} runs its ${job}`, () => count(w, job) >= 1, 15_000);
+  let settled = false;
+  let moves = 0;
+  await waitFor(`${SINGLE} runs its ${job}`, () => count(w, job) >= 1, {
+    between: async () => {
+      if (!settled) {
+        settled = true;
+        await settle(w);
+      } else if (w.clock && moves < 60) {
+        moves++;
+        await w.clock.advance(1_000);
+        await settle(w);
+      } else await sleep(25);
+    },
+  });
 }
 
 /** Starts the single worker on `clock` and waits for its first tick. */
 async function startTicked(world: object, clock: FakeClock | undefined, intervals: Start["intervals"] = {}): Promise<W> {
   const w = await start(world, { name: SINGLE, clock, intervals });
   if (w.running) {
-    await until(`${SINGLE} ticks`, () => count(w, "scheduler tick") >= 1);
+    await waitFor(`${SINGLE} ticks`, () => count(w, "scheduler tick") >= 1);
     w.firstTickAt ??= Date.now();
   }
   return w;
@@ -406,17 +409,20 @@ Before({ tags: "(@pbi-396 or @pbi-944) and @db", ...long }, async function () {
   await heartbeatTrigger(0);
 });
 
-const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
+/** Waits for `p` to settle, through the shared wait helper, and goes on once its limit passes, as a stop that hangs mustn't hold up the rest. */
+async function bounded(what: string, p: Promise<unknown> | undefined): Promise<void> {
+  await waitForSettled(what, p).catch(() => undefined);
+}
 
 After({ tags: "(@pbi-396 or @pbi-944) and @db", ...long }, async function () {
   const c = ctx(this);
   const c157 = w157(this);
   const all = [...new Set<Worker157>([...c157.workers, ...c.workers])];
-  for (const w of all) await bounded(w.running?.stop());
+  for (const w of all) await bounded(`${w.name} stops`, w.running?.stop());
   w156(this).worker = undefined;
   for (const w of all) {
     await w.proxy.close();
-    await bounded(w.pool.end());
+    await bounded(`${w.name}'s pool ends`, w.pool.end());
   }
   if (await testDb()) await need().pool.query("drop trigger if exists pbi396_log on worker_heartbeat");
 });
@@ -458,7 +464,7 @@ Given("a worker on a fake clock, with a {int}-second tick and its default outbox
 
 Given("a second worker on a fake clock, with its default intervals, has started beside it and is standing by", long, async function () {
   const w = await start(this, { name: "second", clock: await fakeClock(DEFAULT_START) });
-  if (w.running) await until("the second worker says it is standing by", () => standingBy(w), 10_000);
+  if (w.running) await waitFor("the second worker says it is standing by", () => standingBy(w));
 });
 
 // ---- When ----
@@ -470,7 +476,7 @@ When("a worker given no clock and no intervals starts and ticks once", long, asy
 
 When("a second worker given no clock and no intervals starts beside it", long, async function () {
   const w = await start(this, { name: "second" });
-  if (w.running) await within(10_000, () => standingBy(w));
+  if (w.running) await tryWaitFor("the second worker says it is standing by", () => standingBy(w));
 });
 
 When("the worker settles with the fake clock standing still", long, async function () {
@@ -549,10 +555,16 @@ Then("the second worker launched a cell for item {string}", function (name: stri
   assert.ok(w.launched.includes(id), `the second worker didn't launch item ${name}'s cell`);
 });
 
+/**
+ * The real time left until `deadline`, and never under the shared wait helper's least limit of 60 seconds, so a busy
+ * machine can't fail a step that waits for something real (#1211).
+ */
+const realLimit = (deadline: number) => Math.max(deadline - Date.now(), LEAST_LIMIT_MS);
+
 async function tookLock(world: object, deadline: number): Promise<void> {
   const w = second(world);
   started(world, w);
-  const ok = await within(Math.max(deadline - Date.now(), 0), () => w.log.lines.some((l) => TOOK.test(l)));
+  const ok = await tryWaitFor("the second worker's log says it took the lock", () => w.log.lines.some((l) => TOOK.test(l)), { limitMs: realLimit(deadline) });
   assert.ok(ok, `the second worker's log doesn't say it took the lock: ${JSON.stringify(w.log.lines)}`);
 }
 
@@ -572,7 +584,7 @@ Then("within {int} real seconds the worker exits with an error saying it lost th
   const c157 = w157(this);
   if (c157.noLock) assert.fail(c157.noLock);
   const deadline = (c157.stoppedAt ?? Date.now()) + s * 1_000;
-  assert.ok(await within(Math.max(deadline - Date.now(), 0), () => w.exit !== undefined), "the worker kept running after its lock connection closed");
+  assert.ok(await tryWaitFor("the worker exits", () => w.exit !== undefined, { limitMs: realLimit(deadline) }), "the worker kept running after its lock connection closed");
   assert.match(String((w.exit!.error as Error | undefined)?.message), /lost the worker lock/);
 });
 
@@ -582,7 +594,7 @@ Then("within {int} real seconds the second worker exits with an error saying its
   const c157 = w157(this);
   if (c157.noLock) assert.fail(c157.noLock);
   const deadline = (c157.stoppedAt ?? Date.now()) + s * 1_000;
-  assert.ok(await within(Math.max(deadline - Date.now(), 0), () => w.exit !== undefined), "the second worker kept running after its lock connection closed");
+  assert.ok(await tryWaitFor("the second worker exits", () => w.exit !== undefined, { limitMs: realLimit(deadline) }), "the second worker kept running after its lock connection closed");
   assert.match(String((w.exit!.error as Error | undefined)?.message), /lock connection closed while it stood by/);
 });
 
@@ -643,7 +655,7 @@ Then("the second worker has asked the real clock for a lock retry timer of {int}
 Then("the second worker's log records that another worker holds the lock and it tries again every {int} seconds", long, async function (s: number) {
   const w = second(this);
   started(this, w);
-  const ok = await within(5_000, () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && new RegExp(`tries again every ${s} seconds`, "i").test(l)));
+  const ok = await tryWaitFor(`the second worker's log says it tries again every ${s} seconds`, () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && new RegExp(`tries again every ${s} seconds`, "i").test(l)));
   assert.ok(ok, `the second worker's log says nothing of trying again every ${s} seconds: ${JSON.stringify(w.log.lines)}`);
 });
 

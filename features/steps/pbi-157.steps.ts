@@ -28,6 +28,8 @@
 // hangs (PBI 798): a real deadline of the same seconds ran out first on a loaded machine, before the standby's retry.
 // When it fails, its message says whether a session other than the standby's still held the worker lock in Postgres,
 // and whether the standby asked Postgres for the lock again after standing by, which each worker's proxy counts.
+// Each wait for something real goes through the shared wait helper, src/testing/wait.ts, which gives up only after at
+// least 60 real seconds (#1211). A wait bounded in the workers' own fake time keeps that bound.
 //
 // Tick intervals differ by worker, and a step that starts a worker returns just after the worker already running has
 // ticked. So until the lock keeps a second worker idle, the newest worker is the one that claims the next queued item,
@@ -45,6 +47,7 @@ import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { startedWorker } from "../support/started-workers.ts";
+import { LEAST_LIMIT_MS, tryWaitFor, waitFor, waitForSettled } from "../../src/testing/wait.ts";
 import { moved, onFakeClocks, pass, passUntil, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running, startWorker as startWorker156 } from "./pbi-156.steps.ts";
@@ -59,8 +62,6 @@ const POLL_MS = 1_000;
  * clocks have moved on: a guard against a hung run, not the scenario's limit. As PBI 435's own takeover step allows.
  */
 const TAKEOVER_GUARD_MS = 120_000;
-/** How long a step waits for a worker that loses its lock connection to exit. */
-const EXIT_WITHIN_MS = 15_000;
 
 /**
  * stall() makes the database stop answering, as a hung server would: the connections stay open, but the bytes each way
@@ -129,25 +130,6 @@ export function ctx(world: object): Ctx {
   return w.pbi157;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
-    await sleep(25);
-  }
-}
-
-/** Whether `ok` holds within `ms`, without failing. */
-async function within(ms: number, ok: () => boolean | Promise<boolean>): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    if (Date.now() >= end) return false;
-    await sleep(25);
-  }
-  return true;
-}
 
 // ---- The database: each worker's own pool, through a proxy ----
 
@@ -459,7 +441,7 @@ async function afterWorkingTick(world: object): Promise<void> {
   const w = ctx(world).workers.find((x) => x.running && !x.exit && ticks(x) > 0 && !x.stopped);
   if (!w) return;
   const n = ticks(w);
-  await passUntil(world, `the ${w.name} worker ticks again`, () => ticks(w) > n, w.tickMs * 3 + 5_000);
+  await passUntil(world, `the ${w.name} worker ticks again`, () => ticks(w) > n, { limitMs: Math.max(w.tickMs * 3 + 5_000, LEAST_LIMIT_MS) });
 }
 
 /** Moves every worker's fake clock `ms` on. */
@@ -502,23 +484,26 @@ Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@
   await setUpSingle(this);
 });
 
-const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
+/** Waits for `p` to settle, through the shared wait helper, and goes on once its limit passes, as a stop that hangs mustn't hold up the rest. */
+async function bounded(what: string, p: Promise<unknown> | undefined): Promise<void> {
+  await waitForSettled(what, p).catch(() => undefined);
+}
 
 /** Stops every worker this file and PBI 156's steps started, and closes their pools. This file's After hook runs it, and so does PBI 944's. */
 export async function endWorkers(world: object): Promise<void> {
   const c = ctx(world);
   const single = w156(world).worker;
   if (single && c.single) watch(single, c.single);
-  for (const w of c.workers) await bounded(w.running?.stop());
-  await bounded(single?.stop());
+  for (const w of c.workers) await bounded(`the ${w.name} worker stops`, w.running?.stop());
+  await bounded("the single worker stops", single?.stop());
   w156(world).worker = undefined;
   if (c.proc && c.proc.code === undefined) {
     c.proc.child.kill("SIGKILL");
-    await bounded(c.proc.exited);
+    await bounded("the worker's process exits", c.proc.exited);
   }
   for (const p of [...c.workers, ...(c.single ? [c.single] : [])]) {
     await p.proxy.close();
-    await bounded(p.pool.end());
+    await bounded("a worker's pool ends", p.pool.end());
   }
 }
 
@@ -609,7 +594,7 @@ Given("the worker is running as its own process", long, async function () {
   // The lock-ending steps find the worker's sessions by this name.
   c.single!.app = app;
   for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => output.push(b.toString()));
-  await until("the worker's process runs its first scheduler tick", () => {
+  await waitFor("the worker's process runs its first scheduler tick", () => {
     assert.equal(proc.code, undefined, `the worker's process exited with code ${proc.code}: ${output.join("")}`);
     return /first scheduler tick/.test(output.join(""));
   });
@@ -692,11 +677,8 @@ async function endLock(world: object, app: string, who: string): Promise<void> {
   // pg_terminate_backend only signals the session, so it can still hold the worker lock for a moment after it returns.
   // A standby on a fake clock can make its next retry within that moment and then wait a whole retry interval more,
   // so the step ends only once Postgres no longer lists the session and the lock is free.
-  const end = Date.now() + 10_000;
-  while ((await pool().query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount) {
-    assert.ok(Date.now() < end, `Postgres still lists the ${who}'s lock session 10 seconds after ending it`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await waitFor(`Postgres no longer lists the ${who}'s lock session after ending it`, async () =>
+    !(await pool().query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount);
 }
 
 async function singleLost(world: object): Promise<void> {
@@ -739,12 +721,12 @@ When("Postgres ends one of the worker's other idle connections", long, async fun
   const c = ctx(this);
   watch(w156(this).worker, c.single!);
   let pid: number | undefined;
-  await until("the worker has an idle connection besides its lock connection", async () => {
+  await waitFor("the worker has an idle connection besides its lock connection", async () => {
     pid = (await pool().query<{ pid: number }>(
       `select pid from pg_stat_activity where application_name = $1 and state = 'idle'
          and pid not in (select pid from pg_locks where locktype = 'advisory') limit 1`, [c.single!.app])).rows[0]?.pid;
     return pid !== undefined;
-  }, 10_000);
+  });
   await terminate([pid!]);
 });
 
@@ -797,7 +779,7 @@ Then("the second worker's readiness judge was never asked about item {string}", 
 Then("the second worker's log records that another worker holds the lock and it is standing by", long, async function () {
   started(ctx(this));
   const w = worker(this, "second");
-  const ok = await within(5_000, () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l)));
+  const ok = await tryWaitFor("the second worker's log says it is standing by", () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l)));
   assert.ok(ok, `the second worker's log says nothing of standing by: ${JSON.stringify(w.log.lines)}`);
 });
 
@@ -812,7 +794,7 @@ Then("the first worker is still running", long, async function () {
   const w = worker(this, "first");
   assert.equal(w.exit, undefined, `the first worker exited: ${String(w.exit?.error)}`);
   const n = ticks(w);
-  await passUntil(this, "the first worker ticks again", () => ticks(w) > n, w.tickMs * 2 + 5_000);
+  await passUntil(this, "the first worker ticks again", () => ticks(w) > n, { limitMs: Math.max(w.tickMs * 2 + 5_000, LEAST_LIMIT_MS) });
 });
 
 Then("the worker is still running", long, async function () {
@@ -821,7 +803,7 @@ Then("the worker is still running", long, async function () {
   assert.ok(w, "the worker never started");
   assert.equal(c.single!.exit, undefined, `the worker exited: ${String(c.single!.exit?.error)}`);
   const n = w.runs.get("scheduler tick") ?? 0;
-  await passUntil(this, "the worker ticks again", () => (w.runs.get("scheduler tick") ?? 0) > n, 5_000);
+  await passUntil(this, "the worker ticks again", () => (w.runs.get("scheduler tick") ?? 0) > n);
 });
 
 Then("exactly one of the three workers launched a cell or polled the board", function () {
@@ -871,10 +853,10 @@ export async function takesOver(world: object, s: number, name: string): Promise
   assert.deepEqual(w.launchedBefore ?? [], [], "the second worker launched a cell before the first one stopped");
   // With no fake clock, real seconds are the workers' own, so they stay the limit.
   const guard = c.stoppedAt! + (onFakeClocks(world) ? Math.max(TAKEOVER_GUARD_MS, s * 1_000) : s * 1_000);
-  const launched = await passWithin(world, Math.max(guard - Date.now(), 0), async () => {
+  const launched = await passWithin(world, async () => {
     await rehome(world);
     return w.launched.includes(p17(world).items[name]);
-  }, sinceStop(world, s));
+  }, { limitMs: Math.max(guard - Date.now(), LEAST_LIMIT_MS), fakeMs: sinceStop(world, s) }, `the second worker launches item ${name}'s cell`);
   if (!launched) assert.fail(`timed out waiting until the second worker launches item ${name}'s cell. ${await whyNoTakeover(w)}`);
   await learnItems(world);
   assert.ok((await lockSessions(w.app)).length, "the second worker launched a cell without holding the worker lock");
@@ -893,7 +875,7 @@ Then("within {int} seconds of the first worker stopping, the second worker has p
   started(c);
   const w = worker(this, "second");
   assert.equal(w.polledBefore ?? 0, 0, "the second worker polled the board before the first one stopped");
-  await passUntil(this, "the second worker polls the board", () => w.polls > 0, Math.max(c.stoppedAt! + s * 1_000 - Date.now(), 0), sinceStop(this, s));
+  await passUntil(this, "the second worker polls the board", () => w.polls > 0, { limitMs: Math.max(c.stoppedAt! + s * 1_000 - Date.now(), LEAST_LIMIT_MS), fakeMs: sinceStop(this, s) });
 });
 
 Then("the worker exits with an error saying it lost the worker lock", long, async function () {
@@ -901,7 +883,7 @@ Then("the worker exits with an error saying it lost the worker lock", long, asyn
   assert.ok(w156(this).worker, "the worker never started");
   if (c.noLock) assert.fail(c.noLock);
   const s = c.single!;
-  assert.ok(await within(EXIT_WITHIN_MS, () => s.exit !== undefined), "the worker kept running after its lock connection closed");
+  assert.ok(await tryWaitFor("the worker exits", () => s.exit !== undefined), "the worker kept running after its lock connection closed");
   assert.match(String((s.exit!.error as Error | undefined)?.message), /lost the worker lock/);
 });
 
@@ -910,7 +892,7 @@ Then("the first worker exits with an error saying it lost the worker lock", long
   started(c);
   if (c.noLock) assert.fail(c.noLock);
   const w = worker(this, "first");
-  assert.ok(await within(EXIT_WITHIN_MS, () => w.exit !== undefined), "the first worker kept running after its lock connection closed");
+  assert.ok(await tryWaitFor("the first worker exits", () => w.exit !== undefined), "the first worker kept running after its lock connection closed");
   assert.match(String((w.exit!.error as Error | undefined)?.message), /lost the worker lock/);
 });
 
@@ -930,7 +912,7 @@ Then("the worker's process exits with a non-zero code", long, async function () 
   const c = ctx(this);
   if (c.noLock) assert.fail(c.noLock);
   const proc = c.proc!;
-  assert.ok(await within(EXIT_WITHIN_MS, () => proc.code !== undefined), "the worker's process kept running after its lock connection closed");
+  assert.ok(await tryWaitFor("the worker's process exits", () => proc.code !== undefined), "the worker's process kept running after its lock connection closed");
   assert.ok(proc.code !== null && proc.code !== 0, `the worker's process exited with code ${proc.code}, signal ${proc.signal}`);
 });
 

@@ -5652,6 +5652,25 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `{"type":"factory_brief","prompt":...}` from `src/agent/brief.ts`,
     which `onMessage` hears first,
     so the transcript page shows the brief each call was given.
+  - Since #842 a cell call's `runAgent` sends its brief as an async iterable of one user message (`openInput`),
+    not as a string,
+    since the SDK closes a string prompt's input at the first result:
+    a later turn, such as one a background task's notification starts,
+    then never reaches the cell's `PreToolUse` hook,
+    and Claude Code cancels each of its tool calls with "The user doesn't want to take this action right now",
+    as if a user declined it.
+    The input stays open until the CLI reports `idle` after a result, with no background task of the session left (`sessionDone`).
+    It waits for `idle` because a task that ends just before a result still has a turn queued,
+    and the CLI reports no `idle` while one is.
+    `agentOptions` sets `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` for a cell, since the SDK passes `idle` on only with it set.
+    A task is counted from its `task_started` with `is_backgrounded`, or the `task_updated` that backgrounds it,
+    to its `task_notification` or end, and `background_tasks_changed` replaces the set when it comes.
+    The input also closes when the session's messages end.
+    An interrupted call's input stays open past its result
+    until `untilInterruptedTurnEnds` has stopped the background tasks its agent left running (#1173),
+    and closes when the stream ends.
+    A judge's call answers in one turn and keeps its string brief.
+    The worker prints `SESSION_INPUT_LINE` from `src/agent/run.ts` once as it starts, as #842's live evidence.
   - Since PBI 437 a cell call given `AgentArgs.backgroundRun` gets a `PreToolUse` hook on `Bash`.
     A tool call with `run_in_background: true` whose command is a test run,
     and that doesn't send the run to the background itself,

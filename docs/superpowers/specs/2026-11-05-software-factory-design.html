@@ -7064,6 +7064,11 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A cell that fails still exits non-zero (PBI 503).
 
+    A stage's agent session keeps its input open after its first result, until no background task it started is left,
+    so a turn that a background task's notification starts runs its tool calls through the cell, as the first turn's do,
+    and none is cancelled as if a user declined it unless the cell itself refused or interrupted it (#842).
+    The worker prints a line saying so once as it starts, as the change's live evidence.
+
     When a test run a stage's agent started ends, the agent gets its exit status and its last lines of output, and the stage goes on from there.
 
     The cell runs a test run a stage's agent starts in the background in the agent's place,

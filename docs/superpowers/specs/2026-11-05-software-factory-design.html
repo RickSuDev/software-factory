@@ -4208,11 +4208,15 @@ Feature: Export invoices to CSV
 
     and the note waits for the next pr-review, whose addresser gets it in its brief.
 
-    An address with no trusted review comment and no carried Definition of Done line runs no agent,
+    An address with no trusted review comment runs no agent only when it carries no findings.
 
-    so its attempt says the findings it carried went unread.
+    One that carries findings,
 
-    One that carries a failed Definition of Done line runs the PR addresser on it (#980).
+    a turned-down request's note or a failed Definition of Done line among them,
+
+    runs its addresser on them,
+
+    so no carried finding goes unread (#980).
 
     A request that names a file the stage didn't change,
 

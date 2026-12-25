@@ -3113,13 +3113,32 @@ describe("runCell", () => {
     assert.ok(!h.routes().includes("/repo/replyToThread") && !h.routes().includes("/repo/commentOnPr") && !h.routes().includes("/repo/resolveThread"));
   });
 
-  test("an address with no trusted review text that carries a turned-down note says the note went unread (PBI 365)", async () => {
+  test("an address with no trusted review text that carries a turned-down note runs the PR addresser on it (PBI 365, #980)", async () => {
     const h = harness({ nextStage: "address", ctx: { prNumber: 7, retry: { stageId: "address", tried: 0, findings: ["The Product Owner turned down your feature change request."] } } });
     assert.equal(await h.run(), "done");
-    assert.ok(!h.agentCalls.some((a) => a.agent === "factory-pr-addresser"));
+    const ran = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+    assert.equal(ran.length, 1);
+    assert.ok(ran[0]!.prompt.includes("The Product Owner turned down your feature change request."), "the brief holds the note");
     const passed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address").at(-1)!.body;
     assert.equal(passed.status, "passed");
-    assert.match(passed.message, /no agent ran, and these findings carried from the last attempt went unread:\n- The Product Owner turned down/);
+    assert.doesNotMatch(String(passed.message ?? ""), /went unread|no agent ran/);
+  });
+
+  test("an addresser that ends unfinished on a carried Definition of Done line runs again next attempt, with the line in its brief (#980)", async () => {
+    const line = 'Definition of Done line 3 failed: The spec describes any behaviour this change adds.: judged, not run: the judge answered "failed": "the spec omits the retry"';
+    let runs = 0, second = "";
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, retry: { stageId: "address", tried: 0, findings: [line] } },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser") return;
+        if (++runs > 1) { second = a.prompt; return; }
+        commitWork(a.cwd, "app.txt", "half done\n");
+        return { text: "I'll wait for instructions." };
+      } });
+    assert.equal(await h.run(), "done");
+    assert.equal(runs, 2, "the next attempt ran no addresser");
+    assert.ok(second.includes(line), "the second brief lost the carried line");
+    const passed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address").at(-1)!.body;
+    assert.doesNotMatch(String(passed.message ?? ""), /went unread|no agent ran/);
   });
 
   test("an address with no trusted review text that carries a failed Definition of Done line runs the PR addresser on it, and posts nothing (#980)", async () => {

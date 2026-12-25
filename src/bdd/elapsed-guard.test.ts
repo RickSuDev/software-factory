@@ -338,6 +338,16 @@ test("a date built from the clock, a time compared with the clock, a wait helper
   ]) assert.deepEqual(shortWaits(code), [], code);
 });
 
+test("a wait helper's pause between checks beside a long limit, a count, or a race against a fake clock's sleep is no short wait", () => {
+  for (const code of [
+    "await waitFor(() => done, 90_000, 50);",
+    "await waitFor('the row', () => done, { limitMs: 90_000, pollMs: 50 });",
+    "await waitForCalls(2);",
+    "await Promise.race([answer, clock.sleep(5_000)]);",
+  ]) assert.deepEqual(shortWaits(code), [], code);
+  assert.deepEqual(shortWaits("await waitFor(() => done, 10_000, 50);"), [{ line: 1, ms: 10_000 }]);
+});
+
 test("a timer that resolves through an arrow, sits in a block, or comes from timers/promises under another name, then an assertion, is a fixed sleep", () => {
   const assertAfter = (sleep: string) => sleepAsserts(`${sleep}\nassert.ok(world.done);`);
   assert.deepEqual(assertAfter("await new Promise((r) => setTimeout(r, 500));"), [1]);

@@ -41,6 +41,8 @@ export type WaitFinding = { kind: "gives-up-early" | "own-helper" | "waits-witho
  *   seconds;
  * - a date built from a clock reading, or a reading compared with a time, `ended.getTime() <= Date.now() + slack`, is
  *   no deadline, and a call to a wait helper that nothing awaits or returns waits for nothing;
+ * - a call to a wait helper gives up after the largest number it's given, and one whose largest is under 50 is a count;
+ * - a timer called on an object in a race, such as a fake clock's `clock.sleep(5_000)`, is no real sleep;
  * - a finding of a wait that gives up early holds `ms`, how long the wait gives up after, when it is known.
  */
 export type CheckOptions = { guard?: boolean };
@@ -55,6 +57,22 @@ export const WAIT_NAME = /^(wait[A-Z]\w*|waitFor|tryWaitFor|until|within|eventua
 const TIMER: Record<string, number> = { sleep: 0, pause: 0, delay: 0, setTimeout: 1 };
 /** An object property that holds a limit of time. */
 const LIMIT_KEY = /ms|limit|timeout/i;
+
+/** With `guard`, a wait helper's largest number under this is a count, such as `waitForCalls(2)`, not a time. */
+const COUNT_BELOW = 50;
+
+/** The ranges of a call to a wait helper at `i` that may hold its limit: its arguments, and its limit options. */
+function limitRanges(toks: Tok[], match: number[], i: number): Range[] {
+  const out: Range[] = [];
+  for (const arg of args(toks, match, i + 1)) {
+    if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
+      for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
+        if (!p.key.startsWith("fake") && LIMIT_KEY.test(p.key)) out.push(p.value);
+      }
+    } else if (!isFunction(toks, match, arg)) out.push(arg);
+  }
+  return out;
+}
 
 /** What the check finds in the file at `path`; none for a file that waits only through the shared helper. */
 export function checkWaits(path: string): WaitFinding[] {
@@ -102,6 +120,17 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (toks[i - 1]?.v === "function" || isMethodDefinition(toks, match, i)) continue;
     // With `guard`, a call that nothing awaits or returns, such as `assert.ok(waitBefore(2) > 0)`, waits for nothing.
     if (guard && !awaitedCall(toks, i)) continue;
+    if (guard) {
+      // With `guard`, the call's limit is the largest number it's given: a pause between checks beside it, such as the
+      // 50 in `waitFor(ok, 90_000, 50)`, is no limit. A largest number under COUNT_BELOW is a count, not a time.
+      let limit: { at: number; v: Interval } | undefined;
+      for (const r of limitRanges(toks, match, i)) {
+        const v = value(r);
+        if (v !== undefined && (!limit || v.hi > limit.v.hi)) limit = { at: r.from, v };
+      }
+      if (limit && limit.v.hi >= COUNT_BELOW && limit.v.hi < LEAST_LIMIT_MS) report("gives-up-early", limit.at, limit.v);
+      continue;
+    }
     for (const arg of args(toks, match, i + 1)) {
       if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
         for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
@@ -129,6 +158,8 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     const race = { from: i + 4, to: match[i + 3] ?? toks.length };
     for (const timer of timers(toks, match, race)) {
       if (!timer.ms) continue;
+      // With `guard`, a timer called on an object, such as a fake clock's `clock.sleep(5_000)`, is no real sleep.
+      if (guard && toks[timer.at - 1]?.v === ".") continue;
       const v = value(timer.ms);
       if (v === undefined) report("waits-without-helper", i);
       else if (v.hi < LEAST_LIMIT_MS) report("gives-up-early", i, v);

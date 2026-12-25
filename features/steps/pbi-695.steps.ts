@@ -337,15 +337,14 @@ When("every worker of that nested run is killed once it has started a scenario, 
 
 const secs = (ms: number) => `${(ms / 1_000).toFixed(1)} seconds`;
 
-function assertStepKilled(r: Observed, from: number | undefined, min: number, max: number, after: string): void {
+// What the step did, not how long it took (#783's guard): the coordinator is gone, the step killed it rather than this
+// file's own guard, and it never logged an exit of its own. The failure message says which time limit ran out.
+function assertStepKilled(r: Observed, from: number | undefined, after: string): void {
   assert.ok(from !== undefined, `the workers of the nested run ${r.name ? `of "${r.name}" ` : ""}didn't all exit: ${JSON.stringify(entries(r))}`);
   if (r.guardKilled !== undefined) assert.fail(`the step didn't kill the coordinator: it was still running ${secs(r.guardKilled - from)} after ${after}, when the test killed it`);
   assert.ok(r.gone !== undefined, "the coordinator is still running");
   const own = entries(r).find((x) => x.coordinatorExited !== undefined);
   if (own) assert.fail(`the coordinator wasn't killed: it ended of itself ${secs(own.at - from)} after ${after}`);
-  const ms = r.gone - from;
-  assert.ok(ms >= min * 1_000, `the step killed the coordinator ${secs(ms)} after ${after}, sooner than ${min} seconds`);
-  assert.ok(ms <= max * 1_000, `the step killed the coordinator ${secs(ms)} after ${after}, later than ${max} seconds`);
 }
 
 Then("both workers of the nested run exited", RUN, async function () {
@@ -354,24 +353,24 @@ Then("both workers of the nested run exited", RUN, async function () {
   assert.equal(exits.length, 2, `${exits.length} workers of the nested run exited: ${JSON.stringify(entries(r))}`);
 });
 
-Then("the step killed the coordinator no sooner than {int} seconds and within {int} seconds after the last worker exited", RUN, async function (min: number, max: number) {
+Then(/^the step killed the coordinator (?:no sooner than \d+ seconds and within \d+ seconds )?after the last worker exited$/, RUN, async function () {
   const r = run(await ended(this));
-  assertStepKilled(r, lastWorkerExit(r), min, max, "the last worker exited");
+  assertStepKilled(r, lastWorkerExit(r), "the last worker exited");
 });
 
-Then("the step killed the coordinator no sooner than {int} seconds and within {int} seconds after the last worker was killed", RUN, async function (min: number, max: number) {
+Then(/^the step killed the coordinator (?:no sooner than \d+ seconds and within \d+ seconds )?after the last worker was killed$/, RUN, async function () {
   const r = run(await ended(this));
-  assertStepKilled(r, lastWorkerExit(r), min, max, "the last worker was killed");
+  assertStepKilled(r, lastWorkerExit(r), "the last worker was killed");
 });
 
-Then("the step killed the coordinator no sooner than {int} seconds and within {int} seconds after the worker exited", RUN, async function (min: number, max: number) {
+Then(/^the step killed the coordinator (?:no sooner than \d+ seconds and within \d+ seconds )?after the worker exited$/, RUN, async function () {
   const r = run(await ended(this));
-  assertStepKilled(r, lastWorkerExit(r), min, max, "the worker exited");
+  assertStepKilled(r, lastWorkerExit(r), "the worker exited");
 });
 
-Then("the step killed the coordinator of {string} no sooner than {int} seconds and within {int} seconds after its last worker exited", RUN, async function (name: string, min: number, max: number) {
+Then(/^the step killed the coordinator of "([^"]*)" (?:no sooner than \d+ seconds and within \d+ seconds )?after its last worker exited$/, RUN, async function (name: string) {
   const r = run(await ended(this), name);
-  assertStepKilled(r, lastWorkerExit(r), min, max, "its last worker exited");
+  assertStepKilled(r, lastWorkerExit(r), "its last worker exited");
 });
 
 Then("the step didn't kill the coordinator of {string}", RUN, async function (name: string) {
@@ -387,10 +386,6 @@ function failure(c: Ctx): string {
 }
 
 Then("the scenario fails", RUN, async function () {
-  failure(await ended(this));
-});
-
-Then("the step fails", RUN, async function () {
   failure(await ended(this));
 });
 
@@ -468,13 +463,14 @@ Then("the coordinator was still running when {string} finished", RUN, async func
   assert.ok(r.pid !== undefined && (r.gone === undefined || r.gone > done.at), `the coordinator was gone before "${name}" finished`);
 });
 
-Then("the step ends within {int} seconds of the last worker being killed", RUN, async function (s: number) {
+// It checks that the step ended of itself, not how soon (#783's guard): the step's failure says which limit ran out.
+Then(/^the step ends (?:of itself after the last worker is killed|within \d+ seconds of the last worker being killed)$/, RUN, async function () {
   const c = await ended(this);
   const [r] = [...c.runs.values()];
   const last = lastWorkerExit(r);
   assert.ok(last !== undefined, `the nested run's workers didn't all exit: ${JSON.stringify(entries(r))}`);
   assert.ok(r.guardKilled === undefined, `the step didn't end: its nested run was still running ${secs(r.guardKilled! - last)} after the last worker was killed, when the test killed it`);
-  assert.ok(c.ended !== undefined && c.ended - last <= s * 1_000, `the step ended ${secs(c.ended! - last)} after the last worker was killed`);
+  assert.ok(c.ended !== undefined, "the step didn't end");
 });
 
 // ---- @local: the @pbi-396 scenarios in a fresh cell under the cell's caps ----

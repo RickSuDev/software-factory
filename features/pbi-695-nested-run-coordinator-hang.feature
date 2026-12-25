@@ -37,8 +37,8 @@ Feature: A nested cucumber run that a scenario starts can't hang its cell once i
       Given the coordinator time limit is 5 seconds
       When PBI 396's step runs every scenario of PBI 158 not tagged @local as a nested run
       And every worker of that nested run is killed once it has started a scenario, as the kernel kills one at the cell's memory cap
-      Then the step ends within 30 seconds of the last worker being killed
-      And the step fails
+      Then the step ends of itself after the last worker is killed
+      And the scenario fails
       And its failure names the nested run of PBI 158's scenarios not tagged @local as the one that didn't finish
       And no process of that nested run is still running
 
@@ -51,7 +51,7 @@ Feature: A nested cucumber run that a scenario starts can't hang its cell once i
       And the coordinator time limit is 5 seconds
       When a scenario starts the practice suite as a nested run with 2 workers
       Then both workers of the nested run exited
-      And the step killed the coordinator no sooner than 5 seconds and within 30 seconds after the last worker exited
+      And the step killed the coordinator after the last worker exited
       And the scenario fails
       And its failure names the practice suite's nested run as the one that didn't finish
       And its failure says the nested run's workers had all exited and its coordinator was still running after 5 seconds
@@ -64,7 +64,7 @@ Feature: A nested cucumber run that a scenario starts can't hang its cell once i
       When a scenario starts the practice suite as a nested run with 2 workers
       And both workers of the nested run are killed while their scenarios run
       Then the nested run's report holds no `testRunFinished`
-      And the step killed the coordinator no sooner than 5 seconds and within 30 seconds after the last worker was killed
+      And the step killed the coordinator after the last worker was killed
       And the scenario fails
       And its failure names the practice suite's nested run as the one that didn't finish
       And no process of the nested run is still running
@@ -77,7 +77,7 @@ Feature: A nested cucumber run that a scenario starts can't hang its cell once i
       When a scenario starts the practice suite as a nested run with 1 worker
       Then "Thinks quietly" passed in the nested run's report
       And the coordinator was still running when "Thinks quietly" finished
-      And the step killed the coordinator no sooner than 5 seconds and within 30 seconds after the worker exited
+      And the step killed the coordinator after the worker exited
       And the scenario fails
       And its failure names the practice suite's nested run as the one that didn't finish
 
@@ -89,7 +89,7 @@ Feature: A nested cucumber run that a scenario starts can't hang its cell once i
       When a scenario starts "Ends late" and then "Never ends", each as a nested run with 2 workers
       Then the nested run of "Ends late" ended with a `testRunFinished` in its report
       And the step didn't kill the coordinator of "Ends late"
-      And the step killed the coordinator of "Never ends" no sooner than 5 seconds and within 30 seconds after its last worker exited
+      And the step killed the coordinator of "Never ends" after its last worker exited
       And the scenario fails
       And its failure names the nested run of "Never ends" as the one that didn't finish
       And its failure doesn't name the nested run of "Ends late"

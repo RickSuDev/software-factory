@@ -16,9 +16,14 @@
 //   its next turn in the same session, as Claude Code's task notification does. As the real one does, it keeps its
 //   message stream open after a result while a background command still runs or its input is still open. `close()`
 //   ends the process, and each command it still runs with it.
-// - The clock. Time passes on a fake clock of timers, as PBI 1173's does. Once the cell has been quiet for QUIET_MS of
-//   real time, the next timer fires. When none is left and the cell still hasn't finished after IDLE_MS, "the cell runs
-//   Green" ends anyway, so a call that never returns fails a scenario on a Then.
+// - The clock. Time passes on a fake clock of timers. The next timer fires only once the cell has no work in flight,
+//   counted rather than guessed: no real command of the engine's `shell` running, no I/O request of the process's
+//   pending (a file read or write, a child process such as git, a socket write, a DNS lookup, a zlib or crypto job),
+//   as async_hooks reports them, and no I/O callback run, for QUIET_MS of real time. Promise chains need no counting:
+//   they run to their end before the driver's own timer can fire. So what the cell awaits then can only be the fake
+//   clock or the fake agent process's next message, and a slow machine only makes the wait longer. When the cell has
+//   done no work of its own for IDLE_MS of real time, with no timer left to fire or work that never settles, "the cell
+//   runs Green" ends anyway, so a call that never returns fails a scenario on a Then.
 // - The shell. The engine's `shell` runs each command with `sh`, as the gate's are; the clock stays put meanwhile.
 //
 // The stall check is the rule of src/scheduler/stall.ts, applied to what the cell reported by the time of the check on
@@ -26,6 +31,7 @@
 // transcript upload, is the stall timeout old is failed with stall.ts's message.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import { createHook } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { runAgent, type AgentResult } from "../../src/agent/run.ts";
@@ -35,10 +41,10 @@ import { setUp437, type Ctx as RunCtx } from "./pbi-437.steps.ts";
 
 const T0 = Date.parse("2026-12-25T09:00:00Z");
 const MIN = 60_000;
-/** How long the cell is quiet, in real time, before the fake clock moves on to its next timer. */
+/** How long the cell has had no work in flight, in real time, before the fake clock moves on to its next timer. */
 const QUIET_MS = 300;
-/** How long the cell is quiet with no timer left before "the cell runs Green" ends without it having finished. */
-const IDLE_MS = 3_000;
+/** How long the cell does no work of its own, in real time, before "the cell runs Green" ends without it having finished. */
+const IDLE_MS = 60_000;
 const MODEL = "claude-opus-5-5";
 const SESSION = "sess-green-1";
 /** The session a call that doesn't resume one starts in. */
@@ -72,6 +78,24 @@ class Clock {
     return true;
   }
 }
+
+// ---- the work in flight ----
+
+/**
+ * The async resources that are one piece of I/O each, live from its start until its callback has run: fs requests,
+ * child processes, stream writes and shutdowns, DNS lookups, zlib and crypto jobs. Long-lived handles, such as a
+ * socket or a pipe held open, and timers aren't counted: a timer is the driver's own or a wait, not work.
+ */
+const IO = /REQ|WRAP$|^ZLIB$|JOB$|REQUEST$/;
+const NOT_IO = new Set(["TCPWRAP", "PIPEWRAP", "TTYWRAP", "UDPWRAP", "TCPSERVERWRAP", "PIPESERVERWRAP", "SIGNALWRAP", "FSEVENTWRAP", "STATWATCHER", "TIMERWRAP", "HTTPINCOMINGMESSAGE", "HTTPCLIENTREQUEST"]);
+const inFlight = new Map<number, string>();
+/** Bumped each time an I/O callback runs. */
+let ioRuns = 0;
+const ioHook = createHook({
+  init(id, type) { if (IO.test(type) && !NOT_IO.has(type)) inFlight.set(id, type); },
+  before(id) { if (inFlight.has(id)) ioRuns++; },
+  destroy(id) { inFlight.delete(id); },
+});
 
 // ---- the scenario ----
 
@@ -508,14 +532,25 @@ async function run(world: object): Promise<void> {
   let finished = false;
   void runTheCell(world).finally(() => { finished = true; });
   let sig = "";
+  let apiCalls = c.calls.length;
   let quietSince = Date.now();
-  while (!finished) {
-    await pause(20);
-    const now = `${x.clock.stir}/${c.calls.length}/${c.agentCalls.length}/${x.clock.busy}`;
-    if (now !== sig || x.clock.busy > 0) { sig = now; quietSince = Date.now(); continue; }
-    const quiet = Date.now() - quietSince;
-    if (quiet >= QUIET_MS && x.clock.next()) continue;
-    if (quiet >= IDLE_MS) break;
+  // The last time the cell did work of its own. A call to the cell API holds the clock but doesn't count here: the cell
+  // renews its lease and uploads its transcript on timers of real time, so a cell whose call never returns would
+  // otherwise never be given up on. Nor does work in flight, so a request that never settles can't hold the driver.
+  let workedAt = Date.now();
+  ioHook.enable();
+  try {
+    while (!finished) {
+      await pause(20);
+      const now = `${x.clock.stir}/${c.agentCalls.length}/${ioRuns}`;
+      if (now !== sig) { sig = now; workedAt = quietSince = Date.now(); continue; }
+      if (c.calls.length !== apiCalls || x.clock.busy > 0 || inFlight.size > 0) { apiCalls = c.calls.length; quietSince = Date.now(); }
+      else if (Date.now() - quietSince >= QUIET_MS && x.clock.next()) continue;
+      if (Date.now() - workedAt >= IDLE_MS) break;
+    }
+  } finally {
+    ioHook.disable();
+    inFlight.clear();
   }
   x.finished = finished;
 }

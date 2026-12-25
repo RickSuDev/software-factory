@@ -3880,7 +3880,11 @@ stateDiagram-v2
 
       the PR's head and the base's tip.
 
-      The poller deletes the temporary branch once the check failed for good,
+      Each NUL character in the check's output is stored as U+FFFD, the replacement character, since Postgres stores no NUL (#1249).
+
+      The poller deletes the temporary branch once it stored that send-back on a check that failed for good,
+
+      so a send-back the store refuses on one poll is stored by a later poll from the same failed check, with no new merge of the pair,
 
       or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
 

@@ -1514,6 +1514,10 @@ stateDiagram-v2
 
     an open blocker or the readiness gate (PBI 320).
 
+    The bug item of a red main passes the readiness gate without a judge while its body is as the factory wrote it,
+
+    as Red main in §10 describes.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Coming back.</b>
@@ -9137,15 +9141,17 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
-    Each failed check gets one acceptance criterion,
+    Its acceptance criteria are Given/When/Then lines,
 
-    written as Given/When/Then so one test run can check it.
+    one for each failed check:
 
-    It names the check,
+    given what made the check and the failing tests its log names fail on the merge commit,
 
-    and the failing tests its log names,
+    when it happens again,
 
-    or the merge commit when the log names none.
+    then they pass,
+
+    so the same cause can't break <code>main</code> again.
 
     No criterion asks for anything to pass "on every run" (#1185).
 

@@ -54,9 +54,10 @@ function listed(tests: string[]): string {
  * failed check with its URL on one line, and the failing tests the logs name. It says on a line of its own that it
  * implements the design spec's §10 "Red main" rule, so it meets the Definition of Ready's need for a spec section (PBI
  * 354). Each failed check gets one acceptance criterion, written as Given/When/Then so a test can check it (#1185): it
- * names the check in backticks and, when the check's log names failing tests, the first TESTS_PER_CHECK of them and how
- * many more failed, or else the merge commit. No criterion asks for anything to pass "on every run", which no one test
- * run can check. A line of prose under them, not a criterion, says a CI run that passes on a re-run doesn't meet them,
+ * asks that, given what made the check fail on the merge commit, when it happens again, the check passes, so a lucky
+ * re-run doesn't meet it. It names the check in backticks, the merge commit and, when the check's log names failing
+ * tests, the first TESTS_PER_CHECK of them and how many more failed. No criterion asks for anything to pass "on every
+ * run", which no one test run can check. A line of prose under them, not a criterion, says a CI run that passes on a re-run doesn't meet them,
  * so the same cause can't break the branch again (#1058): a flaky test turns the branch green on a re-run with nothing
  * fixed. The readiness gate passes the item without the judge while its body is still this one (filedAsIs).
  */
@@ -64,8 +65,8 @@ export function bugItem(p: { sha: string; branch: string; prNumber: number | nul
   const pr = p.prNumber === null ? "a PR" : `PR #${p.prNumber}${p.prUrl ? ` (${p.prUrl})` : ""}`;
   const tests = p.checks.flatMap((c) => [...c.tests.slice(0, TESTS_PER_CHECK), ...(c.tests.length > TESTS_PER_CHECK ? [`and ${c.tests.length - TESTS_PER_CHECK} more in ${c.name}`] : [])]);
   const criteria = p.checks.map((c) => c.tests.length
-    ? `- Given the failing ${c.tests.length > 1 ? "tests" : "test"} ${listed(c.tests)} in the check \`${c.name}\`, when CI runs \`${c.name}\` on this item's change, then ${c.tests.length > 1 ? "each of them passes" : "it passes"}.`
-    : `- Given the check \`${c.name}\` failed on the merge commit ${p.sha}, when CI runs \`${c.name}\` on this item's change, then \`${c.name}\` passes.`);
+    ? `- Given what made ${c.tests.length > 1 ? "these tests" : "this test"} fail in the check \`${c.name}\` on the merge commit ${p.sha}, when it happens again, then ${c.tests.length > 1 ? "they pass" : "it passes"}: ${listed(c.tests)}.`
+    : `- Given what made the check \`${c.name}\` fail on the merge commit ${p.sha}, when it happens again, then the check passes.`);
   const body = [
     `CI failed on \`${p.branch}\` for the merge commit ${p.sha}, the merge of ${pr} for item #${p.itemExternalId}. At least one of the checks below passed on the commit's first parent, so this merge broke \`${p.branch}\`. While \`${p.branch}\` is red, the factory fixes it before it builds anything else.`,
     "",
@@ -73,7 +74,7 @@ export function bugItem(p: { sha: string; branch: string; prNumber: number | nul
     "",
     "## Acceptance criteria",
     "",
-    ...(criteria.length ? criteria : [`- Given CI failed on the merge commit ${p.sha}, when CI runs on this item's change, then every check passes.`]),
+    ...(criteria.length ? criteria : [`- Given what made CI fail on the merge commit ${p.sha}, when it happens again, then every check passes.`]),
     "",
     `A CI run that passes on a re-run doesn't meet these criteria: a change of this item fixes what made the checks fail, so the same cause can't break \`${p.branch}\` again.`,
     "",
@@ -88,12 +89,14 @@ export function bugItem(p: { sha: string; branch: string; prNumber: number | nul
 
 /**
  * #1185: whether an item's body is still the one the factory filed for a red main, `filed`, so the readiness gate
- * passes it without the judge. Line endings and trailing space don't count, since GitHub may change them; any other
- * edit does. Null `filed`, as for a bug item filed before #1185, never holds.
+ * passes it without the judge. Line endings and trailing space don't count, since GitHub may change them, nor does the
+ * GitHub adapter's dedupe marker line above the body; any other edit does. Null `filed`, as for a bug item filed before
+ * #1185, never holds.
  */
 export function filedAsIs(filed: string | null, body: string): boolean {
   if (filed === null) return false;
-  const norm = (s: string) => s.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+  // The GitHub adapter's fileItem puts its dedupe marker on a line above the body it was given.
+  const norm = (s: string) => s.replace(/\r\n?/g, "\n").replace(/^<!-- factory:main-break:\S+ -->\n/, "").split("\n").map((l) => l.trimEnd()).join("\n").trim();
   return norm(filed) === norm(body);
 }
 

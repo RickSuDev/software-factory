@@ -383,7 +383,8 @@ export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage
 
 /**
  * #842: tells, as a session's messages pass, when the session is done: a result with no background task of the session
- * still running, or the first result after an interrupt. A background task runs from its task_started, or the
+ * still running, or, once `interrupted` is called, the first result after it (runAgent doesn't call it: an interrupted
+ * call's input closes when untilInterruptedTurnEnds ends its stream). A background task runs from its task_started, or the
  * task_updated that moves it to the background, to its task_notification or end; background_tasks_changed, when it
  * comes, replaces the set. An ambient task isn't activity and never holds the session open: the set leaves it out, and
  * it joins the set before its task_started, so task_started must leave it out too.

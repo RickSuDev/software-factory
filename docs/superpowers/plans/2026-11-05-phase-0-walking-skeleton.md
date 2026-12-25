@@ -5622,8 +5622,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The input stays open until a result comes with no background task of the session left (`sessionDone`),
     a task counted from its `task_started` with `is_backgrounded`, or the `task_updated` that backgrounds it,
     to its `task_notification` or end, and `background_tasks_changed` replacing the set when it comes;
-    or until the first result after the cell interrupts the call;
     or until the session's messages end.
+    An interrupted call's input stays open past its result
+    until `untilInterruptedTurnEnds` has stopped the background tasks its agent left running (#1173),
+    and closes when the stream ends.
     A judge's call answers in one turn and keeps its string brief.
     The worker prints `SESSION_INPUT_LINE` from `src/agent/run.ts` once as it starts, as #842's live evidence.
   - Since PBI 437 a cell call given `AgentArgs.backgroundRun` gets a `PreToolUse` hook on `Bash`.

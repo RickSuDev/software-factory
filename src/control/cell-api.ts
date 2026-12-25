@@ -713,6 +713,15 @@ const routes: Record<string, Route> = {
 
   "POST github-token": async (deps, { run }) => deps.repoHost.cellToken(repoOf(run)),
 
+  // #1166: the hold the run's installation keeps to, so a cell sends GitHub nothing while one stands.
+  // Red stub: answers no hold yet.
+  "GET rate-limit": async () => ({ hold: null }),
+
+  // #1166: GitHub refused one of the cell's own requests for its rate limit. The hold it announced is to be kept by the
+  // worker too, and lasts at most RATE_LIMIT_HOLD_MAX_MS from the report, since the cell isn't trusted.
+  // Red stub: keeps nothing yet.
+  "POST rate-limit": async () => ({}),
+
   "GET context": async (deps, { c, run }) => {
     const repo = repoOf(run);
     const item = await deps.backlogFor(run.source_id).getItem(run.external_id);

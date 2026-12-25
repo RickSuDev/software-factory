@@ -1,6 +1,8 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
-import { TimedOctokit } from "./timed.ts";
+import { Octokit } from "@octokit/core";
+import { etagCache, etagFetch } from "./etag.ts";
+import { GITHUB_REQUEST_TIMEOUT_MS, TimedOctokit, timedFetch } from "./timed.ts";
 import { rateLimited } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
@@ -826,6 +828,26 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
 }
 
 /** What a cell may do on GitHub, on the token the control plane minted for its run. Checks come through the cell API. */
-export function cellRepoHost(getToken: () => Promise<string>): PrMethods {
-  return prMethods(async () => new TimedOctokit({ auth: await getToken() }) as unknown as GitHubClient);
+/**
+ * #1166: how a cell keeps its own GitHub calls to the factory's one rate-limit tracker, through the cell API alone,
+ * since a cell can't reach the database. Before a request goes, the cell asks `api` for the hold its installation keeps
+ * to, and sends GitHub nothing while one stands: a write waits it out on `sleep`, by `now`. A refusal GitHub answers
+ * the cell is reported to `api`, so the worker keeps to it too. `fetch` is what reaches GitHub, the real one by default.
+ */
+export type CellPacing = {
+  api: {
+    rateLimitHold(): Promise<{ until: string; remaining: number | null; limit: number | null } | null>;
+    reportRateLimit(answer: { status: number; headers: Record<string, string>; message?: string }): Promise<void>;
+  };
+  fetch?: typeof fetch;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
+  // Red stub for #1166: `pacing` only chooses what reaches GitHub; the cell doesn't yet keep to a hold or report one.
+  const Kit = pacing?.fetch
+    ? Octokit.defaults({ request: { fetch: etagFetch(etagCache(), timedFetch(GITHUB_REQUEST_TIMEOUT_MS, pacing.fetch)) } })
+    : TimedOctokit;
+  return prMethods(async () => new Kit({ auth: await getToken() }) as unknown as GitHubClient);
 }

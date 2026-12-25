@@ -1,7 +1,7 @@
 // The cell API (plan Task 12). A cell reaches the control plane only here, with a run token tied to its lease
 // generation. Each call checks the token under the item's row lock, in the same transaction as its writes, so a
 // re-claim or the cell's own transition can't slip in between the check and the write (Review Focus 2).
-import { RateLimited, rateLimited, type RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { holdOf, RateLimited, rateLimited, type RateLimitAnswer, type RateLimitHold, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
@@ -20,6 +20,7 @@ import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
 import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
+import { saveHold } from "../store/rate-holds.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
@@ -417,6 +418,27 @@ export const rateLimitResetOf = (v: unknown, now: Date): Date => {
   return d.getTime() > max ? new Date(max) : d;
 };
 
+/** #1166: a hold as GET and POST /rate-limit answer it, the time an ISO string, or null. */
+const holdJson = (h: RateLimitHold | null) => h && { until: h.until.toISOString(), remaining: h.remaining, limit: h.limit };
+
+/**
+ * #1166: GitHub's answer refusing a cell's request, as POST /rate-limit takes it: `{ status, headers, message? }`, its
+ * status, its headers as strings or numbers by name, and its message. Only the headers the tracker reads are kept.
+ */
+export const rateLimitReportOf = (body: Record<string, unknown>): RateLimitAnswer => {
+  const { status, headers, message } = body;
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) throw new BadRequest("status must be an HTTP status");
+  if (typeof headers !== "object" || headers === null || Array.isArray(headers)
+    || Object.values(headers).some((v) => typeof v !== "string" && typeof v !== "number")) throw new BadRequest("headers must map each name to a string or a number");
+  if (message !== undefined && typeof message !== "string") throw new BadRequest("message must be a string");
+  const kept: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers as Record<string, string | number>)) {
+    const name = k.toLowerCase();
+    if (name === "retry-after" || name.startsWith("x-ratelimit-")) kept[name] = String(v).slice(0, 100);
+  }
+  return { status, headers: kept, ...(message === undefined ? {} : { message: message.slice(0, 1000) }) };
+};
+
 const strings = (v: unknown, name: string): string[] => {
   if (!Array.isArray(v) || v.some((s) => typeof s !== "string")) throw new BadRequest(`${name} must be a list of strings`);
   return v;
@@ -713,6 +735,31 @@ const routes: Record<string, Route> = {
 
   "POST github-token": async (deps, { run }) => deps.repoHost.cellToken(repoOf(run)),
 
+  // #1166: the hold the run's installation keeps to, so a cell sends GitHub nothing while one stands. The holds other
+  // processes saved were read before the transaction opened, as for every route.
+  "GET rate-limit": async (deps) => {
+    const scope = deps.rateLimits;
+    return { hold: holdJson(scope ? scope.limits.limitReached(scope.installation) : null) };
+  },
+
+  // #1166: GitHub refused one of the cell's own requests for its rate limit. The hold it announced is kept by the cell
+  // API's tracker and saved for the worker and the API, on this route's own transaction, and lasts at most
+  // RATE_LIMIT_HOLD_MAX_MS from the report, since the cell isn't trusted. An answer that refuses nothing holds nothing.
+  "POST rate-limit": async (deps, { c, body }) => {
+    const scope = deps.rateLimits;
+    const answer = rateLimitReportOf(body);
+    if (!scope) return { hold: null };
+    const now = scope.limits.now();
+    const found = holdOf(scope.installation, answer, now);
+    if (!found) return { hold: null };
+    const max = new Date(now.getTime() + RATE_LIMIT_HOLD_MAX_MS);
+    const hold = found.until > max ? { ...found, until: max } : found;
+    scope.limits.keep(hold);
+    await saveHold(c, hold);
+    console.log(`rate limit: a cell was refused by GitHub on installation ${scope.installation}, so the factory sends it nothing until ${hold.until.toISOString()} (#1166)`);
+    return { hold: holdJson(hold) };
+  },
+
   "GET context": async (deps, { c, run }) => {
     const repo = repoOf(run);
     const item = await deps.backlogFor(run.source_id).getItem(run.external_id);
@@ -842,7 +889,9 @@ const routes: Record<string, Route> = {
     // handed on and for one taken up again after the answer to the pending-CI question.
     const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
     const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
-    let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
+    // #1150: a claim handed a CI wait reads CI on that commit, so it resumes no attempt: after the answer to a pending-CI
+    // question a failed read asked, the stage's last attempt is stopped, and its work is the pushed commit.
+    let resume: { stageId: string | null; attempt: number } | null = resumable(l) && !ciWait ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
     if (!resume && !ciWait && (run.next_stage === "open-pr" || run.next_stage === "address")) {
@@ -1119,6 +1168,10 @@ const routes: Record<string, Route> = {
     const rateLimitedUntil = status === "stopped" && body.rateLimitedUntil !== undefined ? rateLimitResetOf(body.rateLimitedUntil, now) : null;
     if (body.workPushed !== undefined && typeof body.workPushed !== "boolean") throw new BadRequest("workPushed must be true or false");
     const workPushed = body.workPushed !== false;
+    // #1150: a stopped attempt whose last read of CI failed past the cap is followed by the cell's `blocked` with the
+    // pending-CI question, so its report keeps the claim for that question, under a restart or a red main too.
+    if (body.questionFollows !== undefined && body.questionFollows !== true) throw new BadRequest("questionFollows must be true when given");
+    const questionFollows = status === "stopped" && body.questionFollows === true;
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
@@ -1205,7 +1258,7 @@ const routes: Record<string, Route> = {
         await closeStartedAttempts(c, run.item_id, now);
         await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
         await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending!, ...(ciCap === undefined ? {} : { capMinutes: ciCap }) });
-      } else if (!(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
+      } else if (!questionFollows && !(await endClaimForWrapUp(c, run, now, false)) && ciStop) {
         await closeStartedAttempts(c, run.item_id, now);
         await transitionItem(c, run.item_id, "ci_superseded", { actor: "agent", actorId: run.run_id }, { stageId, attempt, head: supersededBy });
       }

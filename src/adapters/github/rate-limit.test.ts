@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { githubFailed } from "./errors.ts";
-import { boardKey, GitHubRateLimits, githubOctokit, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, SHARED_REFRESH_MS, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
+import { boardKey, GitHubRateLimits, githubOctokit, holdOf, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, SHARED_REFRESH_MS, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
 
 const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
 const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
@@ -310,4 +310,21 @@ test("the tracker counts from a 304's own headers, not the remembered answer's, 
   for (let i = 0; i < 2; i++) assert.equal((await kit.request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" })).status, 200);
   assert.deepEqual(asked, [null, '"a"']);
   assert.equal(limits.backgroundHold("826")?.remaining, 400);
+});
+
+test("#1166: holdOf answers the hold a refusal announces, and null for an answer that refuses nothing", () => {
+  const now = at("14:20");
+  assert.equal(holdOf("acme", { status: 429, headers: { "retry-after": "300" } }, now)?.until.toISOString(), at("14:25").toISOString());
+  assert.equal(holdOf("acme", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": epoch(at("14:30")) } }, now)?.until.toISOString(), at("14:30").toISOString());
+  assert.equal(holdOf("acme", { status: 403, headers: { "x-ratelimit-remaining": "4000" }, message: "Resource not accessible" }, now), null);
+});
+
+test("#1166: a hold kept from another process holds background reads and the cell API until its time, and a sooner one changes nothing", () => {
+  const { t, limits } = tracker(at("14:20"));
+  limits.keep({ installation: "acme", until: at("14:25"), remaining: null, limit: null });
+  limits.keep({ installation: "acme", until: at("14:22"), remaining: null, limit: null });
+  assert.equal(limits.backgroundHold("acme")?.until.toISOString(), at("14:25").toISOString());
+  assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:25").toISOString());
+  t.now = at("14:25");
+  assert.equal(limits.limitReached("acme"), null);
 });

@@ -115,7 +115,7 @@ describe("githubRepoHost", () => {
     }, () => ({ repository: { pullRequest: { reviewThreads: { nodes: [] }, reviews: { nodes: [] } } } }));
     // The head comes back too, so the poller reads CI on it with no second read of the PR (PBI 235).
     assert.deepEqual(await host.prState("o/r", 3, ["owner"]), {
-      merged: false, mergeSha: null, open: true, mergeable: true, headSha: "h1", lastChangesRequestedAt: "2026-11-06T01:00:00Z",
+      merged: false, mergeSha: null, open: true, mergeable: true, headSha: "h1", body: null, lastChangesRequestedAt: "2026-11-06T01:00:00Z",
       lastChangesRequested: { kind: "review", author: "Owner", body: "Split it", submittedAt: "2026-11-06T01:00:00Z" },
     });
     assert.equal((await host.prState("o/r", 3, [])).lastChangesRequestedAt, null);
@@ -202,7 +202,7 @@ describe("githubRepoHost", () => {
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ merged: true, merge_commit_sha: "m1", state: "closed", mergeable: null }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
     }, () => { throw new Error("502 Bad Gateway"); });
-    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), { merged: true, mergeSha: "m1", open: false, mergeable: null, headSha: null, lastChangesRequestedAt: null, lastChangesRequested: null });
+    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), { merged: true, mergeSha: "m1", open: false, mergeable: null, headSha: null, body: null, lastChangesRequestedAt: null, lastChangesRequested: null });
   });
 
   test("openReviewComments returns every comment in unresolved threads and none from resolved ones", async () => {
@@ -784,6 +784,18 @@ describe("githubRepoHost", () => {
     assert.equal(calls.find((c) => c.route.endsWith("/check-runs"))!.params.check_name, "test");
     assert.equal(await host.checkLog("o/r", "abc", "bdd"), null);
     assert.equal(await host.checkLog("o/r", "abc", "nope"), null);
+  });
+
+  test("checkLog gives each NUL in a job's log as U+FFFD, from a string or from bytes, so Postgres can store it (#1249)", async () => {
+    const log = "✖ stores a\u0000b (1.2ms)\n\u0000";
+    const want = "✖ stores a\uFFFDb (1.2ms)\n\uFFFD";
+    for (const body of [log, new TextEncoder().encode(log).buffer]) {
+      const { host } = stubGitHub({
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 31, name: "test" }] }),
+        "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => body,
+      });
+      assert.equal(await host.checkLog("o/r", "abc", "test"), want);
+    }
   });
 
   test("checkLog throws a 403, an App without Actions: read, instead of reading it as no log (PBI 255)", async () => {

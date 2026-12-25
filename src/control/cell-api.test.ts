@@ -11,7 +11,7 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { cellApi, PUSH_FAILURES_TO_FAIL, runToken } from "./cell-api.ts";
+import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -1065,6 +1065,39 @@ describe("cell API", dbTest, () => {
   });
 
   // PBI 564: the cell skips the base check only for the bug item of a break that still stands.
+  // #1150: a stopped attempt whose last read of CI failed past the cap is followed by the pending-CI question. Its report
+  // says so, so neither a restart being prepared nor a red main ends the claim before the question is asked, and the
+  // claim after the answer reads CI on the commit, resuming no attempt. A failed report, as the cap sends on CI that
+  // stayed pending, goes the same way.
+  for (const status of ["stopped", "failed"]) for (const why of ["restart", "main_red", "nothing"]) {
+    test(`the pending-CI question after a ${status} report${status === "stopped" ? " whose question follows" : ""}, with ${why} set, is asked and hands on the CI wait (#1150)`, async () => {
+      const cell = await claimed("open-pr");
+      const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+      if (why === "restart") await db.pool.query("insert into override (scope, kind, reason) values ('factory', 'restart', 'upgrading Docker')");
+      if (why === "main_red") { await charged(); await standingBreak(null); }
+      await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" });
+      const ended = await post("/stage", { stageId: "open-pr", attempt: 1, status, message: "The last read of CI on f1x0001 failed",
+        ...(status === "stopped" ? { questionFollows: true } : {}) });
+      assert.equal(ended.status, 200, JSON.stringify(ended.body));
+      const blocked = await post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending", pendingCi: { stageId: "open-pr", sha: "f1x0001" } } });
+      await db.pool.query("delete from override where kind = 'restart'");
+      await db.pool.query("update main_break set cleared_at = $1", [at]);
+      const state = (await item(cell.itemId)).state;
+      await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = $2 where item_id = $1", [cell.itemId, new Date(Date.now() + 60_000)]);
+      const next = (await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!;
+      const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+      assert.deepEqual({ blocked: blocked.status, state, ciWait: ctx.ciWait?.sha, resume: ctx.resume },
+        { blocked: 200, state: "NeedsInput", ciWait: "f1x0001", resume: null });
+    });
+  }
+
+  test("a questionFollows that isn't true is turned down (#1150)", async () => {
+    const cell = await claimed("open-pr");
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "started" });
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "stopped", questionFollows: "yes" });
+    assert.equal(r.status, 400);
+  });
+
   test("context says the run fixes the break only for a standing break's bug item", async () => {
     const cell = await claimed("green");
     const fixesBreak = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.fixesBreak;
@@ -2072,4 +2105,15 @@ describe("cell API", dbTest, () => {
     assert.equal(shown?.closed, true);
     assert.ok(!shown?.labels.includes("factory:in-progress"));
   });
+});
+
+test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and rejects a malformed report", () => {
+  assert.deepEqual(
+    rateLimitReportOf({ status: 429, headers: { "Retry-After": "300", "x-ratelimit-remaining": 0, "set-cookie": "x" }, message: "API rate limit exceeded" }),
+    { status: 429, headers: { "retry-after": "300", "x-ratelimit-remaining": "0" }, message: "API rate limit exceeded" },
+  );
+  assert.throws(() => rateLimitReportOf({ status: "429", headers: {} }), /status must be an HTTP status/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: [] }), /headers must map/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: { "retry-after": {} } }), /headers must map/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
 });

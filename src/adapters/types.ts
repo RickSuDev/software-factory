@@ -199,6 +199,12 @@ export const FAILED_LOG_LINE_CHARS = 500;
 export const FAILED_LOG_CHARS = 20_000;
 
 /**
+ * #1249: `text` with each NUL character (U+0000) as U+FFFD, the replacement character. Postgres stores no NUL in text
+ * or jsonb, so a check's log that holds one would make whatever stores it fail: a send-back at every poll, a failed attempt's report.
+ */
+export const withoutNul = (text: string): string => text.replaceAll("\u0000", "\uFFFD");
+
+/**
  * The last FAILED_LOG_LINES lines of `log`, joined by "\n", with a trailing newline and CRLFs dropped. A line longer
  * than FAILED_LOG_LINE_CHARS is cut to that many and ends in "…", and when the tail is still longer than
  * FAILED_LOG_CHARS its oldest characters go, from the start of a line, so a failing test that dumps a large blob can't

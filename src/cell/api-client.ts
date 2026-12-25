@@ -132,6 +132,12 @@ export type StageReport = {
    */
   workPushed?: boolean;
   /**
+   * #1150: set on a stopped attempt whose last read of CI failed past the pending-CI cap, when the cell's `blocked`
+   * with the pending-CI question follows the report. The cell API keeps the claim for that question, even while a
+   * restart is being prepared or main is red, so the owner is asked and the next claim gets the CI wait.
+   */
+  questionFollows?: true;
+  /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
    * when the gate ran in CI, the attempt's message names the check and its URL for Floor.
@@ -214,7 +220,23 @@ export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
   /** Moves the run to SOP `to` from SOP `from` (PBI 173). */
   moveSop(b: { from: string; to: string }): Promise<void>;
+  /**
+   * #1166: the hold GitHub announced to any part of the factory that the run's installation keeps to now, from GET
+   * /rate-limit, or null when its requests may go. The cell sends GitHub nothing for the installation while one stands.
+   */
+  rateLimitHold(): Promise<CellRateLimitHold | null>;
+  /**
+   * #1166: tells the cell API, by POST /rate-limit, that GitHub refused one of the cell's own requests for its rate
+   * limit, with GitHub's answer, so the hold it announced is one the worker keeps to as well.
+   */
+  reportRateLimit(answer: RateLimitReport): Promise<void>;
 };
+
+/** #1166: a hold as the cell API answers it: when requests may go again, as an ISO time, and what GitHub said was left. */
+export type CellRateLimitHold = { until: string; remaining: number | null; limit: number | null };
+
+/** #1166: GitHub's answer refusing a cell's request: its status, its rate-limit headers and its message. */
+export type RateLimitReport = { status: number; headers: Record<string, string>; message?: string };
 
 /**
  * What the HTTP client runs on, for tests: the fetch it calls and the clock it waits on between tries (PBI 259).
@@ -299,6 +321,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     pr: async (b) => void (await call("POST", "/pr", b)),
     release: async () => void (await call("POST", "/release", {})),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),
+    rateLimitHold: async () => {
+      const a = await call("GET", "/rate-limit");
+      return a?.hold ?? null;
+    },
+    reportRateLimit: async (answer) => void (await call("POST", "/rate-limit", answer)),
     checks: async (sha) => {
       const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`);
       return { status: a.status, failedChecks: Array.isArray(a.failedChecks) ? a.failedChecks : [] };

@@ -23,6 +23,8 @@
 //     The poller tells which pair the branch checks from this, so a merge for an older head or an older base doesn't
 //     count.
 //   - `deleteBranch(repo, branch)`: deletes the branch. Deleting one that doesn't exist changes nothing.
+// - A check's output in a step's text holds "[NUL]" for a NUL character and "[U+FFFD]" for a replacement character
+//   (#1249, `decodeLogMarkers`). No other text changes.
 // - The check on the merged commit is read as any other: `checkRuns(repo, sha)` names it with its status, and
 //   `checkLog(repo, sha, check)` gives its output. A failed check is re-run once with `rerunChecksOnSha`. A re-run is
 //   one entry in the host's `reruns`. A check that fails after its re-run sends the item back to Queued, and the
@@ -40,6 +42,7 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as pollCtx, polled, stateOf } from "./pbi-12.steps.ts";
 import { call } from "./pbi-140.steps.ts";
 import { prOf } from "./pbi-181.steps.ts";
+import { decodeLogMarkers } from "./pbi-1249.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
 import { ctx as p89, startControlPlane } from "./pbi-89.steps.ts";
 
@@ -128,7 +131,7 @@ function recordCalls(world: object): void {
   }
 }
 
-Before({ tags: "@pbi-1073 and @db", ...long }, async function () {
+Before({ tags: "(@pbi-1073 or @pbi-1249) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -149,7 +152,7 @@ Before({ tags: "@pbi-1073 and @db", ...long }, async function () {
   recordCalls(this);
 });
 
-After({ tags: "@pbi-1073 and @db", ...long }, async function () {
+After({ tags: "(@pbi-1073 or @pbi-1249) and @db", ...long }, async function () {
   const c = p89(this);
   await c.close?.();
   if (c.server) {
@@ -159,7 +162,7 @@ After({ tags: "@pbi-1073 and @db", ...long }, async function () {
 });
 
 // The polls the Givens ran end where the scenario's first `When` begins.
-BeforeStep({ tags: "@pbi-1073 and @db" }, function ({ pickleStep }) {
+BeforeStep({ tags: "(@pbi-1073 or @pbi-1249) and @db" }, function ({ pickleStep }) {
   const w = this as { pbi1073Given?: number };
   if (pickleStep.type === "Action" && w.pbi1073Given === undefined) w.pbi1073Given = pollCtx(this).polls;
 });
@@ -345,14 +348,14 @@ Given("the check {string} has failed once on commit {string}", function (check: 
 });
 
 Given("the check {string} has failed on commit {string} with the output {string}", function (check: string, sha: string, output: string) {
-  report(this, check, sha, "failure", output);
+  report(this, check, sha, "failure", decodeLogMarkers(output));
 });
 
 Given("its one re-run on GitHub has failed with the output {string}", function (output: string) {
   const sha = checkedSha(this);
   const check = host(this).runs.get(`${REPO}@${sha}`)?.find((r) => r.status === "failure")?.name;
   assert.ok(check, `no check failed on ${sha}`);
-  rerun(this, check, sha, "failure", output);
+  rerun(this, check, sha, "failure", decodeLogMarkers(output));
 });
 
 Given("its one re-run on GitHub has passed", function () {

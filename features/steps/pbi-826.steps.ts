@@ -156,7 +156,15 @@ function setTime(world: object, when: Date): void {
   if ((world as { pbi515db?: unknown }).pbi515db) p515(world).clock = when;
 }
 
-Given(re(`the time is (\\d\\d:\\d\\d)`), function (hhmm: string) {
+/**
+ * #1167 says "the time is 14:20" too, on clocks of its own. Each entry answers whether the scenario is its own and sets
+ * that scenario's clock; a scenario none of them claims is this feature's.
+ */
+export const timeOfDay: { owns: (world: object) => boolean; set: (world: object, hhmm: string) => void | Promise<void> }[] = [];
+
+Given(re(`the time is (\\d\\d:\\d\\d)`), async function (hhmm: string) {
+  const other = timeOfDay.find((t) => t.owns(this));
+  if (other) return other.set(this, hhmm);
   setTime(this, at(hhmm));
 });
 
@@ -460,6 +468,10 @@ When(re(`the factory asks GitHub about the checks on a commit for installation "
     if (url.pathname === `/repos/acme/app/commits/${CHECKED}/check-runs`) {
       const run = { id: 826, name: "ci", head_sha: CHECKED, status: "completed", conclusion: "success", html_url: "https://github.com/acme/app/runs/826", details_url: "https://github.com/acme/app/runs/826", completed_at: c.now.toISOString(), app: { slug: "actions" } };
       return new Response(JSON.stringify({ total_count: 1, check_runs: [run] }), { status: 200, headers });
+    }
+    // #1175: every suite has completed, so the check run alone decides.
+    if (url.pathname === `/repos/acme/app/commits/${CHECKED}/check-suites`) {
+      return new Response(JSON.stringify({ total_count: 0, check_suites: [] }), { status: 200, headers });
     }
     return new Response(JSON.stringify({ message: "Not Found" }), { status: 404, headers });
   }) as typeof fetch;

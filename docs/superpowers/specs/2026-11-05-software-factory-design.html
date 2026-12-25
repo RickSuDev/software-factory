@@ -873,7 +873,7 @@ stateDiagram-v2
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
+  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, GitHub's rate limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -1513,6 +1513,10 @@ stateDiagram-v2
     A priority-1 item still never gets past a hold,
 
     an open blocker or the readiness gate (PBI 320).
+
+    The bug item of a red main passes the readiness gate without a judge while its body is as the factory wrote it,
+
+    as Red main in §10 describes.
 
     <span class="tag call">My call</span></li>
 
@@ -2515,7 +2519,13 @@ stateDiagram-v2
 
       and only CI still running then is asked about.
 
-      When no CI ran on the commit, none of the checks <code>dod.md</code> names did, or its checks can't be read, the gate runs in the cell,
+      CI counts as still running while a check suite on the commit that holds a check run hasn't completed, even when every check run listed so far has passed (#1175).
+
+      GitHub Actions lists a workflow's later jobs only once its first job ends, so in that gap the gate ends the attempt to wait for CI and the scheduler doesn't claim the item.
+
+      A suite that holds no check run, such as one an installed app opens and never runs, doesn't hold CI back, and a failed check run reads as failure whatever the suites say.
+
+      When no CI ran on the commit, none of the checks <code>dod.md</code> names did once every suite holding a run has completed, or its checks can't be read, the gate runs in the cell,
 
       as it does for a <code>dod.md</code> that names no CI check.</td>
       
@@ -3530,6 +3540,18 @@ stateDiagram-v2
 
       and this stage hands the PR back once its review passes (PBI 258).
 
+      An address attempt that carries findings from an earlier attempt, such as a failed Definition of Done line, still runs the PR addresser,
+
+      with each finding, and the judge's answers on a failed line, in its brief,
+
+      and posts nothing on the PR when no trusted comment waits.
+
+      It passes only when the Definition of Done check at its head passes every line that failed.
+
+      A line still failing there fails the attempt with its finding,
+
+      and once address's retries are spent the item moves to NeedsInput on a question that quotes the line and the judge's answers (#980).
+
       An address run whose agent runs passes only when the agent ends with the stage's completion result.
 
       When the agent ends any other way,
@@ -3729,6 +3751,10 @@ stateDiagram-v2
       The poller merges an In review or Needs input item's PR itself,
 
       with a squash merge at the head it read,
+
+      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker,
+
+      when it sends the message GitHub would write with the marker taken out, so CI still runs on main's commit (#1132),
 
       once GitHub reports the PR as <code>clean</code>,
 
@@ -4078,6 +4104,22 @@ Feature: Export invoices to CSV
 
     and fails the attempt the same way when it doesn't.
 
+    The commits a push adds lose any of GitHub's skip-CI markers from their messages first (#1132):
+
+    "[skip ci]", "[ci skip]", "[no ci]", "[skip actions]" or "[actions skip]", in any case, loses its brackets,
+
+    and a "skip-checks: true" trailer is dropped,
+
+    so a message that only quotes a marker doesn't stop CI on the branch.
+
+    Each such commit keeps its files, its authors and the rest of its message.
+
+    Commits already on GitHub, the branch's tip or any commit of main a base merge took in, keep their SHAs,
+
+    so the push stays a fast-forward,
+
+    and the cell reads CI on the commit it pushed.
+
     The self-reviewer is also told that the messages of commits already pushed aren't findings,
 
     and which commit is the last one pushed,
@@ -4196,9 +4238,15 @@ Feature: Export invoices to CSV
 
     and the note waits for the next pr-review, whose addresser gets it in its brief.
 
-    An address with no trusted review comment runs no agent,
+    An address with no trusted review comment runs no agent only when it carries no findings.
 
-    so its attempt says the findings it carried went unread.
+    One that carries findings,
+
+    a turned-down request's note or a failed Definition of Done line among them,
+
+    runs its addresser on them,
+
+    so no carried finding goes unread (#980).
 
     A request that names a file the stage didn't change,
 
@@ -4459,6 +4507,36 @@ Feature: Export invoices to CSV
     each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
 
     So a run that passes under that fault shows which way the news got past it.
+
+    Each run loads from <code>features/steps</code> only the step files the scenario needs, as a nested run does (#681).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Nested runs load only what they run.</b>
+
+    Some scenarios start a cucumber-js run inside them, a nested run, to check how other scenarios behave.
+
+    Each starts it through one shared helper, <code>nestedRun</code> in <code>src/bdd/nested-run.ts</code>,
+
+    which loads <code>features/support</code>, as every run does,
+
+    and from <code>features/steps</code> only the step files that define the steps of the scenarios it runs,
+
+    not the close to 300 others.
+
+    It reads the step files as text and loads none to choose:
+
+    a file that defines one of the steps, has a hook the scenarios' tags select, or defines a parameter type a chosen file uses is loaded.
+
+    A step no file defines still fails the run, which names it as undefined, as a run that loads every file does.
+
+    A step file that starts cucumber-js some other way is named, with its reason, in the helper's own list,
+
+    such as a step that checks <code>npm run bdd</code> itself.
+
+    And no scenario CI runs repeats one of the suite's own scenarios more than 3 times;
+
+    a repeat of 20 runs in a row is tagged <code>@local</code>, for the owner to run (#681).
 
     <span class="tag call">My call</span></li>
 
@@ -6946,6 +7024,18 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A call that ended on its own gets the result with no such note (PBI 517).
 
+    An interrupted call goes on once its agent's turn has ended with its result message, with that message's cost, tokens and session,
+
+    even when a background command the agent left running, such as a loop waiting on a log, never ends.
+
+    The cell stops each such command, and the stage's next call, which resumes the session, names each command the cell stopped.
+
+    A turn that hasn't ended 20 seconds after the interrupt is cut off: the cell ends the agent's process and every command it started,
+
+    and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
+
+    A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
+
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 
     and a run that sent its output to a file is told to read that file.
@@ -9137,15 +9227,37 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
-    Its acceptance criteria ask for each failed check,
+    Its acceptance criteria are Given/When/Then lines,
 
-    and each failing test its log names,
+    one for each failed check:
 
-    to pass on every run,
+    given what made the check and the failing tests its log names fail on the merge commit,
 
-    so the same cause can't break <code>main</code> again,
+    when it happens again,
 
-    and say that a CI run passing on a re-run doesn't meet them (#1058).
+    then they pass,
+
+    so the same cause can't break <code>main</code> again.
+
+    No criterion asks for anything to pass "on every run" (#1185).
+
+    A line under the criteria says that a CI run passing on a re-run doesn't meet them,
+
+    so the same cause can't break <code>main</code> again (#1058).
+
+    While the item's body is still the one the factory filed,
+
+    the readiness gate passes it without asking the judge,
+
+    so the factory can start on the fix by itself.
+
+    Once a person edits the body,
+
+    the judge reads it like any other item.
+
+    An issue a person files with the same body isn't the break's bug item,
+
+    so the judge reads that too (#1185).
 
     The scheduler claims it before anything else in the queue,
 
@@ -9787,6 +9899,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
     Once GitHub says the installation's rate limit is reached, by a refusal with nothing left or a <code>retry-after</code>, the cell API sends GitHub nothing until the reset and answers 503 with an error that says GitHub's rate limit was reached and names the reset time.
     The cell waits and tries again, as it does for any 5xx.
+    A refusal for the rate limit is a reason to wait, not a failure (#1167).
+    A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
+    Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
+    The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
+    The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
+    A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
+    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
+    A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
+    An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
     It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
 

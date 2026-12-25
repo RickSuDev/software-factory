@@ -4,7 +4,8 @@ import { fakeRepoHost } from "../adapters/fake.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { fakeClock } from "../clock.ts";
 import type { RerunLedger } from "./ci-head.ts";
-import { mergeCheck, mergeCheckBranch, mergeCheckFinding, type MergeCheckInput } from "./merge-check.ts";
+import { mergeCheck, mergeCheckBranch, mergeCheckChangeDetail, mergeCheckFinding, type MergeCheckInput } from "./merge-check.ts";
+import { withoutNul } from "../adapters/types.ts";
 
 const REPO = "acme/widgets";
 const input: MergeCheckInput = { repo: REPO, prNumber: 57, headSha: "c0ffee1", base: { name: "main", sha: "b4se002" }, check: "merge-check" };
@@ -170,7 +171,7 @@ describe("mergeCheck (#1073)", () => {
     assert.deepEqual(t.deleted, []);
   });
 
-  test("a failure on the re-run fails the check with its output, deletes the branch and asks for no second re-run", async () => {
+  test("a failure on the re-run fails the check with its output, keeps the branch for the caller and asks for no second re-run", async () => {
     const t = host();
     t.pushed("m3rg002", "c0ffee1", "b4se002");
     t.report("m3rg002", "failure");
@@ -179,18 +180,18 @@ describe("mergeCheck (#1073)", () => {
     const v = await mergeCheck(t.h, input, ledger());
     assert.deepEqual(v, { kind: "failed", failure: { check: "merge-check", sha: "m3rg002", headSha: "c0ffee1", baseSha: "b4se002", base: "main", output: "Two steps match the Backlog watcher row" } });
     assert.deepEqual(t.reruns, []);
-    assert.deepEqual(t.deleted, ["merge-check/pr-57"]);
+    assert.deepEqual(t.deleted, []);
   });
 
-  test("a failure on the re-run for an item it doesn't send back keeps the branch, so the next poll pushes no new merge", async () => {
+  test("a failure on the re-run keeps the branch, so each later poll reads the same failure and pushes no new merge", async () => {
     const t = host();
     const l = ledger();
     t.pushed("m3rg002", "c0ffee1", "b4se002");
     t.report("m3rg002", "failure");
-    await mergeCheck(t.h, { ...input, keepOnFailure: true }, l);
+    await mergeCheck(t.h, input, l);
     t.h.reruns.push({ key: `${REPO}@m3rg002`, checks: ["merge-check"] });
     t.report("m3rg002", "failure", new Date(Date.now() + 60_000).toISOString());
-    for (let i = 0; i < 2; i++) assert.equal((await mergeCheck(t.h, { ...input, keepOnFailure: true }, l)).kind, "failed");
+    for (let i = 0; i < 2; i++) assert.equal((await mergeCheck(t.h, input, l)).kind, "failed");
     assert.deepEqual(t.deleted, []);
     assert.deepEqual(t.asked, []);
     assert.deepEqual(t.reruns, [["merge-check"]]);
@@ -214,5 +215,17 @@ describe("mergeCheck (#1073)", () => {
   test("the finding names the check, its output, the PR's head and the base's tip", () => {
     const f = mergeCheckFinding({ check: "merge-check", sha: "m3rg002", headSha: "c0ffee1", baseSha: "b4se002", base: "main", output: "Two steps match\n" });
     for (const s of ['"merge-check"', "c0ffee1", "b4se002", '"main"', "Two steps match"]) assert.ok(f.includes(s), s);
+  });
+
+  test("each NUL in a check's output is U+FFFD, at its start, side by side and at its end, and nothing else changes", () => {
+    assert.equal(withoutNul("\u0000one\u0000\u0000two\u0000"), "\uFFFDone\uFFFD\uFFFDtwo\uFFFD");
+    assert.equal(withoutNul("✗ café: expected \\u0000 or \\0"), "✗ café: expected \\u0000 or \\0");
+  });
+
+  test("the send-back's cause and Green's finding hold the check's output with U+FFFD in place of each NUL", () => {
+    const d = mergeCheckChangeDetail({ check: "merge-check", sha: "m3rg002", headSha: "c0ffee1", baseSha: "b4se002", base: "main", output: "Two steps match\u0000the row" });
+    assert.equal(d.cause.output, "Two steps match\uFFFDthe row");
+    assert.ok(d.findings[0]!.includes("Two steps match\uFFFDthe row"));
+    assert.ok(!JSON.stringify(d).includes("\\u0000"));
   });
 });

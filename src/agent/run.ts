@@ -433,6 +433,10 @@ async function* untilInterruptedTurnEnds(q: AsyncIterable<SDKMessage> & TaskCont
       yield m;
     }
   } finally {
+    // A read still waiting when the stream ends early, as after the interrupt raced it, may fail once the query closes.
+    // The race already handles its rejection, but nothing else awaits it, so it is caught here too, lest a change to the
+    // loop leave it unhandled to crash the worker.
+    pending?.catch(() => {});
     if (stopping) q.close?.();
   }
 }

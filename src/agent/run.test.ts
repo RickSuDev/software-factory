@@ -288,6 +288,37 @@ test("an interrupted call whose stopTask fails closes its query and returns (#11
   assert.equal(f.closed(), 1);
 });
 
+test("a read left waiting when a failed stop ends an interrupted call fails on close without an unhandled rejection (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log"]);
+  f.q.stopTask = async () => { throw new Error("no such task"); };
+  // As the SDK's transport can: closing the query fails the read still waiting on its stream.
+  const inner = f.q[Symbol.asyncIterator]();
+  let failRead: ((e: Error) => void) | null = null;
+  const q = {
+    ...f.q,
+    [Symbol.asyncIterator]: () => ({
+      next: () => Promise.race([inner.next(), new Promise<never>((_, rej) => { failRead = rej; })]),
+    }),
+    close() { failRead?.(new Error("AbortError: the operation was aborted")); },
+  };
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => { unhandled.push(e); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const stop = new AbortController();
+    const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => q) as never);
+    f.turn(true);
+    await settled();
+    stop.abort();
+    const r = await ran;
+    assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+    await settled();
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
 test("a call's options name its model and its effort (PBI 319)", () => {
   for (const mode of ["judge", "cell"] as const) {
     const o = agentOptions({ ...base, effort: "xhigh", mode });

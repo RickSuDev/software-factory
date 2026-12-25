@@ -2,7 +2,7 @@
 // and reminds questions nobody answered, polls CI on merged items, re-checks items that failed on main (PBI 369), and
 // starts a cell for each free slot under the WIP limit. Everything it decides comes from the database, so a restarted
 // process picks up where the old one stopped and never starts a second cell for an item with a live lease (Review Focus 5).
-import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { scopeHold, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import type pg from "pg";
 import type { BacklogAdapter, CheckRun, RepoHost } from "../adapters/types.ts";
 import { DEFAULT_FAILED_RECHECK_HOURS, failedRecheckHours } from "../config/repo-config.ts";
@@ -74,7 +74,8 @@ export type TickDeps = {
   cacheVolumeFor?: (repo: string) => Promise<string | null>;
   /**
    * #826: the rate-limit tracker and the installation the tick's GitHub calls go to. While the tracker holds the
-   * installation's background reads back, the tick reads no CI and passes over the items waiting on it. Unset, nothing holds it.
+   * installation's background reads back, the tick reads no CI and passes over the items waiting on it. #1165: while it
+   * holds the installation or `board`, the owner's board token, back, the tick claims no item. Unset, nothing holds it.
    */
   rateLimits?: RateLimitScope;
 };
@@ -93,6 +94,10 @@ async function isolated(what: string, fn: () => Promise<void>): Promise<void> {
     console.error(`scheduler: ${what} failed, retrying next tick:`, e);
   }
 }
+
+/** #1165: what the worker prints as it starts, the live evidence for a claim held back by GitHub's rate limit. */
+export const RATE_LIMIT_CLAIM_LINE =
+  "worker: the scheduler claims no item while GitHub's rate limit holds back the installation or the owner's board token, a Start now item and a red main's bug item included, until the reset (#1165)";
 
 /** #826: true while the rate-limit tracker holds the tick's installation's background reads back. */
 function held(d: TickDeps): boolean {
@@ -192,6 +197,10 @@ async function tickSteps(d: TickDeps, w: Watch): Promise<TickResult> {
   // never stops one itself, however long it runs (PBI 300). Nothing starts until the control plane or the worker
   // restarts, or an operator resumes.
   if (factory("pause") || factory("drain") || factory("restart")) return result;
+  // #1165: while the installation's budget, or the owner's board token's, is held back, a new cell would spend the very
+  // budget that is running out, so nothing is claimed, a Start now item and a red main's bug item included. The
+  // tracker logs the hold once, naming its reset; the first tick after that time claims in the usual order.
+  if (d.rateLimits && scopeHold(d.rateLimits)) return result;
   w.step("starting the next item");
   await startNext(d, result);
   return result;
@@ -1092,6 +1101,9 @@ type ClaimOpts = { bugOnly?: boolean; startNowOnly?: boolean; startNowFromOnly?:
  * more should start this tick. `claimed.id` gets the item claimed, whether or not its cell started.
  */
 async function startOne(d: TickDeps, opts: ClaimOpts, result: TickResult, claimed: { id?: string } = {}): Promise<"started" | "none" | "halt"> {
+  // #1165: a read in this tick, of CI, a PR or the item, may have started a hold after the tick's own check, so every
+  // claim asks again.
+  if (d.rateLimits && scopeHold(d.rateLimits)) return "halt";
   let started: string | null | false;
   try {
     started = await claimAndStart(d, opts, claimed);

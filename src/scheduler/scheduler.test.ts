@@ -9,6 +9,7 @@ import { appendEvent } from "../store/events.ts";
 import { expireLeases, transitionItem } from "../store/items.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { fakeLauncher } from "./launcher.ts";
 import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
 import { STALL_TIMEOUT_MS } from "./stall.ts";
@@ -135,6 +136,21 @@ describe("scheduler", dbTest, () => {
     repoHost.checks.set(`${REPO}@c0ffee1`, "failure");
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, waiting]);
+  });
+
+  test("a hold that begins during the claim step stops the claim (#1165)", async () => {
+    await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 5 * 60_000));
+    const next = await item("2", "Queued", "backlog_rank = 2");
+    await openRun(next, `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    const logs: string[] = [];
+    const limits = new GitHubRateLimits({ now: () => NOW, log: (l) => void logs.push(l) });
+    const budget = (remaining: number) => limits.record("acme", { status: 200, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": String(NOW.getTime() / 1000 + 1200) } });
+    budget(501);
+    // The tick's own CI read is the answer that takes the budget to 10%.
+    repoHost.checksOnSha = async () => (budget(500), "pending");
+    await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", rateLimits: { limits, installation: "acme" } });
+    assert.equal(logs.length, 1);
+    assert.deepEqual(started.map((e) => e.ITEM_ID), []);
   });
 
   test("an item whose CI failed while another check still runs is passed over until that check finishes (PBI 515)", async () => {

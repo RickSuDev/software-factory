@@ -165,6 +165,8 @@ const PACKAGE_JSON = /^(web\/)?package\.json$/;
  */
 export function packageJsonChange(path, before, after) {
   const parse = (text) => { try { const o = JSON.parse(text); return o && typeof o === "object" && !Array.isArray(o) ? o : null; } catch { return null; } };
+  if (before === null) return `the commit the services run has no ${path}, so main adds it, which needs an npm install by hand`;
+  if (after === null) return `main has no ${path}, so it deletes it, which needs an npm install by hand`;
   const was = parse(before), now = parse(after);
   if (!was) return `${path} at the commit the services run can't be read as JSON`;
   if (!now) return `${path} on main can't be read as JSON`;
@@ -325,7 +327,8 @@ function selftest() {
   check("not JSON", packageJsonChange("package.json", "{", pkg(was)), "package.json at the commit the services run can't be read as JSON");
   check("not JSON on main", packageJsonChange("package.json", pkg(was), "{"), "package.json on main can't be read as JSON");
   check("not an object", packageJsonChange("package.json", pkg(was), "[]"), "package.json on main can't be read as JSON");
-  check("missing", packageJsonChange("package.json", pkg(was), null), "package.json on main can't be read as JSON");
+  check("missing on main", packageJsonChange("package.json", pkg(was), null), "main has no package.json, so it deletes it, which needs an npm install by hand");
+  check("missing before", packageJsonChange("package.json", null, pkg(was)), "the commit the services run has no package.json, so main adds it, which needs an npm install by hand");
   console.log("selftest passed");
 }
 

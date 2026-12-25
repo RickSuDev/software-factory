@@ -59,6 +59,25 @@ function change(world: object, commit: string): Change {
   return ch;
 }
 
+/** Asserts the scratch repo has the file. */
+function baseFile(path: string): void {
+  assert.ok(Object.hasOwn(BASE_FILES, path), `the scratch repo has no file ${path}`);
+}
+
+/** Asserts the scratch repo has the file as JSON, and answers its base object. */
+function baseJson(path: string): Json {
+  baseFile(path);
+  const o = BASE_FILES[path];
+  assert.ok(typeof o === "object", `${path} isn't a JSON file in the scratch repo`);
+  return o;
+}
+
+/** Asserts the commit is one on the way to origin/main. */
+function onChain(world: object, commit: string): void {
+  const c = ctx(world);
+  assert.ok(c.chain.includes(commit), `commit ${commit} isn't on the way from ${c.services} to origin/main (${c.chain.join(", ") || "none"})`);
+}
+
 function editJson(world: object, commit: string, path: string, edit: (o: Json) => void): void {
   change(world, commit).json.push({ path, edit });
 }
@@ -221,11 +240,16 @@ Given("the Floor shows the {string} prompt", function (prompt: string) {
 });
 
 Given("no Prepare restart is in force", function () {
-  ctx(this).restartInForce = false;
+  const c = ctx(this);
+  assert.equal(c.restartInForce, false, "an earlier step put a Prepare restart in force");
+  c.restartInForce = false;
 });
 
 Given("the services run commit {string} of a scratch repo", function (commit: string) {
-  ctx(this).services = commit;
+  const c = ctx(this);
+  assert.equal(c.services, undefined, `the services already run commit ${c.services}`);
+  assert.match(commit, /^\w+$/, `commit name ${commit} isn't a single word`);
+  c.services = commit;
 });
 
 Given("the scratch repo's {string} is at commit {string}, which fast-forwards from {string}", function (ref: string, tip: string, from: string) {
@@ -261,6 +285,8 @@ Given("commit {string} changes the {string} script in {string}", function (commi
 });
 
 Given("commit {string} also changes {string}", function (commit: string, path: string) {
+  onChain(this, commit);
+  baseFile(path);
   change(this, commit).files.push(path);
 });
 
@@ -272,10 +298,15 @@ export function isPbi1280(world: object): boolean {
 
 /** "commit X changes P" for a @pbi-1280 scenario: the commit named changes the file. */
 export function pbi1280Changes(world: object, commit: string, path: string): void {
+  onChain(world, commit);
+  baseFile(path);
   change(world, commit).files.push(path);
 }
 
 Given("commit {string} adds the script {string} to {string}", function (commit: string, script: string, path: string) {
+  onChain(this, commit);
+  const scripts = baseJson(path).scripts;
+  assert.ok(!scripts || !Object.hasOwn(scripts, script), `${path} already has the script ${script}`);
   editJson(this, commit, path, (o) => { o.scripts = { ...o.scripts, [script]: `echo ${script}` }; });
 });
 
@@ -299,6 +330,9 @@ Given("commit {string} changes the version of {string} under {string} in {string
 });
 
 Given("commit {string} adds {string} under {string} in {string}", function (commit: string, dep: string, key: string, path: string) {
+  onChain(this, commit);
+  const deps = baseJson(path)[key] as Record<string, string> | undefined;
+  assert.ok(!deps || !Object.hasOwn(deps, dep), `${path} already has ${dep} under ${key}`);
   editJson(this, commit, path, (o) => { o[key] = { ...(o[key] as Record<string, string> | undefined), [dep]: "1.3.0" }; });
 });
 
@@ -315,7 +349,11 @@ Given("{string} at commit {string} is text that isn't valid JSON", function (pat
 });
 
 Given("commit {string} leaves {string} as text that isn't valid JSON", function (commit: string, path: string) {
-  change(this, commit).raw.set(path, `{ "name": "scratch",, "dependencies": { "zod": "4.1.0" }\n`);
+  onChain(this, commit);
+  baseJson(path);
+  const text = `{ "name": "scratch",, "dependencies": { "zod": "4.1.0" }\n`;
+  assert.throws(() => JSON.parse(text), SyntaxError, `the text for ${path} parses as JSON`);
+  change(this, commit).raw.set(path, text);
 });
 
 Given("commit {string} makes {string} valid JSON that differs only in its scripts", function (commit: string, path: string) {

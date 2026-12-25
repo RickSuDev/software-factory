@@ -385,7 +385,7 @@ A task that touches one of them follows this section and does not restate it.
    the `ready` ones first
    (Queued, or SignOff or NeedsInput with an answer: work to do now),
    then the PR items waiting on CI (`waiting`: Queued with its claim ended on CI still running, PBI 515),
-   at pr-review (`lending`, PBI 735), address or green alike (PBI 899),
+   at open-pr, pr-review (`lending`, PBI 735), address or green alike (PBI 899),
    with the InReview ones, their PR waiting on a reviewer (`lending` too, PBI 897),
    so one waiting on CI at address or green never takes a slot ahead of a PR item whose CI has finished,
    then those waiting on a person (FeatureChangeRequest, an unanswered question),
@@ -396,6 +396,7 @@ A task that touches one of them follows this section and does not restate it.
    #921: so is one kept for a PR item waiting on CI at address or green,
    for one in NeedsInput with its question unanswered,
    and for one in FeatureChangeRequest.
+   #1258: so is one kept for a PR item waiting on CI at open-pr, its PR already open.
    `lendsSlot` in `src/scheduler/slots.ts` holds the rule.
    A lender whose slot a borrower holds takes no part in later ticks' sharing while it still waits,
    so its slot is lent once.
@@ -1595,6 +1596,29 @@ A task that touches one of them follows this section and does not restate it.
     then throws `NetworkError`,
     whose message is `<call> failed on a network or GitHub error after <n> tries: <last error>`.
     Any other failure is thrown at once.
+    - **A failing read of CI (#1150).**
+      In `waitForChecks`, a `NetworkError` from `api.checks` on a first wait,
+      the read of CI on a commit a stage pushed,
+      counts as CI still running,
+      whatever its last try got: a 5xx or no answer.
+      The wait for the other checks before a re-run (`rerunOnce`) passes the stage's first wait as `failing`,
+      so a read that fails there ends the claim under the same cap.
+      Before the cap it throws `CiRunning` with `failedRead`,
+      the `NetworkError`'s message,
+      so the attempt ends `stopped` with `ciPending`,
+      charging nothing,
+      and its message, sent ahead of the attempt's notes, names the call, the commit and the last answer.
+      The failed read is the cap's last read,
+      so past the cap `pendingCiQuestion` gets `failedRead`,
+      reads no `pendingChecks`,
+      and its question says the last read of CI on the commit failed with that answer.
+      Its `PendingCi` carries `readFailed`,
+      so the claim's exit reports the attempt `stopped`, not `failed`, with `questionFollows`,
+      before it sends `blocked`.
+      `POST /stage` then keeps the claim for the question, under a restart or a red main too,
+      and `GET /context` gives no `resume` to a claim it hands a CI wait.
+      A 400, a 409, a rate-limit refusal (#1167),
+      and a `NetworkError` from any other call go on as before.
     - **Cell API calls.**
       `httpCellApi` retries every call on a 5xx answer or a fetch that rejects,
       which covers a refused or reset connection and a try with no answer within `CALL_TIMEOUT_MS`,
@@ -1787,6 +1811,32 @@ A task that touches one of them follows this section and does not restate it.
       `limitReached` holds the cell API only once GitHub says the limit is reached:
       `cellApi` then calls neither the repo host nor a board, and answers 503 with `{ error, resetAt }`, the error saying GitHub's rate limit was reached and naming the reset time.
       The worker prints `RATE_LIMIT_LINE` as it starts.
+    - **A rate-limit refusal waits, never spends a try (#1167).**
+      The cell's client makes the cell API's 503 that names `resetAt` a `RateLimitRefusal`, which `withRetries` in `src/cell/retry.ts` tries again like any transient failure.
+      When the last try is still such a refusal it throws `RateLimitedCall`, naming the call, the tries and the reset, instead of `NetworkError`.
+      The engine ends the open attempt `stopped` with `rateLimitedUntil`, the reset, and the cell API moves the item to Queued through `rate_limited`, setting the run's next stage to the attempt's own.
+      A `stopped` report charges no retry.
+      `rateLimitResetOf` in `src/control/cell-api.ts` cuts the reset to at most `RATE_LIMIT_HOLD_MAX_MS`, an hour, after the report, as `ciPendingOf` cuts a `since` in the future, since the cell is untrusted.
+      `waitingOnRateLimit` in `src/store/rate-limit-wait.ts` names the Queued items whose last transition is `rate_limited` with an `until` still ahead, and the scheduler passes them over, as it does the items `waitingOnCi` names, until the reset.
+      Before that report the engine pushes the attempt's work so far through `pushWorkInProgress`, as a stop does, and the report's `workPushed` says whether the push went through, since `git push` takes its token from the cell API too.
+      The credential helper runs as its own process, so when its token call is still refused for the rate limit after its tries, it prints one `factory-rate-limited:` line on stderr, and `shellGit` turns a git push, fetch or `ls-remote` that failed with that line back into a `RateLimitedCall`, never tried again.
+      The stage's own push rethrows it as it is rather than as a `PushFailed`, so that attempt stops too.
+      The cell API records it as `pushed` on the `rate_limited` event, and `resumable` in `src/control/cell-api.ts` resumes the attempt on the next claim only when the push went through; an `unpushed` attempt starts the stage afresh.
+      A CI read inside the attempt (`orNull`, `rerunRunning`) and a re-run of failed checks pass a `RateLimitedCall` on instead of taking it as a read that failed or a re-run refused, so a refusal there stops the attempt the same way and never leaves a red CI standing.
+      `fileOne` in `src/control/retro-filing.ts` counts no try when every improvement that failed was refused with `RateLimited`, and sets `filing_due_at` to the latest reset.
+      `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
+      The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
+    - **Cells pace their GitHub calls through the one tracker (#1166).**
+      `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/cell-pacing.ts`.
+      Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, refreshed from the hold store before the route's transaction as for every route.
+      It keeps the later of that hold and one of its own, from the refusals it was given and the holds the cell API answered, so a cell API that can't be asked leaves it to the last hold it knew of.
+      Under a hold a read waits out a minute or less and throws `RateLimitedCall` for longer, sending nothing, so the attempt stops as #1167 says; a write, any request but a GET or a GraphQL query, sleeps the hold out, at most `HELD_WRITE_LEASE_CHECK_MS` (a minute) at a time, and asks again before it goes.
+      After each sleep a held write calls `lease`, the cell API's lease renewal: a lease that moved on throws `LeaseLost` and an answer with `stop` throws `Stop` from `src/cell/retry.ts`, so a write never goes once its cell is fenced off or stopped, and the wait ends with nothing sent.
+      `cellRepoHost` passes the token getter to the Octokit as `cellToken` instead of `auth`, and the request hook asks for the token only once the request's wait is over, once per Octokit, since the cell API refuses `POST /github-token` while a hold stands.
+      A refusal GitHub answers the cell goes to `reportRateLimit`, the cell API's `POST /rate-limit`, and is thrown as `RateLimitedCall`.
+      The route reads the answer with `rateLimitReportOf`, keeping only `retry-after` and the `x-ratelimit-` headers, finds its hold with `holdOf`, cuts it to `RATE_LIMIT_HOLD_MAX_MS` after the report, keeps it on the cell API's tracker (`keep`) and saves it with `saveHold` from `src/store/rate-holds.ts` on the route's own transaction client, so it never waits on a second pool client while it holds one.
+      The worker's tracker reads it from the hold store, and its board poll and the scheduler wait it out.
+      The worker prints the line in `src/worker/start-lines/1166.ts` as it starts.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
       over one `GITHUB_ETAG_CACHE` per process.
@@ -1915,6 +1965,27 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   or in a feature tagged `@serial`,
   starts only when no other runs,
   and none starts while it runs.
+  `src/bdd/serial-last.ts` queues the `@serial` scenarios last.
+  `features/support/step-limit.ts` sets cucumber-js's default step limit to `DEFAULT_STEP_LIMIT_MS` in `src/bdd/step-limit.ts`, 60 seconds (#1190),
+  in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
+  A step that sets its own limit keeps it,
+  and a step that never ends still fails after 60 seconds, saying it timed out.
+  A step or test that waits for something real waits through `waitFor` in `src/testing/wait.ts` (#1211),
+  which checks again every 25 ms and gives up only after at least 60 real seconds,
+  refusing a limit under that at once.
+  Its message names what it waited for.
+  Its `fake` option keeps a limit in a worker's own fake time,
+  and `features/support/worker-clocks.ts`'s `passWithin` and `passUntil` wait through it while they move the workers' fake clocks on.
+  `checkWaits` in `src/testing/wait-check.ts` reads a file for a wait that gives up under 60 real seconds,
+  a wait helper of its own,
+  or a polling loop or timed race that doesn't go through the helper.
+  `elapsedGuard` in `src/bdd/elapsed-guard.ts`, run by `src/bdd/elapsed-guard.test.ts` over the repo (#783),
+  fails on a step in a `.feature` file that bounds elapsed time, such as "in under 1.5 seconds",
+  and on a line of a step definition under `features/steps/` that asserts a `Date.now()` or `performance.now()` difference against a limit,
+  inline or through a name the difference was kept in.
+  Each finding names the file and the line and suggests fake timers, or a count of the work in flight, in place of the limit.
+  `src/bdd/elapsed-guard-allowlist.json` maps each file that held such checks before the guard to its count,
+  and a file that holds more than its count fails the guard.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -1962,15 +2033,52 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
   and in a cell's 4 GiB the kernel killed one of them.
   A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
-  Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
-  and waits for one when both are taken:
+  Every step that runs a nested copy of the repo's suite takes a slot in `features/support/nested-runs.ts` for as long as that run lasts,
+  and waits for one when every slot is taken.
+  `NESTED_SLOTS` comes from `nestedSlotsFor(memoryLimitBytes())` in `src/bdd/memory.ts` (#661):
+  the lower of the machine's memory and its cgroup's limit gives 1 slot up to 6 GiB, so in a 4 GiB cell or a factory cell's 6 GiB no two nested suite runs overlap,
+  and 2 above 6 GiB, as on CI's runners.
+  The steps that take one are
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
+  #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.
+  It runs cucumber-js's bin from the directory it's given, as `npm run bdd` runs it,
+  with `features/support/**/*.ts` and from `features/steps` only the files `stepFilesFor` in `src/bdd/step-files.ts` chooses,
+  in one worker unless told otherwise, with `--force-exit`, and gives back the run's exit code, output and Cucumber Messages report.
+  `stepFilesFor` compiles the run's features to pickles with `@cucumber/gherkin`, keeps those its `--tags` and `--name` select,
+  and reads each step file as text: its `Given`, `When`, `Then` and `defineStep` calls, its hooks' tags and its `defineParameterType` calls.
+  It chooses each file with a definition that matches one of the steps, through `@cucumber/cucumber-expressions`,
+  each file with a hook whose tags one of the scenarios carries,
+  and each file that defines a parameter type a chosen file uses.
+  A definition built at run time from one literal is read as an unanchored regular expression, and from several by their plain words in order, which can only choose more.
+  A file with a definition that holds no literal at all is chosen whenever some step matches no definition, so a step it defines is still found.
+  #396's `runSuite`, #419's inner run, and the nested runs of #571, #876, #990, #997 and #1072 go through it.
+  `WITHOUT_HELPER` in the same file lists by name, each with its reason, the step files that start cucumber-js some other way,
+  such as #390's, #468's, #486's and #649's, which check `npm run bdd` itself, and #376's, which checks `bdd:repeat`.
+  #681's @ac-3 scenarios read every step file, comments taken out, for cucumber-js's bin, `npx cucumber-js`, `npm run bdd`, `npm run bdd:repeat`,
+  cucumber-js's API, `scripts/bdd.ts` and `src/bdd/run.ts`'s `main`, and fail on a file that names one and isn't on that list.
+  `findRepeats` in `src/bdd/repeats.ts` reads the When steps of the scenarios CI runs, outlines filled in, for a number of runs and a quoted name of one of the suite's scenarios,
+  and #681's @ac-4 scenario fails on any that repeats one more than 3 times.
+  So #798's and #829's CI scenarios run their scenario 3 times in a row, not 20.
   The slots are directories under a temp directory of the process's own, so the suite's worker threads share them.
   That directory is named for the process's id and start time (`src/bdd/process-identity.ts`, #649), as is PBI 376's directory of runs started ahead.
   Named for the id alone, it was the deadlock behind a parallel run that now and then hung:
   a cucumber-js killed while it held a slot left the slot's directory behind,
   process ids come round again,
   and a later cucumber-js given that id found both slots taken for good, so each of its workers waited at its first nested run with no output.
+  PBI 396's `runSuite` starts its cucumber-js through `src/bdd/nested-run.ts`'s `nestedRun` (#695),
+  which preloads `src/bdd/nested-run-probe.ts` into that coordinator with `node --import`.
+  The probe writes a line to fd 3 as each worker thread starts and exits, since only the coordinator's own process sees its workers.
+  Once every worker has exited, the coordinator has `NESTED_RUN_LIMITS.coordinatorMs`, 60 seconds by default, to end.
+  If it's still running then, `nestedRun` kills it with every process under it,
+  and fails with a `NestedRunUnfinished` that names the run's feature files and tags and says its workers had all exited.
+  A run whose workers are still running isn't killed for it, so a quiet worker isn't cut short.
+  Workers that block never exit, so `runSuite` also gives its nested run a time limit of its own, `nested-run.ts`'s `suiteRunMs`:
+  a minute under the idle window of `npm run bdd`'s watchdog, so 9 minutes by default, and never over 25.
+  A run still going then is killed, and `nestedRunToEnd`, which `runSuite` calls, fails with a `NestedRunUnfinished` that names it.
+  Each nested run records its test servers in a registry of its own, a directory inside the outer run's registry,
+  and `nestedRun` stops what is left there once its coordinator has ended.
+  A Postgres server daemonizes, so it isn't under a coordinator the step kills, and it ran on until the outer run ended.
+  `stopRegistered` stops a nested registry's servers too, so the outer run's guard still reaches them if the outer run is killed first.
   `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
   #649's scenario that takes the fix out checks that.
   `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.
@@ -1980,10 +2088,60 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `missingFix` in `src/bdd/deadlock.ts` tells a branch without the fix that it doesn't hold #971's deadlock fix, `1ba833e`.
   Its unit tests build a git repo of their own with a commit before a fix and the fix on top, since `npm test` also runs in copies of the code that hold no git history.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
+  #661 runs every nested suite or factory run through `startNestedRun` in `src/bdd/nested-runs.ts`:
+  PBI 376's `bdd:repeat`, PBI 390's, PBI 396's, PBI 419's, PBI 468's and PBI 486's nested runs of cucumber-js or `npm run bdd`, PBI 571's dry run,
+  PBI 157's workers, and #661's own practice runs of `npm run bdd`, which take the cap their scenario's `NODE_OPTIONS` asks for when it asks for one.
+  The child process starts with `--max-old-space-size` in its `NODE_OPTIONS`, `NESTED_HEAP_CAP_MIB` (1536) or the cap a step asks for,
+  in place of any cap the test process's own `NODE_OPTIONS` set.
+  A nested run that exits, with any code, resolves with its code and output.
+  One that V8 says ran out of heap rejects, saying it ran out of heap.
+  One that ends on a signal the step didn't send through the nested run's `kill` rejects, saying it was killed,
+  and a SIGKILL counts as an out-of-memory kill in the run's memory record.
+  While a nested run runs, every 2 minutes (`HEARTBEAT_MS`) it writes a line to stderr saying it is still running,
+  with its process id, its command, its scenario and how long it has run.
+  A step that waits on a nested run prints nothing of its own, and `npm run bdd`'s watchdog stops a run that prints nothing and finishes no scenario for 10 minutes.
+  #661's @ac-1 practice run, which runs alone as a `@serial` scenario, ran longer than that on a CI runner, and the watchdog stopped the whole suite.
+  A nested run that hangs still ends, by its step's time limit and the kill its scenario's end gives it.
+  `features/support/memory.ts` loads first of the support files, so its Before hook runs before every other Before hook and its After hook after every other After hook.
+  The Before hook reads the test process's resident memory and names the scenario that nested runs started from then on belong to.
+  The After hook kills, with every process under it, each of the scenario's nested runs still running,
+  and fails the scenario, saying the nested run was still running when the scenario finished and naming its process id.
+  It then reads the resident memory again, and fails a scenario that started a nested run and grew it by more than `NESTED_GROWTH_THRESHOLD_MIB` (384),
+  naming the threshold, the increase and the scenario, wherever the run is held to its budget (`growthVerdict`).
+  On GitHub Actions, unless `BDD_MEMORY_BUDGET_MIB` is set, it writes the same to stderr and the scenario keeps its result,
+  so #661's practice run of a scenario that keeps 512 MiB sets the suite's budget to stay held to the threshold there.
+  cucumber-js's worker threads share the test process, so each thread tells the others the size of its own isolate, its heap and its external memory, every second on a `BroadcastChannel`.
+  The increase leaves out what the other threads' isolates grew by between the two reads, as `othersGrowth` in `src/bdd/memory.ts` counts it,
+  and the memory record keeps that amount as the scenario's `othersGrowthBytes`.
+  PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
+  Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.
+  Each worker's fake clock in the test process is a stand-in that moves the host's clock on, then its own timers.
+  PBI 376's "first-keeps-working" fault, `features/fixtures/pbi-376-first-keeps-working.ts`, is set in the host.
+  Other features' scenarios that run PBI 157's steps reach into a worker's own objects, so their workers still run in the test process.
+  PBI 376's first @ac-4 scenario still starts the three faults' runs ahead, and now waits for all three before it finishes, so no nested run outlives the scenario that started it.
+  `npm run bdd` names a directory to cucumber-js in `BDD_RUN_MEMORY`, as `<its pid>:<directory>`,
+  and only a process whose parent is that pid writes there, so a nested cucumber-js that inherits it writes nothing to the outer run's record.
+  The After hook writes a line of each scenario there: its start and finish, its resident memory before and after, and its nested runs.
+  While cucumber-js runs, `npm run bdd` samples the resident memory of the cucumber-js process and every process under it from `/proc` every 200 ms:
+  the cucumber-js process's `VmRSS`, and each process under it at its `Pss` from `smaps_rollup`,
+  so the node binary and libraries every nested run shares count once, as a cell's memory limit counts them, and not once per process.
+  Once cucumber-js has ended, it writes the run's memory record to `reports/bdd-memory.json`:
+  the budget, the processes counted ("test process" and "child processes"), the peak, the test process's own resident memory at the start and its peak,
+  the scenarios running at the peak, the out-of-memory kills, and each scenario's record.
+  The scenarios at the peak are those running in at least half of the samples within 5% of the peak, or, when none is, those running at the highest sample.
+  A run whose peak reaches `MEMORY_BUDGET_BYTES` (3584 MiB), or the MiB `BDD_MEMORY_BUDGET_MIB` sets, exits non-zero,
+  saying last that its peak went over its memory budget, with the budget, the peak and the scenarios running at the peak.
+  On GitHub Actions a run reports that and keeps the suite's own exit code, unless `BDD_MEMORY_BUDGET_MIB` is set (`enforcesBudget`).
+  A run under its budget says its peak and the budget.
+  `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run of the suite's own scenarios or of the factory's workers,
+  and `src/bdd/memory.test.ts` checks each is a scenario of the suite.
+  PBI 390's, PBI 419's, PBI 468's and PBI 486's nested runs, of small practice projects of their own, aren't listed.
+  #661's scenarios that ask for a practice run of the same suite scenarios, as its @ac-2, @ac-3 and @ac-4 runs of PBI 157's standby takeover do,
+  share one run per test process, kept in a file named for the process.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
-  Then it runs cucumber-js with `npm run bdd`'s `--import` n times,
+  Then it runs cucumber-js n times, importing from `features/steps` only the files `stepFilesFor` chooses for that scenario (#681),
   one process per run,
   in `BDD_REPEAT_CWD` when that's set.
   It prints "run <i> of <n> failed" with that run's output for each failure,
@@ -2095,6 +2253,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
+  `npm test` and `npm run bdd` each run `scripts/fetch-test-images.ts` first (#1197),
+  which downloads the suite's Docker images, `postgres:17` and Testcontainers' reaper, that the machine lacks,
+  trying a failed download again after 5, 10 and 20 seconds, 4 tries in all,
+  counting one still running after 10 minutes as failed,
+  and stops the run before any test with the image and Docker's last error when every try fails.
+  With `FACTORY_PG_BIN` set it asks Docker for nothing,
+  and with `FACTORY_DB_TESTS=skip`, which skips the DB tests on a machine with the `docker` command but no daemon, it asks Docker for nothing too.
   Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
   and join them as the run's `bdd-report` when a machine failed,
   so the factory can later judge a commit's scenarios from CI's run.
@@ -3386,7 +3551,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and after that on the first message `PROGRESS_REPORT_MS`, a minute, or more after the last report.
     Its `working()` wraps each step the engine runs itself while an attempt is open:
     every command `runCell` runs, so Green's gate, Red's bdd run and the Definition of Done's `run:` commands,
-    and each poll's wait in `waitForChecks`, so the in-claim CI re-run wait.
+    each poll's wait in `waitForChecks`, so the in-claim CI re-run wait,
+    and each call the cell makes on its `RepoHost` (#1166), which `runCell` wraps in a `Proxy` so a write held for GitHub's rate limit is progress while it waits.
     While the step runs it reports every `PROGRESS_REPORT_MS`,
     and at once when the attempt has reported nothing for that long, counting from its `started` report.
     A step that runs while an agent call is going reports nothing,
@@ -3535,6 +3701,7 @@ export interface RepoHost {
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>; // every comment in the PR's unresolved review threads, then the standing review summaries (Run contract 10)
   prReviews(repo: string, prNumber: number): Promise<Review[]>; // the PR's submitted reviews, oldest first, so the PR review finds the last round the factory posted (PBI 318)
   mergeView(repo: string, prNumber: number): Promise<MergeView>; // GitHub's mergeable_state, the head, the body and the approvers (PBI 181)
+  prCommitMessages(repo: string, prNumber: number): Promise<string[]>; // each of the PR's commits' messages, oldest first, which GitHub's squash body carries; apart from mergeView, so only a merge about to happen reads them (#1132)
   checkRuns(repo: string, sha: string): Promise<CheckRun[]>; // each check run on the sha: { name, status: "pending" | "success" | "failure" | "cancelled", url }, a cancelled run reported as its own status (PBI 255)
   checkLog(repo: string, sha: string, check: string): Promise<string | null>; // the named check's log, or null when the host keeps none (PBI 255)
   firstParent(repo: string, sha: string): Promise<string | null>; // the main commit a merge commit was merged onto (PBI 255)
@@ -3543,9 +3710,9 @@ export interface RepoHost {
   branchMerge?(repo: string, branch: string): Promise<{ sha: string; baseSha: string | null; headSha: string | null } | null>; // the tip, and the pair a two-parent tip merged (#1073)
   deleteBranch?(repo: string, branch: string): Promise<void>; // a branch already gone changes nothing (#1073)
   checkAttempts?(repo: string, sha: string, check: string): Promise<number>; // every run of the check on the sha, its re-runs included, through filter=all (#1073)
-  mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null }): Promise<MergeResult>; // a refusal returns { merged: false, reason }, never throws (PBI 181)
+  mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null; commitTitle?: string; commitMessage?: string }): Promise<MergeResult>; // a refusal returns { merged: false, reason }, never throws (PBI 181); commitTitle and commitMessage replace GitHub's squash subject and body (#1132)
 }
-export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[] }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves
+export type MergeView = { mergeState: MergeState; headSha: string | null; body: string; approvedBy: string[]; title?: string }; // approvedBy: each reviewer whose latest review that isn't a plain comment approves; title, the PR's title that GitHub's squash subject carries, is #1132's
 export type MergeResult = { merged: true; sha: string } | { merged: false; reason: string };
 export type ReviewComment = { threadId: string; path: string | null; line: number | null; author: string; body: string }; // a summary has no path
 ```
@@ -3759,7 +3926,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       A completed run whose conclusion is `cancelled` neither failed nor passed,
       in every read of a commit's checks.
       `checksOnSha` answers `failure` when a run failed,
-      then `pending` while one still runs,
+      then `pending` while one still runs
+      or while a check suite on the commit that holds a run hasn't completed (#1175),
       then `cancelled` when one was cancelled,
       and `success` only when every run passed,
       was skipped or ended neutral.
@@ -3770,6 +3938,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `pollMergedCi` takes a merge commit that reads `cancelled` as one whose only unpassed runs were cancelled,
       so it waits on main uncharged,
       as `compareWithParent`'s `cancelled` does.
+    - **An unfinished check suite (#1175).**
+      Once every listed run has completed,
+      `checksOnSha` reads `GET .../commits/{sha}/check-suites`.
+      A suite whose status isn't `completed` and that holds a run,
+      by its `latest_check_runs_count` or a listed run's `check_suite.id`,
+      makes the commit `pending`,
+      since GitHub Actions lists a workflow's later jobs only once its first job ends.
+      A suite holding no run,
+      such as one an installed app opens and never runs,
+      doesn't count.
+      So the scheduler doesn't claim an item waiting on that CI,
+      and Green's gate ends its attempt through `ci_pending` instead of running the suite in the cell.
     - **`failedChecksOnSha` (PBI 232).**
       A failed check is a check run that completed with a conclusion other than `success`,
       `neutral`,
@@ -4365,6 +4545,17 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `mergePr` squash-merges at the head `mergeView` read,
     with the item row locked and its state and hold read again under the lock,
     so a claim or a Hold that lands first stops the merge.
+    Just before the merge the poller reads the PR's commits' messages through `prCommitMessages`,
+    and sends `commitTitle` and `commitMessage` only when `squashMessage` (`src/core/skip-ci.ts`, #1132) finds a skip-CI marker in the PR's title or a commit's message.
+    They are then the message GitHub would write:
+    the title with the PR's number,
+    and each commit's message as a `* ` item,
+    or, for a PR with one commit, that commit's subject with the PR's number and the rest of its message,
+    each with `dropSkipMarkers` applied,
+    and the poller logs that it sent them.
+    `prCommitMessages` leaves out merge commits, as GitHub's squash message does.
+    With no marker it sends neither,
+    so GitHub writes its own squash message.
     A merge moves the item to Accepted through `merged`,
     records `merge_sha` and logs a system event of kind `factory_merged` with `repo`,
     `prNumber`,
@@ -4405,8 +4596,13 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A cancelled run has `mergeIntoBranch` merge the same pair again, so GitHub runs the check on a new commit.
     A failure is re-run once through `rerunChecksOnSha`, recorded in `ci_rerun` under the run and the merge commit,
     and once `checkAttempts` counts a second run that finished after the ask, or `RERUN_DEADLINE_MS` has passed with none,
-    the branch is deleted and an InReview item moves to Queued through `changes_requested`,
+    an InReview item moves to Queued through `changes_requested`,
     with `next_stage` set to `green` and a cause of kind `merge_check_failed` naming the check, the merge commit, the head, the base's tip and the check's output.
+    `mergeCheckChangeDetail` stores that output, in the cause and in Green's finding, with `withoutNul` putting U+FFFD in place of each NUL, since Postgres stores no NUL in text or jsonb (#1249).
+    `logText` in the GitHub repo host does the same to every job log it reads, so a failing test's name or a failed check's log tail holds no NUL either.
+    `mergeCheck` leaves the branch on a failure, and `mergeChecked` in the poller deletes it once `sendBackForMergeCheck` returns,
+    so a send-back the store refuses throws, and the next poll reads the same failed merge, asks for no second re-run, and stores it with no new merge of the pair.
+    The worker prints `MERGE_CHECK_SEND_BACK_LINE` as it starts, since a send-back is rare.
     An item that isn't InReview, such as a NeedsInput one, stays where it is and keeps the branch,
     so a later poll reads that failed merge again and has GitHub make no new merge for CI to run on.
     The cell API's `/context` hands that event's finding to Green as `retry` until a Green attempt has started since,
@@ -5551,6 +5747,25 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `{"type":"factory_brief","prompt":...}` from `src/agent/brief.ts`,
     which `onMessage` hears first,
     so the transcript page shows the brief each call was given.
+  - Since #842 a cell call's `runAgent` sends its brief as an async iterable of one user message (`openInput`),
+    not as a string,
+    since the SDK closes a string prompt's input at the first result:
+    a later turn, such as one a background task's notification starts,
+    then never reaches the cell's `PreToolUse` hook,
+    and Claude Code cancels each of its tool calls with "The user doesn't want to take this action right now",
+    as if a user declined it.
+    The input stays open until the CLI reports `idle` after a result, with no background task of the session left (`sessionDone`).
+    It waits for `idle` because a task that ends just before a result still has a turn queued,
+    and the CLI reports no `idle` while one is.
+    `agentOptions` sets `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` for a cell, since the SDK passes `idle` on only with it set.
+    A task is counted from its `task_started` with `is_backgrounded`, or the `task_updated` that backgrounds it,
+    to its `task_notification` or end, and `background_tasks_changed` replaces the set when it comes.
+    The input also closes when the session's messages end.
+    An interrupted call's input stays open past its result
+    until `untilInterruptedTurnEnds` has stopped the background tasks its agent left running (#1173),
+    and closes when the stream ends.
+    A judge's call answers in one turn and keeps its string brief.
+    The worker prints `SESSION_INPUT_LINE` from `src/agent/run.ts` once as it starts, as #842's live evidence.
   - Since PBI 437 a cell call given `AgentArgs.backgroundRun` gets a `PreToolUse` hook on `Bash`.
     A tool call with `run_in_background: true` whose command is a test run,
     and that doesn't send the run to the background itself,
@@ -5621,6 +5836,32 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and it carries on with its stage.
     The note names no command and is the same whether the interrupt landed between tool calls or during one.
     A call that ended on its own gets the results with no note.
+    Since #1173 an interrupted call returns once its turn has ended with its result message,
+    even while a background command the agent left running, such as an `until grep ...` wait on a log, never ends:
+    the SDK keeps a call's stream open while such a task runs,
+    so `runAgent` reads the call's messages through `untilInterruptedTurnEnds`,
+    which tracks each task by its `task_started` and `task_notification` messages,
+    and once the interrupt has fired and the result has come, stops each task still running with the query's `stopTask`,
+    ends the stream when their notifications have come,
+    and then ends the agent's process with `endAgent`, waiting until it has exited.
+    The pinned SDK drops an interrupt or a stop_task without an error once it has closed the CLI's stdin,
+    so no step waits without a limit; `INTERRUPT_LIMITS` holds them:
+    20 s from the interrupt to the turn's result message, 5 s for the stops to settle and again for their notifications,
+    3 s for the process to exit once the query is closed, then SIGTERM, and 5 s later SIGKILL.
+    Each cell call that takes an interrupt spawns its Claude Code through `spawnInOwnGroup`,
+    at the head of a process group of its own, which the signals reach whole,
+    and with `SOFTWARE_FACTORY_CALL` set to a value unique to the call.
+    Claude Code starts each Bash command `detached`, in a group of its own,
+    so once the group has gone `endAgent` reads `/proc/*/environ` for processes still holding that value,
+    as when the CLI was killed before it could stop its commands, and ends them the same way.
+    The SDK can't read the stderr of a process it didn't spawn, so `runAgent` keeps its tail
+    and adds it to a "Claude Code process ..." failure whenever the process dies.
+    The call returns its result message's cost, tokens and session, and lists the commands it stopped in `stoppedTasks`.
+    A turn that hasn't ended 20 s after the interrupt is cut off: the call returns `ok: false`,
+    saying the cell ended its agent, with only the tokens its messages reported and no result message's cost.
+    The next call, which resumes that session, gets `stoppedTasksNote` after `interruptedNote`, naming each command the cell stopped.
+    A call the cell didn't interrupt still returns only once its tasks have ended.
+    The worker prints `LEFT_TASKS_LINE` from `src/agent/run.ts` as it starts, as #1173's live evidence.
     The hook passes the agent's `cwd` to `backgroundRun`,
     and `ask` starts the run there when it lies inside the checkout (`withinCheckout`),
     and at the checkout root otherwise.
@@ -6145,6 +6386,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.
+    #728's scenarios show this by count, not by clock (#783):
+    their fake repo host holds every read of CI open until a step releases it,
+    and a step checks it held a read for each waiting commit before it released any.
     A read that fails leaves only the items on its commit claimable.
     Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
@@ -6578,7 +6822,23 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   When the Then gives up, its message reads `pg_locks` and that count.
   It says the worker lock was still held in Postgres, naming the sessions other than the standby's that held it, or that it was free.
   It says the standby made no retry of the worker lock, or that it retried it and took it, or that it retried it and never took it.
-  PBI 798's @ac-2 scenario runs the takeover scenario 20 times through `bdd:repeat` as a scenario CI selects, beside the rest of the suite.
+  #798's @ac-2 scenario runs the takeover scenario through `bdd:repeat` as a scenario CI selects, beside the rest of the suite,
+  3 times since #681, which lets no scenario CI runs repeat one of the suite's own more than 3 times.
+  #812 has the check in #157's scenario "Three workers started together leave exactly one working" wait for the winner's cell.
+  The winner is the worker that took the worker lock.
+  It used to count the cells at once, and until #1009 the fake clock didn't wait for a worker's first scheduler tick,
+  so on a slow CI runner the winner could still be waiting on Postgres when the count ran.
+  #1009's `clock.hold` closed that race.
+  The check guards it again for a first tick the clock doesn't hold:
+  it first waits in real time, for up to 30 seconds, until the worker holding the worker lock has ended a scheduler tick,
+  because moving the fake clocks on doesn't hurry a tick waiting on Postgres.
+  Then it moves the workers' fake clocks on a second at a time, for up to 30 seconds, and once it finds a cell it watches 5 seconds more,
+  so a second worker's cell a scheduler tick later still fails it.
+  It counts cells, not workers, so it fails when more than one cell started for the item, by one worker or by several, naming each worker.
+  It also fails when no cell had started by its limit, saying how long it waited, which worker held the worker lock in `pg_locks` or that none did, and whether that worker had ticked.
+  `exactlyOneCell` in `src/bdd/one-cell-check.ts` holds it, and `src/bdd/one-cell-check.test.ts` covers it.
+  #812's steps put a fault on the winner's proxy, so every answer Postgres sends it comes 1 second late.
+  Under that fault the workers tick every 3 seconds but poll and work through the outbox every 10 minutes, so each of those runs once and the scenarios stay short.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.
@@ -6601,10 +6861,22 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and takes it off when the process exits.
   Once cucumber-js has ended, after SIGINT, SIGTERM or a killed process too,
   `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
+  `main` runs its cleanup steps through `runCleanup` in `src/bdd/cleanup.ts`:
+  stopping the test databases, letting the Postgres guard go, stopping the processes the run started, and removing the watchdog's files.
+  Each runs whatever became of those before it, so a failure to stop the test databases still leaves no BFF running (#1180).
+  A step that fails is named on stderr, as "npm run bdd: stopping the test databases failed as the run ended:" and the reason,
+  and `exitAfterCleanup` makes a run that would have passed exit 1.
+  The step "stopping the processes the run started" throws when `endRunProcesses` gives back any process still running after it gave up waiting,
+  so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
+  `endRunProcesses` takes a `log` option, and `main` passes one that writes to stderr:
+  each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
+  when its start time can't be read, it isn't running, its start time has changed, or killing it fails.
+  `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
   PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
   which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
+  Given how the run ended, its message also holds the run's exit code, or the signal that ended it, and its last 20 lines of output that aren't blank (#1180).
   A port a BFF freed that another process took afterwards doesn't fail it,
   since a server another scenario starts beside the run may land there (PBI 829).
   `src/bdd/run-end-check.test.ts` covers it.
@@ -7252,6 +7524,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
     `src/worker/running-factory.ts` builds one for the worker process: the factory's repo (`FACTORY_REPO` or the checkout's remote), its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `viewerApi` from `src/api/main.ts` for routes.
     The lines come from `src/worker/process-output.ts`, which `src/worker/main.ts` imports first, so a line a module prints as it loads counts, and the worker's start is the process's (`performance.timeOrigin`).
+    `src/worker/tee-lines.ts`'s `teeLines` keeps the first `OUTPUT_FIRST` (2,000) lines written into the list stdout and stderr share, and the newest `OUTPUT_MAX` (20,000) after them, dropping only lines between the two, so the list reads oldest first with no line twice (#1128).
+    The worker prints `OUTPUT_KEPT_LINE` once as it starts (`src/worker/start-lines/1128.ts`), as #1128's live evidence.
     `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
     `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
@@ -7274,6 +7548,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
     Past `live_evidence_hours` without it, `run.live_evidence_overdue` holds the check, what was found and the commit, and Floor lists the item under Waiting on you with `why: "live-evidence"`.
     Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
+    #1139: for the "Live evidence" line, `checkDefinitionOfDone` first runs `checkLiveEvidenceFindable` from `src/cell/live-evidence-check.ts` on the checkout.
+    It reads the section with `parseLiveEvidence`, now in `src/core/live-evidence-reading.ts` with `describeCheck`, so the cell loads no store code.
+    A log line under three words, a log line no tracked code file prints (outside `features/` and `*.test.*` files) as written or through `templateEmits`, or a route or answer holding a `<placeholder>` fails the line with the check's `problem`, and no judge is asked.
+    `templateEmits` lets each `${...}` value take any text, finding where a value ends by counting braces, and lets the line start or end inside the template's fixed text; the fixed text the line takes must hold at least `LOG_LINE_MIN_WORDS` words.
+    It matches with plain string search, not a generated pattern.
+    A log line also passes when a file holds it once its string's escapes, such as `\"`, are undone.
+    Otherwise the line goes to the judge, whose prompt adds `liveEvidenceNote`: the check in `describeCheck`'s words, as Floor shows it.
+    The worker prints `LIVE_EVIDENCE_FINDABLE_LINE` from `src/worker/start-lines/1139.ts` as it starts, as #1139's live evidence.
     #1075: `aboutBody` names such a line.
     Green's `checkDod` leaves every such line out, so it stores no verdict for one and its judge never sees a PR body.
     At Open PR, `splitFindings` splits the failed lines into those about the branch and those about the PR body.
@@ -7319,13 +7601,23 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the failing tests under "Failing tests",
     a line of its own that starts "Implements:" and names the spec's §10 "Red main" rule,
     so the readiness gate finds the spec section it implements (PBI 354),
-    and acceptance criteria that ask for each failed check,
-    and each failing test it lists,
-    to pass on every run,
-    so the same cause can't break main again,
-    and say a CI run passing on a re-run doesn't meet them (#1058).
+    one Given/When/Then acceptance criterion for each failed check,
+    naming the check in backticks, the merge commit and the failing tests it lists:
+    given what made them fail on that commit, when it happens again, then they pass,
+    with no criterion saying "on every run" (#1185),
+    and a line under them that says a CI run passing on a re-run doesn't meet them,
+    so the same cause can't break main again (#1058).
+    `fileBugItems` keeps the body it filed in `main_break.bug_body`.
     The poller takes it in like any item,
     and the tick sets `bug_item_id` once it does.
+    The poller's readiness step passes `filedForRedMain` to `gate`
+    when the item is a break's bug item on that board, by `bug_external_id`,
+    and `filedAsIs` finds its body unchanged but for line endings, trailing space
+    and the GitHub adapter's dedupe marker line above it.
+    The gate then still applies the engine's rules,
+    and passes every dor.md line without asking the judge (#1185).
+    A person's edit, or an issue a person filed with the same body, goes to the judge as any item does.
+    The worker prints `FILED_AS_IS_LINE` from `src/worker/start-lines/1185.ts` as it starts.
     When the first parent failed every check that failed,
     main was already red:
     the item stays Accepted with `run.waits_on_branch = 'main'`,
@@ -7513,6 +7805,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and CI finishing recalls nothing of it.
     - #921: `lendsSlot` has its own tests in `src/scheduler/slots.test.ts`:
       a Queued PR item lends its slot while CI runs at pr-review, address or green,
+      or at open-pr (#1258),
       and so does one InReview, in NeedsInput with its question unanswered, or in FeatureChangeRequest.
     - An InReview PR item lends its slot once,
       and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
@@ -7521,7 +7814,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and the slot goes back once only (PBI 897).
       A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
-    and the scenarios of PBI 735, PBI 897 and #921 cover the rest.
+    and the scenarios of PBI 735, PBI 897, #921 and #1258 cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,
@@ -7693,7 +7986,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
   commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string>;
-  historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites"> };   // how HEAD's history stands to the pushed tip (PBI 741)
+  historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites">;   // how HEAD's history stands to the pushed tip (PBI 741)
+  dropSkipMarkers(keep: string | null): Promise<string> };   // rewords the commits to push that hold a skip-CI marker, returns HEAD (#1132)
 function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent; git: Git; dir: string;
   repoHost: ReturnType<typeof cellRepoHost>; sop: Sop; config: RepoConfig;
   policies: { scenarios: Policy; prReview: Policy; risk: Policy; dod: Policy }; now: () => Date;
@@ -7796,8 +8090,16 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Pr-review runs while the run stays at open-pr or address,
   so the engine keeps a claim's carry from pr-review's attempt past those stages,
   and pr-review's addresser gets its findings in its brief (PBI 365).
-  An address with no trusted review comment runs no agent,
-  so when it carries findings from the last attempt its passed attempt's message lists them as unread.
+  An address with no trusted review comment runs no agent only when it carries no findings.
+  One that carries findings,
+  a turned-down request's note or a failed Definition of Done line among them,
+  runs `factory-pr-addresser` on them,
+  so no carried finding goes unread.
+  A failed Definition of Done line stays in the addresser's brief, with the judge's answers, until a newer check replaces it,
+  so an attempt that fails for another reason doesn't drop it.
+  With no comment to answer, such an address
+  posts nothing on the PR,
+  and passes only when the Definition of Done check at its head passes every line that failed (#980).
   No stage asks the owner about a changed locked file,
   since no answer would change it.
   Each brief of specify,
@@ -7855,6 +8157,13 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   On "rewrites" the engine throws `HistoryRewritten`, so nothing is pushed and the attempt fails with a message naming the local HEAD, the branch head on GitHub and that the branch's history was rewritten.
   On "amends" `keepPushed` puts the work back on top, as for the other stages.
   The engine's `push` makes the same check first, and throws `HistoryRewritten` unless the answer is "adds".
+  Then it calls `git.dropSkipMarkers(pushedTip)` (#1132), and returns the commit it pushed, which callers read CI on.
+  `dropSkipMarkers` makes again each commit in HEAD's history that neither `pushedTip` nor a remote-tracking ref holds, when any of them holds a skip-CI marker.
+  It keeps the commit's tree, authors and dates, drops a signature, and writes the message through `dropSkipMarkers` from `src/core/skip-ci.ts`, so a bracketed marker loses its brackets and a `skip-checks: true` line goes.
+  The branch then moves to the new HEAD with `update-ref`, so the working tree and the index stay as they were, and main's commits a base merge took in keep their SHAs.
+  It runs before every push, so in the usual case it starts few git processes (PBI 1136): none when HEAD, read from the checkout's files, is `pushedTip`, and else one `rev-list --format=%B` over the commits to push, unless that finds a marker.
+  The push of a stopped run's work in progress takes the same step, and pushes as it is when the step fails.
+  The worker prints `SKIP_MARKERS_LINE` as it starts (`src/worker/start-lines/1132.ts`).
   Each brief that carries the note on commits already on GitHub gets it from `commitNote()`,
   which adds a "Commit messages" section quoting each paragraph or list item of the repo's root `CLAUDE.md` that mentions commit messages, read as the brief is written (`src/cell/commit-rules.ts`, PBI 741).
   Its fix pass runs `keepPushed` after the addresser's session ends and before `keepLock`,
@@ -8094,6 +8403,10 @@ from spec §6 rows 1 to 7:
     which returns the item to InReview.
     Until then the item stays InProgress.
     A person who resolved their thread after the poller sent the item back gets the PR back this way (PBI 258).
+    An attempt that carries a failed Definition of Done line from the last attempt runs `factory-pr-addresser` on it all the same,
+    `isDodFinding` telling that line's finding from any other carried one,
+    and fails with the finding while the Definition of Done check at its head still fails the line,
+    so a line nobody worked on never reaches PR review (#980).
     A run there for a merge conflict,
     with no review text,
     resolves it as usual (issue #28,
@@ -10012,6 +10325,26 @@ from spec §6 rows 1 to 7:
   The harness backs the fake repo host with a real bare git origin,
   runs each cell the way `src/cell/main.ts` does through the real cell API,
   and merges a PR by merging its branch into the origin's main.
+  Its `advance` takes an item one stage further (#1207).
+  A tick skips an item whose row another connection holds locked,
+  so `advance` keeps ticking until a tick claims the item,
+  for up to `claimTimeoutMs`,
+  60 seconds by default.
+  When that time runs out,
+  it fails with a message that names the item,
+  its title and its state.
+  The first tick that claims nothing logs,
+  and the failure message lists,
+  the other sessions with a transaction open,
+  from `pg_stat_activity`,
+  marking those holding a lock on `item`,
+  since what held the row in CI isn't confirmed.
+  A plain `tick` still runs one scheduler tick,
+  so a tick for an item that waits on a person ends at once.
+  Each scenario on the shared test database starts from a new database's factory settings (#1248):
+  `src/bdd/factory-settings.ts` snapshots the `wip_policy` row as the shared test database starts,
+  and a Before hook in `features/support/wip-policy-reset.ts` puts it back as each scenario starts,
+  so a scenario that left no free WIP slot can't keep `advance` from claiming the item.
 - Modify:
   `src/scheduler/scheduler.ts`,
   so the Failed comment links the failed run as `https://github.com/<repo>/commit/<merge_sha>/checks`.

@@ -34,6 +34,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { cleanEnv, run, scratchRepo } from "./pbi-390.steps.ts";
+import { practiceRunExitedNonZero } from "./pbi-661.steps.ts";
 
 const repo = process.cwd();
 const RUN_TIMEOUT_MS = 5 * 60_000;
@@ -455,7 +456,9 @@ export function coverageExits0(world: object): void {
   assert.equal(r.status, 0, `npm run coverage exited ${r.status}${r.stopped ? " (stopped at its time limit)" : ""}:\n${tail(r.out)}`);
 }
 
+// #661's budget scenarios share this step; it judges their practice run when the scenario ran one.
 Then("the run exits non-zero", function () {
+  if (practiceRunExitedNonZero(this)) return;
   const r = ran(this);
   assert.ok(!r.stopped, `npm run coverage was stopped at its time limit:\n${tail(r.out)}`);
   assert.notEqual(r.status, 0, `npm run coverage exited 0 though a practice scenario failed:\n${tail(r.out)}`);

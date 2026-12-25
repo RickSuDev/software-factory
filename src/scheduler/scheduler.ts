@@ -15,6 +15,7 @@ import { FAILED_ON_MAIN, LAST_RECHECK } from "../store/rechecks.ts";
 import { CLAIM_KEYS, claimNext, expireLeases, mainIsRed, overrideItem, prWork, transitionItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { ciWaits, waitingOnCi } from "../store/ci-wait.ts";
 import { prGone } from "../store/pr-gone.ts";
+import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { openLoans, recallLoan, returnedLoans, settleReturned } from "../store/loans.ts";
 import { activeOverrides, clearItemOverrides } from "../store/overrides.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -105,14 +106,18 @@ function held(d: TickDeps): boolean {
 }
 
 /**
- * PBI 515's items waiting on CI, which the tick passes over. #826: while the tracker holds the installation's background
- * reads back, CI isn't read, and every item waiting on it is passed over, as it is while CI still runs.
+ * PBI 515's items waiting on CI, which the tick passes over, and #1167's items waiting on GitHub's rate-limit reset.
+ * #826: while the tracker holds the installation's background reads back, CI isn't read, and every item waiting on it
+ * is passed over, as it is while CI still runs.
  */
 async function ciSkip(d: TickDeps): Promise<Set<string>> {
-  if (held(d)) return new Set((await ciWaits(d.pool)).map((w) => w.itemId));
+  // #1167: an item whose stage GitHub's rate limit stopped waits for the reset GitHub named, whatever else holds.
+  const limited = await waitingOnRateLimit(d.pool, d.now);
+  if (held(d)) return new Set([...limited, ...(await ciWaits(d.pool)).map((w) => w.itemId)]);
   const skip = await waitingOnCi(d.pool, d.repoHost, d.now, d.repoHost);
   // GitHub may have refused one of those reads: from then on, every item waiting on CI is passed over too.
   if (held(d)) for (const w of await ciWaits(d.pool)) skip.add(w.itemId);
+  for (const id of limited) skip.add(id);
   return skip;
 }
 
@@ -785,7 +790,8 @@ async function charge(d: MergedCiDeps, row: { item_id: string; repo_id: string; 
 /**
  * Files the bug item of each standing break that has none yet. A break that cleared before its bug item was filed, as
  * when filing failed for a few polls or a merge took over a cleared row, gets none: main is already green. The dedupe
- * key keeps a retry after a lost answer from filing a second.
+ * key keeps a retry after a lost answer from filing a second. The body it filed is kept, so the readiness gate knows the
+ * item as filed (#1185).
  */
 async function fileBugItems(d: MergedCiDeps) {
   const r = await d.pool.query<{ id: string; merge_sha: string; branch: string; pr_number: number | null; pr_url: string | null; failed_checks: FailedCheck[]; repo_url: string; source_id: string; external_id: string }>(
@@ -798,7 +804,7 @@ async function fileBugItems(d: MergedCiDeps) {
     await isolated(`filing the bug item for ${b.merge_sha}`, async () => {
       const { title, body } = bugItem({ sha: b.merge_sha, branch: b.branch, prNumber: b.pr_number, prUrl: b.pr_url, itemExternalId: b.external_id, checks: b.failed_checks });
       const externalId = await d.backlogFor(b.source_id).fileItem({ title, body, labels: [], repo: repoName(b.repo_url) }, `main-break:${b.merge_sha}`);
-      await d.pool.query("update main_break set bug_external_id = $2 where id = $1", [b.id, externalId]);
+      await d.pool.query("update main_break set bug_external_id = $2, bug_body = $3 where id = $1", [b.id, externalId, body]);
     });
   }
 }
@@ -906,7 +912,7 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * too, though there never to an item whose run resumes at open-pr. Once CI on the lender's PR finishes and no slot is
  * free, the tick recalls the loan. PBI 897: so is the slot kept for an InReview PR item waiting on a reviewer, recalled
  * once the review sends it back. #921: and the slot kept for one waiting on CI at address or green, or on a person in
- * NeedsInput or FeatureChangeRequest, recalled once it can be claimed again. A borrower that handed back a recalled loan returns its slot to the lender.
+ * NeedsInput or FeatureChangeRequest, recalled once it can be claimed again. #1258: and at open-pr once its PR is open. A borrower that handed back a recalled loan returns its slot to the lender.
  */
 async function startNext(d: TickDeps, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
@@ -1042,7 +1048,7 @@ async function claimFree(
 
 /**
  * PBI 735: the PR work, each item marked `lending` when it's a PR item waiting on CI at pr-review: Queued at pr-review
- * while CI on its PR's head still runs (`skip`). #921: at address or green too.
+ * while CI on its PR's head still runs (`skip`). #921: at address or green too. #1258: and at open-pr once its PR is open.
  * PBI 897: a PR item InReview, its PR waiting on a reviewer, is marked `lending` too, since it can't be claimed until
  * the review sends it back. #921: and so is one waiting on a person, in NeedsInput with its question unanswered, or in
  * FeatureChangeRequest until the Product Owner decides. `lendsSlot` holds the rule.

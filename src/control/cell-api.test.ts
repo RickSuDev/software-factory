@@ -7,10 +7,11 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { cellApi, PUSH_FAILURES_TO_FAIL, runToken } from "./cell-api.ts";
+import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -649,6 +650,66 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.retry, null);
   });
 
+  // #1167: a call GitHub's rate limit still refused after all of the cell's tries.
+  test("a stopped attempt refused for GitHub's rate limit ends the claim through rate_limited, at its own stage, and counts against no retries", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    const until = "2026-11-06T10:30:00.000Z";
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: until, message: "GET /checks was refused" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    assert.equal((await runRow(cell.runId)).next_stage, "pr-review");
+    const s = (await db.pool.query("select status, retry_carry from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.deepEqual([s.status, s.retry_carry], ["stopped", null]);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => [r.payload.stageId, r.payload.attempt, r.payload.until, r.payload.to]), [["pr-review", 1, until, "Queued"]]);
+  });
+
+  for (const workPushed of [true, false]) {
+    test(`the next claim ${workPushed ? "resumes" : "doesn't resume"} an attempt GitHub's rate limit stopped when its work ${workPushed ? "was" : "wasn't"} pushed (#1167)`, async () => {
+      const cell = await claimed("open-pr");
+      const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+      assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+      assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed, message: "GET /checks was refused" })).status, 200);
+      const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+        "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+      assert.deepEqual(e.rows.map((r) => r.payload.pushed), [workPushed]);
+      const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+      assert.ok(next);
+      const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+      assert.equal(ctx.nextStage, "pr-review");
+      assert.deepEqual(ctx.resume, workPushed ? { stageId: "pr-review", attempt: 1 } : null);
+    });
+  }
+
+  test("a stopped report whose workPushed isn't true or false is turned down (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed: "no" })).status, 400);
+  });
+
+  test("a stopped report can't hold its item past an hour after now with a far-off reset (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "9999-01-01T00:00:00.000Z", message: "GET /checks was refused" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => r.payload.until), [new Date(at.getTime() + 60 * 60_000).toISOString()]);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(at.getTime() + 59 * 60_000))).has(cell.itemId), true);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(at.getTime() + 61 * 60_000))).has(cell.itemId), false);
+  });
+
+  test("a stopped report whose rateLimitedUntil isn't a time is turned down (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "soon" })).status, 400);
+  });
+
   // PBI 853: the cell is untrusted, so the cap it names isn't the one the item is held by.
   test("a stopped attempt's ci_pending records the pinned config's ci_pending_minutes, not the cell's capMinutes", async () => {
     const cell = await claimed("open-pr");
@@ -1004,6 +1065,39 @@ describe("cell API", dbTest, () => {
   });
 
   // PBI 564: the cell skips the base check only for the bug item of a break that still stands.
+  // #1150: a stopped attempt whose last read of CI failed past the cap is followed by the pending-CI question. Its report
+  // says so, so neither a restart being prepared nor a red main ends the claim before the question is asked, and the
+  // claim after the answer reads CI on the commit, resuming no attempt. A failed report, as the cap sends on CI that
+  // stayed pending, goes the same way.
+  for (const status of ["stopped", "failed"]) for (const why of ["restart", "main_red", "nothing"]) {
+    test(`the pending-CI question after a ${status} report${status === "stopped" ? " whose question follows" : ""}, with ${why} set, is asked and hands on the CI wait (#1150)`, async () => {
+      const cell = await claimed("open-pr");
+      const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+      if (why === "restart") await db.pool.query("insert into override (scope, kind, reason) values ('factory', 'restart', 'upgrading Docker')");
+      if (why === "main_red") { await charged(); await standingBreak(null); }
+      await post("/stage", { stageId: "open-pr", attempt: 1, status: "started" });
+      const ended = await post("/stage", { stageId: "open-pr", attempt: 1, status, message: "The last read of CI on f1x0001 failed",
+        ...(status === "stopped" ? { questionFollows: true } : {}) });
+      assert.equal(ended.status, 200, JSON.stringify(ended.body));
+      const blocked = await post("/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending", pendingCi: { stageId: "open-pr", sha: "f1x0001" } } });
+      await db.pool.query("delete from override where kind = 'restart'");
+      await db.pool.query("update main_break set cleared_at = $1", [at]);
+      const state = (await item(cell.itemId)).state;
+      await db.pool.query("update question set answer = 'carry on', decision = 'answer', answered_at = $2 where item_id = $1", [cell.itemId, new Date(Date.now() + 60_000)]);
+      const next = (await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!;
+      const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+      assert.deepEqual({ blocked: blocked.status, state, ciWait: ctx.ciWait?.sha, resume: ctx.resume },
+        { blocked: 200, state: "NeedsInput", ciWait: "f1x0001", resume: null });
+    });
+  }
+
+  test("a questionFollows that isn't true is turned down (#1150)", async () => {
+    const cell = await claimed("open-pr");
+    await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "started" });
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "stopped", questionFollows: "yes" });
+    assert.equal(r.status, 400);
+  });
+
   test("context says the run fixes the break only for a standing break's bug item", async () => {
     const cell = await claimed("green");
     const fixesBreak = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.fixesBreak;
@@ -1991,4 +2085,15 @@ describe("cell API", dbTest, () => {
     assert.equal(shown?.closed, true);
     assert.ok(!shown?.labels.includes("factory:in-progress"));
   });
+});
+
+test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and rejects a malformed report", () => {
+  assert.deepEqual(
+    rateLimitReportOf({ status: 429, headers: { "Retry-After": "300", "x-ratelimit-remaining": 0, "set-cookie": "x" }, message: "API rate limit exceeded" }),
+    { status: 429, headers: { "retry-after": "300", "x-ratelimit-remaining": "0" }, message: "API rate limit exceeded" },
+  );
+  assert.throws(() => rateLimitReportOf({ status: "429", headers: {} }), /status must be an HTTP status/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: [] }), /headers must map/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: { "retry-after": {} } }), /headers must map/);
+  assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
 });

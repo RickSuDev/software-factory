@@ -138,6 +138,23 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, waiting]);
   });
 
+  test("an item GitHub's rate limit stopped is passed over until the reset its transition names, then claimed (#1167)", async () => {
+    const id = await item("1", "Queued", "backlog_rank = 1");
+    const runId = await openRun(id, `next_stage = 'pr-review', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'pr-review', 1, 'stopped')", [runId]);
+    const until = new Date(NOW.getTime() + 20 * 60_000);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: runId, itemId: id, kind: "transition", at: ago(60_000),
+      payload: { event: "rate_limited", from: "InProgress", to: "Queued", stageId: "pr-review", attempt: 1, until: until.toISOString(), pushed: true } }));
+    const behind = await item("2", "Queued", "backlog_rank = 2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [behind], "the limit hasn't reset, so the next in line is claimed instead");
+    await db.pool.query("update item set state = 'Done' where id = $1", [behind]);
+    await run(new Date(until.getTime() - 1));
+    assert.equal(started.length, 1, "still before the reset");
+    await run(until);
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, id]);
+  });
+
   test("a hold that begins during the claim step stops the claim (#1165)", async () => {
     await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 5 * 60_000));
     const next = await item("2", "Queued", "backlog_rank = 2");

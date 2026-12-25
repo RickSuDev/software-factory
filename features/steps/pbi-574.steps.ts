@@ -437,9 +437,15 @@ When("the scheduler ticks and a cell claims the item, and starts a pr-review att
   assert.equal(ctx(this).cell?.error, null, `the new cell failed: ${String(ctx(this).cell?.error)}`);
 });
 
+/** Other features' handlers of "pr-review allows N retries": each answers whether the scenario was its own. */
+export const prReviewRetriesFor: ((world: object, retries: number) => boolean)[] = [];
+const prReviewRetriesElsewhere = (world: object, retries: number) => prReviewRetriesFor.some((h) => h(world, retries));
+
 Given(/^pr-review allows (\d+) retr(?:y|ies)$/, function (n: string) {
   const retries = Number(n);
   assert.ok(Number.isInteger(retries) && retries >= 0, `"${n}" isn't a number of retries`);
+  // #1167's scenarios say it of the run PBI 18's harness runs, whose SOP the setting edits.
+  if (prReviewRetriesElsewhere(this, retries)) return;
   const sop = loadSop(SOP_TEXT);
   assert.ok(sop.stages.some((s) => s.id === "pr-review"), "the SOP the new claim's cell runs with has no pr-review stage");
   ctx(this).prReviewRetries = retries;

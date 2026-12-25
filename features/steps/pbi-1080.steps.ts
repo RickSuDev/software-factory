@@ -152,7 +152,7 @@ Then("1 item is in flight", long, async function () {
 // The item is first because an item marked Start now depends on it, so its row says so as well: an item listed first
 // only because nothing else is free to claim wouldn't be claimed over the WIP limit, as an item that counts as Start
 // now is.
-Then(re(`Floor's "Production Line" lists "([^"]+)" to claim first`), async function (name: string) {
+Then(re(`Floor's "Production Line" lists "([^"]+)" to claim first`), long, async function (name: string) {
   const listed = await nextUpNames(this);
   assert.equal(listed[0], name, `Floor's Production Line lists ${listed.join(", ") || "nothing"} to claim`);
   const row = await lineRow(this, name);
@@ -195,15 +195,15 @@ async function startNowComesFrom(world: object, name: string, from: string[]): P
   assert.deepEqual([...said].sort(), from.map((n) => ref(world, n)).sort(), `Floor's Production Line row for item "${name}": ${row}`);
 }
 
-Then(re(`Floor's "Production Line" row for item "([^"]+)" says its Start now comes from item "([^"]+)"`), async function (name: string, from: string) {
+Then(re(`Floor's "Production Line" row for item "([^"]+)" says its Start now comes from item "([^"]+)"`), long, async function (name: string, from: string) {
   await startNowComesFrom(this, name, [from]);
 });
 
-Then(re(`Floor's "Production Line" row for item "([^"]+)" says its Start now comes from items ${LIST}`), async function (name: string, list: string) {
+Then(re(`Floor's "Production Line" row for item "([^"]+)" says its Start now comes from items ${LIST}`), long, async function (name: string, list: string) {
   await startNowComesFrom(this, name, names(list));
 });
 
-Then(re(`Floor's "Production Line" row for item "([^"]+)" doesn't mention Start now`), async function (name: string) {
+Then(re(`Floor's "Production Line" row for item "([^"]+)" doesn't mention Start now`), long, async function (name: string) {
   const row = await lineRow(this, name);
   assert.ok(!/\bstart now\b/i.test(row), `Floor's Production Line row for item "${name}" mentions Start now: ${row}`);
 });

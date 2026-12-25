@@ -281,9 +281,12 @@ When("the owner runs PBI {int}'s scenarios tagged @local", SUITE, async function
   await runSuite(this, featureFiles(pbi), ["--tags", "@local"], false);
 });
 
-// PBI 208's scenarios share this step (#1073): one that ran a PBI 208 suite is checked there.
+// PBI 208's scenarios share this step (#1073): one that ran a PBI 208 suite is checked there. So do #783's.
 Then("every one of them passes", function () {
   if (pbi208SuitePassed(this)) return;
+  // #783's scenarios word their Then alike, and leave how to judge their own nested run on the world.
+  const other = (this as { everyOneOfThemPasses?: () => void }).everyOneOfThemPasses;
+  if (other) return other();
   const s = suiteOf(this);
   assert.ok(s.cases.length > 0, `no scenario ran: ${s.out.slice(-4_000)}`);
   const bad = s.cases.filter(failed).map((k) => `${k.name}: ${JSON.stringify(k.statuses)}`);

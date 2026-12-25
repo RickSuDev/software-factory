@@ -85,8 +85,12 @@ test("a listed process id now held by another process is left alone", async () =
   try {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(join(dir, String(other.pid)), "1");
-    assert.deepEqual(await endRunProcesses(dir, { waitMs: 1_000 }), []);
+    const lines: string[] = [];
+    assert.deepEqual(await endRunProcesses(dir, { waitMs: 1_000, log: (l) => lines.push(l) }), []);
     assert.ok(running(other.pid!));
+    // #1180: the skip is said, so a BFF left running shows why in the run's output.
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, new RegExp(`skipping listed process ${other.pid}: `));
   } finally {
     other.kill("SIGKILL");
   }

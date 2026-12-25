@@ -29,7 +29,7 @@ import { pathToFileURL } from "node:url";
 import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { childListens, startOnFreePort } from "../support/port-clash.ts";
-import { runEndCheck } from "../../src/bdd/run-end-check.ts";
+import { runEndCheck, type RunEnd } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { tryWaitFor } from "../../src/testing/wait.ts";
 import { answers } from "./pbi-288.steps.ts";
@@ -51,6 +51,7 @@ type Kind =
   | "fails-starting"
   | "two"
   | "waits"
+  | "stubborn-waits"
   | "comes-next";
 
 type Practice = { name: string; kind: Kind };
@@ -86,6 +87,8 @@ type Ctx = {
   dirs: string[];
   pids: number[];
   children: ChildProcess[];
+  /** Settings another item's steps add to the environment of the BDD run `npm run bdd` starts (#1180). */
+  env?: NodeJS.ProcessEnv;
   /** The BDD runs the scenario started, as nested runs (#661). */
   nested: NestedRun[];
 };
@@ -366,6 +369,9 @@ function practiceText(p: Practice): string {
     case "waits":
       steps.push('Given the PBI 468 practice scenario starts a "plain" BFF', "When the PBI 468 practice scenario waits", ok);
       break;
+    case "stubborn-waits":
+      steps.push('Given the PBI 468 practice scenario starts a "stubborn" BFF', "When the PBI 468 practice scenario waits", ok);
+      break;
     case "comes-next":
       steps.push("When the PBI 468 practice scenario records the running processes", ok);
       break;
@@ -645,8 +651,11 @@ Given("one practice scenario fails on its last step", function () {
   setFirstKind(this, "fails");
 });
 
+// In a run whose practice scenarios wait (#1180), the first one starts a stubborn BFF and waits too.
 Given("one practice scenario's BFF keeps running when it is asked to stop", function () {
-  setFirstKind(this, "stubborn");
+  const first = ctx(this).practices[0];
+  if (first?.kind === "waits") first.kind = "stubborn-waits";
+  else setFirstKind(this, "stubborn");
 });
 
 Given("one practice scenario runs a step that times out", function () {
@@ -661,6 +670,7 @@ function startBddRun(world: object): Live {
   const env = cleanEnv();
   env.PBI468_RECORDS = records;
   env.BDD_WORKERS = String(c.workers ?? 2);
+  Object.assign(env, c.env);
   return launch(c, dir, [join(dir, "scripts", "bdd.ts"), "--format", "progress", "--force-exit", feature], env);
 }
 
@@ -727,9 +737,10 @@ function runBffs(world: object): BffRecord[] {
   return list;
 }
 
+// The check for leftover BFFs (src/bdd/run-end-check.ts), whose message says how the run ended and what it last printed (#1180).
 Then("no BFF process the run started is still running", function () {
-  const left = runBffs(this).filter((b) => running(b.pid));
-  assert.equal(left.length, 0, `${left.length} BFFs the run started still run: ${left.map((b) => `${b.pid} on port ${b.port}, of "${b.scenario}"`).join("; ")}`);
+  const failure = runEndCheck(runBffs(this), running, runEnd(lastRun(this)));
+  assert.equal(failure, undefined, failure ?? "");
 });
 
 Then("every port a BFF in the run listened on is free", async function () {
@@ -773,5 +784,10 @@ Then("the BFF the test started itself is still running and answering on its port
  * the run still running, which would still hold its port, and names it (src/bdd/run-end-check.ts).
  */
 export async function portCheck(world: object): Promise<string | undefined> {
-  return runEndCheck(runBffs(world), running);
+  return runEndCheck(runBffs(world), running, runEnd(lastRun(world)));
+}
+
+/** How `run` ended and what it printed, as the check for leftover BFFs is given it. */
+export function runEnd(run: Run): RunEnd {
+  return { status: run.status, signal: run.signal, output: run.out };
 }

@@ -1,11 +1,11 @@
 @pbi-712 @db
 Feature: A Start now item starts at once, over the WIP limit if every slot is taken, and the factory then comes back down to the cap
   Start now (PBI 265) puts an item ahead of every other item, but today it still waits for a free slot under
-  current WIP, and it waits behind the brake that holds new work back while the waiting count is at
-  review_capacity. An operator who presses Start now wants the item running now, not after the next cell ends.
+  current WIP, and it waits behind review capacity, which holds new work back while the factory's open PRs are at
+  review capacity. An operator who presses Start now wants the item running now, not after the next cell ends.
   With this item, the scheduler claims a claimable Start now item on its next tick even when every WIP slot is
-  taken, in a cell over the limit, and it stops no running cell to make room. The waiting-count brake doesn't
-  hold it back either. Current WIP itself doesn't change. The Start now item counts among the items in flight,
+  taken, in a cell over the limit, and it stops no running cell to make room. Review capacity doesn't hold a
+  Start now item back either. Current WIP itself doesn't change. The Start now item counts among the items in flight,
   so once the factory is over the cap, no item without Start now is claimed until fewer items are in flight
   than current WIP.
   Start now still gets an item past nothing else. The scheduler claims no Start now item while the factory
@@ -20,10 +20,13 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
   has an active Start now override that an operator set with a reason. Every scenario needs Postgres, which
   each test starts for itself, so cells and CI both run them. The board, GitHub, CI and the cells are fakes.
   Items have the same priority, no labels other than the factory's own, no dependencies and no open PR, and
-  no item waits on a person, unless a scenario says otherwise. The review capacity is 3.
+  no item waits for an answer, unless a scenario says otherwise. The review capacity is 3.
+  An "open factory PR" is #711's: a pull request the factory opened for an item's run that hasn't merged or closed.
+  Since #711 review capacity counts the factory's open PRs, and an unanswered sign-off or question isn't counted.
+  A setup step that leaves open factory PRs says so, and says how many.
   Since #897 the slot kept for a PR waiting on a reviewer is lent to the next item in claim order, though at review
-  capacity never to an item whose run resumes at open-pr. So in the scenarios here where the waiting count is at
-  review capacity, the item without Start now resumes at open-pr, and only review capacity holds it back.
+  capacity never to an item whose run resumes at open-pr. So in the scenarios here where the factory's open PRs are
+  at review capacity, the item without Start now resumes at open-pr, and only review capacity holds it back.
 
   Background:
     Given the control plane is running with a fake board
@@ -284,11 +287,9 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
         | the factory is paused for usage | the factory is paused for usage until an hour from now            | "octo" clears the usage pause, giving the reason "limit raised"  |
 
     @ac-6
-    Scenario: While the kill switch is on, the Start now item isn't claimed, and once it's off the item is claimed past the brake
+    Scenario: While the kill switch is on, the Start now item isn't claimed, and once it's off the item is claimed past review capacity
       Given current WIP is 2
-      And item "N" waits for an unanswered question
-      And item "X" waits for an unanswered sign-off
-      And item "R" is in review
+      And 3 items have open factory PRs, waiting on a reviewer
       And item "C" is Queued and marked Start now
       And an operator turns on the kill switch
       When the scheduler ticks
@@ -336,12 +337,12 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
       Then item "S" is "InProgress"
       And items "A", "B", "BUG" and "S" are in flight
 
-  Rule: The waiting-count brake doesn't hold a Start now item back
+  Rule: Review capacity doesn't hold a Start now item back
 
     @ac-8
-    Scenario Outline: With <waiting> items waiting on a person, a Start now item is claimed and an item about to open a PR without it isn't
+    Scenario Outline: With <open> open factory PRs, at or over review capacity, a Start now item is claimed and an item about to open a PR without it isn't
       Given current WIP is 2
-      And <waiting> items wait on a person: unanswered sign-offs, unanswered questions or PRs in review
+      And <open> items have open factory PRs, waiting on a reviewer
       And item "B" is Queued without Start now, first on the board, its run resuming at open-pr
       And item "S" is Queued and marked Start now
       When the scheduler ticks
@@ -350,18 +351,16 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
       And item "B" is "Queued"
 
       Examples:
-        | waiting |
-        | 3       |
-        | 4       |
+        | open |
+        | 3    |
+        | 4    |
 
     @ac-8
-    Scenario: With the waiting count at review capacity and every slot taken, a Start now item is claimed in a slot over the limit
+    Scenario: With the factory's open PRs at review capacity and every slot taken, a Start now item is claimed in a slot over the limit
       Given current WIP is 2
       And item "A" is running in cell "cell-a" with a live lease, without Start now
       And item "B" is running in cell "cell-b" with a live lease, without Start now
-      And item "N" waits for an unanswered question
-      And item "X" waits for an unanswered sign-off
-      And item "R" is in review
+      And 3 items have open factory PRs, waiting on a reviewer
       And item "S" is Queued and marked Start now
       When the scheduler ticks
       Then a cell starts for item "S"
@@ -369,9 +368,9 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
       And current WIP is still 2
 
     @ac-8
-    Scenario: An item given Start now while the brake is on is claimed on the next tick
+    Scenario: An item given Start now while the factory's open PRs are at review capacity is claimed on the next tick
       Given current WIP is 2
-      And 3 items wait on a person: unanswered sign-offs, unanswered questions or PRs in review
+      And 3 items have open factory PRs, waiting on a reviewer
       And item "S" is Queued, its run resuming at open-pr
       When the scheduler ticks
       Then item "S" is "Queued"

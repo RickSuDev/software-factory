@@ -48,6 +48,7 @@ import { viaBff } from "./pbi-19.steps.ts";
 import { all, banners, floorModule, parse, section, text, type El } from "./pbi-279.steps.ts";
 import { finalStage, setPriority } from "./pbi-320.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { pbi964 } from "./pbi-964.steps.ts";
 import { bugLabel as bugLabel564, isPbi564 } from "./pbi-564.steps.ts";
 
 const REPO = "octo/repo";
@@ -405,6 +406,8 @@ Given(re(`item ([0-9]+)'s last agent message is "([^"]*)"`), async function (n: 
 });
 
 Given(re(`item ([0-9]+) is Queued`), async function (n: string) {
+  // #964 says it as a Then, of an item its scenario set up in Needs input.
+  if (pbi964.db(this)) return pbi964.isQueued(this, Number(n));
   await newItem(this, n, "Queued");
 });
 

@@ -29,6 +29,7 @@ import { transitionItem } from "../../src/store/items.ts";
 import { readActivityFromApi } from "./pbi-105.steps.ts";
 import { apiPort, bearer, body, call, ctx as pbi284, itemId, reply, validToken } from "./pbi-284.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { tryWaitFor } from "../../src/testing/wait.ts";
 
 const DAY = 86_400_000;
 
@@ -201,7 +202,7 @@ Then("{string}'s stream delivers that event", long, async function (name: string
   const s = stream(c, name);
   const want = c.event;
   const has = () => delivered(s).some((e) => (e as { id?: unknown }).id === want.id && (e as { itemId?: unknown }).itemId === want.itemId);
-  for (let waited = 0; !has() && waited < 5_000; waited += 50) await sleep(50);
+  await tryWaitFor(`"${name}"'s stream delivers event ${want.id}`, has);
   assert.ok(has(), `"${name}"'s stream didn't deliver event ${want.id}: ${s.data.slice(0, 500)}`);
 });
 
@@ -213,7 +214,7 @@ Then("{string}'s stream is still open", long, async function (name: string) {
 
 async function endedByApi(c: Ctx, name: string, which: "first" | "last"): Promise<void> {
   const s = stream(c, name, which);
-  for (let waited = 0; s.ended === undefined && waited < 5_000; waited += 50) await sleep(50);
+  await tryWaitFor(`"${name}"'s stream ends`, () => s.ended !== undefined);
   assert.equal(s.ended, "end", `"${name}"'s ${which === "first" ? "first " : ""}stream ${s.ended ? "failed" : "is still open"}`);
 }
 

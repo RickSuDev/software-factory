@@ -6,28 +6,42 @@ import assert from "node:assert/strict";
 import { REPO, startFactory, type Factory } from "../../src/e2e.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
-type Ctx = { f: Factory; items: Map<string, string>; current: string; mergeSha: string | null };
+// #1207: `failure` holds what the step that takes the item through Red, Green and its pull request threw. Every later
+// step rethrows it, unless a step that checks the failure has seen it first.
+export type Ctx = { f: Factory; items: Map<string, string>; current: string; mergeSha: string | null; failure?: { error: unknown; seen: boolean } };
 
-function ctx(world: object): Ctx {
+/** The scenario's walking skeleton, as the steps that don't expect a failure read it. */
+export function ctx(world: object): Ctx {
   const c = (world as { pbi21?: Ctx }).pbi21;
   assert.ok(c, "the factory didn't start");
+  if (c.failure && !c.failure.seen) throw c.failure.error;
   return c;
 }
-const ext = (c: Ctx, title: string) => {
+/** #1207: what the step that takes the item through Red, Green and its pull request threw, marked as seen. */
+export function failure(world: object): unknown {
+  const c = (world as { pbi21?: Ctx }).pbi21;
+  assert.ok(c, "the factory didn't start");
+  if (!c.failure) return undefined;
+  c.failure.seen = true;
+  return c.failure.error;
+}
+export const ext = (c: Ctx, title: string) => {
   const id = c.items.get(title);
   assert.ok(id, `no item "${title}"`);
   return id;
 };
 
-Before({ tags: "@pbi-21", ...long }, async function () {
+Before({ tags: "@pbi-21 or @pbi-1207", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
   await d.pool.query("update wip_policy set usage_paused_until = null");
 });
 
-After({ tags: "@pbi-21", ...long }, async function () {
-  await (this as { pbi21?: Ctx }).pbi21?.f.stop();
+After({ tags: "@pbi-21 or @pbi-1207", ...long }, async function () {
+  const c = (this as { pbi21?: Ctx }).pbi21;
+  await c?.f.stop();
+  if (c?.failure && !c.failure.seen) throw c.failure.error;
 });
 
 Given("a fake backlog, and a fake repo whose only policy files are .factory\\/config.yml and .factory\\/dod.md", long, async function () {
@@ -48,7 +62,7 @@ Given("CI on the fake repo goes red for the merge commit", function () {
   ctx(this).f.ci.redOnMerge = true;
 });
 
-async function addItem(c: Ctx, title: string, n: number) {
+export async function addItem(c: Ctx, title: string, n: number) {
   const id = await c.f.addItem(title, Array.from({ length: n }, (_, i) => `${title} criterion ${i + 1}`));
   c.items.set(title, id);
   c.current = id;
@@ -62,10 +76,19 @@ Given("a labelled item {string} with one acceptance criterion", long, async func
   await addItem(ctx(this), title, 1);
 });
 
-// Readiness is one poll, and each later stage is one scheduler tick, which waits for the cell it started.
-async function throughSpecify(c: Ctx) {
+// Readiness is one poll, and each later stage is one scheduler tick, which waits for the cell it started. #1207: a
+// stage that claims the item goes through `advance`, which keeps ticking until a tick claims it, since a claim skips a
+// row another connection holds locked. The tick after a merge claims nothing: it reads CI on the merge commit, and
+// that waits for a locked row instead of skipping it, so one tick is enough.
+export async function throughSpecify(c: Ctx) {
   await c.f.poll();
-  await c.f.tick();
+  await c.f.advance(c.current);
+}
+/** #1207: takes the signed-off item to its pull request, and fails, naming the item's state, when none is open. */
+async function throughPr(c: Ctx) {
+  await c.f.advance(c.current);
+  const open = c.f.host.prs.some((p) => p.open && p.branch.startsWith(`factory/pbi-${c.current}-`));
+  assert.ok(open, `item ${c.current} has no open pull request; it is ${await c.f.state(c.current)}`);
 }
 async function merge(c: Ctx) {
   c.mergeSha = await c.f.merge(c.current);
@@ -86,8 +109,14 @@ When("the product owner comments {string} on the item", long, async function (bo
   await c.f.commentOnItem(c.current, body);
 });
 
+// #1207: it keeps ticking until the item is claimed. What it throws, the next step rethrows, unless that step checks it.
 When("the factory takes the item through Red, Green and its pull request", long, async function () {
-  await ctx(this).f.tick();
+  const c = ctx(this);
+  try {
+    await throughPr(c);
+  } catch (error) {
+    c.failure = { error, seen: false };
+  }
 });
 
 When("a trusted reviewer requests changes on the pull request", long, async function () {
@@ -96,7 +125,8 @@ When("a trusted reviewer requests changes on the pull request", long, async func
 });
 
 When("the factory addresses the requested changes", long, async function () {
-  await ctx(this).f.tick();
+  const c = ctx(this);
+  await c.f.advance(c.current);
 });
 
 When("a person merges the pull request", long, async function () {
@@ -108,7 +138,7 @@ Given("the item {string} went from Eligible to Done, and its scenarios are on ma
   await addItem(c, title, 2);
   await throughSpecify(c);
   await c.f.approveInRunDetail(c.current);
-  await c.f.tick();
+  await throughPr(c);
   await merge(c);
   assert.equal(await c.f.state(c.current), "Done", `states so far: ${(await c.f.states(c.current)).join(" > ")}`);
 });
@@ -118,7 +148,7 @@ When("the factory takes {string} through readiness, Specify, sign-off, Red, Gree
   c.current = ext(c, title);
   await throughSpecify(c);
   await c.f.approveInRunDetail(c.current);
-  await c.f.tick();
+  await throughPr(c);
   await merge(c);
 });
 

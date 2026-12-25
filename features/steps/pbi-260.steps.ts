@@ -30,6 +30,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
+import { ownErrors } from "../../src/bdd/own-errors.ts";
 import { tick, type TickResult } from "../../src/scheduler/scheduler.ts";
 import { nextUp } from "../../src/store/items.ts";
 import { setOverride } from "../../src/store/overrides.ts";
@@ -317,29 +318,19 @@ Given("the poller has run once", long, async function () {
 
 /**
  * Runs one tick and returns what it did, with the errors its steps logged. `tick` runs each step through `isolated`,
- * which logs a failure instead of throwing, so the errors are caught off `console.error` while the tick runs.
+ * which logs a failure instead of throwing, so the errors are caught off `console.error` while the tick runs: only those
+ * the tick logs itself, so a leftover timer elsewhere in the test process logging on its own fails nothing (#1194).
  */
 async function schedulerTick(world: object): Promise<{ result: TickResult; errors: string[] }> {
   const c = pollCtx(world);
   const m = ctx(world);
   m.started = [];
   const adapter = c.fake!.adapter;
-  const errors: string[] = [];
-  const logError = console.error;
-  console.error = (...args: unknown[]) => {
-    errors.push(args.map((a) => (a instanceof Error ? a.stack ?? a.message : String(a))).join(" "));
-    logError(...args);
-  };
-  try {
-    const result = await tick({
-      pool: pool(), now: m.clock ?? new Date(), killFlag: false, repoHost: c.host!, backlogFor: () => adapter,
-      secret: "pbi-260-secret", controlUrl: "http://control.test:7400", sopVersion: "default@1",
-      launcher: { start: async (env) => (m.started.push(env), `exec-${m.started.length}`), stop: async () => {} },
-    });
-    return { result, errors };
-  } finally {
-    console.error = logError;
-  }
+  return ownErrors(() => tick({
+    pool: pool(), now: m.clock ?? new Date(), killFlag: false, repoHost: c.host!, backlogFor: () => adapter,
+    secret: "pbi-260-secret", controlUrl: "http://control.test:7400", sopVersion: "default@1",
+    launcher: { start: async (env) => (m.started.push(env), `exec-${m.started.length}`), stop: async () => {} },
+  }));
 }
 
 When("the scheduler runs once", long, async function () {

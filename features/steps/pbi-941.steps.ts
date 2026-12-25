@@ -60,9 +60,11 @@ import { next, type ItemEvent } from "../../src/core/states.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, newPass, type Ctx as ReviewCtx } from "./pbi-128.steps.ts";
 import { ctx as ci292, shaOf } from "./pbi-292.steps.ts";
-import { nextClaim, runNextClaim, type Answered } from "./pbi-423.steps.ts";
+import { nextClaim, noNextClaim, runNextClaim, type Answered } from "./pbi-423.steps.ts";
 import { mine as mine515 } from "./pbi-515.steps.ts";
 import { pbi809 } from "./pbi-809.steps.ts";
+import { pbi1102 } from "./pbi-1102.steps.ts";
+import { pbi964 } from "./pbi-964.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const REPO = "acme/app";
@@ -98,6 +100,10 @@ type Mine = {
   /** Item 942's run, in a world of its own, in the scenario that claims two items. */
   others: { n: number; pr: number; world: World }[];
   ran: boolean;
+  /** #964: the factory, not a person, answered the question, and gave this text, or none at all (null). */
+  factoryAnswer?: string | null;
+  /** #964: the calls the claim that asked the question made. */
+  askingCalls?: Call[];
 };
 
 type World = { pbi941?: Mine; pbi18?: CellCtx; pbi128?: ReviewCtx };
@@ -285,6 +291,8 @@ Given("the PR addresser's fix {string} was pushed at pr-review", function (name:
 });
 
 Given(/^the (open-pr|address|green) stage pushed the commit "([^"]+)"$/, function (stage: Stage, name: string) {
+  // #964's scenarios set up no run in their Background: the run is this file's, with its PR in review.
+  if (pbi964.active(this) && !(this as World).pbi18) pbi964.setUpRun(this);
   if (stage === "address") personThreadFixed(this, "Why not use the tax table?");
   asks(this, stage, name);
 });
@@ -329,22 +337,32 @@ function askedAbout(world: object, stage: string, name: string) {
   const started = run.calls.filter((x) => x.route === "/stage" && x.body.status === "started").at(-1);
   assert.equal(started?.body.stageId, stage, `the claim asked the question at ${started?.body.stageId}, not ${stage}`);
   m.question = { stage, label: name, sha: s };
+  m.askingCalls = [...run.calls];
+}
+
+/** Runs the claim that waits on CI on the commit `name` names until it asks the pending-CI question at `at`. */
+async function waitsPastTheCap(world: object, name: string, at: string | undefined) {
+  const m = mine(world);
+  assert.equal(m.asking?.label, name, `no step said which stage pushed "${name}"`);
+  assert.equal(at ?? "pr-review", m.asking!.stage, `"${name}" was pushed at ${m.asking!.stage}`);
+  await askingClaim(world, m.labels.get("b4se001") ?? null);
+  askedAbout(world, m.asking!.stage, name);
 }
 
 Given(/^CI on "([^"]+)" stayed pending for (\d+) minutes, and the item moved to Needs input(?: at (open-pr|address|green))? with the pending-CI question about "([^"]+)"$/, LONG,
   async function (name: string, minutes: string, at: string | undefined, about: string) {
+    // #1102's runs ask it in claims of their own.
+    if (pbi1102.active(this)) return pbi1102.pendingCiQuestion(this, name);
     assert.equal(name, about);
     assert.equal(Number(minutes), 60, "the pending-CI question is asked after 60 minutes");
-    const m = mine(this);
-    assert.equal(m.asking?.label, name, `no step said which stage pushed "${name}"`);
-    assert.equal(at ?? "pr-review", m.asking!.stage, `"${name}" was pushed at ${m.asking!.stage}`);
-    await askingClaim(this, m.labels.get("b4se001") ?? null);
-    askedAbout(this, m.asking!.stage, name);
+    await waitsPastTheCap(this, name, at);
   });
 
 // ---- how CI on the commit ended ----
 
 Given("CI then passed on {string}", function (name: string) {
+  // #964's @db scenarios read CI on the commit through the poller's fake repo host.
+  if (pbi964.db(this)) return pbi964.ciPassed(this, name);
   const w = worldOf(this, name);
   mine(w).ci.set(sha(this, name), { status: "passed", check: "ci", url: PASSED_URL, tests: [] });
 });
@@ -394,6 +412,9 @@ function answers(world: object) {
 async function claimAgain(world: object, stage: string) {
   const m = mine(world);
   assert.ok(m.question, "the item never asked the pending-CI question");
+  // #964: the factory gave no answer, so the item still waits on the question and no claim follows. The Thens about
+  // the next claim say so.
+  if (m.factoryAnswer === null) return noNextClaim(world, `no next claim ran from ${stage}: the factory gave no answer to the pending-CI question, so the item still waits on it`);
   assert.ok(m.answer, "nobody answered the item's question");
   assert.equal(stage, m.question.stage, `the item asked its question at ${m.question.stage}`);
   install(world);
@@ -436,6 +457,32 @@ export const pbi941 = {
   async claimOthers(world: object, stage: string) {
     for (const o of mine(world).others) await claimAgain(o.world, stage);
   },
+  /** #964: the claim that asks the pending-CI question, whatever the cap. */
+  waitsPastTheCap,
+  /** #964: how CI on a commit this file labelled ended, with the check that failed and no failing test named. */
+  ciEnded(world: object, name: string, status: "passed" | "failed", check: string) {
+    const w = worldOf(world, name);
+    mine(w).ci.set(sha(world, name), { status, check, url: status === "passed" ? PASSED_URL : RUNNING_URL, tests: [] });
+  },
+  /** #964: the factory's own answer, given at the clock's time then, or none when `text` is null. */
+  factoryAnswers(world: object, text: string | null) {
+    const m = mine(world);
+    assert.ok(m.question, "the item never asked the pending-CI question");
+    m.factoryAnswer = text;
+    m.answer = text === null ? null : { decision: { kind: "answer", text }, at: new Date(m.t) };
+  },
+  /** #964: the question the claim that asked it asked, and the calls that claim made. */
+  asked(world: object): { stage: string; sha: string; calls: Call[] } {
+    const m = mine(world);
+    assert.ok(m.question && m.askingCalls, "the item never asked the pending-CI question");
+    return { stage: m.question.stage, sha: m.question.sha, calls: m.askingCalls };
+  },
+  /** #964: PBI 128's agent calls in the next claim. */
+  agentCallsInNextClaim(world: object) {
+    calls(world);
+    return pr128(world).agentCalls.slice(mine(world).agentCallsBefore);
+  },
+  sha,
 };
 
 // ---- Thens ----

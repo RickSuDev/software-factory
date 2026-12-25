@@ -1,15 +1,15 @@
 // PBI 960: the running factory as the worker sees itself, which the live evidence check reads. The commit it runs is
 // its checkout's HEAD, which it has run since the process started. Its output is every line the process wrote to
-// stdout or stderr since src/worker/process-output.ts loaded, kept in memory up to OUTPUT_MAX lines. Its API answers
-// come from `api`, which the worker builds as the API's own app in its process (src/api/main.ts's viewerApi), so
-// they're the answers of the commit it runs.
+// stdout or stderr since src/worker/process-output.ts loaded, kept in memory: its first OUTPUT_FIRST lines and its
+// newest OUTPUT_MAX (PBI 1128). Its API answers come from `api`, which the worker builds as the API's own app in its
+// process (src/api/main.ts's viewerApi), so they're the answers of the commit it runs.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { OutputLine, RunningFactory } from "../scheduler/live-evidence.ts";
 import { processOutput, processStartedAt } from "./process-output.ts";
 import { teeLines } from "./tee-lines.ts";
 
-export { OUTPUT_MAX, teeLines } from "./tee-lines.ts";
+export { OUTPUT_FIRST, OUTPUT_MAX, teeLines } from "./tee-lines.ts";
 
 const run = promisify(execFile);
 

@@ -28,9 +28,9 @@
 // The @local scenarios run `npm run bdd` in a scratch copy of the repo, so their runs never write over this run's
 // reports/bdd.ndjson. The programs that hold ports are TCP servers in this process, which count each connection.
 import { After, Given, Then, When } from "@cucumber/cucumber";
+import { startNestedRun } from "../../src/bdd/nested-runs.ts";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -114,33 +114,23 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 // ---- running a command ----
 
 /**
- * Runs `command` in a process group of its own, so the time limit kills everything it started (cucumber-js under npm
- * included), and not npm alone.
+ * Runs a nested run of `command`, in a child process with the harness's heap cap (#661), in a process group of its own,
+ * so the time limit kills everything it started (cucumber-js under npm included), and not npm alone.
  */
-export function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Output> {
-  return new Promise((resolve, reject) => {
-    const began = Date.now();
-    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-    const out: string[] = [];
-    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
-    let stopped = false;
-    const timer = setTimeout(() => {
-      stopped = true;
-      try {
-        process.kill(-child.pid!, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    }, timeoutMs);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (status) => {
-      clearTimeout(timer);
-      resolve({ status, out: out.join(""), stopped, ms: Date.now() - began });
-    });
-  });
+export async function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<Output> {
+  const began = Date.now();
+  const nested = startNestedRun({ command, args, cwd, env, detached: true });
+  let stopped = false;
+  const timer = setTimeout(() => {
+    stopped = true;
+    nested.kill("SIGKILL", { group: true });
+  }, timeoutMs);
+  try {
+    const { code, out } = await nested.ended;
+    return { status: code, out, stopped, ms: Date.now() - began };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const tail = (out: string) => out.split("\n").slice(-30).join("\n");

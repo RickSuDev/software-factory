@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BACK_ON_BOARD, basePassedAnswer, CI_BACK_TO_GREEN, CI_TO_GREEN_SINCE, offBoardQuestion, olderCiFailedQuestion, onlyCiFailures } from "./questions.ts";
+import type { CellApi } from "../cell/api-client.ts";
+import { cancelledCiQuestion, pendingCiQuestion } from "../cell/ci-cap.ts";
+import { BACK_ON_BOARD, basePassedAnswer, CI_BACK_TO_GREEN, CI_TO_GREEN_SINCE, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion, onlyCiFailures, pendingCiAnswer, pendingCiShaOf } from "./questions.ts";
 
 test("an \"Address failed\" question naming one CI failure is one the factory answers (PBI 317)", () => {
   assert.equal(onlyCiFailures("Address failed:\n- CI failed on m3rge01"), true);
@@ -47,4 +49,25 @@ test("the off-board question says the item left the board with its issue open an
 
 test("the factory's answer once the item is back on the board says so (PBI 583)", () => {
   assert.match(BACK_ON_BOARD, /back on the board/);
+});
+
+test("the factory's answer to the pending-CI question names the commit and how CI ended there (#964)", () => {
+  const passed = pendingCiAnswer("c0ffee1", "passed");
+  const failed = pendingCiAnswer("c0ffee1", "failed");
+  assert.match(passed, /^CI passed on c0ffee1\b/);
+  assert.doesNotMatch(passed, /\bCI\b(?: on \S+)? failed\b/);
+  assert.match(failed, /^CI failed on c0ffee1\b/);
+  assert.match(failed, /Green/);
+  assert.doesNotMatch(failed, /\bCI\b(?: on \S+)? passed\b/);
+});
+
+test("the commit a pending-CI question names is read from its body, whatever cap it was asked under (#964)", async () => {
+  const api = { pendingChecks: async () => ["ci"] } as unknown as CellApi;
+  for (const minutes of [60, 90]) {
+    const body = await pendingCiQuestion(api, "c0ffee1", minutes * 60_000, minutes * 60_000);
+    assert.equal(pendingCiShaOf(body!), "c0ffee1");
+  }
+  assert.equal(pendingCiShaOf(cancelledCiQuestion("c0ffee1", 60 * 60_000)!), null);
+  assert.equal(pendingCiShaOf("Which currency should totals round in?"), null);
+  assert.equal(pendingCiShaOf(NO_REVIEW_TEXT), null);
 });

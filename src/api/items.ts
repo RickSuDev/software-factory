@@ -60,6 +60,7 @@ async function rewriteDiff(pool: pg.Pool, id: string, canAccept: boolean) {
 export async function itemDetail(
   pool: pg.Pool, id: string, canOperate: boolean, now: Date, readBlob?: (path: string) => Promise<string | null>,
   viewer: { owner: boolean; productOwner: boolean; acceptsRewrites?: boolean } = { owner: false, productOwner: false },
+  repoHost?: Parameters<typeof itemStanding>[5],
 ) {
   const item = (await pool.query("select id, external_id, title, state, held from item where id = $1", [id])).rows[0];
   if (!item) return null;
@@ -115,6 +116,6 @@ export async function itemDetail(
     rewrite: item.state === "NotReady" ? await rewriteDiff(pool, id, viewer.owner && !!viewer.acceptsRewrites) : null,
     // PBI 453: the item's Retro, pending until it has run, with the PBI each improvement was filed as or commented on.
     retro: await retroView(pool, id),
-    ...(await itemStanding(pool, id, item.state, canOperate)),
+    ...(await itemStanding(pool, id, item.state, canOperate, now, repoHost)),
   };
 }

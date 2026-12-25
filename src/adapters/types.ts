@@ -128,7 +128,12 @@ export type ChangeCause =
   | { kind: "thread_comment"; threadId: string; author: string; body: string; submittedAt: string }
   | { kind: "not_mergeable" }
   /** PBI 235: CI failed on `sha`, the head of the PR, with each failed check, its URL and the tests it names as failing. */
-  | { kind: "ci_failed"; sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
+  | { kind: "ci_failed"; sha: string; checks: { name: string; url: string; failingTests: string[] }[] }
+  /**
+   * #1073: the merge check `check` failed twice on `sha`, GitHub's merge of the PR's head `headSha` into `baseSha`, the
+   * tip of `base`, with `output`. The item goes back to Queued at green, and its next claim merges the base.
+   */
+  | { kind: "merge_check_failed"; check: string; sha: string; headSha: string; baseSha: string; base: string; output: string };
 
 /** The newest of `causes` by `submittedAt`. On a tie a thread comment wins, since it holds the text the review asked with. */
 export function newestCause<T extends { kind: string; submittedAt: string }>(causes: T[]): T | null {
@@ -234,6 +239,11 @@ export type CiCheck = {
   name: string; conclusion: "success" | "failure" | "pending" | "cancelled"; url: string;
   /** PBI 292: the tests a failed check names as failing, when its run reports them. Empty or absent when it names none. */
   failingTests?: string[];
+  /**
+   * #1065: a failed check whose log the factory couldn't read, because the host refused it or the check isn't one
+   * whose log the factory reads, so its naming no failing test says nothing about whether one failed.
+   */
+  logUnread?: true;
   /**
    * PBI 233: when the check's run finished, as an ISO time, when the host says. A check another app re-runs on request
    * may finish again under the same run and URL, so only this tells its re-run apart from the run before.
@@ -368,6 +378,23 @@ export interface RepoHost {
   checkLog(repo: string, sha: string, check: string): Promise<string | null>;
   /** PBI 255: the commit's first parent, which for a merge onto `main` is the main commit it was merged onto. Null for a root commit. */
   firstParent(repo: string, sha: string): Promise<string | null>;
+  /** #1073: whether commit `sha` holds commit `ancestor` in its history. A commit holds itself. */
+  holdsCommit?(repo: string, sha: string, ancestor: string): Promise<boolean>;
+  /**
+   * #1073: points `branch` at `baseSha`, creating it when it doesn't exist, then merges `headSha` into it through the
+   * host's API, and answers the merge commit, whose parents are `baseSha` and `headSha` even when the base already holds
+   * the head. Only `branch` moves: the branch `headSha` came from is left as it is.
+   */
+  mergeIntoBranch?(p: { repo: string; branch: string; baseSha: string; headSha: string }): Promise<string>;
+  /**
+   * #1073: the tip of `branch` and, when that tip is a merge, the base and the head it merged, with the two null for a
+   * tip that is no merge. Null when the branch doesn't exist.
+   */
+  branchMerge?(repo: string, branch: string): Promise<{ sha: string; baseSha: string | null; headSha: string | null } | null>;
+  /** #1073: deletes `branch`. Deleting one that doesn't exist changes nothing. */
+  deleteBranch?(repo: string, branch: string): Promise<void>;
+  /** #1073: how many times the check named `check` has run on `sha`, its re-runs included. 0 when it never reported. */
+  checkAttempts?(repo: string, sha: string, check: string): Promise<number>;
 }
 
 /**

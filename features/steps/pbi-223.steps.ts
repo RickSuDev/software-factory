@@ -175,8 +175,11 @@ Given("the worker's environment points cells at {string}", function (url: string
 
 /** What PBI 466's scenarios hook into the step that starts the scenario's egress proxy. */
 export type ProxyHooks = {
-  /** Runs with each port the step picks for the proxy, after the pick and before the proxy starts on it. */
-  picked?: (port: number) => Promise<void>;
+  /**
+   * Runs with each port the step picks for the proxy, after the pick and before the proxy starts on it. When it gives
+   * back a port, the step starts the proxy there instead: the port a scenario's stand-in took for itself (PBI 815).
+   */
+  picked?: (port: number) => Promise<number | void>;
   /** Runs once the step counts the proxy as up, with the port it counts it up on, before the step returns. */
   up?: (port: number) => Promise<void> | void;
   /** The file the step starts the proxy from, in place of src/scheduler/egress-proxy.mjs. */
@@ -208,8 +211,7 @@ export async function startScenarioProxy(world: object, a: number, b: number, ho
     name: "the egress proxy",
     pick: async () => {
       const port = await freePort();
-      await hooks.picked?.(port);
-      return port;
+      return (await hooks.picked?.(port)) ?? port;
     },
     start: (port) => {
       c.proxyPort = port;

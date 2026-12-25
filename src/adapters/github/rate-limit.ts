@@ -1,0 +1,364 @@
+// Pacing GitHub calls per installation from GitHub's rate-limit headers (#826). Every answer GitHub sends says how big
+// an installation's hourly budget is (x-ratelimit-limit), how much of it is left (x-ratelimit-remaining) and when it
+// fills up again (x-ratelimit-reset, in epoch seconds). A refusal, 403 or 429, may carry a retry-after in seconds, and
+// GitHub's secondary rate limit for bursts says so in its message.
+//
+// The tracker keeps what the answers said, by installation, on its own clock:
+// - backgroundHold: the board poll and the poller's and the scheduler's CI reads send nothing while it answers a hold,
+//   which it does once 10% or less of the budget is left, until the reset, and while a refusal or a retry-after stands.
+// - limitReached: the cell API sends nothing while it answers one, which it does only once GitHub has said the limit
+//   is reached (a refusal with nothing left, or a retry-after), until the reset or the retry-after time.
+// - hold: what a request through githubOctokit waits on before it goes. Its time doesn't count toward
+//   GITHUB_REQUEST_TIMEOUT_MS, which starts once the request goes to GitHub.
+// A refusal that names no time to wait, a 429 or the secondary rate limit's message without a retry-after, holds for a
+// minute, as GitHub's docs ask. hold waits out a hold of a minute or less. A longer one throws RateLimited and sends
+// nothing, since a request parked for an hour helps nobody and GitHub may ban an integration that keeps asking.
+// A refusal GitHub answers is thrown as RateLimited too, so every caller tests for one type. Any answer with a
+// retry-after is a refusal, and so is GraphQL's secondary rate limit, which may come back as a 200 with an error.
+//
+// A key is an installation's id, or `board:<login>` for the owner's board token (boardKey), which has a budget of its own.
+// A refusal's hold goes to the hold store as well, when the tracker has one, so the worker, the API and the cell API
+// each keep to a hold GitHub announced to any of them. Each learns the remaining count from its own answers.
+import { Octokit } from "@octokit/core";
+import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
+import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
+
+/** One of GitHub's answers, as the tracker reads it: its status, its headers and, for a refusal, its message. */
+export type RateLimitAnswer = {
+  status: number;
+  headers: Headers | Record<string, string | number | undefined>;
+  message?: string;
+};
+
+/** Why and until when the tracker holds an installation's requests back. */
+export type RateLimitHold = {
+  installation: string;
+  /** When requests may go again: the reset, or the retry-after time. */
+  until: Date;
+  /** What GitHub last said was left of the budget, and how big it is, when it said so. */
+  remaining: number | null;
+  limit: number | null;
+};
+
+/**
+ * The tracker and the installation a reader's GitHub calls go to, which the poll, the scheduler and the cell API take.
+ * `board` is the key of the owner's board token, when the board's calls go on it rather than the installation's.
+ */
+export type RateLimitScope = { limits: GitHubRateLimits; installation: string; board?: string };
+
+/** The tracker's key for the owner's board token of `login`, whose budget is the owner's, not an installation's. */
+export const boardKey = (login: string) => `board:${login}`;
+
+/** Where a refusal's hold is kept for every process to see (src/store/rate-holds.ts). */
+export type HoldStore = {
+  save(hold: RateLimitHold): Promise<void>;
+  /** The holds whose time is after `now`. */
+  load(now: Date): Promise<RateLimitHold[]>;
+};
+
+/** The error the cell API turns into its 503 naming the reset time, when GitHub's rate limit was reached. */
+export class RateLimited extends Error {
+  readonly hold: RateLimitHold;
+  constructor(hold: RateLimitHold) {
+    super(`GitHub's rate limit was reached for installation ${hold.installation}; it resets at ${hold.until.toISOString()}`);
+    this.name = "RateLimited";
+    this.hold = hold;
+  }
+}
+
+/** True for a RateLimited, by name too, so a copy from another module instance counts. */
+export function rateLimited(e: unknown): e is RateLimited {
+  return e instanceof RateLimited || (typeof e === "object" && e !== null && (e as { name?: unknown }).name === "RateLimited" && "hold" in e);
+}
+
+/**
+ * True when GitHub's answer refuses for its rate limit: a 429, any retry-after, the secondary rate limit's message at
+ * any status, or a 403 or a rate-limit message with nothing left.
+ */
+export function refusal(answer: RateLimitAnswer): boolean {
+  if (answer.status === 429 || header(answer.headers, "retry-after") !== null) return true;
+  if (/secondary rate limit/i.test(answer.message ?? "")) return true;
+  // GraphQL's primary limit may answer 200 with a rate-limit error and nothing left.
+  return num(header(answer.headers, "x-ratelimit-remaining")) === 0 && (answer.status === 403 || /rate limit/i.test(answer.message ?? ""));
+}
+
+/**
+ * What the tracker keeps of an installation's last answers. GitHub keeps a separate budget per resource, named by
+ * x-ratelimit-resource (REST's "core", "graphql", "search" ...), so each is kept apart: one resource's answer never
+ * overwrites another's count. A retry-after holds the whole installation.
+ */
+type Count = { limit: number | null; remaining: number; reset: Date | null };
+type Budget = { counts: Map<string, Count>; retryUntil: Date | null; shared: { remaining: number | null; limit: number | null } | null };
+
+/** Background reads hold once this share of the budget, or less, is left. */
+export const LOW_BUDGET_SHARE = 0.1;
+/** How long a refusal that names no time to wait holds requests, as GitHub's docs ask. */
+export const DEFAULT_RETRY_MS = 60_000;
+/** The longest hold `hold` waits out. A longer one throws RateLimited. */
+export const MAX_HOLD_MS = 60_000;
+/** How often the tracker reads the hold store again, at most. */
+export const SHARED_REFRESH_MS = 5_000;
+
+/** #826: the worker prints this as it starts, since a hold happens only when an installation runs low. */
+export const RATE_LIMIT_LINE =
+  "worker: GitHub calls are paced by each installation's rate limit, so the board poll and the CI reads hold back with 10% or less of it left, and the cell API answers 503 naming the reset once it is reached (#826)";
+
+const later = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : a ?? b);
+
+function header(headers: RateLimitAnswer["headers"], name: string): string | null {
+  const v = headers instanceof Headers ? headers.get(name) : headers[name];
+  return v === undefined || v === null || v === "" ? null : String(v);
+}
+
+function num(v: string | null): number | null {
+  if (v === null) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+export class GitHubRateLimits {
+  readonly now: () => Date;
+  readonly log: (line: string) => void;
+  readonly sleep: (ms: number) => Promise<void>;
+  private readonly budgets = new Map<string, Budget>();
+  /** The end of the last hold logged for each installation, so each hold is logged once. */
+  private readonly logged = new Map<string, number>();
+  private readonly store: HoldStore | null;
+  private refreshed = -Infinity;
+  private refreshing: Promise<void> | null = null;
+
+  /**
+   * `now` is the tracker's clock, the real one by default; `log` is where it says it holds an installation back; `sleep`
+   * is how `hold` waits; `store`, when set, shares each refusal's hold with the factory's other processes.
+   */
+  constructor(opts: { now?: () => Date; log?: (line: string) => void; sleep?: (ms: number) => Promise<void>; store?: HoldStore } = {}) {
+    this.now = opts.now ?? (() => new Date());
+    this.log = opts.log ?? ((line) => console.log(line));
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.store = opts.store ?? null;
+  }
+
+  private budget(key: string): Budget {
+    let b = this.budgets.get(key);
+    if (!b) this.budgets.set(key, (b = { counts: new Map<string, Count>(), retryUntil: null, shared: null }));
+    return b;
+  }
+
+  /**
+   * Learns the holds the factory's other processes were refused with, from the hold store, at most once every
+   * SHARED_REFRESH_MS. Without a store, or when the store can't be read, it keeps what it knows.
+   */
+  async refresh(): Promise<void> {
+    if (!this.store) return;
+    const now = this.now();
+    if (now.getTime() - this.refreshed < SHARED_REFRESH_MS) return;
+    this.refreshing ??= (async () => {
+      try {
+        for (const h of await this.store!.load(now)) {
+          const b = this.budget(h.installation);
+          if (b.retryUntil && b.retryUntil >= h.until) continue;
+          b.retryUntil = h.until;
+          b.shared = { remaining: h.remaining, limit: h.limit };
+        }
+        this.refreshed = now.getTime();
+      } catch (e) {
+        console.error("rate limit: reading the shared holds failed, so this process keeps to its own:", e);
+      } finally {
+        this.refreshing = null;
+      }
+    })();
+    await this.refreshing;
+  }
+
+  /**
+   * Refreshes from the hold store every SHARED_REFRESH_MS in the background, off every request's path, for a process
+   * with no loop of its own that refreshes. Answers the function that stops it.
+   */
+  share(): () => void {
+    if (!this.store) return () => {};
+    const timer = setInterval(() => void this.refresh(), SHARED_REFRESH_MS);
+    timer.unref();
+    void this.refresh();
+    return () => clearInterval(timer);
+  }
+
+  /** Learns from one of GitHub's answers on `installation`, as of now. */
+  record(installation: string, answer: RateLimitAnswer): void {
+    const now = this.now();
+    const b = this.budget(installation);
+    const limit = num(header(answer.headers, "x-ratelimit-limit"));
+    const remaining = num(header(answer.headers, "x-ratelimit-remaining"));
+    const reset = num(header(answer.headers, "x-ratelimit-reset"));
+    const resource = header(answer.headers, "x-ratelimit-resource") ?? "core";
+    const count = remaining === null ? null : { limit, remaining, reset: reset === null ? null : new Date(reset * 1000) };
+    if (count) b.counts.set(resource, count);
+    if (!refusal(answer)) return;
+    const retryAfter = num(header(answer.headers, "retry-after"));
+    if (retryAfter !== null) {
+      b.retryUntil = later(b.retryUntil, new Date(now.getTime() + retryAfter * 1000));
+    } else if (!(count?.remaining === 0 && count.reset && count.reset > now)) {
+      // A refusal that names no time to wait, nor a reset still to come, waits a minute.
+      b.retryUntil = later(b.retryUntil, new Date(now.getTime() + DEFAULT_RETRY_MS));
+    }
+    const hold = this.store ? this.reached(installation, b, now) : null;
+    if (hold) this.store!.save(hold).catch((e) => console.error(`rate limit: sharing ${installation}'s hold failed:`, e));
+  }
+
+  /** The hold background reads on `installation` keep to now, or null when they may go. Logs a new hold once. */
+  backgroundHold(installation: string): RateLimitHold | null {
+    const b = this.budgets.get(installation);
+    if (!b) return null;
+    const now = this.now();
+    const hold = this.reached(installation, b, now)
+      ?? this.latest(installation, b, now, (c) => c.limit !== null && c.limit > 0 && c.remaining <= c.limit * LOW_BUDGET_SHARE);
+    if (!hold) return null;
+    if (this.logged.get(installation) !== hold.until.getTime()) {
+      this.logged.set(installation, hold.until.getTime());
+      this.log(`rate limit: GitHub installation ${installation} has ${hold.remaining ?? "an unknown number of"} of ${hold.limit ?? "its"} requests left, so the board poll and the CI reads wait until ${hold.until.toISOString()}`);
+    }
+    return hold;
+  }
+
+  /** The hold every request on `installation` keeps to now, since GitHub said its limit was reached, or null. */
+  limitReached(installation: string): RateLimitHold | null {
+    const b = this.budgets.get(installation);
+    return b ? this.reached(installation, b, this.now()) : null;
+  }
+
+  /**
+   * Waits until a request on `installation` may go to GitHub: out a hold of MAX_HOLD_MS or less. A longer hold throws
+   * RateLimited, and the request isn't sent.
+   */
+  async hold(installation: string): Promise<void> {
+    const h = this.limitReached(installation);
+    if (!h) return;
+    const ms = h.until.getTime() - this.now().getTime();
+    if (ms > MAX_HOLD_MS) throw new RateLimited(h);
+    if (ms > 0) await this.sleep(ms);
+  }
+
+  /** The hold since GitHub said the limit is reached: a retry-after, or a resource with nothing left until its reset. */
+  private reached(installation: string, b: Budget, now: Date): RateLimitHold | null {
+    const empty = this.latest(installation, b, now, (c) => c.remaining === 0);
+    const retry = b.retryUntil && b.retryUntil > now ? b.retryUntil : null;
+    if (retry && (!empty || retry > empty.until)) {
+      const core = b.counts.get("core");
+      return {
+        installation, until: retry,
+        remaining: empty?.remaining ?? core?.remaining ?? b.shared?.remaining ?? null, limit: empty?.limit ?? core?.limit ?? b.shared?.limit ?? null,
+      };
+    }
+    return empty;
+  }
+
+  /** The hold of the resource `low` picks whose reset is still to come, the latest if several, or null. */
+  private latest(installation: string, b: Budget, now: Date, low: (c: Count) => boolean): RateLimitHold | null {
+    let hold: RateLimitHold | null = null;
+    for (const c of b.counts.values()) {
+      if (!c.reset || c.reset <= now || !low(c)) continue;
+      if (!hold || c.reset > hold.until) hold = { installation, until: c.reset, remaining: c.remaining, limit: c.limit };
+    }
+    return hold;
+  }
+}
+
+/** True for the App's own requests, made with its JWT, which aren't the installation's budget. */
+function appRequest(input: Parameters<typeof fetch>[0]): boolean {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  try {
+    return /^\/app(\/|$)|^\/repos\/[^/]+\/[^/]+\/installation$/.test(new URL(url, "https://api.github.com").pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** The message of a refusal's body: REST's `message`, or for GraphQL the messages of its `errors` array alone. */
+function refusalMessage(data: unknown): string | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const d = data as { message?: unknown; errors?: unknown };
+  if (typeof d.message === "string") return d.message;
+  if (!Array.isArray(d.errors)) return undefined;
+  const messages = d.errors.map((x) => (typeof x === "object" && x !== null ? (x as { message?: unknown }).message : undefined)).filter((m): m is string => typeof m === "string");
+  return messages.length ? messages.join("; ") : undefined;
+}
+
+type HookRequest = ((options: Record<string, unknown>) => Promise<{ status: number; headers: Record<string, string | number | undefined>; data: unknown }>) & {
+  endpoint: { parse: (options: Record<string, unknown>) => { url: string } };
+};
+
+/**
+ * The Octokit for `installation`: each request waits on the tracker's hold, or throws RateLimited for a long one, then
+ * goes to GitHub under the GITHUB_REQUEST_TIMEOUT_MS limit, and the tracker records GitHub's answer. A refusal is thrown
+ * as RateLimited. `fetch` is what reaches GitHub, and `timeout` makes the signal for the limit, AbortSignal.timeout by
+ * default; a test passes ones on its own clock.
+ * #1106: a plain read asks again with the ETag of the answer `cache` remembers, GITHUB_ETAG_CACHE by default, or a cache
+ * of its own when the test passes `fetch`. The ETag is asked outside the pacing, so the tracker records GitHub's 304 and
+ * its rate-limit headers, not the remembered answer's.
+ */
+export function githubOctokit(opts: {
+  limits: GitHubRateLimits;
+  installation: string;
+  fetch?: typeof fetch;
+  timeout?: (ms: number) => AbortSignal;
+  cache?: EtagCache;
+}): typeof Octokit {
+  const timed = timedFetch(GITHUB_REQUEST_TIMEOUT_MS, opts.fetch ?? fetch, opts.timeout);
+  const { limits, installation } = opts;
+  const paced = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const res = await timed(input, init);
+    if (!appRequest(input)) {
+      let message: string | undefined;
+      // A REST refusal's message, or GraphQL's errors, which may refuse with a 200.
+      const graphql = /\/graphql$/.test(new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "https://api.github.com").pathname);
+      if (res.status === 403 || res.status === 429 || (graphql && res.status === 200) || res.headers.has("retry-after")) {
+        try {
+          message = refusalMessage(JSON.parse(await res.clone().text()));
+        } catch {
+          // Not JSON: the headers say all there is.
+        }
+      }
+      limits.record(installation, { status: res.status, headers: res.headers, ...(message === undefined ? {} : { message }) });
+    }
+    return res;
+  };
+  /** The hold GitHub's answer announced, as a RateLimited, when it refused, or null. */
+  const refused = (status: number, headers: Record<string, string | number | undefined>, data: unknown): RateLimited | null => {
+    const message = refusalMessage(data);
+    if (!refusal({ status, headers, ...(message === undefined ? {} : { message }) })) return null;
+    const hold = limits.limitReached(installation);
+    return hold ? new RateLimited(hold) : null;
+  };
+  const cache = opts.cache ?? (opts.fetch ? etagCache() : GITHUB_ETAG_CACHE);
+  const Base = Octokit.defaults({ request: { fetch: etagFetch(cache, paced as typeof fetch) } });
+  return class PacedOctokit extends Base {
+    constructor(...args: any[]) {
+      super(...args);
+      // Wrapped in the request hook, not in fetch, so what it throws reaches the caller as it is: Octokit turns a throw
+      // from fetch into an HttpError with status 500.
+      this.hook.wrap("request", (async (request: HookRequest, options: Record<string, unknown>) => {
+        let url: string;
+        try {
+          url = request.endpoint.parse(options).url;
+        } catch {
+          url = String(options.url ?? "");
+        }
+        if (appRequest(url)) return request(options);
+        // The hold comes before timedFetch, whose limit starts only as the request goes. The hook never reads the hold
+        // store: a cell API call asks GitHub inside a transaction that holds a pool client, so a read here could wait on
+        // a client that never frees. Each process refreshes outside its transactions instead (`refresh`, `share`).
+        await limits.hold(installation);
+        let res: Awaited<ReturnType<HookRequest>>;
+        try {
+          res = await request(options);
+        } catch (e) {
+          const r = (e as { response?: { status: number; headers: Record<string, string | number | undefined>; data: unknown } }).response;
+          const limited = r ? refused(r.status, r.headers, r.data) : null;
+          throw limited ?? e;
+        }
+        const limited = res.status === 200 && /\/graphql$/.test(url) ? refused(res.status, res.headers, res.data) : null;
+        if (limited) throw limited;
+        return res;
+      }) as never);
+    }
+  } as unknown as typeof Octokit;
+}

@@ -1,6 +1,7 @@
 // A GitHub Projects (v2) board as a BacklogAdapter. Board reads and writes use the project token on a user-owned
 // board and the App on an org one. Issue comments, labels and closing always go through the App.
 import { TimedOctokit } from "./timed.ts";
+import { boardKey, githubOctokit, type GitHubRateLimits } from "./rate-limit.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
@@ -23,6 +24,11 @@ export type GitHubBacklogConfig = {
   projectToken: string | null;
   projectNumber: number;
   fieldMap: FieldMap;
+  /**
+   * #826: the rate-limit tracker the owner's board token's requests are paced by, under boardKey(owner login), since the
+   * token's budget is the owner's own. Unset, they go unpaced.
+   */
+  rateLimits?: GitHubRateLimits;
 };
 
 type Field = { id: string; name: string; options?: { id: string; name: string }[] };
@@ -145,7 +151,8 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   }
   let installation: Promise<GitHubClient> | undefined;
   const app = () => (installation ??= cfg.app.getInstallationOctokit(cfg.installationId) as Promise<GitHubClient>);
-  const userBoard = cfg.projectToken ? (new TimedOctokit({ auth: cfg.projectToken }) as unknown as GitHubClient) : null;
+  const BoardKit = cfg.rateLimits ? githubOctokit({ limits: cfg.rateLimits, installation: boardKey(cfg.owner.login) }) : TimedOctokit;
+  const userBoard = cfg.projectToken ? (new BoardKit({ auth: cfg.projectToken }) as unknown as GitHubClient) : null;
   const board = async () => (cfg.owner.type === "user" && userBoard ? userBoard : app());
 
   let project: Promise<Project> | undefined;

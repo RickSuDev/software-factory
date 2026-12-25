@@ -16,6 +16,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
+  ["NeedsInput", "ci_finished", "Queued"],
   ["InProgress", "attempt_failed", "Queued"],
   // PBI 549: the third lease in a row to run out at one stage sends the item to Failed.
   ["InProgress", "cell_died", "Failed"],
@@ -49,6 +50,8 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "rules_edited", "Eligible"], ["FeatureChangeRequest", "merged", "Accepted"],
   // PBI 365: the Product Owner's decision on the request queues the item to resume at the stage that asked.
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
+  // #596: a person may merge the PR while the item waits Queued at address or pr-review.
+  ["Queued", "merged_while_queued", "Accepted"],
   // PBI 583: an item left out of two board reads in a row waits on the owner, and an InReview one goes back once held.
   ["Queued", "taken_off_board", "NeedsInput"], ["InProgress", "taken_off_board", "NeedsInput"],
   ["InReview", "taken_off_board", "NeedsInput"], ["NeedsInput", "back_on_board", "InReview"],
@@ -90,4 +93,8 @@ test("feature_change_decided moves only a FeatureChangeRequest item", () => {
 test("taken_off_board moves only a Queued, InProgress or InReview item, and back_on_board only a NeedsInput one (PBI 583)", () => {
   for (const s of ["Eligible", "NotReady", "SignOff", "NeedsInput", "FeatureChangeRequest", "Accepted", "Abandoned"] as ItemState[]) assert.equal(next(s, "taken_off_board"), null);
   for (const s of ["Queued", "InProgress", "InReview", "Abandoned"] as ItemState[]) assert.equal(next(s, "back_on_board"), null);
+});
+test("merged_while_queued moves only a Queued item, and merged moves no Queued item (#596)", () => {
+  for (const s of ["InReview", "InProgress", "NeedsInput", "Accepted", "Failed"] as ItemState[]) assert.equal(next(s, "merged_while_queued"), null);
+  assert.equal(next("Queued", "merged"), null);
 });

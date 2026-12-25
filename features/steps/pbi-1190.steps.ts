@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { cleanEnv, run } from "./pbi-390.steps.ts";
+import { onTheStepPasses } from "./the-step-passes.steps.ts";
 
 const repo = process.cwd();
 const FIXTURES = join(repo, "features", "fixtures", "pbi-1190");
@@ -239,9 +240,13 @@ When("the results of the stand-in step with no limit of its own that never ends 
 
 // ---- @ac-2 ----
 
-Then("the step passes", function () {
-  const s = step(this, "slow");
+// `the step passes` is #1155's too, so its one definition is in the-step-passes.steps.ts. This scenario is the one
+// that read a stand-in step's result.
+onTheStepPasses((world) => {
+  if ((world as { pbi1190?: Ctx }).pbi1190?.read === undefined) return false;
+  const s = step(world, "slow");
   assert.equal(s.status, "PASSED", `the stand-in step that takes 8 seconds didn't pass: ${describe(s)}`);
+  return true;
 });
 
 Then("the run doesn't say that the step timed out", function () {

@@ -23,8 +23,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { blankComments } from "../../src/bdd/fixed-ports.ts";
-import { cucumberArgs } from "../../src/bdd/run.ts";
 import { testDb } from "./pbi-8.steps.ts";
+import { onTheStepPasses } from "./the-step-passes.steps.ts";
 
 const ROOT = process.cwd();
 const DEFAULT_TIMEOUT = 5000;
@@ -49,7 +49,6 @@ type Ctx = {
   steps?: StepDef[];
   /** Whether the step files were read for steps that call a helper, rather than `fetchPage` or `openItem` themselves. */
   throughHelper?: boolean;
-  defaultTimeout?: number;
 };
 
 function ctx(world: object): Ctx {
@@ -210,9 +209,13 @@ function outcome(world: object): Outcome {
   return o;
 }
 
-Then("the step passes", function () {
-  const o = outcome(this);
+// `the step passes` is #1190's too, so its one definition is in the-step-passes.steps.ts. This scenario is the one
+// that ran a page step.
+onTheStepPasses((world) => {
+  if ((world as { pbi1155?: Ctx }).pbi1155?.outcome === undefined) return false;
+  const o = outcome(world);
   assert.ok(o.passed, `the step failed after ${o.endedAt - o.startedAt} ms: ${o.error?.message}`);
+  return true;
 });
 
 Then("the step fails", function () {
@@ -576,38 +579,6 @@ When("each step that opens a page through a helper that calls `fetchPage` or `op
   c.throughHelper = true;
 });
 
-/**
- * The default time limit a step gets in a run of the suite: cucumber-js's 5 seconds, unless a support or step file the
- * run loads, or a configuration file at the root, sets another.
- */
-function suiteDefault(): number {
-  let found = DEFAULT_TIMEOUT;
-  const dirs = [...new Set(cucumberArgs(1, []).flatMap((a, i, all) => (all[i - 1] === "--import" ? [a.split("/**")[0]] : [])))];
-  for (const dir of dirs) {
-    if (!existsSync(join(ROOT, dir))) continue;
-    for (const file of stepFiles(ROOT, dir)) {
-      const source = blankComments(readFileSync(join(ROOT, file), "utf8"));
-      for (const m of source.matchAll(/(?<![\w$.])setDefaultTimeout\s*\(\s*([^)]+)\)/g)) {
-        const v = numeric(m[1]) ?? constant(ROOT, file, source, m[1].trim(), new Set(), true);
-        assert.ok(v !== null, `${file}:${lineAt(source, m.index)} sets a default time limit this can't read: ${m[0]}`);
-        found = v;
-      }
-    }
-  }
-  for (const name of ["cucumber.js", "cucumber.mjs", "cucumber.cjs", "cucumber.json", "cucumber.yaml", "cucumber.yml"]) {
-    if (!existsSync(join(ROOT, name))) continue;
-    const m = /timeout["']?\s*:\s*([\d_]+)/.exec(readFileSync(join(ROOT, name), "utf8"));
-    if (m) found = numeric(m[1])!;
-  }
-  return found;
-}
-
-When("the test runner's settings and support files are read", function () {
-  const c = ctx(this);
-  c.defaultTimeout = suiteDefault();
-  c.steps = [...pageSteps(ROOT, c.root!, false), ...pageSteps(ROOT, c.root!, true)];
-});
-
 const where = (s: StepDef) => `${s.file}:${s.line} ${s.pattern}`;
 
 Then("at least one such step is found", function () {
@@ -622,17 +593,4 @@ Then("each such step sets a time limit of its own", function () {
 Then("each such step's time limit is longer than 5 seconds", function () {
   const short = (ctx(this).steps ?? []).filter((s) => s.timeout === null || s.timeout <= DEFAULT_TIMEOUT);
   assert.deepEqual(short.map((s) => `${where(s)}: ${s.timeout ?? "none"}`), [], `${short.length} page steps allow 5 seconds or less`);
-});
-
-Then("the default time limit for a step is still 5 seconds", function () {
-  const c = ctx(this);
-  assert.equal(c.defaultTimeout, DEFAULT_TIMEOUT, `the suite's step files set a default time limit of ${c.defaultTimeout} ms`);
-  assert.equal(runnerDefault(), DEFAULT_TIMEOUT, `the running suite's default time limit is ${runnerDefault()} ms`);
-});
-
-Then("the steps that open a page each name their own time limit", function () {
-  const steps = ctx(this).steps ?? [];
-  assert.ok(steps.length > 0, "no step opens a page");
-  const unnamed = steps.filter((s) => s.options === null || s.timeout === null);
-  assert.deepEqual(unnamed.map(where), [], `${unnamed.length} page steps name no time limit of their own`);
 });

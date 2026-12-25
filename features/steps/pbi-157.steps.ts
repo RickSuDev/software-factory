@@ -1,5 +1,14 @@
-// Step definitions for features/pbi-157-worker-lock.feature. The workers run in this process from src/worker/main.ts,
-// on PBI 4's shared test database, beside PBI 17's items and PBI 156's board.
+// Step definitions for features/pbi-157-worker-lock.feature. The workers run from src/worker/main.ts, on PBI 4's shared
+// test database, beside PBI 17's items and PBI 156's board.
+//
+// In #157's own scenarios the workers these steps start, the first, second and third, run in a worker host, a child
+// process of their own (#661, features/fixtures/pbi-157-worker-host.ts), started through src/bdd/nested-runs.ts's
+// startNestedRun with the harness's heap cap. So a standby takeover's memory is the host's, not the test process's, and
+// the host has exited by the time the scenario finishes: this file's After hook ends it. Everything else stays in this
+// process: each worker's proxy, its view of the board, its launcher, its readiness judge, the repo host and the egress
+// set-up, which the host's workers call through its IPC channel. Each worker's fake clock is a stand-in here that moves
+// the host's clock on and then its own timers, such as #376's. Other features' scenarios that run these steps reach
+// into a worker's own objects, as PBI 158's clock deps do, so their workers still run in this process.
 //
 // Each worker has a pool of its own. The pool's connections reach Postgres through a TCP proxy this file runs, and
 // each one carries an application_name that names its worker. That lets a step find the worker's sessions in
@@ -36,7 +45,7 @@
 // and a scenario that says it claims nothing fails on its Then.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import net from "node:net";
 import { format } from "node:util";
 import type pg from "pg";
@@ -44,11 +53,12 @@ import type { BacklogAdapter, FactoryItem } from "../../src/adapters/types.ts";
 import type { Policy } from "../../src/policy/policy.ts";
 import { createPool } from "../../src/store/db.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
-import { WORKER_LOCK_KEY } from "../../src/worker/main.ts";
-import type { FakeClock } from "../../src/clock.ts";
+import { LostLock, WORKER_LOCK_KEY, type LockNews } from "../../src/worker/main.ts";
+import { fakeClock, type FakeClock } from "../../src/clock.ts";
+import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
 import { startedWorker } from "../support/started-workers.ts";
 import { LEAST_LIMIT_MS, tryWaitFor, waitFor, waitForSettled } from "../../src/testing/wait.ts";
-import { moved, onFakeClocks, pass, passUntil, passWithin, workerClock } from "../support/worker-clocks.ts";
+import { addClock, moved, onFakeClocks, pass, passUntil, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { exactlyOneCell, type OneCellCheck } from "../../src/bdd/one-cell-check.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running, startWorker as startWorker156 } from "./pbi-156.steps.ts";
@@ -120,12 +130,15 @@ type Ctx = {
   pollsAtLoss?: number;
   /** A lock-ending step found no session holding the worker lock. */
   noLock?: string;
-  proc?: { child: ChildProcess; output: string[]; code?: number | null; signal?: NodeJS.Signals | null; exited: Promise<void> };
+  proc?: { child: ChildProcess; stop(signal: NodeJS.Signals): void; output: string[]; code?: number | null; signal?: NodeJS.Signals | null; exited: Promise<void> };
   missing?: string;
   /** How many workers have been started, counting those still starting. */
   reserved?: number;
   /** Deps another feature's steps add to each worker's, by the worker's name, as PBI 158's steps add a clock. */
   deps?: (name: string) => Record<string, unknown>;
+  /** The scenario is #157's own, so its workers run in the worker host. */
+  hosted?: boolean;
+  host?: Host;
   /** A tap another feature's steps put on each worker's proxy, by the worker's name, beside the one counting its lock asks (PBI 812). */
   tap?: (name: string) => Tap | undefined;
 };
@@ -135,6 +148,223 @@ export function ctx(world: object): Ctx {
   w.pbi157 ??= { workers: [] };
   return w.pbi157;
 }
+
+// ---- The worker host (#661) ----
+
+type HostMsg = Record<string, unknown> & { t: string };
+type Remote = { runs: Map<string, number>; log: Log; settle(error?: unknown): void };
+
+/** The worker host of the scenario: its child process, and the requests and workers it's serving. */
+type Host = {
+  run: NestedRun;
+  ready: Promise<void>;
+  request(m: HostMsg): Promise<unknown>;
+  remotes: Map<string, Remote>;
+  /** What answers each worker's calls: its board view, launcher, judge, the repo host and the egress set-up. */
+  targets: Map<string, Record<string, unknown>>;
+  close(): Promise<void>;
+};
+
+const HOST = "features/fixtures/pbi-157-worker-host.ts";
+
+/** The methods of `o`, its own and its prototypes', which the host's stand-in for it has. */
+function methodsOf(o: object): string[] {
+  const out = new Set<string>();
+  for (let p: object | null = o; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+    for (const k of Object.getOwnPropertyNames(p)) {
+      if (k !== "constructor" && typeof (o as Record<string, unknown>)[k] === "function") out.add(k);
+    }
+  }
+  return [...out];
+}
+
+/** `value` without its own functions, which can't cross the IPC channel. The one there is, the board list's `since`
+ * (types.ts), is optional, and only a poll after a short board read calls it. */
+function sendable(value: unknown): unknown {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const own = Object.entries(value);
+  return own.some(([, v]) => typeof v === "function") ? Object.fromEntries(own.filter(([, v]) => typeof v !== "function")) : value;
+}
+
+const errorOf = (e: unknown) => ({ message: e instanceof Error ? e.message : String(e), stack: e instanceof Error ? e.stack : undefined });
+
+/** The scenario's worker host, started on first use. */
+function host(world: object): Host {
+  const c = ctx(world);
+  if (c.host) return c.host;
+  const run = startNestedRun({ command: process.execPath, args: [HOST], ipc: true });
+  const pending = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
+  let next = 0;
+  let gone = false;
+  const remotes = new Map<string, Remote>();
+  const targets = new Map<string, Record<string, unknown>>();
+  let markReady!: () => void;
+  const ready = new Promise<void>((r) => (markReady = r));
+  const send = (m: HostMsg) => {
+    if (!gone && run.child.connected) run.child.send(m);
+  };
+  run.child.on("message", (m: HostMsg) => {
+    switch (m.t) {
+      case "ready":
+        return markReady();
+      case "reply": {
+        const p = pending.get(m.id as number);
+        pending.delete(m.id as number);
+        if (!p) return;
+        if (m.ok) p.resolve(m.value);
+        else p.reject(Object.assign(new Error((m.error as { message: string }).message), { stack: (m.error as { stack?: string }).stack }));
+        return;
+      }
+      case "call": {
+        const t = targets.get(`${m.worker as string}:${m.target as string}`);
+        const fn = t?.[m.method as string];
+        Promise.resolve()
+          .then(() => {
+            if (typeof fn !== "function") throw new Error(`the ${m.worker as string} worker's ${m.target as string} has no ${m.method as string}`);
+            return (fn as (...a: unknown[]) => unknown).apply(t, m.args as unknown[]);
+          })
+          .then(
+            (value) => send({ t: "answer", id: m.id, ok: true, value: sendable(value) }),
+            (e: unknown) => send({ t: "answer", id: m.id, ok: false, error: errorOf(e) }),
+          );
+        return;
+      }
+      case "runs": {
+        const r = remotes.get(m.worker as string);
+        if (!r) return;
+        r.runs.clear();
+        for (const [k, v] of m.runs as [string, number][]) r.runs.set(k, v);
+        return;
+      }
+      case "log": {
+        remotes.get(m.worker as string)?.log.sink[m.level as "log" | "warn" | "error"](m.line as string);
+        return;
+      }
+      case "done": {
+        const e = m.error as { message: string; stack?: string; heardBy?: LockNews } | undefined;
+        const error = e ? Object.assign(e.heardBy ? new LostLock(e.message, e.heardBy) : new Error(e.message), { stack: e.stack }) : undefined;
+        remotes.get(m.worker as string)?.settle(error);
+        return;
+      }
+    }
+  });
+  const end = () => {
+    gone = true;
+    markReady();
+    for (const p of pending.values()) p.reject(new Error(`the worker host ${run.pid} exited: ${run.output().slice(-2000)}`));
+    pending.clear();
+    for (const r of remotes.values()) r.settle(new Error(`the worker host ${run.pid} exited`));
+  };
+  run.child.on("exit", end);
+  run.child.on("error", end);
+  run.ended.catch(() => {});
+  const h: Host = {
+    run,
+    ready,
+    remotes,
+    targets,
+    async request(m) {
+      await ready;
+      if (gone) throw new Error(`the worker host ${run.pid} has exited: ${run.output().slice(-2000)}`);
+      const id = next++;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        send({ ...m, id });
+      });
+    },
+    async close() {
+      if (gone) return;
+      send({ t: "exit" });
+      let ended = false;
+      void run.ended.then(
+        () => void (ended = true),
+        () => void (ended = true),
+      );
+      // The host gets the least limit to stop its workers and exit before it's killed.
+      const exited = await tryWaitFor("the worker host exits after it's told to", () => ended);
+      if (!exited) {
+        run.kill("SIGKILL");
+        await run.ended.catch(() => undefined);
+      }
+    },
+  };
+  c.host = h;
+  // The faults other features' hooks set for the scenario, which the host sets in its own process: #376's
+  // first-keeps-working first, then #435's late notice around it, as their hooks set them in the test process before.
+  const faults = (world as { pbi157HostFaults?: HostMsg[] }).pbi157HostFaults ?? [];
+  const rank = (f: HostMsg) => (f.name === "first-keeps-working" ? 0 : 1);
+  for (const f of [...faults].sort((a, b) => rank(a) - rank(b))) void h.request({ t: "fault", fault: f }).catch(() => {});
+  return h;
+}
+
+/** Asks the scenario's worker host, if it has one, and gives back its answer, or undefined with no host. */
+export async function askHost(world: object, m: HostMsg): Promise<unknown> {
+  return ctx(world).host?.request(m);
+}
+
+/**
+ * Notes the first worker's loss, of its lock or of itself, now: for the checks bounded in time since it, and for the
+ * worker host, whose late notice (#435) counts from it. The host hears before the step ends the lock session.
+ */
+async function lost(world: object): Promise<void> {
+  const c = ctx(world);
+  c.stoppedAt = Date.now();
+  c.stoppedMoved = moved(world);
+  await c.host?.request({ t: "lost", at: c.stoppedAt });
+}
+
+/** The host's news of a worker's clock, in its replies to "start" and "advance" (features/fixtures/pbi-157-worker-host.ts). */
+type ClockNews = { nextDue: number | null; fired: { due: number; at: number }[] };
+
+/** How far on the host worker's next timer is taken to fall due before the host has said, so a move goes in small chunks. */
+const UNHEARD_DUE_MS = 250;
+
+const heardOf = new WeakMap<FakeClock, (news: ClockNews | undefined) => void>();
+
+/**
+ * A fake clock here that moves the host worker's own clock on, then its timers here, as #376's late release. When the
+ * next timer falls due, and which timers fired, it reads from the host's news of the worker's clock, so the scenario's
+ * moves end each chunk where the host worker's next timer falls due (PBI 944).
+ */
+function remoteClock(world: object, h: Host, name: string): FakeClock {
+  const local = fakeClock(new Date());
+  let remoteDue: number | null | undefined;
+  const listeners = new Set<(t: { due: number; at: number }) => void>();
+  local.onFire((t) => {
+    for (const l of listeners) l(t);
+  });
+  const heard = (news: ClockNews | undefined) => {
+    if (!news) return;
+    remoteDue = news.nextDue;
+    for (const t of news.fired) for (const l of listeners) l(t);
+  };
+  const clock: FakeClock = {
+    now: () => local.now(),
+    setTimeout: (fn, ms) => local.setTimeout(fn, ms),
+    clearTimeout: (handle) => local.clearTimeout(handle),
+    pending: () => local.pending(),
+    overdue: () => local.overdue(),
+    nextDue() {
+      const due = [local.nextDue(), remoteDue === undefined ? local.now().getTime() + UNHEARD_DUE_MS : remoteDue ?? undefined].filter((d): d is number => d !== undefined);
+      return due.length ? Math.min(...due) : undefined;
+    },
+    onFire(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    hold: (work) => local.hold(work),
+    async advance(ms) {
+      heard(await h.request({ t: "advance", worker: name, ms }).then((v) => v as ClockNews, () => undefined));
+      await local.advance(ms);
+    },
+  };
+  heardOf.set(clock, heard);
+  addClock(world, clock);
+  return clock;
+}
+
+/** A pool here for a worker whose own pool is in the host: ending it does nothing, since the host ends the real one. */
+const hostedPool = { end: async () => {} } as unknown as pg.Pool;
 
 
 // ---- The database: each worker's own pool, through a proxy ----
@@ -413,8 +643,11 @@ async function startOne(world: object): Promise<Worker> {
   const name = ordinal[i - 1];
   const lockAsks = { n: 0 };
   const own = await ownPool(name, both(countLockAsks(lockAsks), c.tap?.(name)));
+  const h = c.hosted ? host(world) : undefined;
+  if (h) await own.pool.end().catch(() => {});
   const w: Worker = {
-    name, ...own, log: logger(`${name} worker`), launched: [], polls: 0, judged: [], tickMs: TICK_MS[i - 1], clock: workerClock(world), lockAsks,
+    name, ...own, ...(h ? { pool: hostedPool } : {}), log: logger(`${name} worker`), launched: [], polls: 0, judged: [], tickMs: TICK_MS[i - 1],
+    clock: h ? remoteClock(world, h, name) : workerClock(world), lockAsks,
   };
   c.workers.push(w);
   c.workers.sort((a, b) => ordinal.indexOf(a.name) - ordinal.indexOf(b.name));
@@ -427,34 +660,83 @@ async function startOne(world: object): Promise<Worker> {
   const base = await fakes(world);
   const theBoard = await board(world);
   const s = p17(world);
+  const launcher = {
+    async start(env: Record<string, string>) {
+      s.started.push(env);
+      w.launched.push(env.ITEM_ID);
+      return `${name}-cell-${w.launched.length}`;
+    },
+    async stop(cell: string) {
+      s.stopped.push(cell);
+    },
+  };
   try {
-    w.running = await mod.startWorker({
-      ...base,
-      pool: w.pool,
-      sources: [{ id: theBoard.id, adapter: view(theBoard.fake.adapter, w) }],
-      launcher: {
-        async start(env: Record<string, string>) {
-          s.started.push(env);
-          w.launched.push(env.ITEM_ID);
-          return `${name}-cell-${w.launched.length}`;
-        },
-        async stop(cell: string) {
-          s.stopped.push(cell);
-        },
-      },
-      judge: judge(world, w),
-      tickMs: w.tickMs,
-      pollMs: POLL_MS,
-      log: w.log.sink,
-      clock: w.clock,
-      ...c.deps?.(name),
-    });
+    if (h) w.running = await startHosted(h, w, base, theBoard.id, view(theBoard.fake.adapter, w), launcher, judge(world, w));
+    else {
+      w.running = await mod.startWorker({
+        ...base,
+        pool: w.pool,
+        sources: [{ id: theBoard.id, adapter: view(theBoard.fake.adapter, w) }],
+        launcher,
+        judge: judge(world, w),
+        tickMs: w.tickMs,
+        pollMs: POLL_MS,
+        log: w.log.sink,
+        clock: w.clock,
+        ...c.deps?.(name),
+      });
+    }
     watch(w.running, w);
     handOver(world, `the ${name} worker`, () => w.running, w);
   } catch (e) {
     w.startError = e;
   }
   return w;
+}
+
+/** The deps of PBI 156's fakes the worker reads as plain values, which the host is handed as they are. */
+const PLAIN = ["killFlag", "secret", "controlUrl", "image", "blob", "sopVersion", "outboxMs"] as const;
+
+/** Starts worker `w` in the host, with everything it reaches outside the database answered here. */
+async function startHosted(
+  h: Host, w: Worker, base: Awaited<ReturnType<typeof fakes>>, sourceId: string, adapter: BacklogAdapter,
+  launcher: Record<string, unknown>, judged: ReturnType<typeof judge>,
+): Promise<Running> {
+  const answers: Record<string, Record<string, unknown>> = {
+    board: adapter as unknown as Record<string, unknown>,
+    repoHost: base.repoHost as unknown as Record<string, unknown>,
+    launcher,
+    egress: { call: base.egress },
+    judge: { call: judged },
+  };
+  for (const [k, v] of Object.entries(answers)) h.targets.set(`${w.name}:${k}`, v);
+  let settle!: (error?: unknown) => void;
+  const done = new Promise<void>((resolve, reject) => {
+    settle = (error) => (error === undefined ? resolve() : reject(error));
+  });
+  done.catch(() => {});
+  const runs = new Map<string, number>();
+  h.remotes.set(w.name, { runs, log: w.log, settle });
+  const news = await h.request({
+    t: "start",
+    worker: w.name,
+    app: w.app,
+    url: proxied(await dbUrl(), w.proxy.port, w.app),
+    tickMs: w.tickMs,
+    pollMs: POLL_MS,
+    clockAt: w.clock!.now().getTime(),
+    plain: Object.fromEntries(PLAIN.map((k) => [k, base[k]])),
+    methods: { board: methodsOf(adapter), repoHost: methodsOf(base.repoHost as object), launcher: methodsOf(launcher) },
+    sourceId,
+  });
+  heardOf.get(w.clock!)?.(news as ClockNews);
+  return {
+    runs,
+    done,
+    async stop() {
+      await h.request({ t: "stop", worker: w.name }).catch(() => undefined);
+    },
+  };
 }
 
 /** Waits for the worker to tick and poll the board. */
@@ -538,7 +820,12 @@ export async function setUpSingle(world: object): Promise<void> {
   w156(world).db = own;
 }
 
-Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3) or (@pbi-377 and not @local)", ...long }, async function () {
+Before({ tags: "@pbi-157 or @pbi-158 or @pbi-435 or @pbi-582 or (@pbi-581 and (@ac-1 or @ac-3)) or (@pbi-798 and @ac-3) or (@pbi-377 and not @local)", ...long }, async function ({ pickle }) {
+  // #157's own scenarios run their workers in a worker host process (#661). The other features' scenarios this hook
+  // covers start their workers here in the test process: their faults patch this process's pg.Client (#435, #581, #798),
+  // or hand a worker a synchronous `now` of this process (#158, #435, #582), or start a worker of their own (#377), and a
+  // child process can't share any of those.
+  ctx(this).hosted = pickle.tags.some((t) => t.name === "@pbi-157");
   await setUpSingle(this);
 });
 
@@ -555,8 +842,10 @@ export async function endWorkers(world: object): Promise<void> {
   for (const w of c.workers) await bounded(`the ${w.name} worker stops`, w.running?.stop());
   await bounded("the single worker stops", single?.stop());
   w156(world).worker = undefined;
+  // The worker host has exited by the time the scenario finishes (#661).
+  await c.host?.close();
   if (c.proc && c.proc.code === undefined) {
-    c.proc.child.kill("SIGKILL");
+    c.proc.stop("SIGKILL");
     await bounded("the worker's process exits", c.proc.exited);
   }
   for (const p of [...c.workers, ...(c.single ? [c.single] : [])]) {
@@ -607,14 +896,12 @@ Given("the second worker has never polled the board", function () {
 });
 
 Given("the first worker has stopped and the second worker has taken over", long, async function () {
-  const c = ctx(this);
   const first = worker(this, "first");
   const second = worker(this, "second");
   if (!first.running || !second.running) return;
   await first.running.stop();
   first.stopped = true;
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
   // A standby counts no tick until it takes the lock, so a tick after the stop means it has taken over.
   const n = ticks(second);
   await passUntil(this, "the second worker ticks after the first one stopped", () => ticks(second) > n);
@@ -630,13 +917,16 @@ Given("the worker is running as its own process", long, async function () {
   const c = ctx(this);
   const app = `pbi157-process-${crypto.randomUUID().slice(0, 8)}`;
   const theBoard = await board(this);
-  const child = spawn(process.execPath, ["features/fixtures/pbi-157-worker-process.ts"], {
+  // A factory run of its own, so it runs as a nested run, with the harness's heap cap (#661).
+  const run = startNestedRun({
+    command: process.execPath,
+    args: ["features/fixtures/pbi-157-worker-process.ts"],
     env: { ...process.env, FACTORY_DB_URI: named(await dbUrl(), app), SOURCE_ID: theBoard.id },
-    stdio: ["ignore", "pipe", "pipe"],
   });
+  const child = run.child;
   const output: string[] = [];
   const proc: NonNullable<Ctx["proc"]> = {
-    child, output,
+    child, output, stop: (sig) => run.kill(sig),
     exited: new Promise<void>((resolve) => child.on("exit", (code, signal) => {
       proc.code = code;
       proc.signal = signal;
@@ -645,13 +935,13 @@ Given("the worker is running as its own process", long, async function () {
   };
   c.proc = proc;
   const signal = (s: NodeJS.Signals) => async () => {
-    if (proc.code === undefined) child.kill(s);
+    if (proc.code === undefined) run.kill(s);
     await proc.exited;
   };
   startedWorker(this, { name: "the worker's process", stop: signal("SIGTERM"), halt: signal("SIGKILL") });
   // The lock-ending steps find the worker's sessions by this name.
   c.single!.app = app;
-  for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => output.push(b.toString()));
+  for (const s of [child.stdout, child.stderr]) s?.on("data", (b: Buffer) => output.push(b.toString()));
   await waitFor("the worker's process runs its first scheduler tick", () => {
     assert.equal(proc.code, undefined, `the worker's process exited with code ${proc.code}: ${output.join("")}`);
     return /first scheduler tick/.test(output.join(""));
@@ -708,24 +998,20 @@ When("both workers have run for {int} seconds", long, async function (s: number)
 });
 
 When("the first worker stops", long, async function () {
-  const c = ctx(this);
   const first = worker(this, "first");
   await first.running?.stop();
   first.stopped = true;
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
 });
 
 When("the first worker dies without stopping cleanly, so Postgres ends its sessions", long, async function () {
-  const c = ctx(this);
   const first = worker(this, "first");
   // A dead process opens no connection, so the proxy refuses its pool from here on.
   first.proxy.refuse();
   first.stopped = true;
   const pids = (await pool().query<{ pid: number }>("select pid from pg_stat_activity where application_name = $1", [first.app])).rows.map((r) => r.pid);
   await terminate(pids);
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
 });
 
 /** Ends the worker's lock session as an administrator would. A worker that holds no lock is noted for the Then. */
@@ -774,9 +1060,7 @@ When("the worker's lock connection is closed by a lost network connection", long
 });
 
 When("the first worker's lock connection is ended by Postgres", long, async function () {
-  const c = ctx(this);
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
   await endLock(this, worker(this, "first").app, "first worker");
 });
 

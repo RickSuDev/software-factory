@@ -25,6 +25,7 @@ import { nestedRun as startNestedRun } from "../../src/bdd/nested-run.ts";
 import { DEFAULT_WORKERS } from "../../src/bdd/run.ts";
 import { cleanEnv, scratchRepo } from "./pbi-390.steps.ts";
 import { tally } from "./pbi-649.steps.ts";
+import { practiceRunExitedZero } from "./pbi-661.steps.ts";
 import { ctx as pbi990 } from "./pbi-990.steps.ts";
 import { coverageExits0, coverageRan, coverageSuiteClean } from "./pbi-726.steps.ts";
 
@@ -251,8 +252,10 @@ Then("no step in it matched more than one step definition", function () {
   assert.deepEqual(v.ambiguousSteps, [], `steps of "${s.name}" matched more than one step definition`);
 });
 
-// #726's coverage runs share this step, and its step file reads them.
+// #661's budget scenarios and #726's coverage runs share this step, and a step has one definition, so it hands their
+// runs to their own step files.
 Then("the run exits 0", function () {
+  if (practiceRunExitedZero(this)) return;
   if (coverageRan(this)) return coverageExits0(this);
   const n = nestedRun(this);
   assert.ok(!n.stopped, `the run was killed at its time limit:\n${tail(n.out)}`);

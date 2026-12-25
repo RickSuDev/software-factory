@@ -1974,6 +1974,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   or in a feature tagged `@serial`,
   starts only when no other runs,
   and none starts while it runs.
+  `src/bdd/serial-last.ts` queues the `@serial` scenarios last.
   `features/support/step-limit.ts` sets cucumber-js's default step limit to `DEFAULT_STEP_LIMIT_MS` in `src/bdd/step-limit.ts`, 60 seconds (#1190),
   in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
   A step that sets its own limit keeps it,
@@ -2041,8 +2042,12 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
   and in a cell's 4 GiB the kernel killed one of them.
   A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
-  Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
-  and waits for one when both are taken:
+  Every step that runs a nested copy of the repo's suite takes a slot in `features/support/nested-runs.ts` for as long as that run lasts,
+  and waits for one when every slot is taken.
+  `NESTED_SLOTS` comes from `nestedSlotsFor(memoryLimitBytes())` in `src/bdd/memory.ts` (#661):
+  the lower of the machine's memory and its cgroup's limit gives 1 slot up to 6 GiB, so in a 4 GiB cell or a factory cell's 6 GiB no two nested suite runs overlap,
+  and 2 above 6 GiB, as on CI's runners.
+  The steps that take one are
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.
   It runs cucumber-js's bin from the directory it's given, as `npm run bdd` runs it,
@@ -2092,6 +2097,56 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `missingFix` in `src/bdd/deadlock.ts` tells a branch without the fix that it doesn't hold #971's deadlock fix, `1ba833e`.
   Its unit tests build a git repo of their own with a commit before a fix and the fix on top, since `npm test` also runs in copies of the code that hold no git history.
   With no limit, four such runs beside the suite's own process ran a cell's 4 GiB out of memory.
+  #661 runs every nested suite or factory run through `startNestedRun` in `src/bdd/nested-runs.ts`:
+  PBI 376's `bdd:repeat`, PBI 390's, PBI 396's, PBI 419's, PBI 468's and PBI 486's nested runs of cucumber-js or `npm run bdd`, PBI 571's dry run,
+  PBI 157's workers, and #661's own practice runs of `npm run bdd`, which take the cap their scenario's `NODE_OPTIONS` asks for when it asks for one.
+  The child process starts with `--max-old-space-size` in its `NODE_OPTIONS`, `NESTED_HEAP_CAP_MIB` (1536) or the cap a step asks for,
+  in place of any cap the test process's own `NODE_OPTIONS` set.
+  A nested run that exits, with any code, resolves with its code and output.
+  One that V8 says ran out of heap rejects, saying it ran out of heap.
+  One that ends on a signal the step didn't send through the nested run's `kill` rejects, saying it was killed,
+  and a SIGKILL counts as an out-of-memory kill in the run's memory record.
+  While a nested run runs, every 2 minutes (`HEARTBEAT_MS`) it writes a line to stderr saying it is still running,
+  with its process id, its command, its scenario and how long it has run.
+  A step that waits on a nested run prints nothing of its own, and `npm run bdd`'s watchdog stops a run that prints nothing and finishes no scenario for 10 minutes.
+  #661's @ac-1 practice run, which runs alone as a `@serial` scenario, ran longer than that on a CI runner, and the watchdog stopped the whole suite.
+  A nested run that hangs still ends, by its step's time limit and the kill its scenario's end gives it.
+  `features/support/memory.ts` loads first of the support files, so its Before hook runs before every other Before hook and its After hook after every other After hook.
+  The Before hook reads the test process's resident memory and names the scenario that nested runs started from then on belong to.
+  The After hook kills, with every process under it, each of the scenario's nested runs still running,
+  and fails the scenario, saying the nested run was still running when the scenario finished and naming its process id.
+  It then reads the resident memory again, and fails a scenario that started a nested run and grew it by more than `NESTED_GROWTH_THRESHOLD_MIB` (384),
+  naming the threshold, the increase and the scenario, wherever the run is held to its budget (`growthVerdict`).
+  On GitHub Actions, unless `BDD_MEMORY_BUDGET_MIB` is set, it writes the same to stderr and the scenario keeps its result,
+  so #661's practice run of a scenario that keeps 512 MiB sets the suite's budget to stay held to the threshold there.
+  cucumber-js's worker threads share the test process, so each thread tells the others the size of its own isolate, its heap and its external memory, every second on a `BroadcastChannel`.
+  The increase leaves out what the other threads' isolates grew by between the two reads, as `othersGrowth` in `src/bdd/memory.ts` counts it,
+  and the memory record keeps that amount as the scenario's `othersGrowthBytes`.
+  PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
+  Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.
+  Each worker's fake clock in the test process is a stand-in that moves the host's clock on, then its own timers.
+  PBI 376's "first-keeps-working" fault, `features/fixtures/pbi-376-first-keeps-working.ts`, is set in the host.
+  Other features' scenarios that run PBI 157's steps reach into a worker's own objects, so their workers still run in the test process.
+  PBI 376's first @ac-4 scenario still starts the three faults' runs ahead, and now waits for all three before it finishes, so no nested run outlives the scenario that started it.
+  `npm run bdd` names a directory to cucumber-js in `BDD_RUN_MEMORY`, as `<its pid>:<directory>`,
+  and only a process whose parent is that pid writes there, so a nested cucumber-js that inherits it writes nothing to the outer run's record.
+  The After hook writes a line of each scenario there: its start and finish, its resident memory before and after, and its nested runs.
+  While cucumber-js runs, `npm run bdd` samples the resident memory of the cucumber-js process and every process under it from `/proc` every 200 ms:
+  the cucumber-js process's `VmRSS`, and each process under it at its `Pss` from `smaps_rollup`,
+  so the node binary and libraries every nested run shares count once, as a cell's memory limit counts them, and not once per process.
+  Once cucumber-js has ended, it writes the run's memory record to `reports/bdd-memory.json`:
+  the budget, the processes counted ("test process" and "child processes"), the peak, the test process's own resident memory at the start and its peak,
+  the scenarios running at the peak, the out-of-memory kills, and each scenario's record.
+  The scenarios at the peak are those running in at least half of the samples within 5% of the peak, or, when none is, those running at the highest sample.
+  A run whose peak reaches `MEMORY_BUDGET_BYTES` (3584 MiB), or the MiB `BDD_MEMORY_BUDGET_MIB` sets, exits non-zero,
+  saying last that its peak went over its memory budget, with the budget, the peak and the scenarios running at the peak.
+  On GitHub Actions a run reports that and keeps the suite's own exit code, unless `BDD_MEMORY_BUDGET_MIB` is set (`enforcesBudget`).
+  A run under its budget says its peak and the budget.
+  `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run of the suite's own scenarios or of the factory's workers,
+  and `src/bdd/memory.test.ts` checks each is a scenario of the suite.
+  PBI 390's, PBI 419's, PBI 468's and PBI 486's nested runs, of small practice projects of their own, aren't listed.
+  #661's scenarios that ask for a practice run of the same suite scenarios, as its @ac-2, @ac-3 and @ac-4 runs of PBI 157's standby takeover do,
+  share one run per test process, kept in a file named for the process.
   PBI 376 adds `npm run bdd:repeat -- --times <n> --name "<scenario name>"` (`scripts/bdd-repeat.ts`,
   with its logic in `src/bdd/repeat.ts`).
   A dry run first checks that a scenario has exactly that name.
@@ -2207,6 +2262,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
+  `npm test` and `npm run bdd` each run `scripts/fetch-test-images.ts` first (#1197),
+  which downloads the suite's Docker images, `postgres:17` and Testcontainers' reaper, that the machine lacks,
+  trying a failed download again after 5, 10 and 20 seconds, 4 tries in all,
+  counting one still running after 10 minutes as failed,
+  and stops the run before any test with the image and Docker's last error when every try fails.
+  With `FACTORY_PG_BIN` set it asks Docker for nothing,
+  and with `FACTORY_DB_TESTS=skip`, which skips the DB tests on a machine with the `docker` command but no daemon, it asks Docker for nothing too.
   Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
   and join them as the run's `bdd-report` when a machine failed,
   so the factory can later judge a commit's scenarios from CI's run.
@@ -6801,10 +6863,22 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and takes it off when the process exits.
   Once cucumber-js has ended, after SIGINT, SIGTERM or a killed process too,
   `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
+  `main` runs its cleanup steps through `runCleanup` in `src/bdd/cleanup.ts`:
+  stopping the test databases, letting the Postgres guard go, stopping the processes the run started, and removing the watchdog's files.
+  Each runs whatever became of those before it, so a failure to stop the test databases still leaves no BFF running (#1180).
+  A step that fails is named on stderr, as "npm run bdd: stopping the test databases failed as the run ended:" and the reason,
+  and `exitAfterCleanup` makes a run that would have passed exit 1.
+  The step "stopping the processes the run started" throws when `endRunProcesses` gives back any process still running after it gave up waiting,
+  so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
+  `endRunProcesses` takes a `log` option, and `main` passes one that writes to stderr:
+  each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
+  when its start time can't be read, it isn't running, its start time has changed, or killing it fails.
+  `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
   PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
   which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
+  Given how the run ended, its message also holds the run's exit code, or the signal that ended it, and its last 20 lines of output that aren't blank (#1180).
   A port a BFF freed that another process took afterwards doesn't fail it,
   since a server another scenario starts beside the run may land there (PBI 829).
   `src/bdd/run-end-check.test.ts` covers it.

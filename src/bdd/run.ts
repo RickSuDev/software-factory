@@ -187,8 +187,9 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
           // Until here a SIGINT or SIGTERM goes to the exited cucumber-js, so one that comes while the databases stop
           // doesn't end this process before it has stopped the run's BFFs.
           for (const [s, h] of handlers) process.off(s, h);
-          const left = await endRunProcesses(listed);
-          if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
+          const left = await endRunProcesses(listed, { log: (line) => process.stderr.write(`npm run bdd: ${line}`) });
+          // A BFF left running is the failure #1180 is about, so it fails the run like any other cleanup step.
+          if (left.length > 0) throw new Error(`processes ${left.join(", ")} were still running when it gave up on them`);
         },
       },
       { name: "removing the watchdog's files", run: () => rmSync(watch, { recursive: true, force: true }) },

@@ -124,9 +124,12 @@ export async function endScenarioProcesses(o = { graceMs: STOP_GRACE_MS, killMs:
 
 /**
  * Kills every process still listed in the run's directory `dir` that is still the process listed, waits up to `waitMs`
- * for each to be gone, and removes the directory. Gives the process ids of any still running when it gave up.
+ * for each to be gone, and removes the directory. Gives the process ids of any still running when it gave up. Each
+ * listed process it skips gets a line to `o.log` saying why, so a BFF left running shows in the run's output (#1180).
  */
-export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Promise<number[]> {
+export async function endRunProcesses(dir: string, o: { waitMs?: number; log?: (line: string) => void } = {}): Promise<number[]> {
+  const waitMs = o.waitMs ?? KILL_MS;
+  const log = o.log ?? (() => undefined);
   let listed: string[] = [];
   try {
     listed = readdirSync(dir).filter((f) => /^\d+$/.test(f));
@@ -139,18 +142,27 @@ export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Pro
     let started = "";
     try {
       started = readFileSync(join(dir, f), "utf8");
-    } catch {
+    } catch (e) {
+      log(`skipping listed process ${pid}: couldn't read its start time: ${String(e)}\n`);
       continue;
     }
-    if (!running(pid) || startTime(pid) !== started) continue;
+    if (!running(pid)) {
+      log(`skipping listed process ${pid}: it isn't running\n`);
+      continue;
+    }
+    const now = startTime(pid);
+    if (now !== started) {
+      log(`skipping listed process ${pid}: it started at ${JSON.stringify(now)}, not the listed ${JSON.stringify(started)}\n`);
+      continue;
+    }
     try {
       process.kill(pid, "SIGKILL");
       ours.push(pid);
-    } catch {
-      // gone already
+    } catch (e) {
+      log(`skipping listed process ${pid}: killing it failed: ${String(e)}\n`);
     }
   }
-  const end = Date.now() + o.waitMs;
+  const end = Date.now() + waitMs;
   let left = ours.filter(running);
   while (left.length > 0 && Date.now() < end) {
     await sleep(50);

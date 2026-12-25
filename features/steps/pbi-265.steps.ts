@@ -304,17 +304,17 @@ When(re(`the operator re-queues item "([^"]+)" with the reason "([^"]*)"`), asyn
 let lastJson: unknown;
 
 /**
- * The dashboard's page at `path`, "/" for Floor or "/items/<id>" for an item's Run detail, as `login` sees it: the API's
- * read behind it, through the BFF when they signed in there and with a token the test provider issued them otherwise,
- * and the SPA's own page rendered from what it answered, in the viewer's time zone `zone`.
- */
-/**
  * The time limit of a step that opens a dashboard page (PBI 1155): its own, longer than cucumber-js's default of 5
  * seconds, so an API that is slow to answer on a busy test machine doesn't time the step out. An error answer still
  * fails the step as soon as it arrives.
  */
 export const pageStep = { timeout: 60_000 };
 
+/**
+ * The dashboard's page at `path`, "/" for Floor or "/items/<id>" for an item's Run detail, as `login` sees it: the API's
+ * read behind it, through the BFF when they signed in there and with a token the test provider issued them otherwise,
+ * and the SPA's own page rendered from what it answered, in the viewer's time zone `zone`.
+ */
 export async function fetchPage(world: object, path: string, login: string, zone = "UTC"): Promise<string> {
   const c = p89(world);
   assert.ok(c.dash, "the control plane isn't running");

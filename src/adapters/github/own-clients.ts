@@ -158,10 +158,13 @@ function splitArgs(args: string): string[] {
   return out.filter((a, i, all) => a !== "" || i < all.length - 1);
 }
 
-/** Whether the module at `file`, whose text is `text`, makes its own GitHub API client. `tracker` is the tracker's module. */
-function makesOwnClient(file: string, text: string, tracker: string): boolean {
+/**
+ * Whether the module at `file`, whose text is `text`, makes its own GitHub API client. `tracker` is the tracker's module.
+ * `mayNameApi` excuses only naming GitHub's API host or the gh CLI; every other check still applies.
+ */
+function makesOwnClient(file: string, text: string, tracker: string, mayNameApi = false): boolean {
   const code = withoutComments(text);
-  if (takesClientPackage(code) || sendsItself(code)) return true;
+  if (takesClientPackage(code) || (!mayNameApi && sendsItself(code))) return true;
   const found = imports(code);
   const isTracker = (from: string) => from.startsWith(".") && resolve(dirname(file), from) === tracker;
   const fromTracker = new Set<string>();
@@ -205,7 +208,8 @@ function makesOwnClient(file: string, text: string, tracker: string): boolean {
 
 /**
  * The modules under `srcDir` that make their own GitHub API client, each as `src/<path>`, sorted. `except` maps each
- * module that may anyway, by its `src/<path>`, to the reason it may; such a module isn't named.
+ * module that may name GitHub's API host or the gh CLI anyway, by its `src/<path>`, to the reason it may. Such a module
+ * is still named when it makes a client some other way.
  */
 export function ownClients(srcDir: string, except: Readonly<Record<string, string>> = {}): string[] {
   const tracker = resolve(srcDir, TRACKER_MODULE);
@@ -213,8 +217,7 @@ export function ownClients(srcDir: string, except: Readonly<Record<string, strin
   for (const file of modules(srcDir)) {
     if (resolve(file) === tracker) continue;
     const name = `src/${relative(srcDir, file).split(sep).join("/")}`;
-    if (Object.hasOwn(except, name)) continue;
-    if (makesOwnClient(resolve(file), readFileSync(file, "utf8"), tracker)) out.push(name);
+    if (makesOwnClient(resolve(file), readFileSync(file, "utf8"), tracker, Object.hasOwn(except, name))) out.push(name);
   }
   return out.sort();
 }

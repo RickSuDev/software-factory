@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ownClients } from "./own-clients.ts";
 
-/** The modules that may name GitHub's API anyway, each with its reason. Keep this list short. */
+/** The modules that may name GitHub's API host or the gh CLI anyway, each with its reason; they are still checked for clients made any other way. Keep this list short. */
 const EXCEPTIONS: Record<string, string> = {
   "src/adapters/github/own-clients.ts": "this check names the host and the gh CLI to look for them; it sends nothing",
   "src/scheduler/launcher.ts": "its egress allow list names api.github.com so cells may reach it; it sends nothing itself",

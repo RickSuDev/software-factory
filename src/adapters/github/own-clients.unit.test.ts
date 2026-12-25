@@ -153,12 +153,24 @@ test("a module that sends to GitHub's API itself, by fetch or the gh CLI, is nam
   assert.deepEqual(found, ["src/watcher/probe/gh-cli.ts", "src/watcher/probe/gh-shell.ts", "src/watcher/probe/raw-fetch.ts"]);
 });
 
-test("a module on the exception list isn't named", () => {
+test("a module on the exception list that only names the host isn't named", () => {
   const files = { "scheduler/launcher.ts": `export const allow = ["tls:api.github.com:443"];\n` };
   const root = src(files);
   try {
     assert.deepEqual(ownClients(root), ["src/scheduler/launcher.ts"]);
     assert.deepEqual(ownClients(root, { "src/scheduler/launcher.ts": "names the host only" }), []);
+  } finally {
+    rmSync(dirname(root), { recursive: true, force: true });
+  }
+});
+
+test("a module on the exception list that makes a client anyway is named (#1168 review)", () => {
+  const files = {
+    "scheduler/launcher.ts": `import { Octokit } from "@octokit/core";\nexport const allow = ["tls:api.github.com:443"];\nexport const own = new Octokit({ auth: process.env.GITHUB_TOKEN });\n`,
+  };
+  const root = src(files);
+  try {
+    assert.deepEqual(ownClients(root, { "src/scheduler/launcher.ts": "names the host only" }), ["src/scheduler/launcher.ts"]);
   } finally {
     rmSync(dirname(root), { recursive: true, force: true });
   }

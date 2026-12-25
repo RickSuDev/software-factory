@@ -179,10 +179,10 @@ test("the other worker threads' growth counts each thread's growth, not its shri
   assert.equal(othersGrowth(new Map(), new Map()), 0);
 });
 
-test("a machine limited to 4 GiB runs one nested suite run at a time, and one with 6 GiB or more runs 2", () => {
+test("a machine limited to 4 GiB or to a factory cell's 6 GiB runs one nested suite run at a time, and one with more runs 2", () => {
   assert.equal(nestedSlotsFor(4 * GIB), 1);
-  assert.equal(nestedSlotsFor(6 * GIB - 1), 1);
-  assert.equal(nestedSlotsFor(6 * GIB), 2);
+  assert.equal(nestedSlotsFor(6 * GIB), 1);
+  assert.equal(nestedSlotsFor(6 * GIB + 1), 2);
   assert.equal(nestedSlotsFor(16 * GIB), 2);
 });
 

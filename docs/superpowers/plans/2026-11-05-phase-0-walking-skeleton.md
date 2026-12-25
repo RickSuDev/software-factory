@@ -1985,8 +1985,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Every step that runs a nested copy of the repo's suite takes a slot in `features/support/nested-runs.ts` for as long as that run lasts,
   and waits for one when every slot is taken.
   `NESTED_SLOTS` comes from `nestedSlotsFor(memoryLimitBytes())` in `src/bdd/memory.ts` (#661):
-  the lower of the machine's memory and its cgroup's limit gives 1 slot below 6 GiB, so in a 4 GiB cell no two nested suite runs overlap,
-  and 2 from 6 GiB up, as in the factory's cells and CI's runners.
+  the lower of the machine's memory and its cgroup's limit gives 1 slot up to 6 GiB, so in a 4 GiB cell or a factory cell's 6 GiB no two nested suite runs overlap,
+  and 2 above 6 GiB, as on CI's runners.
   The steps that take one are
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.

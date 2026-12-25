@@ -1,9 +1,9 @@
 // Step definitions for features/pbi-815-taken-port-scenarios-take-their-own-port.feature.
 //
 // "The scenario <name> of #<item> runs" runs that one scenario of PBI 466's, PBI 418's or PBI 876's feature file with
-// cucumber-js, in one worker, in this repo, as PBI 876's steps run a PBI 133 scenario. "Every taken-port scenario of
-// #<item> runs" does the same for each scenario of the item's feature file in which "another program will take" a
-// port, all in one nested run. Either takes one of the suite's nested-run slots (features/support/nested-runs.ts).
+// cucumber-js, in one worker, in this repo, through the shared nested-run helper (src/bdd/nested-run.ts), as PBI 876's
+// steps run a PBI 133 scenario. "Every taken-port scenario of #<item> runs" does the same for each scenario of the
+// item's feature file in which "another program will take" a port, all in one nested run. Either takes one of the suite's nested-run slots (features/support/nested-runs.ts).
 //
 // The nested run gets PBI815_PROBE, the address of a recorder this scenario starts, and reports to it what
 // features/support/pbi-815-probe.ts says: each port a stand-in picks and takes, each port the start step offers the
@@ -18,18 +18,17 @@
 // nested run through the world.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer as httpServer, type Server as HttpServer } from "node:http";
 import { createServer, type Server, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun, type NestedRun } from "../../src/bdd/nested-run.ts";
 import type { ProbeEvent } from "../support/pbi-815-probe.ts";
 import { readNested } from "./pbi-876.steps.ts";
-import { cleanEnv, run } from "./pbi-390.steps.ts";
+import { cleanEnv } from "./pbi-390.steps.ts";
 
-type Output = Awaited<ReturnType<typeof run>>;
+type Output = NestedRun;
 
 const repo = process.cwd();
 const NESTED_LIMIT_MS = 30 * 60_000;
@@ -169,34 +168,15 @@ async function runNested(world: object, item: number, names: string[]): Promise<
   for (const name of names) assert.ok(all.includes(name), `"${name}" isn't a taken-port scenario of #${item}'s ${file}`);
   c.item = item;
   const probeUrl = await startRecorder(c);
-  const dir = mkdtempSync(join(tmpdir(), "pbi815-nested-"));
-  const report = join(dir, "report.ndjson");
-  const bin = join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const args = [
-    bin,
-    "--import", "features/support/**/*.ts",
-    "--import", "features/steps/**/*.ts",
-    "--format", `message:${report}`,
-    "--format", "progress",
-    "--parallel", "1",
-    "--force-exit",
-    ...names.flatMap((n) => ["--name", `^${escape(n)}$`]),
-    file,
-  ];
   const env: NodeJS.ProcessEnv = { ...cleanEnv(null), PBI815_PROBE: probeUrl };
   delete env.PBI876_STAND_IN_DOCKER;
   delete env.PBI876_FIRST_PICKS;
-  try {
-    const out = await inNestedSlot(() => run(process.execPath, args, repo, env, NESTED_LIMIT_MS));
-    c.out = out;
-    const text = existsSync(report) ? readFileSync(report, "utf8") : "";
-    c.results = names.map((name) => ({ name, ...readNested(text, name) }));
-    for (const r of c.results) {
-      console.log(`[pbi-815] #${item} "${r.name}": ${r.verdict ?? "not run"}${r.failure ? `: ${r.failure.split("\n")[0]}` : ""}`);
-      assert.equal(r.count, 1, `the nested run ran "${r.name}" ${r.count} times (${out.stopped ? "killed at its time limit" : `exit ${out.status}`}):\n${tail(out.out)}`);
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+  const out = await nestedRun({ cwd: repo, paths: [file], args: names.flatMap((n) => ["--name", `^${escape(n)}$`]), env, timeoutMs: NESTED_LIMIT_MS });
+  c.out = out;
+  c.results = names.map((name) => ({ name, ...readNested(out.report, name) }));
+  for (const r of c.results) {
+    console.log(`[pbi-815] #${item} "${r.name}": ${r.verdict ?? "not run"}${r.failure ? `: ${r.failure.split("\n")[0]}` : ""}`);
+    assert.equal(r.count, 1, `the nested run ran "${r.name}" ${r.count} times (${out.stopped ? "killed at its time limit" : `exit ${out.status}`}):\n${tail(out.out)}`);
   }
   const w = world as { thatScenarioPasses?: () => void; thatScenarioFails?: () => void };
   w.thatScenarioPasses = () => {

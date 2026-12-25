@@ -9,8 +9,9 @@
 //
 // Each feature is compiled to its pickles with @cucumber/gherkin, as cucumber-js compiles it, so an outline's rows are
 // filled in, and a pickle step's type is Action for a When and for the And and But steps that follow one. The number of
-// runs is the one a step gives as `--times <n>`, `<n> times`, `<n> runs` or `run count <n>`. The scenario it repeats is
-// a quoted name in the step that names a scenario of `suite`.
+// runs is the one a step gives as `--times <n>`, `<n> times`, `<n> runs` or `run count <n>`, where an item number such
+// as `#466` before "runs" is not one. The scenario it repeats is a quoted name in the step that names a scenario of
+// `suite`.
 import { AstBuilder, compile, GherkinClassicTokenMatcher, Parser } from "@cucumber/gherkin";
 import { IdGenerator, type Pickle } from "@cucumber/messages";
 import parseTags from "@cucumber/tag-expressions";
@@ -62,7 +63,7 @@ export function repeatIn(text: string, names: ReadonlySet<string>): { repeats: s
   const repeats = quoted.find((q) => names.has(q));
   if (repeats === undefined) return undefined;
   const rest = text.split(`"${repeats}"`).join(" ");
-  const counts = [...rest.matchAll(/--times[=\s]+(\d+)|\b(\d+)\s+(?:times|runs)\b|\brun count\s+(\d+)/g)].map((m) => Number(m[1] ?? m[2] ?? m[3]));
+  const counts = [...rest.matchAll(/--times[=\s]+(\d+)|(?<!#)\b(\d+)\s+(?:times|runs)\b|\brun count\s+(\d+)/g)].map((m) => Number(m[1] ?? m[2] ?? m[3]));
   if (counts.length === 0) return undefined;
   return { repeats, times: Math.max(...counts) };
 }

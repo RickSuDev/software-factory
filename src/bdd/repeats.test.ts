@@ -16,6 +16,12 @@ test("a step's number of runs and the suite's scenario it names are read whichev
   assert.equal(repeatIn(`the owner runs "${TAKEOVER}"`, names), undefined);
 });
 
+test("an item number such as #466 before \"runs\" isn't a number of runs", () => {
+  const names = new Set([TAKEOVER]);
+  assert.equal(repeatIn(`the scenario "${TAKEOVER}" of #466 runs`, names), undefined);
+  assert.deepEqual(repeatIn(`the scenario "${TAKEOVER}" of #466 runs 4 times`, names), { repeats: TAKEOVER, times: 4 });
+});
+
 test("a When that repeats a scenario of the suite more than 3 times is named, with the scenario and the number", () => {
   const found = findRepeats(ci(`  Scenario: Repeats it\n    When the owner runs bdd:repeat 4 times on "${TAKEOVER}"\n    Then it passes\n`), SUITE);
   assert.deepEqual(found, [{ uri: "features/repeats.feature", scenario: "Repeats it", repeats: TAKEOVER, times: 4 }]);

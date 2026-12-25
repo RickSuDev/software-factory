@@ -1,9 +1,7 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
-import { TimedOctokit } from "./timed.ts";
-import { cellOctokit, type CellPacing } from "./cell-pacing.ts";
-export type { CellPacing } from "./cell-pacing.ts";
-import { rateLimited } from "./rate-limit.ts";
+export type { CellPacing } from "./rate-limit.ts";
+import { cellOctokit, rateLimited, TimedOctokit, type CellPacing } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";

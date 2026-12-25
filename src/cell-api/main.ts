@@ -3,10 +3,9 @@
 // PBI 2's probes. Today's control plane, src/main.ts, no longer serves the cell routes or the gateway. A cell reaches
 // this service through the egress proxy, and nothing else of the factory's (step 4b). The worker mirrors the
 // transitions its routes commit from their outbox rows (PBI 219).
-import { GitHubRateLimits, type RateLimitScope } from "../adapters/github/rate-limit.ts";
+import { GitHubRateLimits, TimedOctokit, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { App } from "@octokit/app";
 import { loadAppKey } from "../adapters/github/app-key.ts";
-import { TimedOctokit } from "../adapters/github/timed.ts";
 import type { Server } from "node:http";
 import type pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";

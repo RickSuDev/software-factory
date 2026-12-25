@@ -9988,7 +9988,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal GitHub gives the cell is reported to the cell API, which keeps it as a hold and saves it, so the worker's board poll and CI reads, and the scheduler's claims, wait it out too.
     The cell is untrusted, so a hold a cell reports lasts at most an hour from its report, whatever reset or <code>retry-after</code> it names.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
-    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
+    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.
+    Every GitHub API client the factory builds comes from the tracker's module, so no request goes past the tracker (#1168).
+    A unit test reads the modules under <code>src/</code> and fails when one makes its own client, naming that file.</li>
 
     <li><b>Lost database connection.</b>
 

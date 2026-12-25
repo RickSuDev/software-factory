@@ -10,7 +10,7 @@ import { App } from "@octokit/app";
 import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { githubRepoHost } from "../adapters/github/repo-host.ts";
-import { TimedOctokit } from "../adapters/github/timed.ts";
+import { TimedOctokit } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { githubSources, missing } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";

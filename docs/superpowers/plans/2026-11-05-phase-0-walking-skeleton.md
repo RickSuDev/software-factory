@@ -1737,7 +1737,7 @@ A task that touches one of them follows this section and does not restate it.
       through `githubFailed` in `src/adapters/github/errors.ts`.
       A GitHub 4xx and the cell API's own faults still answer 500.
     - **The GitHub time limit.**
-      Every Octokit client the factory builds for GitHub is `TimedOctokit` from `src/adapters/github/timed.ts`,
+      Every Octokit client the factory builds for GitHub comes from `src/adapters/github/rate-limit.ts` (#1168) and sends through `timedFetch` from `src/adapters/github/timed.ts`,
       whose `fetch` aborts a request after `GITHUB_REQUEST_TIMEOUT_MS`,
       30 seconds.
       The limit covers the body as well as the headers (PBI 334).
@@ -1803,7 +1803,7 @@ A task that touches one of them follows this section and does not restate it.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
     - **Cells pace their GitHub calls through the one tracker (#1166).**
-      `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/cell-pacing.ts`.
+      `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/rate-limit.ts`.
       Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, refreshed from the hold store before the route's transaction as for every route.
       It keeps the later of that hold and one of its own, from the refusals it was given and the holds the cell API answered, so a cell API that can't be asked leaves it to the last hold it knew of.
       Under a hold a read waits out a minute or less and throws `RateLimitedCall` for longer, sending nothing, so the attempt stops as #1167 says; a write, any request but a GET or a GraphQL query, sleeps the hold out, at most `HELD_WRITE_LEASE_CHECK_MS` (a minute) at a time, and asks again before it goes.
@@ -1813,6 +1813,11 @@ A task that touches one of them follows this section and does not restate it.
       The route reads the answer with `rateLimitReportOf`, keeping only `retry-after` and the `x-ratelimit-` headers, finds its hold with `holdOf`, cuts it to `RATE_LIMIT_HOLD_MAX_MS` after the report, keeps it on the cell API's tracker (`keep`) and saves it with `saveHold` from `src/store/rate-holds.ts` on the route's own transaction client, so it never waits on a second pool client while it holds one.
       The worker's tracker reads it from the hold store, and its board poll and the scheduler wait it out.
       The worker prints the line in `src/worker/start-lines/1166.ts` as it starts.
+    - **Every GitHub API client comes from the tracker's module (#1168).**
+      `src/adapters/github/rate-limit.ts`, the module that holds `GitHubRateLimits`, is the one module that builds a GitHub API client: `githubOctokit`, `cellOctokit`, `TimedOctokit` and `timedOctokit`.
+      The unit test `src/adapters/github/own-clients.test.ts` runs `ownClients` from `src/adapters/github/own-clients.ts` over the `src/` folder it sits in, and fails naming, as `src/<path>`, each other module that makes its own client.
+      A module makes its own client when it imports a value from `@octokit/core`, `@octokit/rest`, `@octokit/graphql`, `@octokit/request` or `octokit`, or builds an `@octokit/app` App whose `Octokit` option is not a name it imports from the tracker's module, or that has no `Octokit` option.
+      Test files aren't read, since a unit test builds clients against stand-ins of its own.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
       over one `GITHUB_ETAG_CACHE` per process.
@@ -3711,7 +3716,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   `src/watcher/webhook.ts`,
   `src/watcher/webhook.test.ts`.
   Callers build the App with `new App({ appId, privateKey, Octokit: TimedOctokit })` from `@octokit/app`,
-  passing it `TimedOctokit` from `src/adapters/github/timed.ts`,
+  passing it `TimedOctokit` from `src/adapters/github/rate-limit.ts` (#1168),
   so every client the App makes has GitHub's 30-second limit.
 
 **Interfaces:**

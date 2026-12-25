@@ -5926,3 +5926,31 @@ describe("a call refused for GitHub's rate limit", () => {
     assert.ok((r.message as string).startsWith(refusal.message));
   });
 });
+
+test("#1166: a review held for 20 minutes by GitHub's rate limit reports the attempt's progress while it waits", async () => {
+  const { cellRepoHost } = await import("../adapters/github/repo-host.ts");
+  mock.timers.enable({ apis: ["setInterval", "Date"], now: new Date("2026-12-24T14:10:00Z") });
+  const h = harness({ nextStage: "open-pr" });
+  const hold = new Date("2026-12-24T14:30:00Z");
+  const sent: string[] = [], beats: string[] = [];
+  let held = false;
+  const stage = h.deps.api.stage;
+  h.deps.api.stage = async (b) => { if (held) beats.push(`${b.stageId} ${b.status}`); return stage(b); };
+  const host = cellRepoHost(async () => "ghs_x", {
+    api: {
+      rateLimitHold: async () => (new Date() < hold ? { until: hold.toISOString(), remaining: 0, limit: 5000 } : null),
+      reportRateLimit: async () => {}, lease: async () => ({ stop: false }),
+    },
+    now: () => new Date(),
+    log: () => {},
+    sleep: async (ms) => { mock.timers.tick(ms); await new Promise((r) => setImmediate(r)); },
+    fetch: (async (u: any, i: any) => {
+      sent.push(`${i.method} ${new URL(String(u)).pathname} ${new Date().toISOString()}`);
+      return new Response('{"id":1}', { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  h.deps.repoHost.postReview = async (p) => { held = true; const r = await host.postReview!(p); held = false; return r; };
+  assert.equal(await h.run(), "done");
+  assert.deepEqual(sent, ["POST /repos/acme/app/pulls/7/reviews 2026-12-24T14:30:00.000Z"]);
+  assert.ok(beats.length >= 2, `a 20-minute hold, past the 10-minute stall timeout, reported progress ${beats.length} times`);
+});

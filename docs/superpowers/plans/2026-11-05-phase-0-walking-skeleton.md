@@ -1460,6 +1460,14 @@ A task that touches one of them follows this section and does not restate it.
       a person's push while the item waited or the claim's merge of a newer base,
       is a head CI hasn't failed on,
       so CI is read on it and a failure there is charged as usual.
+      A claim that starts at green on one of those heads,
+      with no decision or with green's carry, as after the stall check fails a Green attempt that was fixing CI,
+      sends Green back to fix that head's failure from its first attempt:
+      the brief names the failed checks as well as the carry's findings,
+      and Green leaving the head unchanged asks `ciQuestion` (#1292).
+      The question counts every CI failure of the run, the earlier claims' `failedCiHeads` first,
+      then this claim's, with the commit asked about last,
+      so a claim that read no CI failure itself asks instead of crashing (#1292).
     - **A red CI's failed checks are re-run once before it is charged (PBI 233).**
       `src/cell/ci-rerun.ts` holds the sentences.
       When `readCi` reads `failure` on a head,

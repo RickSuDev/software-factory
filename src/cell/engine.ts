@@ -2370,7 +2370,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // commit is read as the re-run leaves it, a re-run check still running or still showing its old run counts as CI
   // still running, and no check is re-run again. Once it has finished, the stage's message says how each re-run ended.
   const readCi = async (sha: string, since?: string): Promise<CheckAnswer> => {
-    if (failedHeads.has(sha)) throw new Blocked(askAboutCi());
+    if (failedHeads.has(sha)) throw new Blocked(askAboutCi(sha));
     const asked = rerunWaits.get(sha);
     // A failure while other checks still run is CI still running, as the re-run waits for every check to finish first.
     const running = asked && api.ciChecks ? async () => rerunRunning(sha, asked)
@@ -2451,7 +2451,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     ciNotes(flakyNotes(outcomes), sha);
   };
-  const askAboutCi = () => ciQuestion(ciFailures, rerunSaid.get(ciFailures.at(-1)?.sha ?? "") ?? []);
+  // #1292: the question counts every CI failure Green was sent to fix across the run's claims: the earlier claims' that
+  // this claim's own don't name again, oldest first, then this claim's. `sha`, the commit asked about, is the last.
+  const askAboutCi = (sha?: string) => {
+    const sent = [...(ctx.failedCiHeads ?? []).filter((f) => !ciFailures.some((g) => g.sha === f.sha)), ...ciFailures];
+    const asked = sha === undefined ? undefined : sent.find((f) => f.sha === sha) ?? failedHeads.get(sha);
+    const failures = asked ? [...sent.filter((f) => f !== asked), asked] : sent;
+    return ciQuestion(failures, rerunSaid.get(failures.at(-1)?.sha ?? "") ?? []);
+  };
   // #1150: `since` is when the stage began waiting on `sha`, so a read that fails while the other checks are waited for
   // ends the claim under the same cap as the stage's first wait.
   const rerunOnce = async (sha: string, ci: CheckAnswer, endClaim: boolean, since: Date): Promise<CheckAnswer> => {
@@ -2808,7 +2815,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const fix = toFix;
     toFix = null;
     const from = carriedOver("green");
-    if (from.spent || from.findings.length) { greenTries = Math.max(greenTries, from.spent); carried = from.findings; }
+    // #1292: a carry adds to the findings that sent Green back, such as the CI failure a stalled attempt was fixing.
+    if (from.spent || from.findings.length) { greenTries = Math.max(greenTries, from.spent); carried = [...new Set([...from.findings, ...carried])]; }
     if (greenTries >= max) throw new Exhausted(`Green failed after ${max} attempts:\n${carried.map((f) => `- ${f}`).join("\n")}`);
     fixing = fix;
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
@@ -2829,7 +2837,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
         if (undone.length) return undone;
-        if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi());
+        if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi(fix.sha));
       }
       // A claim that ends while CI on Green's commit still runs carries Green's budget over, as an attempt boundary does
       // (PBI 393). The next claim's attempt reads that CI as this try, so it counts the tries before this one.
@@ -3845,6 +3853,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // A head CI passed, reran green or still runs on has no failure, so open-pr reads CI on it as on any head.
       if (f.checks.length) ciOnHead = f;
       else failedHeads.delete(head);
+    } else if (ctx.nextStage === "green" && ctx.ciWait?.stageId !== "green" && (!ctx.decision || ctx.retry?.stageId === "green")) {
+      // #1292: a claim at green on a head an earlier claim saw CI fail on, with no answer since, is Green fixing that
+      // failure, as after the stall check failed a Green attempt that was fixing it: its brief names the failure, and
+      // leaving the head unchanged asks. After an answer, Green runs on the answer first, as PBI 315 has it.
+      ciOnHead = failedHeads.get(await git.head()) ?? null;
     }
 
     // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or after a

@@ -11,6 +11,9 @@ export type { CiFailure };
 
 const short = (sha: string) => sha.slice(0, 7);
 
+/** #1292: the worker's startup line, the live evidence that a claim at green keeps the CI failure its Green was fixing. */
+export const CI_FAILURE_KEPT_LINE = "worker: a claim at green on a commit CI failed on in an earlier claim briefs Green with that failure, and its question counts every CI failure of the run (#1292)";
+
 /**
  * The failed checks, as lines for the base question, when the base is at fault: every failed check names failing tests,
  * and the base's failed checks fail each of them too. Null when any of it fails only on the item, so the item fixes it.
@@ -23,7 +26,7 @@ export function sharedCiLines(f: CiFailure, onBase: CiCheck[] | null): BaseLine[
 /**
  * The question the factory asks when it gives up on a CI failure, because Green left the commit CI failed on unchanged:
  * what Green tried, on which commits, and each check that failed on the last commit, with its URL and failing tests.
- * `failures` holds every CI failure Green was sent back to fix in this cell, oldest first. `rerunNotes` are the stage's
+ * `failures` holds every CI failure Green was sent back to fix across the run's claims, oldest first (#1292). `rerunNotes` are the stage's
  * notes about re-running the last commit's checks, such as a re-run GitHub refused and why (PBI 420).
  */
 export function ciQuestion(failures: CiFailure[], rerunNotes: string[] = []): string {

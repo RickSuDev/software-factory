@@ -2900,7 +2900,17 @@ stateDiagram-v2
 
       each commit CI failed on,
 
-      and how many times Green tried.
+      and how many times Green tried,
+
+      counting every CI failure Green was sent to fix across the run's claims (#1292).
+
+      A claim at Green that starts on a commit an earlier claim saw CI fail on,
+
+      with no answer since, as after the stall check fails a Green attempt that was fixing it,
+
+      briefs Green with that failure as well as the stall,
+
+      and asks that question when Green leaves the commit unchanged (#1292).
 
       It also carries what the stage noted about re-running that commit's checks,
 

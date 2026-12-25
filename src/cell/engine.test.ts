@@ -3773,6 +3773,49 @@ describe("runCell", () => {
     assert.match(h.transitions().at(-1).question.body, /gave up/);
   });
 
+  // #1292: the stall check carries only its own message, so the claim at green after a stalled attempt that was fixing
+  // a CI failure gets that failure from the head it starts on, and its first brief names both.
+  test("the first brief of a claim at green after a stall names the stall and the CI failure the stalled attempt was fixing (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 2 }, retry: { stageId: "green", tried: 1, findings: ["The attempt stalled: no output for 10 minutes."] } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.failedCiHeads = [{ sha: head, checks: [
+      { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] },
+      { name: "e2e", url: "https://ci.example/7202", failingTests: [] },
+    ] }];
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && !String(a.prompt).startsWith("# Definition of Done"))!.prompt;
+    assert.ok(brief.includes("The attempt stalled"), brief);
+    assert.ok(brief.includes(`CI failed on ${head}`) && brief.includes("https://ci.example/7201") && brief.includes("totals include VAT"), brief);
+    assert.ok(brief.includes("https://ci.example/7202"), brief);
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started")!;
+    assert.equal(started.body.ciFailure?.sha, head);
+  });
+
+  test("a claim whose Green leaves the second of two commits earlier claims saw CI fail on unchanged asks about both, without crashing (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 4 } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    const older = "a".repeat(40);
+    h.deps.ctx.failedCiHeads = [
+      { sha: older, checks: [{ name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] }] },
+      { sha: head, checks: [{ name: "ci", url: "https://ci.example/7202", failingTests: ["rounds to the cent"] }] },
+    ];
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    const q: string = t.question.body;
+    assert.ok(!q.includes("Cannot read properties"), q);
+    assert.ok(q.includes(`Green tried to fix the CI failure 2 times, on the commits aaaaaaa and ${head.slice(0, 7)}`), q);
+    assert.ok(q.includes(`left ${head.slice(0, 7)} unchanged`) && q.includes("https://ci.example/7202") && q.includes("rounds to the cent"), q);
+  });
+
+  test("the question asked when Green leaves a commit CI failed on in the same claim unchanged names only that claim's failures (#1292)", async () => {
+    const h = harness();
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    assert.equal(await h.run(), "waiting");
+    assert.match(h.transitions().at(-1).question.body, /Green tried to fix the CI failure 1 time, on the commit \w{7} that CI failed on\./);
+  });
+
   // PBI 315: a claim that ends at the boundary after open-pr's CI failure, on a drain or a restart, before Green
   // starts, still leaves the head on the run, so the next claim on it goes back to Green without reading CI again.
   test("a claim that ends at the boundary after open-pr's CI failure hands the head to the next claim, which reads no CI on it and charges no open-pr", async () => {

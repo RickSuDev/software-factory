@@ -371,7 +371,7 @@ export async function runInOneWorker(world: object, practices?: Practice[], runN
   env.PBI1136_GIT_LOG = gitLog;
   env.PBI1136_PRACTICES = practiceFile;
   env.PATH = `${bin}${delimiter}${env.PATH ?? ""}`;
-  const readRecords = () => readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
+  const readRecords = () => (existsSync(records) ? readFileSync(records, "utf8") : "").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
   let result: Awaited<ReturnType<typeof nestedRun>>;
   try {
     result = await nestedRun({ cwd: dir, paths: ["features/practice.feature"], env, timeoutMs: RUN_TIMEOUT_MS });

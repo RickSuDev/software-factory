@@ -30,7 +30,22 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { LEAST_LIMIT_MS } from "./wait.ts";
 
-export type WaitFinding = { kind: "gives-up-early" | "own-helper" | "waits-without-helper"; line: number; text: string };
+export type WaitFinding = { kind: "gives-up-early" | "own-helper" | "waits-without-helper"; line: number; text: string; ms?: number };
+
+/**
+ * How #1209's guard reads a file, beyond what #1211's check reads. With `guard` set:
+ * - a race against a call to a function of the file's own that sleeps or sets a short timer, such as
+ *   `const late = () => sleep(5_000)` raced as `late()`, gives up early;
+ * - a counted loop that stops early on something else and sleeps a known time each turn, such as
+ *   `for (let i = 0; i < 50 && !done; i++) await sleep(100)`, gives up early when its turns' sleeps come to under 60
+ *   seconds;
+ * - a date built from a clock reading, or a reading compared with a time, `ended.getTime() <= Date.now() + slack`, is
+ *   no deadline, and a call to a wait helper that nothing awaits or returns waits for nothing;
+ * - a call to a wait helper gives up after the largest number it's given, and one whose largest is under 50 is a count;
+ * - a timer called on an object in a race, such as a fake clock's `clock.sleep(5_000)`, is no real sleep;
+ * - a finding of a wait that gives up early holds `ms`, how long the wait gives up after, when it is known.
+ */
+export type CheckOptions = { guard?: boolean };
 
 type Tok = { k: "id" | "num" | "str" | "p"; v: string; line: number };
 type Range = { from: number; to: number };
@@ -43,22 +58,39 @@ const TIMER: Record<string, number> = { sleep: 0, pause: 0, delay: 0, setTimeout
 /** An object property that holds a limit of time. */
 const LIMIT_KEY = /ms|limit|timeout/i;
 
+/** With `guard`, a wait helper's largest number under this is a count, such as `waitForCalls(2)`, not a time. */
+const COUNT_BELOW = 50;
+
+/** The ranges of a call to a wait helper at `i` that may hold its limit: its arguments, and its limit options. */
+function limitRanges(toks: Tok[], match: number[], i: number): Range[] {
+  const out: Range[] = [];
+  for (const arg of args(toks, match, i + 1)) {
+    if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
+      for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
+        if (!p.key.startsWith("fake") && LIMIT_KEY.test(p.key)) out.push(p.value);
+      }
+    } else if (!isFunction(toks, match, arg)) out.push(arg);
+  }
+  return out;
+}
+
 /** What the check finds in the file at `path`; none for a file that waits only through the shared helper. */
 export function checkWaits(path: string): WaitFinding[] {
   return checkSource(readFileSync(path, "utf8"));
 }
 
 /** What the check finds in `source`, TypeScript or JavaScript. */
-export function checkSource(source: string): WaitFinding[] {
+export function checkSource(source: string, options: CheckOptions = {}): WaitFinding[] {
+  const guard = options.guard === true;
   const lines = source.split("\n");
   const toks = tokenize(strip(source));
   const match = brackets(toks);
   const consts = constants(toks, match);
   const found = new Map<string, WaitFinding>();
-  const report = (kind: WaitFinding["kind"], at: number) => {
+  const report = (kind: WaitFinding["kind"], at: number, ms?: Interval) => {
     const line = toks[at]?.line ?? 1;
     const key = `${kind}:${line}`;
-    if (!found.has(key)) found.set(key, { kind, line, text: (lines[line - 1] ?? "").trim() });
+    if (!found.has(key)) found.set(key, { kind, line, text: (lines[line - 1] ?? "").trim(), ...(guard && ms && ms.hi === ms.lo ? { ms: ms.hi } : {}) });
   };
   const value = (r: Range) => evaluate(toks, match, r, consts);
   const short = (r: Range) => {
@@ -70,11 +102,14 @@ export function checkSource(source: string): WaitFinding[] {
   const safeDeadlines = new Set<string>();
   for (let i = 0; i < toks.length; i++) {
     if (!isNow(toks, i)) continue;
+    if (guard && toks[i - 1]?.v === "(" && toks[i - 2]?.v === "Date" && toks[i - 3]?.v === "new") continue;
+    // With `guard`, a reading compared with a time, `ended.getTime() <= Date.now() + slack`, bounds that time.
+    if (guard && ["<", "<=", ">", ">="].includes(toks[i - 1]?.v ?? "")) continue;
     const plus = i + 5;
     if (toks[plus]?.v !== "+") continue;
     const r = { from: plus + 1, to: termEnd(toks, match, plus + 1) };
     const v = value(r);
-    if (v !== undefined && v.hi < LEAST_LIMIT_MS) report("gives-up-early", i);
+    if (v !== undefined && v.hi < LEAST_LIMIT_MS) report("gives-up-early", i, v);
     if (v !== undefined && v.lo >= LEAST_LIMIT_MS && toks[i - 1]?.v === "=" && toks[i - 2]?.k === "id") safeDeadlines.add(toks[i - 2].v);
   }
 
@@ -83,23 +118,63 @@ export function checkSource(source: string): WaitFinding[] {
     const t = toks[i];
     if (t.k !== "id" || !WAIT_NAME.test(t.v) || toks[i + 1]?.v !== "(") continue;
     if (toks[i - 1]?.v === "function" || isMethodDefinition(toks, match, i)) continue;
+    // With `guard`, a call that nothing awaits or returns, such as `assert.ok(waitBefore(2) > 0)`, waits for nothing.
+    if (guard && !awaitedCall(toks, i)) continue;
+    if (guard) {
+      // With `guard`, the call's limit is the largest number it's given: a pause between checks beside it, such as the
+      // 50 in `waitFor(ok, 90_000, 50)`, is no limit. A largest number under COUNT_BELOW is a count, not a time.
+      let limit: { at: number; v: Interval } | undefined;
+      for (const r of limitRanges(toks, match, i)) {
+        const v = value(r);
+        if (v !== undefined && (!limit || v.hi > limit.v.hi)) limit = { at: r.from, v };
+      }
+      if (limit && limit.v.hi >= COUNT_BELOW && limit.v.hi < LEAST_LIMIT_MS) report("gives-up-early", limit.at, limit.v);
+      continue;
+    }
     for (const arg of args(toks, match, i + 1)) {
       if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
         for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
-          if (!p.key.startsWith("fake") && LIMIT_KEY.test(p.key) && short(p.value)) report("gives-up-early", p.value.from);
+          if (!p.key.startsWith("fake") && LIMIT_KEY.test(p.key) && short(p.value)) report("gives-up-early", p.value.from, value(p.value));
         }
-      } else if (!isFunction(toks, match, arg) && short(arg)) report("gives-up-early", arg.from);
+      } else if (!isFunction(toks, match, arg) && short(arg)) report("gives-up-early", arg.from, value(arg));
+    }
+  }
+
+  // With `guard`: the file's own functions that sleep or set a timer, each with the shortest time it waits.
+  const sleepers = new Map<string, Interval>();
+  if (guard) {
+    for (const fn of functions(toks, match)) {
+      if (WAIT_NAME.test(fn.name) || Object.hasOwn(TIMER, fn.name)) continue;
+      for (const timer of timers(toks, match, { from: fn.body.from, to: Math.min(fn.body.to, toks.length) })) {
+        const v = timer.ms && value(timer.ms);
+        if (v && (!sleepers.has(fn.name) || v.hi < sleepers.get(fn.name)!.hi)) sleepers.set(fn.name, v);
+      }
     }
   }
 
   // Races against a timer.
   for (let i = 0; i < toks.length; i++) {
     if (!(toks[i].v === "Promise" && toks[i + 1]?.v === "." && toks[i + 2]?.v === "race" && toks[i + 3]?.v === "(")) continue;
-    for (const timer of timers(toks, match, { from: i + 4, to: match[i + 3] ?? toks.length })) {
+    const race = { from: i + 4, to: match[i + 3] ?? toks.length };
+    for (const timer of timers(toks, match, race)) {
       if (!timer.ms) continue;
+      // With `guard`, a timer called on an object, such as a fake clock's `clock.sleep(5_000)`, is no real sleep.
+      if (guard && toks[timer.at - 1]?.v === ".") continue;
       const v = value(timer.ms);
       if (v === undefined) report("waits-without-helper", i);
-      else if (v.hi < LEAST_LIMIT_MS) report("gives-up-early", i);
+      else if (v.hi < LEAST_LIMIT_MS) report("gives-up-early", i, v);
+    }
+    for (let k = race.from; k < race.to; k++) {
+      const v = sleepers.get(toks[k].v);
+      if (v && toks[k].k === "id" && toks[k + 1]?.v === "(" && toks[k - 1]?.v !== "." && v.hi < LEAST_LIMIT_MS) report("gives-up-early", i, v);
+    }
+  }
+
+  // With `guard`: counted loops whose sleeps come to under 60 seconds.
+  if (guard) {
+    for (const loop of countedLoops(toks, match, consts)) {
+      const total = loop.turns * loop.sleepMs;
+      if (total < LEAST_LIMIT_MS) report("gives-up-early", loop.at, { lo: total, hi: total });
     }
   }
 
@@ -435,6 +510,76 @@ function pollingLoops(toks: Tok[], match: number[]): Range[] {
     if (body.some((b) => b.v === "await") && timers(toks, match, r).length > 0) out.push(r);
   }
   return out;
+}
+
+/**
+ * Each counted loop that may stop early and sleeps a known time each turn: `for (let i = A; i < B && !done; i++)`, or
+ * `i += N`, `i <= B`, whose condition holds something else besides the count or whose body breaks or returns, and
+ * whose body awaits a timer whose time can be worked out. A loop that runs its count through, `for (let i = 0; i < 3;
+ * i++)`, does a thing three times and waits for nothing.
+ */
+function countedLoops(toks: Tok[], match: number[], consts: Map<string, Range>): { at: number; turns: number; sleepMs: number }[] {
+  const out: { at: number; turns: number; sleepMs: number }[] = [];
+  const num = (r: Range) => evaluate(toks, match, r, consts);
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i].v !== "for" || toks[i + 1]?.v !== "(") continue;
+    const close = match[i + 1];
+    if (close === undefined) continue;
+    const parts = split(toks, match, { from: i + 2, to: close }, ";");
+    if (parts.length !== 3) continue;
+    const [init, cond, step] = parts;
+    let j = init.from;
+    if (toks[j]?.v === "let" || toks[j]?.v === "var") j++;
+    const name = toks[j]?.k === "id" ? toks[j].v : undefined;
+    if (!name || toks[j + 1]?.v !== "=") continue;
+    const start = num({ from: j + 2, to: init.to });
+    // The condition's terms joined by &&, one of them `name < B` or `name <= B`.
+    const terms = split(toks, match, cond, "&&");
+    let bound: { v: Interval; inclusive: boolean } | undefined;
+    for (const t of terms) {
+      if (toks[t.from]?.v === name && (toks[t.from + 1]?.v === "<" || toks[t.from + 1]?.v === "<=")) {
+        const v = num({ from: t.from + 2, to: t.to });
+        if (v) bound = { v, inclusive: toks[t.from + 1].v === "<=" };
+      }
+    }
+    // The step: name++, ++name, or name += N.
+    let by: Interval | undefined;
+    const st = toks.slice(step.from, step.to).map((t) => t.v);
+    if ((st.length === 2 && ((st[0] === name && st[1] === "++") || (st[0] === "++" && st[1] === name)))) by = { lo: 1, hi: 1 };
+    else if (st[0] === name && st[1] === "+=") by = num({ from: step.from + 2, to: step.to });
+    if (!start || !bound || !by || by.lo <= 0) continue;
+    const bodyEnd = statementEnd(toks, match, close + 1);
+    const body = { from: close + 1, to: bodyEnd };
+    const bodyToks = toks.slice(body.from, body.to);
+    const stopsEarly = terms.length > 1 || bodyToks.some((t) => t.v === "break" || t.v === "return");
+    if (!stopsEarly || !bodyToks.some((t) => t.v === "await")) continue;
+    // A loop nested in the body waits on its own, and its timers are no turn of this one's.
+    const nested: Range[] = [];
+    for (let k = body.from; k < body.to; k++) {
+      if ((toks[k].v === "for" || toks[k].v === "while") && toks[k + 1]?.v === "(" && match[k + 1] !== undefined) nested.push({ from: k, to: statementEnd(toks, match, match[k + 1] + 1) });
+    }
+    let sleepMs = 0;
+    for (const timer of timers(toks, match, body)) {
+      if (nested.some((n) => n.from <= timer.at && timer.at < n.to)) continue;
+      const v = timer.ms && num(timer.ms);
+      if (v) sleepMs += v.hi;
+    }
+    if (sleepMs <= 0) continue;
+    const span = bound.v.hi - start.lo;
+    const turns = Math.max(0, Math.floor(span / by.lo) + (bound.inclusive || span % by.lo !== 0 ? 1 : 0));
+    out.push({ at: i, turns, sleepMs });
+  }
+  return out;
+}
+
+/** Whether the call at `i` is awaited or returned: its statement, back to a `;`, `{` or `}`, holds `await` or `return`. */
+function awaitedCall(toks: Tok[], i: number): boolean {
+  for (let k = i - 1; k >= 0; k--) {
+    const v = toks[k].v;
+    if (v === "await" || v === "return") return true;
+    if (toks[k].k === "p" && (v === ";" || v === "{" || v === "}")) return false;
+  }
+  return false;
 }
 
 /** Where the statement that begins at `i` ends: its block's close, or its `;`. */

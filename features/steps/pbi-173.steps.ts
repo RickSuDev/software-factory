@@ -407,7 +407,10 @@ export async function openActivityLog(world: object): Promise<void> {
 // ---- Then ----
 
 // PBI 319 says the same words as its When, where the cell runs that stage for a scenario of its own.
+// PBI 1091 runs the stage it names, quoted, in a scenario of its own.
 Then("the cell runs the {word} stage", long, async function (stage: string) {
+  const p1091 = (this as { pbi1091?: { runStage(stage: string): Promise<void> } }).pbi1091;
+  if (p1091) return p1091.runStage(stage);
   if (isPbi319(this)) return runsTheStage(this, stage);
   const seen = await side(this).seen();
   assert.deepEqual(ctx(this).ran, [stage], `the cell ran ${JSON.stringify(ctx(this).ran)}; open questions: ${JSON.stringify(seen.open)}`);

@@ -169,7 +169,6 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     outcome = { error };
   }
   clearInterval(watching);
-  for (const [s, h] of handlers) process.off(s, h);
   // Each step runs whatever became of those before it, so the run's BFFs are stopped even when its databases can't be (#1180).
   const failed = await runCleanup(
     [
@@ -185,6 +184,9 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
       {
         name: "stopping the processes the run started",
         run: async () => {
+          // Until here a SIGINT or SIGTERM goes to the exited cucumber-js, so one that comes while the databases stop
+          // doesn't end this process before it has stopped the run's BFFs.
+          for (const [s, h] of handlers) process.off(s, h);
           const left = await endRunProcesses(listed);
           if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
         },

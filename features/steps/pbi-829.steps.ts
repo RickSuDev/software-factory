@@ -29,6 +29,7 @@ import { ctx as p376 } from "./pbi-376.steps.ts";
 import { ctx as p468, FAKE_BFF, portCheck, readRecords, recordsIn, running, type BffRecord } from "./pbi-468.steps.ts";
 import { freePort } from "../../src/bdd/ports.ts";
 import { livenessCheckFailed, livenessCheckPassed, madeLivenessCheck } from "./pbi-993.steps.ts";
+import { madeRepeatCheck, repeatCheckPassed } from "./pbi-681.steps.ts";
 
 const repo = process.cwd();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -199,9 +200,11 @@ function checkResult(world: object): { failure: string | undefined } {
   return r;
 }
 
-// #993's liveness check scenarios share these two step texts, so a scenario that made that check goes to its file.
+// #993's liveness check scenarios share these two step texts, so a scenario that made that check goes to its file, and
+// #681's check on repeats shares "the check passes", so a scenario that ran that check goes to #681's file.
 Then("the check passes", function () {
   if (madeLivenessCheck(this)) return livenessCheckPassed(this);
+  if (madeRepeatCheck(this)) return repeatCheckPassed(this);
   const { failure } = checkResult(this);
   assert.equal(failure, undefined, `the check fails: ${failure}`);
 });
@@ -410,12 +413,13 @@ Given("another process that opens a server on each port a BFF of a BDD run liste
 
 // "Beside the rest of the suite, as CI runs it": in CI, a server another scenario starts now and then lands on a port a
 // BFF of the run freed, and the run-end check then fails the run. Which port another scenario picks is chance, so it
-// seldom comes in 20 runs on a quiet machine. The rest of the suite's servers are stood in for here by the other
+// seldom comes in a few runs on a quiet machine. The rest of the suite's servers are stood in for here by the other
 // process, which takes each port a BFF frees, so every run meets what CI meets only now and then.
-const CI_SCENARIO = "The scenario passes on each of 20 runs in a row beside the rest of the suite, as CI runs it";
+// CI runs it 3 times; the owner runs it 20 times in its @local copy.
+const CI_SCENARIOS = new Set([3, 20].map((n) => `The scenario passes on each of ${n} runs in a row beside the rest of the suite, as CI runs it`));
 
 Before({ tags: "@pbi-829 and @ac-3", timeout: 60_000 }, async function ({ pickle }) {
-  if (pickle.name === CI_SCENARIO) await watchFreedPorts(this);
+  if (CI_SCENARIOS.has(pickle.name)) await watchFreedPorts(this);
 });
 
 Then("the other process took at least one port a BFF freed during the runs", function () {

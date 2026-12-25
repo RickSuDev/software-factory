@@ -35,7 +35,7 @@ import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, loadingWind
 export { IDLE_SETTING };
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
-const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
+export const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
 /** The plugin that writes the run's progress for the watchdog (#649). */
 const WATCH_PLUGIN = pathToFileURL(join(import.meta.dirname, "watch-plugin.ts")).href;
 

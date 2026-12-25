@@ -336,16 +336,26 @@ describe("sh's time limit (PBI 399)", () => {
     const pidFile = join(dir, "pid");
     // sh can send its SIGTERM no sooner than the start, so the grace's SIGKILL can land no sooner than STOP_GRACE_MS after it.
     const start = Date.now();
-    const r = await sh(`(trap '' TERM; exec sleep 31) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
-    assert.equal(r.stopped, true);
-    const pid = Number(readFileSync(pidFile, "utf8").trim());
-    rmSync(dir, { recursive: true, force: true });
-    assert.equal(running(pid), true, "the process that ignores SIGTERM should outlive the SIGTERM");
-    // The process ends by itself 31 seconds in, so the wait gives up before then only if nothing killed it; a busy
-    // machine slows the SIGKILL but can't fail this, since the wait gives up only after 60 seconds (#1210).
-    await waitUntilGone(pid, 60_000);
-    const goneAfter = Date.now() - start;
-    assert.ok(goneAfter >= STOP_GRACE_MS, `the process was gone ${goneAfter} ms after the start, before the ${STOP_GRACE_MS} ms grace had passed`);
+    let pid: number | undefined;
+    try {
+      const r = await sh(`(trap '' TERM; exec sleep 600) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
+      assert.equal(r.stopped, true);
+      pid = Number(readFileSync(pidFile, "utf8").trim());
+      assert.equal(running(pid), true, "the process that ignores SIGTERM should outlive the SIGTERM");
+      // The process would sleep 600 seconds, long past the wait's 60, so it is gone in time only if sh's grace SIGKILL
+      // killed it: without that kill the wait fails. A busy machine slows the SIGKILL but can't fail this, since the
+      // wait gives up only after 60 seconds (#1210).
+      await waitUntilGone(pid, 60_000);
+      const goneAfter = Date.now() - start;
+      assert.ok(goneAfter >= STOP_GRACE_MS, `the process was gone ${goneAfter} ms after the start, before the ${STOP_GRACE_MS} ms grace had passed`);
+    } finally {
+      try {
+        if (pid !== undefined) process.kill(pid, "SIGKILL");
+      } catch {
+        // Gone.
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a command whose signal aborts is stopped as the signal aborts, its whole group, and isn't counted stopped at its limit (PBI 437)", async () => {

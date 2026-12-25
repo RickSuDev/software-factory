@@ -3746,6 +3746,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   Callers build each installation's App with `pacedApps` from `src/sources.ts`, on `githubOctokit` from `src/adapters/github/rate-limit.ts` (#1168),
   and the App that signs only as itself with `jwtApp` from the same module,
   so every client an App makes has GitHub's 30-second limit.
+  Callers never pass an App `TimedOctokit` itself, since its clients keep to no hold:
+  the one App on it is `jwtApp`'s, built on a subclass of `TimedOctokit` that refuses to hand out an installation's client.
 
 **Interfaces:**
 - Consumes:

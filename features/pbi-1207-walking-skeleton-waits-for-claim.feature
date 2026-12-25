@@ -50,7 +50,7 @@ Feature: The walking-skeleton test waits for the scheduler to claim its item, so
       When the factory takes the item through Red, Green and its pull request
       Then the step fails
       And the step's failure message names the item "Export to CSV"
-      And the step's failure message names the state "Queued"
+      And the step's failure message names the state "SignOff"
       And "Export to CSV" has no pull request
 
   Rule: A tick for an item that waits on a person doesn't wait for a claim

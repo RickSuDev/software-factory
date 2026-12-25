@@ -166,6 +166,33 @@ test("a step no readable definition matches brings in every file whose definitio
   );
 });
 
+test("a step only a run-time definition's words match still brings in the opaque files, since one may be what defines it", () => {
+  practice(
+    {
+      "features/kettle.feature": 'Feature: K\n  Scenario: S\n    Then the kettle names "Brew"\n',
+      "features/steps/words.steps.ts": `const q = '"';\nThen(\`names \${q}\`, () => {});\n`,
+      "features/steps/opaque.steps.ts": `Then(makeStep(), () => {});\n`,
+      "features/steps/other.steps.ts": `Then("a teapot", () => {});\n`,
+    },
+    (dir) => {
+      assert.deepEqual(stepFilesFor({ cwd: dir, paths: ["features/kettle.feature"] }), ["features/steps/opaque.steps.ts", "features/steps/words.steps.ts"]);
+    },
+  );
+});
+
+test("a step an exact definition matches leaves the opaque files out", () => {
+  practice(
+    {
+      "features/kettle.feature": "Feature: K\n  Scenario: S\n    Given the kettle holds 3 cups\n",
+      "features/steps/a.steps.ts": `Given("the kettle holds {int} cups", () => {});\n`,
+      "features/steps/opaque.steps.ts": `Then(makeStep(), () => {});\n`,
+    },
+    (dir) => {
+      assert.deepEqual(stepFilesFor({ cwd: dir, paths: ["features/kettle.feature"] }), ["features/steps/a.steps.ts"]);
+    },
+  );
+});
+
 test("two files that define one step are both loaded, so the run reports it ambiguous as a full run does", () => {
   practice(
     {

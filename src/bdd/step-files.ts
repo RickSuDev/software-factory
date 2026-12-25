@@ -12,9 +12,11 @@
 // - it has a hook whose tags one of the scenarios carries, since a full run would run that hook for it;
 // - it defines a parameter type a chosen file's definitions use, since without it cucumber-js can't read them.
 // A definition built at run time can't be read whole. One whose argument holds literals matches a step that holds their
-// plain words in order, which can only choose more files than it needs. A file with a definition that holds no literal
-// at all is opaque, and every opaque file is chosen when some step matches no definition that could be read, so a step
-// such a file defines is still found. A step no file defines then stays undefined, as in a full run.
+// plain words in order, and one built from a single literal matches as that literal read as an unanchored regular
+// expression; either can match a step it doesn't define, so it only ever chooses more files. A file with a definition
+// that holds no literal at all is opaque, and every opaque file is chosen when some step matches no definition read
+// exactly, a string, regular expression or plain template given straight to the call, so a step such a file defines is
+// still found even when a broad run-time definition elsewhere also matches it. A step no file defines then stays undefined, as in a full run.
 //
 // A chosen file's own imports load with it, as they always do.
 import { AstBuilder, compile, GherkinClassicTokenMatcher, Parser } from "@cucumber/gherkin";
@@ -409,13 +411,14 @@ export function chooseStepFiles(texts: Map<string, StepFileText>, pickles: Pickl
     }
   }
   const factory = new ExpressionFactory(registry);
-  const matchers = new Map<string, ((text: string) => boolean)[]>();
+  // A definition is exact when cucumber-js matches a step against the very expression or regular expression read here.
+  const matchers = new Map<string, { exact: boolean; test: (text: string) => boolean }[]>();
   for (const [file, t] of texts) {
-    const ms: ((text: string) => boolean)[] = [];
+    const ms: { exact: boolean; test: (text: string) => boolean }[] = [];
     let unreadable = false;
     for (const d of t.definitions) {
       const m = matcher(d, factory);
-      if (m) ms.push(m);
+      if (m) ms.push({ exact: d.kind === "expression" || d.kind === "regexp", test: m });
       else unreadable = true;
     }
     if (unreadable) t.opaque = true;
@@ -423,14 +426,17 @@ export function chooseStepFiles(texts: Map<string, StepFileText>, pickles: Pickl
   }
   const chosen = new Set<string>();
   const steps = [...new Set(pickles.flatMap((p) => p.steps.map((s) => s.text)))];
+  // The steps an exact definition matches. A definition built at run time can match a step it doesn't define, so a step
+  // only such definitions match still brings in the opaque files, one of which may be what defines it.
   const found = new Set<string>();
   // Every file that matches some step, so two files that define one step are both chosen, as a full run loads both.
   for (const [file, ms] of matchers) {
     for (const step of steps) {
       if (chosen.has(file) && found.has(step)) continue;
-      if (ms.some((m) => m(step))) {
+      const hits = ms.filter((m) => m.test(step));
+      if (hits.length) {
         chosen.add(file);
-        found.add(step);
+        if (hits.some((m) => m.exact)) found.add(step);
       }
     }
   }

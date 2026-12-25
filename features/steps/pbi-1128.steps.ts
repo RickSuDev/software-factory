@@ -32,6 +32,8 @@ type Worker = {
   at: Date;
   /** How many lines it has printed. */
   printed: number;
+  /** How many writes each of its streams received. */
+  writes: { stdout: number; stderr: number };
   /** Its kept output, as read by the When. */
   kept?: string[];
   /** How many of the kept output's first lines a Then has checked. */
@@ -40,12 +42,25 @@ type Worker = {
 
 type World = { pbi1128?: Worker; holdsItemIn?: unknown };
 
-function fakeStream(): NodeJS.WriteStream {
-  return { write: () => true } as unknown as NodeJS.WriteStream;
+function fakeStream(onWrite: () => void): NodeJS.WriteStream {
+  return {
+    write: () => {
+      onWrite();
+      return true;
+    },
+  } as unknown as NodeJS.WriteStream;
 }
 
 function newWorker(start: Date): Worker {
-  const w: Worker = { stdout: fakeStream(), stderr: fakeStream(), lines: [], at: start, printed: 0 };
+  const writes = { stdout: 0, stderr: 0 };
+  const w: Worker = {
+    stdout: fakeStream(() => writes.stdout++),
+    stderr: fakeStream(() => writes.stderr++),
+    lines: [],
+    at: start,
+    printed: 0,
+    writes,
+  };
   teeLines(w.stdout, w.lines, () => w.at);
   teeLines(w.stderr, w.lines, () => w.at);
   return w;
@@ -124,16 +139,29 @@ Given(/^the worker has printed ([\d,]+) lines, none of them "([^"]*)"$/, functio
 // ---- a worker's kept output ----
 
 Given(/^a worker that has printed ([\d,]+) lines?$/, function (count: string) {
-  printNumbered(worker(this), num(count), new Date(STARTED));
+  const w = worker(this);
+  printNumbered(w, num(count), new Date(STARTED));
+  assert.equal(w.printed, num(count), `the worker printed ${w.printed} lines, not ${num(count)}`);
+  assert.ok(w.lines.length > 0, "the worker kept no lines");
 });
 
 Given(/^a worker that has printed ([\d,]+) lines, the odd-numbered ones to stdout and the even-numbered ones to stderr$/, function (count: string) {
-  printNumbered(worker(this), num(count), new Date(STARTED), true);
+  const w = worker(this);
+  const n = num(count);
+  printNumbered(w, n, new Date(STARTED), true);
+  assert.equal(w.printed, n, `the worker printed ${w.printed} lines, not ${n}`);
+  assert.equal(w.writes.stdout, Math.ceil(n / 2), "stdout didn't get the odd-numbered lines");
+  assert.equal(w.writes.stderr, Math.floor(n / 2), "stderr didn't get the even-numbered lines");
 });
 
 When("its kept output is read", function () {
   const w = worker(this);
+  assert.ok(w.printed > 0, "the worker hasn't printed a line");
   w.kept = w.lines.map((l) => l.text);
+  for (const l of w.lines) {
+    assert.ok(l.text, "a kept line has no text");
+    assert.ok(l.at instanceof Date, `kept line "${l.text}" has no time`);
+  }
 });
 
 function kept(world: object): string[] {

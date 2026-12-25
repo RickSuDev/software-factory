@@ -315,7 +315,7 @@ describe("sh's time limit (PBI 399)", () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-left-"));
     const leftFile = join(dir, "left");
     try {
-      const r = await sh(`echo begun; (trap '' TERM; while :; do echo still here; sleep 0.1; done) & echo $! > "${leftFile}"; echo ended`, cwd, 60_000);
+      const r = await sh(`echo begun; (trap '' TERM PIPE; while :; do echo still here; sleep 0.1; done) & echo $! > "${leftFile}"; echo ended`, cwd, 60_000);
       // The process the command left running never ends by itself: it is still running now that sh has given its result.
       const left = pidIn(leftFile);
       assert.ok(left !== undefined, "the command left no process running");

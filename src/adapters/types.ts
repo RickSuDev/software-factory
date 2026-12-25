@@ -259,6 +259,8 @@ export type MergeView = {
   body: string;
   /** Each reviewer whose latest review that isn't a plain comment approves the PR. */
   approvedBy: string[];
+  /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
+  title?: string;
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
@@ -373,8 +375,16 @@ export interface RepoHost {
   resolveThread(repo: string, threadId: string): Promise<void>;
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
-  /** Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. */
-  mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null }): Promise<MergeResult>;
+  /**
+   * #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. Apart from
+   * mergeView, so only a merge about to happen reads them.
+   */
+  prCommitMessages(repo: string, prNumber: number): Promise<string[]>;
+  /**
+   * Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. With
+   * `commitTitle` or `commitMessage` (#1132), the squash commit takes that subject or body in place of GitHub's own.
+   */
+  mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null; commitTitle?: string; commitMessage?: string }): Promise<MergeResult>;
   /** PBI 255: each check run that reported on `sha`, with its outcome and its page. A cancelled run is reported as `cancelled`, since it proves nothing either way. Empty when none has. */
   checkRuns(repo: string, sha: string): Promise<CheckRun[]>;
   /** PBI 255: the log of the check run named `check` on `sha`, or null when the host keeps none. */

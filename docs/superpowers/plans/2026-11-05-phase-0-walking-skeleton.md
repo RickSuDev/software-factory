@@ -2295,8 +2295,12 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   With `FACTORY_PG_BIN` set it asks Docker for nothing,
   and with `FACTORY_DB_TESTS=skip`, which skips the DB tests on a machine with the `docker` command but no daemon, it asks Docker for nothing too.
   Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
-  and join them as the run's `bdd-report` when a machine failed,
+  and join them as the run's `bdd-report` when a machine failed and every machine's report has its end of run,
   so the factory can later judge a commit's scenarios from CI's run.
+  Give the step that runs `npm test` a limit of 15 minutes and the one that runs `npm run bdd` 45 (#1282).
+  Put them on the steps, since GitHub ends a job past its own limit as cancelled and not as failed
+  (`docs/superpowers/spikes/2026-12-26-ci-time-limits.md`),
+  and keep them together at least 30 minutes below `ci_pending_minutes`, which `src/config/ci-time-limits.test.ts` checks.
   Add `reports/` to `.gitignore`.
   Once `ci.yml` is on `main`,
   add its job to `main`'s required status checks beside `lint`.

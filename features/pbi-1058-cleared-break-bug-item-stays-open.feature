@@ -6,8 +6,8 @@ Feature: A red main's bug item stays open after main turns green without its fix
   CI on a later main commit, turns main green and clears the break with no fix merged. The bug item then meets its
   criterion with nothing changed, the item ends, and the same flaky test breaks main again later.
   With this item:
-  - The bug item's acceptance criteria ask for the failing tests to pass on every run, so the same cause can't break
-    main again, and say that a CI run passing on a re-run doesn't meet them.
+  - The bug item's acceptance criteria name each failed check and the failing tests its log names, as #1185 writes
+    them, and say that a CI run passing on a re-run doesn't meet them, so the same cause can't break main again.
   - When a break clears with no change of its bug item merged, the bug item stays open and in the factory's queue,
     and the factory comments once on its issue, naming the commit main is green at and saying the cause still stands.
   - Once its break has cleared, the bug item is ordered in the queue as any bug item is. It no longer comes before
@@ -25,17 +25,17 @@ Feature: A red main's bug item stays open after main turns green without its fix
     And item 480 merged into "main" as commit "m3rg001"
     And commit "m3rg001"'s first parent on "main" is commit "p4r3nt1"
 
-  Rule: The bug item's acceptance criteria ask for the failing tests to pass on every run, which a passing re-run doesn't meet
+  Rule: The bug item's acceptance criteria name the failing tests, and a passing re-run doesn't meet them
 
     @ac-1
-    Scenario: The bug item asks for the failing tests to pass on every run so the same cause can't break main again
+    Scenario: The bug item's acceptance criteria name the failing tests so the same cause can't break main again
       Given CI passed every check on commit "p4r3nt1"
       And the check "test" failed on commit "m3rg001"
       And the log of the check "test" on commit "m3rg001" names the failing tests "parses the config" and "reads the board"
       When the factory reads CI on commit "m3rg001"
       Then the factory has filed exactly one bug item
-      And the bug item's acceptance criteria ask for the failing test "parses the config" to pass on every run
-      And the bug item's acceptance criteria ask for the failing test "reads the board" to pass on every run
+      And the bug item's acceptance criteria name the failing test "parses the config"
+      And the bug item's acceptance criteria name the failing test "reads the board"
       And the bug item's acceptance criteria say this is so the same cause can't break "main" again
 
     @ac-1
@@ -52,17 +52,17 @@ Feature: A red main's bug item stays open after main turns green without its fix
       And the check "test" failed on commit "m3rg001"
       And the log of the check "test" on commit "m3rg001" names the failing test "parses the config"
       When the factory reads CI on commit "m3rg001"
-      Then the bug item has more than one acceptance criterion
+      Then the bug item's acceptance criteria name the failing test "parses the config"
       And no acceptance criterion of the bug item is met by CI passing on "main" alone
 
     @ac-1
-    Scenario: A failed check whose log names no test still asks for it to pass on every run, and a re-run still doesn't count
+    Scenario: A failed check whose log names no test is still named by a criterion, and a re-run still doesn't count
       Given CI passed every check on commit "p4r3nt1"
       And the check "build" failed on commit "m3rg001"
       And the log of the check "build" on commit "m3rg001" names no failing test
       When the factory reads CI on commit "m3rg001"
       Then the factory has filed exactly one bug item
-      And the bug item's acceptance criteria ask for the failed check "build" to pass on every run
+      And the bug item's acceptance criteria name the failed check "build"
       And the bug item's acceptance criteria say that a CI run passing on a re-run doesn't meet them
 
   Rule: A break that clears with no change of its bug item merged leaves the bug item open and queued, with one comment

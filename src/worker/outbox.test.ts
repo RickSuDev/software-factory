@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, mock, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter } from "../adapters/types.ts";
 import { announcement, decide } from "../control/decisions.ts";
 import { withTx } from "../store/db.ts";
@@ -23,6 +24,8 @@ describe("workOutbox", dbTest, () => {
   let board: ReturnType<typeof fakeBacklog>;
   /** External ids whose every board call fails. */
   let refused: Set<string>;
+  /** #1167: external ids whose every board call GitHub's rate limit refuses, until the time each names. */
+  let limited: Map<string, Date>;
 
   before(async () => {
     db = await startTestDb();
@@ -38,6 +41,7 @@ describe("workOutbox", dbTest, () => {
     )).rows[0].id;
     board = fakeBacklog();
     refused = new Set();
+    limited = new Map();
     mock.method(console, "error", () => {});
   });
 
@@ -47,6 +51,8 @@ describe("workOutbox", dbTest, () => {
       if (typeof v !== "function") return v;
       return async (...args: unknown[]) => {
         if (refused.has(String(args[0]))) throw new Error("the board refuses");
+        const until = limited.get(String(args[0]));
+        if (until) throw new RateLimited({ installation: "board:acme", until, remaining: 0, limit: 5000 });
         return v.apply(target, args);
       };
     },
@@ -132,6 +138,39 @@ describe("workOutbox", dbTest, () => {
     await workOutbox(deps());
     assert.equal(await statuses("1"), "Sign-off");
     assert.deepEqual((await outbox()).map((r) => [r.item_id, r.attempts]), [[a, MAX_ATTEMPTS]]);
+  });
+
+  test("#1167: a row GitHub's rate limit refuses keeps its count of attempts, is due at the reset, and is never set aside for it", async () => {
+    const a = await item("1", "Queued");
+    await withTx(db.pool, (c) => transitionItem(c, a, "claimed", system));
+    await db.pool.query("update outbox set attempts = $1", [MAX_ATTEMPTS - 1]);
+    const until = (await db.pool.query<{ t: Date }>("select now() + interval '10 minutes' as t")).rows[0].t;
+    limited.set("1", until);
+    await workOutbox(deps());
+    const rows = (await db.pool.query<{ attempts: number; failed: boolean; next: Date }>(
+      "select attempts, failed_at is not null as failed, next_attempt_at as next from outbox")).rows;
+    assert.deepEqual(rows, [{ attempts: MAX_ATTEMPTS - 1, failed: false, next: until }]);
+    limited.clear();
+    await db.pool.query("update outbox set next_attempt_at = now()");
+    await workOutbox(deps());
+    assert.equal(await statuses("1"), "Doing");
+    assert.deepEqual(await outbox(), []);
+  });
+
+  test("#1167: a row with one call refused for the rate limit and another failing counts the attempt", async () => {
+    const a = await item("1", "Queued");
+    await withTx(db.pool, (c) => transitionItem(c, a, "claimed", system));
+    const until = new Date(Date.now() + 600_000);
+    const mixed = new Proxy(board.adapter, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop === "setStatus") return async () => { throw new RateLimited({ installation: "board:acme", until, remaining: 0, limit: 5000 }); };
+        if (prop === "claim") return async () => { throw new Error("the board refuses"); };
+        return v;
+      },
+    });
+    await workOutbox({ ...deps(), backlogFor: () => mixed });
+    assert.deepEqual((await outbox()).map((r) => [r.attempts, r.due]), [[1, false]]);
   });
 
   const mirrorRow = async (id: string): Promise<OutboxRow> => {

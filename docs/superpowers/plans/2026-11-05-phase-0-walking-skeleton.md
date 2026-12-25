@@ -1707,6 +1707,23 @@ A task that touches one of them follows this section and does not restate it.
       and the cell retries.
       Without the limit a hung GitHub fails only after undici's 300 seconds,
       so the cell gives up on the call first and the hung handler holds the run's row lock.
+    - **GitHub rate-limit pacing (#826).**
+      `GitHubRateLimits` in `src/adapters/github/rate-limit.ts` keeps each installation's budget from the `x-ratelimit-limit`, `x-ratelimit-remaining` and `x-ratelimit-reset` headers on GitHub's answers,
+      and a refusal's `retry-after`, a minute when a 429 or the secondary rate limit's message names none.
+      It keeps each `x-ratelimit-resource` apart, REST's `core` and `graphql` among them, since GitHub counts each on its own, and holds on whichever runs low.
+      The worker and the cell API build one App per installation with `pacedApps` in `src/sources.ts`,
+      whose Octokit, `githubOctokit`, waits out a hold of a minute or less before a request goes,
+      starts the 30-second limit only then,
+      and records GitHub's answer.
+      Its plain reads ask again with the ETag (#1106) from `GITHUB_ETAG_CACHE`, outside the pacing,
+      so the tracker records GitHub's 304 and its rate-limit headers, not the remembered answer's.
+      `backgroundHold` holds the board poll (`pollOnce`) and the scheduler's CI reads (`tick`) while 10% or less of the budget is left, until the reset, and while a refusal's wait stands.
+      The tracker logs one line per hold, naming the installation, what is left and the reset time.
+      A held poll returns before it lists the board, so no item moves.
+      A held tick reads no CI on merged or Failed items, and passes over every item waiting on CI, as `waitingOnCi` does while CI runs.
+      `limitReached` holds the cell API only once GitHub says the limit is reached:
+      `cellApi` then calls neither the repo host nor a board, and answers 503 with `{ error, resetAt }`, the error saying GitHub's rate limit was reached and naming the reset time.
+      The worker prints `RATE_LIMIT_LINE` as it starts.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
       over one `GITHUB_ETAG_CACHE` per process.
@@ -1869,6 +1886,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Any other failure fails at once.
   PBI 876's scenarios start the container through a stand-in for Docker in `features/support/stand-in-docker.ts`,
   which refuses a host port another program holds, as Docker does, so cells and CI both run them.
+  The stand-in, "the other program", that a taken-port scenario of PBI 466, PBI 418 or PBI 876 starts takes its port through `takePort` in `features/steps/start-step.steps.ts` (PBI 815), which each item passes the function that makes its stand-in's server.
+  It tries the picked port first, and when that listen fails with EADDRINUSE, it picks another free port and tries there, up to 5 ports.
+  The start step's `picked` hook gives back the port the stand-in took, and the step offers the program under test that port.
+  When the stand-in can't take any port, `takePort` throws a `SetupError` that says "the scenario's setup failed: the stand-in couldn't take a port".
+  The start step and the Before hook's start pass it on rather than recording it as their own failure.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type pg from "pg";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import {
-  checkLiveEvidence, describeCheck, isFactoryRepo, LIVE_EVIDENCE_REREAD_MS, liveEvidenceMemo, liveEvidenceSection, parseLiveEvidence,
+  checkLiveEvidence, describeCheck, evidenceOfPr, isFactoryRepo, LIVE_EVIDENCE_REREAD_MS, liveEvidenceMemo, liveEvidenceSection, parseLiveEvidence,
   type LiveEvidenceMemo, type RunningFactory,
 } from "./live-evidence.ts";
 
@@ -205,5 +206,17 @@ describe("checkLiveEvidence reads the merged PR's body with the current parser (
     const memo = liveEvidenceMemo();
     for (let t = 0; t < 3; t++) await checkLiveEvidence(s.deps(memo));
     assert.deepEqual(s.calls, ["mergeView 57"]);
+  });
+});
+
+describe("evidenceOfPr and GitHub's rate limit (#826)", () => {
+  const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+  test("throws a rate-limit refusal, so the item stays Accepted rather than going to Done unchecked", async () => {
+    const repoHost = { mergeView: async () => { throw limited; } } as unknown as RepoHost;
+    await assert.rejects(evidenceOfPr(repoHost, "acme/factory", 57), (e) => e === limited);
+  });
+  test("still answers null for any other failure", async () => {
+    const repoHost = { mergeView: async () => { throw new Error("boom"); } } as unknown as RepoHost;
+    assert.equal(await evidenceOfPr(repoHost, "acme/factory", 57), null);
   });
 });

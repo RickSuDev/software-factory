@@ -6761,6 +6761,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `src/cell/git.test.ts` covers it.
   #1232 counts only a scenario's own git processes: a `Before` hook in #1136's practice steps sets `PBI1136_SCENARIO` to the scenario's name,
   the stand-in git logs it with each process's arguments, and `countedGitProcesses` in `src/bdd/git-processes.ts` leaves out one that came from another scenario.
+  The stand-in runs the real git with `PBI1136_IN_GIT` set, so a git process that git itself starts, such as a newer git's background maintenance, is marked and not counted either.
   `checkGitProcessLimit` fails a count over its limit with a message that lists each counted process, one `git` line each, in the order they started.
   `src/bdd/git-processes.test.ts` covers it.
   A practice scenario that follows one which left git running waits, through `waitFor` in `src/testing/wait.ts`, until that process has started git since it began, so a busy CI machine can't start it too early.

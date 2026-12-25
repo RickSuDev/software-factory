@@ -2,16 +2,26 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkGitProcessLimit, countedGitProcesses, parseGitLog, type GitStart } from "./git-processes.ts";
 
-const line = (at: number, left: string, scenario: string, ...args: string[]) => [String(at), left, scenario, ...args].join("\x1f");
-const start = (at: number, scenario: string | null, ...args: string[]): GitStart => ({ at, leftRunningBy: null, scenario, args });
+const line = (at: number, left: string, scenario: string, ...args: string[]) => [String(at), left, scenario, "", ...args].join("\x1f");
+const start = (at: number, scenario: string | null, ...args: string[]): GitStart => ({ at, leftRunningBy: null, scenario, byGit: false, args });
 const window = { scenario: "Green once", start: 100, end: 200 };
 
 test("a log line gives the time, the left-running marker, the scenario the process came from and its arguments", () => {
   const text = `${line(150, "", "Green once", "status", "--short")}\n${line(160, "Leaves git running", "Leaves git running", "--version")}\n`;
   assert.deepEqual(parseGitLog(text), [
-    { at: 150, leftRunningBy: null, scenario: "Green once", args: ["status", "--short"] },
-    { at: 160, leftRunningBy: "Leaves git running", scenario: "Leaves git running", args: ["--version"] },
+    { at: 150, leftRunningBy: null, scenario: "Green once", byGit: false, args: ["status", "--short"] },
+    { at: 160, leftRunningBy: "Leaves git running", scenario: "Leaves git running", byGit: false, args: ["--version"] },
   ]);
+});
+
+test("a log line marked as started by another git process reads as byGit", () => {
+  const text = [String(150), "", "Green once", "1", "maintenance", "run", "--auto"].join("\x1f");
+  assert.deepEqual(parseGitLog(text), [{ at: 150, leftRunningBy: null, scenario: "Green once", byGit: true, args: ["maintenance", "run", "--auto"] }]);
+});
+
+test("a git process that another git process started isn't counted, even the scenario's own within the window", () => {
+  const starts = [start(120, "Green once", "commit"), { ...start(125, "Green once", "maintenance", "run", "--auto"), byGit: true }, start(140, "Green once", "push")];
+  assert.deepEqual(countedGitProcesses(starts, window).map((s) => s.args[0]), ["commit", "push"]);
 });
 
 test("an argument with spaces in it stays one argument", () => {

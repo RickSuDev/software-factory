@@ -193,7 +193,14 @@ function counts(world: object, name: string, expected: number): number[] {
 
 function equalCounts(world: object, name: string, expected: number): void {
   const ns = counts(world, name, expected);
-  const detail = runs(world).map((run, i) => `practice run ${i + 1}, ${ns[i]} git processes:\n${list(gitProcesses(world, name, run))}`).join("\n");
+  const detail = runs(world)
+    .map((run, i) => {
+      const w = gitWindow(world, name, run);
+      const byGit = run.gitStarts.filter((s) => s.byGit && s.scenario === name && s.at >= w.start && s.at <= w.end);
+      const left = byGit.length ? `\nand, not counted, ${byGit.length} that git itself started:\n${list(byGit)}` : "";
+      return `practice run ${i + 1}, ${ns[i]} git processes:\n${list(gitProcesses(world, name, run))}${left}`;
+    })
+    .join("\n");
   assert.ok(ns.every((n) => n === ns[0]), `"${name}" was counted ${ns.join(", ")} git processes in the practice runs\n${detail}`);
 }
 

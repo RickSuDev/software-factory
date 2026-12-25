@@ -338,8 +338,10 @@ function cleanEnv(): NodeJS.ProcessEnv {
 /**
  * A stand-in `git` that writes a line to $PBI1136_GIT_LOG, then runs the real git. The line, as src/bdd/git-processes.ts
  * reads it, is the time it started, in milliseconds, the practice scenario that left running the process that started
- * it ($PBI1232_LEFT_RUNNING), the practice scenario it came from ($PBI1136_SCENARIO), and its arguments, split by
- * \x1f. The whole line goes in one write, so lines that git processes started at once write don't run into each other.
+ * it ($PBI1232_LEFT_RUNNING), the practice scenario it came from ($PBI1136_SCENARIO), "1" when another git process
+ * started it, and its arguments, split by \x1f. It runs the real git with $PBI1136_IN_GIT set, so a git process that
+ * git itself starts through PATH, such as a newer git's background maintenance, is marked, and isn't counted (#1232).
+ * The whole line goes in one write, so lines that git processes started at once write don't run into each other.
  */
 function gitStandIn(bin: string): void {
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -348,7 +350,7 @@ function gitStandIn(bin: string): void {
   const file = join(bin, "git");
   writeFileSync(
     file,
-    `#!/bin/sh\nline="$(date +%s%3N)$(printf '\\037%s' "\${PBI1232_LEFT_RUNNING:-}" "\${PBI1136_SCENARIO:-}" "$@")"\nprintf '%s\\n' "$line" >> "$PBI1136_GIT_LOG"\nexec ${JSON.stringify(real)} "$@"\n`,
+    `#!/bin/sh\nline="$(date +%s%3N)$(printf '\\037%s' "\${PBI1232_LEFT_RUNNING:-}" "\${PBI1136_SCENARIO:-}" "\${PBI1136_IN_GIT:+1}" "$@")"\nprintf '%s\\n' "$line" >> "$PBI1136_GIT_LOG"\nPBI1136_IN_GIT=1 exec ${JSON.stringify(real)} "$@"\n`,
   );
   chmodSync(file, 0o755);
 }

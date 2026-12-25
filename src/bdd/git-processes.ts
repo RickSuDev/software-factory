@@ -7,7 +7,9 @@
 //
 // A log line is fields split by the unit separator, \x1f: the time the process started, in milliseconds since the
 // epoch, then the name of the practice scenario that left the process running that started it, empty for any other,
-// then the scenario the process came from ($PBI1136_SCENARIO), then each of the process's arguments.
+// then the scenario the process came from ($PBI1136_SCENARIO), then "1" when another git process started it
+// ($PBI1136_IN_GIT, which the stand-in sets for the real git it runs), empty otherwise, then each of the process's
+// arguments.
 //
 // Each practice scenario sets $PBI1136_SCENARIO to its own name as it begins, so every process its setup and the cell
 // engine start inherits it, and the git processes they start log it. A process a scenario leaves running keeps that
@@ -15,6 +17,11 @@
 // counted for the later one (#1232). That makes a scenario's count the same however many git processes others start
 // in its time window. A git process whose environment was cleaned, such as one that a command the engine runs through
 // src/cell/engine.ts's commandEnv starts, logs no scenario, and is counted for whichever scenario's window it falls in.
+//
+// A git process that another git process started, such as the background maintenance a newer git starts after a
+// commit or a fetch, isn't counted either: neither the scenario's setup nor the cell engine started it, and whether
+// and when git starts one depends on the git version and the timing, so counting it would make the count differ from
+// run to run and from machine to machine (#1232).
 
 /** One git process the stand-in started. */
 export type GitStart = {
@@ -26,6 +33,8 @@ export type GitStart = {
   leftRunningBy: string | null;
   /** The scenario the process came from, as its inherited $PBI1136_SCENARIO says; null when that wasn't passed on. */
   scenario: string | null;
+  /** Whether another git process started it, rather than the scenario's setup, the cell engine or a test's process. */
+  byGit: boolean;
 };
 
 /** The span of one scenario's setup and cell engine. */
@@ -46,19 +55,19 @@ export function parseGitLog(text: string): GitStart[] {
     .split("\n")
     .filter(Boolean)
     .map((line) => {
-      const [at, left, scenario, ...args] = line.split(SEP);
-      return { at: Number(at), args, leftRunningBy: left ? left : null, scenario: scenario ? scenario : null };
+      const [at, left, scenario, byGit, ...args] = line.split(SEP);
+      return { at: Number(at), args, leftRunningBy: left ? left : null, scenario: scenario ? scenario : null, byGit: byGit === "1" };
     });
 }
 
 /**
  * The git processes counted for the scenario of `window`, in the order they started: those that started within the
  * window and that came from that scenario, or from no scenario that's known. One that another scenario's process
- * started isn't counted.
+ * started isn't counted, and nor is one that another git process started.
  */
 export function countedGitProcesses(starts: GitStart[], window: GitWindow): GitStart[] {
   return starts
-    .filter((s) => s.at >= window.start && s.at <= window.end && (s.scenario === null || s.scenario === window.scenario))
+    .filter((s) => !s.byGit && s.at >= window.start && s.at <= window.end && (s.scenario === null || s.scenario === window.scenario))
     .sort((a, b) => a.at - b.at);
 }
 

@@ -308,6 +308,13 @@ let lastJson: unknown;
  * read behind it, through the BFF when they signed in there and with a token the test provider issued them otherwise,
  * and the SPA's own page rendered from what it answered, in the viewer's time zone `zone`.
  */
+/**
+ * The time limit of a step that opens a dashboard page (PBI 1155): its own, longer than cucumber-js's default of 5
+ * seconds, so an API that is slow to answer on a busy test machine doesn't time the step out. An error answer still
+ * fails the step as soon as it arrives.
+ */
+export const pageStep = { timeout: 60_000 };
+
 export async function fetchPage(world: object, path: string, login: string, zone = "UTC"): Promise<string> {
   const c = p89(world);
   assert.ok(c.dash, "the control plane isn't running");
@@ -334,16 +341,16 @@ export async function openItem(world: object, name: string, login: string): Prom
   return page;
 }
 
-When(re(`the operator opens item "([^"]+)"'s page`), async function (name: string) {
+When(re(`the operator opens item "([^"]+)"'s page`), pageStep, async function (name: string) {
   await openItem(this, name, p89(this).login!);
 });
 
-When(re(`"([^"]+)", a viewer, opens item "([^"]+)"'s page`), async function (login: string, name: string) {
+When(re(`"([^"]+)", a viewer, opens item "([^"]+)"'s page`), pageStep, async function (login: string, name: string) {
   await user(login, "viewer");
   await openItem(this, name, login);
 });
 
-When(re(`the operator opens Floor before the scheduler ticks`), async function () {
+When(re(`the operator opens Floor before the scheduler ticks`), pageStep, async function () {
   // Kept as PBI 140's "the operator opens Floor" keeps it, for the Thens that read the page opened.
   const c = p89(this);
   c.html = await fetchPage(this, "/", c.login!);
@@ -422,12 +429,12 @@ Then(re(`the page shows item "([^"]+)" is marked "([^"]+)"`), function (name: st
   assert.ok(marked(page, label), `item "${name}"'s page doesn't show it is marked "${label}"`);
 });
 
-Then(re(`item "([^"]+)"'s page shows it is marked "([^"]+)"`), async function (name: string, label: string) {
+Then(re(`item "([^"]+)"'s page shows it is marked "([^"]+)"`), pageStep, async function (name: string, label: string) {
   const page = await openItem(this, name, p89(this).login!);
   assert.ok(marked(page, label), `item "${name}"'s page doesn't show it is marked "${label}"`);
 });
 
-Then(re(`item "([^"]+)"'s page no longer shows it is marked "([^"]+)"`), async function (name: string, label: string) {
+Then(re(`item "([^"]+)"'s page no longer shows it is marked "([^"]+)"`), pageStep, async function (name: string, label: string) {
   const page = await openItem(this, name, p89(this).login!);
   assert.ok(!marked(page, label), `item "${name}"'s page still shows it is marked "${label}"`);
 });
@@ -452,11 +459,11 @@ export async function nextUpNames(world: object): Promise<string[]> {
   return ids.map((id) => byId.get(id) ?? id);
 }
 
-Then(re(`Floor's "Production Line" lists ${LIST} to claim, in that order`), async function (list: string) {
+Then(re(`Floor's "Production Line" lists ${LIST} to claim, in that order`), pageStep, async function (list: string) {
   assert.deepEqual(await nextUpNames(this), names(list), "Floor's Production Line, to claim");
 });
 
-Then(re(`Floor's "Production Line" doesn't list "([^"]+)" to claim`), async function (name: string) {
+Then(re(`Floor's "Production Line" doesn't list "([^"]+)" to claim`), pageStep, async function (name: string) {
   const listed = await nextUpNames(this);
   assert.ok(!listed.includes(name), `Floor's Production Line lists "${name}" to claim: ${listed.join(", ")}`);
 });

@@ -86,6 +86,23 @@ test("a check in a string, a comment or a polling loop is no check", () => {
   assert.deepEqual(clockChecks(code), []);
 });
 
+test("a regex literal holding a quote, a backtick or a `/*` hides no check after it", () => {
+  const check = "assert.ok(Date.now() - from < 1500);";
+  assert.deepEqual(clockChecks(`const plain = (s) => s.replace(/\`/g, "");\n${check}`), [2]);
+  assert.deepEqual(clockChecks(`const bare = /done/i;\n${check}`), [2]);
+  assert.deepEqual(clockChecks(`const ok = !/^a:\\/\\/[^/*]+\\//i.test(u);\n${check}`), [2]);
+  assert.deepEqual(clockChecks(`const q = /it's/;\nif (x) return /"/.test(y);\n${check}`), [3]);
+  assert.deepEqual(clockChecks(`const half = a / 2 / 3;\n${check}`), [2]);
+});
+
+test("a template nested in another's `${...}` hides no check after it, and its text is still no check", () => {
+  const check = "assert.ok(Date.now() - from < 1500);";
+  const quote = "const q = (s) => `'${s.replace(/'/g, `'\\\\''`)}'`;";
+  assert.deepEqual(clockChecks(`${quote}\n${check}`), [2]);
+  assert.deepEqual(clockChecks("write(`a ${`b ${'it\\'s'} assert.ok(Date.now() - from < 1500);`} c`);"), []);
+  assert.deepEqual(clockChecks("write(`${ {a: 1}.a } x`);\n" + check), [2]);
+});
+
 test("the guard names each check with its file, its line and the alternative", () => {
   const root = repoWith({
     "features/pbi-900-quick.feature": "Feature: x\n  Scenario: y\n    Then it finishes in under 1.5 seconds\n",

@@ -57,16 +57,41 @@ export function featureChecks(text: string): number[] {
   return out;
 }
 
+/** Keywords after which a `/` opens a regex literal rather than dividing. */
+const BEFORE_REGEX_WORD = /(?:^|[^\w$])(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/;
+/** Characters after which a `/` opens a regex literal rather than dividing. */
+const BEFORE_REGEX_CHAR = new Set([..."(,=:[!&|?{};+-*%<>~^"]);
+
 /**
- * The code with each comment and string blanked to spaces, keeping every newline, so offsets and line numbers hold.
- * A string's text is data, not code: code a step definition writes to a file isn't its own check.
+ * The code with each comment, string, template text and regex literal blanked to spaces, keeping every newline, so
+ * offsets and line numbers hold. A string's text is data, not code: code a step definition writes to a file isn't its
+ * own check. A regex literal is skipped whole, `/` inside a `[...]` class included, so a quote, a backtick or a `/*` in
+ * one opens nothing. A template's `${...}` is code, read as code up to its matching `}`, nested templates included.
  */
 function blank(code: string): string {
   const out = code.split("");
   const wipe = (from: number, to: number) => {
     for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = " ";
   };
+  /** For each template `${...}` open around the scan, the depth of `{` opened inside it. */
+  const holes: number[] = [];
+  /** The last code that wasn't space or a comment: what tells a regex literal from a division. */
+  let last = "";
   let i = 0;
+  /** Scans template text from `i`, just past a backtick or a hole's `}`, to its closing backtick or next `${`. */
+  const template = () => {
+    let j = i;
+    while (j < code.length && code[j] !== "`" && !(code[j] === "$" && code[j + 1] === "{")) j += code[j] === "\\" ? 2 : 1;
+    wipe(i, Math.min(j, code.length));
+    if (code[j] === "$") {
+      holes.push(0);
+      i = j + 2;
+      last = "{";
+    } else {
+      i = Math.min(j + 1, code.length);
+      last = "`";
+    }
+  };
   while (i < code.length) {
     const c = code[i];
     if (c === "/" && code[i + 1] === "/") {
@@ -79,13 +104,45 @@ function blank(code: string): string {
       j = j < 0 ? code.length : j + 2;
       wipe(i, j);
       i = j;
-    } else if (c === '"' || c === "'" || c === "`") {
+    } else if (c === "/" && (last === "" || BEFORE_REGEX_CHAR.has(last.slice(-1)) || BEFORE_REGEX_WORD.test(last))) {
       let j = i + 1;
-      while (j < code.length && code[j] !== c && (c === "`" || code[j] !== "\n")) j += code[j] === "\\" ? 2 : 1;
+      let inClass = false;
+      while (j < code.length && code[j] !== "\n" && (inClass || code[j] !== "/")) {
+        if (code[j] === "\\") j++;
+        else if (code[j] === "[") inClass = true;
+        else if (code[j] === "]") inClass = false;
+        j++;
+      }
+      wipe(i + 1, Math.min(j, code.length));
+      i = Math.min(j + 1, code.length);
+      last = "/x";
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < code.length && code[j] !== c && code[j] !== "\n") j += code[j] === "\\" ? 2 : 1;
       j = Math.min(j + 1, code.length);
       wipe(i + 1, j - 1);
       i = j;
-    } else i++;
+      last = c;
+    } else if (c === "`") {
+      i++;
+      template();
+    } else if (c === "}" && holes.length && holes[holes.length - 1] === 0) {
+      holes.pop();
+      i++;
+      template();
+    } else {
+      if (holes.length && c === "{") holes[holes.length - 1]++;
+      else if (holes.length && c === "}") holes[holes.length - 1]--;
+      if (/[\w$]/.test(c)) {
+        let j = i;
+        while (j < code.length && /[\w$]/.test(code[j])) j++;
+        last = code.slice(i, j);
+        i = j;
+      } else {
+        if (!/\s/.test(c)) last = c;
+        i++;
+      }
+    }
   }
   return out.join("").replace(/=>|<<|>>/g, "  ");
 }

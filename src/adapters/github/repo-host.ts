@@ -5,7 +5,7 @@ import { cellOctokit, rateLimited, TimedOctokit, type CellPacing } from "./rate-
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -285,10 +285,13 @@ type GhCheckRun = {
   check_suite?: { id: number } | null;
 };
 
-/** The text of a job's logs response: Octokit gives a string, an ArrayBuffer or a byte view, by runtime. Else null. */
+/**
+ * The text of a job's logs response: Octokit gives a string, an ArrayBuffer or a byte view, by runtime. Else null.
+ * Each NUL is U+FFFD (#1249), so every caller gets a log Postgres can store.
+ */
 function logText(data: unknown): string | null {
-  if (typeof data === "string") return data;
-  if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return new TextDecoder().decode(data);
+  if (typeof data === "string") return withoutNul(data);
+  if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) return withoutNul(new TextDecoder().decode(data));
   return null;
 }
 

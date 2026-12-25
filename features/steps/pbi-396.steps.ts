@@ -787,6 +787,9 @@ When("the owner runs every scenario of PBI {int}", SUITE, async function (pbi: n
 });
 
 Then("the scenario passes", function () {
+  // #1194's scenarios word their Then alike, and leave how to judge their own nested run on the world.
+  const other = (this as { theScenarioPasses?: () => void }).theScenarioPasses;
+  if (other) return other();
   const s = suiteOf(this);
   // A Scenario Outline runs once for each of its examples, all under the scenario's one name (PBI 283).
   assert.ok(s.cases.length > 0, `no scenario ran: ${tail(s)}`);

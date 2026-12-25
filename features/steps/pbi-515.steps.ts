@@ -396,8 +396,9 @@ Given("the PR reviewer found {string} on its first review", function (body: stri
 Given("the PR reviewer finds nothing on its next review", function () {
   const c = pr128(this);
   // #974 says it before any claim ran, after a step scripted the first review: the next review is the one after those.
-  // #1074 says it after a step scripted the first review too.
-  const n = pbi974.active(this) || pbi1074.active(this) ? Math.max(c.reviewerCalls.length, ...c.reviews.keys()) + 1 : c.reviewerCalls.length + 1;
+  // #1074 says it after a step scripted the first review too, and so does #1150.
+  const after = pbi974.active(this) || pbi1074.active(this) || (this as { pbi1150?: unknown }).pbi1150 !== undefined;
+  const n = after ? Math.max(c.reviewerCalls.length, ...c.reviews.keys()) + 1 : c.reviewerCalls.length + 1;
   review(c, n).clean = true;
 });
 

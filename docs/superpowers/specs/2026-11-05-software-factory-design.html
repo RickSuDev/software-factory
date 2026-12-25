@@ -2964,6 +2964,8 @@ stateDiagram-v2
 
       and each commit gets its own <code>ci_pending_minutes</code> (PBI 234, PBI 853).
 
+      A read of CI that still fails on a network or GitHub error after the cell's tries counts as CI still running (#1150).
+
       A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
 
       Its first read of CI on the commit answers running,
@@ -3880,7 +3882,11 @@ stateDiagram-v2
 
       the PR's head and the base's tip.
 
-      The poller deletes the temporary branch once the check failed for good,
+      Each NUL character in the check's output is stored as U+FFFD, the replacement character, since Postgres stores no NUL (#1249).
+
+      The poller deletes the temporary branch once it stored that send-back on a check that failed for good,
+
+      so a send-back the store refuses on one poll is stored by a later poll from the same failed check, with no new merge of the pair,
 
       or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
 
@@ -7060,6 +7066,11 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A cell that fails still exits non-zero (PBI 503).
 
+    A stage's agent session keeps its input open after its first result, until no background task it started is left,
+    so a turn that a background task's notification starts runs its tool calls through the cell, as the first turn's do,
+    and none is cancelled as if a user declined it unless the cell itself refused or interrupted it (#842).
+    The worker prints a line saying so once as it starts, as the change's live evidence.
+
     When a test run a stage's agent started ends, the agent gets its exit status and its last lines of output, and the stage goes on from there.
 
     The cell runs a test run a stage's agent starts in the background in the agent's place,
@@ -9818,6 +9829,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the attempt's message names the call and says it failed on a network or GitHub error after so many tries.
 
+    A read of CI through <code>GET /checks</code> on a commit a stage pushed is the one exception (#1150).
+
+    The stage's work is done and pushed, and only the read failed,
+
+    so a read that still fails on a network or GitHub error after the cell's tries counts as CI still running on that commit.
+
+    The attempt ends stopped through <code>ci_pending</code>, as for a first CI wait, and counts against no retries.
+
+    Its message names the call, the commit and the last answer.
+
+    This holds at address, at Green's CI gate, at Open PR and at PR review,
+
+    and the next claim reads CI on that commit again, going on as after a pass without the stage's agent when it has passed.
+
+    Once the repo's <code>ci_pending_minutes</code> have passed since the stage began waiting on the commit,
+
+    a read that fails once more asks the pending-CI question,
+
+    which says the last read of CI failed and gives its last answer.
+
+    That attempt is recorded as stopped too.
+
+    A 400 for a commit the branch doesn't hold and a 409 for a lost lease are handled as before.
+
     When that call is the fetch of the claim's opening base merge,
 
     which runs before any stage,
@@ -9975,7 +10010,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
     The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
-    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
+    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).

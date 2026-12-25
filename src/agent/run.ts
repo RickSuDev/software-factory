@@ -1,5 +1,5 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
-import { query, type AgentDefinition, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type AgentDefinition, type Options, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -282,7 +282,9 @@ export function agentOptions(a: AgentArgs): Options {
   // start under Docker Desktop, so the egress proxy enforces the allowlist locally. Azure's probe is Task 19 Step 9.
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
   const agents = factoryAgent(a.agent);
+  // #842: the CLI's `idle`, which tells runAgent when a cell's session is done, reaches the caller only with this set.
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
+    env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
     disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}),
     ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}) };
 }
@@ -355,8 +357,69 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   return r;
 }
 
-/** The SDK's `query`, which sends the call to the model. Tests pass one that records each request instead (PBI 319). */
-export type Send = (q: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+/**
+ * The SDK's `query`, which sends the call to the model. Tests pass one that records each request instead (PBI 319).
+ * #842: a cell's call passes its brief as an async iterable that stays open while the session runs.
+ */
+export type Send = (q: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
+
+/** #842: the worker prints this once as it starts, the live evidence that a cell session's later turns reach the cell. */
+export const SESSION_INPUT_LINE = "worker: a cell's agent session keeps its input open until no background task is left, so a later turn's tool calls reach the cell's PreToolUse hook (#842)";
+
+/**
+ * #842: a cell session's input. The SDK closes a string prompt's input at the first result, and a tool call in a later
+ * turn, such as one a background task's notification starts, then never reaches the cell's PreToolUse hook: Claude Code
+ * cancels it as if a user declined it. So the brief goes as the one message of an iterable that stays open until
+ * `close`, which runAgent calls once the session is done: when the CLI reports `idle` after a result with no background
+ * task left, once an interrupted call has stopped the tasks its agent left (#1173), or when the session ends.
+ */
+export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage>; close: () => void } {
+  let close = () => {};
+  const closed = new Promise<void>((res) => { close = res; });
+  const input = (async function* (): AsyncGenerator<SDKUserMessage> {
+    yield { type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null };
+    await closed;
+  })();
+  return { input, close };
+}
+
+/**
+ * #842: tells, as a session's messages pass, when the session is done: the CLI reports `idle` after a result, with no
+ * background task of the session still running. `idle` and not the result, since a task that ends while the agent
+ * writes its last message leaves the set before that result while its notification is still queued to start another
+ * turn, and the CLI doesn't report `idle` while a turn is queued: the SDK's types call it the authoritative turn-over
+ * signal. The CLI sends `session_state_changed` to the SDK's caller only with CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+ * set, which agentOptions does for a cell. A background task runs from its task_started, or the task_updated that moves
+ * it to the background, to its task_notification or end; background_tasks_changed, when it comes, replaces the set. An
+ * ambient task isn't activity and never holds the session open: the set leaves it out, and it joins the set before its
+ * task_started, so task_started must leave it out too.
+ */
+export function sessionDone(): (m: SDKMessage) => boolean {
+  const running = new Set<string>();
+  let resulted = false;
+  return (m: SDKMessage): boolean => {
+    if (m.type === "result") { resulted = true; return false; }
+    if (m.type !== "system") return false;
+    if (m.subtype === "session_state_changed") return m.state === "idle" && resulted && running.size === 0;
+    if (m.subtype === "task_started") { if (m.is_backgrounded === true && !m.ambient) running.add(m.task_id); }
+    else if (m.subtype === "task_updated") {
+      if (m.patch.status && ["completed", "failed", "killed"].includes(m.patch.status)) running.delete(m.task_id);
+      else if (m.patch.is_backgrounded === true) running.add(m.task_id);
+    } else if (m.subtype === "task_notification") running.delete(m.task_id);
+    else if (m.subtype === "background_tasks_changed") {
+      running.clear();
+      for (const t of m.tasks) if (!t.ambient) running.add(t.task_id);
+    }
+    return false;
+  };
+}
+
+/** The messages of a session, telling `done` of each before they are folded, and calling `close` when the session ends. */
+async function* watched(msgs: AsyncIterable<SDKMessage>, done: (m: SDKMessage) => void, close: () => void): AsyncGenerator<SDKMessage> {
+  try {
+    for await (const m of msgs) { done(m); yield m; }
+  } finally { close(); }
+}
 
 /**
  * #1173: how long an interrupted call waits on each step before it ends its agent's process. The pinned SDK drops a
@@ -539,12 +602,21 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const spawned: Spawned = { stderrTail: "", mark: crypto.randomUUID() };
   const options = agentOptions(a);
   if (a.interrupt) options.spawnClaudeCodeProcess = spawnInOwnGroup(spawned);
-  const q = send({ prompt: a.prompt, options }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
+  // #842: a cell's session keeps its input open after its first result, so a later turn's tool calls reach the cell.
+  // The judge answers in one turn, so its brief stays a string.
+  const input = a.mode === "cell" ? openInput(a.prompt) : null;
+  const done = sessionDone();
+  const q = send({ prompt: input?.input ?? a.prompt, options }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
   const interrupt = () => void q.interrupt?.().catch((e) => console.error("interrupting the call failed:", e));
   if (a.interrupt?.aborted) interrupt();
   else a.interrupt?.addEventListener("abort", interrupt, { once: true });
   const out: Interrupted = { stopped: [], cutOff: false };
-  const msgs = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, async () => nameEnded(out.stopped, await endAgent(spawned, (q as TaskControls).close?.bind(q), limits)), limits) : q;
+  const ending = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, async () => nameEnded(out.stopped, await endAgent(spawned, (q as TaskControls).close?.bind(q), limits)), limits) : q;
+  // An interrupted call's input stays open past its result until untilInterruptedTurnEnds has stopped the tasks its agent
+  // left running (#1173), since the SDK drops a stop_task request once the CLI's stdin is closed; the stream's end then
+  // closes it.
+  const close = () => input?.close();
+  const msgs = input ? watched(ending, (m) => { if (done(m)) close(); }, close) : ending;
   const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
   if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;

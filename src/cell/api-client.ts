@@ -127,6 +127,12 @@ export type StageReport = {
    */
   workPushed?: boolean;
   /**
+   * #1150: set on a stopped attempt whose last read of CI failed past the pending-CI cap, when the cell's `blocked`
+   * with the pending-CI question follows the report. The cell API keeps the claim for that question, even while a
+   * restart is being prepared or main is red, so the owner is asked and the next claim gets the CI wait.
+   */
+  questionFollows?: true;
+  /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
    * when the gate ran in CI, the attempt's message names the check and its URL for Floor.

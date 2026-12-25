@@ -10,6 +10,7 @@ const TRACKER = `import { Octokit } from "@octokit/core";
 export class GitHubRateLimits {}
 export function githubOctokit() { return Octokit.defaults({}); }
 export const TimedOctokit = Octokit.defaults({});
+export function timedOctokit() { return Octokit.defaults({}); }
 `;
 
 /** A scratch `src/` holding the tracker's module and `files`, by path under src/. */
@@ -82,4 +83,40 @@ test("an App with no client class of its own makes Octokit's default and is name
 test("test files aren't read, and the found modules come sorted", () => {
   const own = `import { Octokit } from "@octokit/core";\n`;
   assert.deepEqual(check({ "z.ts": own, "a/b/c.ts": own, "z.test.ts": own }), ["src/a/b/c.ts", "src/z.ts"]);
+});
+
+test("a module that builds a client on the tracker's module's unpaced class is named (#1168 review)", () => {
+  const found = check({
+    "watcher/bypass.ts": `import { TimedOctokit } from "../adapters/github/rate-limit.ts";\nexport const k = new TimedOctokit({ auth: process.env.GITHUB_TOKEN });\n`,
+    "watcher/alias.ts": `import { TimedOctokit as Kit } from "../adapters/github/rate-limit.ts";\nexport const K = Kit;\n`,
+    "watcher/made.ts": `import { timedOctokit } from "../adapters/github/rate-limit.ts";\nconst Kit = timedOctokit();\nexport const k = new Kit();\n`,
+    "watcher/everything.ts": `import * as rl from "../adapters/github/rate-limit.ts";\nexport const k = new rl.TimedOctokit();\n`,
+  });
+  assert.deepEqual(found, ["src/watcher/alias.ts", "src/watcher/bypass.ts", "src/watcher/everything.ts", "src/watcher/made.ts"]);
+});
+
+test("an unpaced class named as an option outside an App is named", () => {
+  const text = `import { App } from "@octokit/app";
+import { TimedOctokit } from "../adapters/github/rate-limit.ts";
+export const a = new App({ appId: 1, privateKey: "", Octokit: TimedOctokit });
+export const opts = { Octokit: TimedOctokit };
+`;
+  assert.deepEqual(check({ "worker/main.ts": text }), ["src/worker/main.ts"]);
+});
+
+test("an App on timedOctokit(...) isn't named", () => {
+  const text = `import { App } from "@octokit/app";
+import { timedOctokit } from "../adapters/github/rate-limit.ts";
+export const a = new App({ appId: 1, privateKey: "", Octokit: timedOctokit({ baseUrl: "x" }) });
+`;
+  assert.deepEqual(check({ "worker/main.ts": text }), []);
+});
+
+test("a module that re-exports an unpaced class is named", () => {
+  const found = check({
+    "a.ts": `export { TimedOctokit } from "./adapters/github/rate-limit.ts";\n`,
+    "b.ts": `export * from "./adapters/github/rate-limit.ts";\n`,
+    "c.ts": `export { githubOctokit } from "./adapters/github/rate-limit.ts";\n`,
+  });
+  assert.deepEqual(found, ["src/a.ts", "src/b.ts"]);
 });

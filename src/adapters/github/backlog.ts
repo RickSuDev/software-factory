@@ -1,6 +1,6 @@
 // A GitHub Projects (v2) board as a BacklogAdapter. Board reads and writes use the project token on a user-owned
 // board and the App on an org one. Issue comments, labels and closing always go through the App.
-import { boardKey, githubOctokit, TimedOctokit, type GitHubRateLimits } from "./rate-limit.ts";
+import { boardOctokit, type GitHubRateLimits } from "./rate-limit.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
@@ -150,7 +150,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
   }
   let installation: Promise<GitHubClient> | undefined;
   const app = () => (installation ??= cfg.app.getInstallationOctokit(cfg.installationId) as Promise<GitHubClient>);
-  const BoardKit = cfg.rateLimits ? githubOctokit({ limits: cfg.rateLimits, installation: boardKey(cfg.owner.login) }) : TimedOctokit;
+  const BoardKit = boardOctokit(cfg.owner.login, cfg.rateLimits);
   const userBoard = cfg.projectToken ? (new BoardKit({ auth: cfg.projectToken }) as unknown as GitHubClient) : null;
   const board = async () => (cfg.owner.type === "user" && userBoard ? userBoard : app());
 

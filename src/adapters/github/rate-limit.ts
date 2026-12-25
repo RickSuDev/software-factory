@@ -427,6 +427,14 @@ export function timedOctokit(opts: { baseUrl?: string; cache?: EtagCache } = {})
   return Octokit.defaults({ ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}), request: { fetch } });
 }
 
+/**
+ * #826, #1168: the client class the owner's board token sends through: paced by `limits` under boardKey(`login`), since
+ * the token's budget is the owner's own, or, with no tracker given, TimedOctokit, which keeps to no hold.
+ */
+export function boardOctokit(login: string, limits?: GitHubRateLimits): typeof Octokit {
+  return limits ? githubOctokit({ limits, installation: boardKey(login) }) : TimedOctokit;
+}
+
 // #1166: a cell's own GitHub calls kept to the factory's one rate-limit tracker. A cell can't reach the database, so it
 // learns of a hold, and reports one, only through the cell API: GET /rate-limit answers the hold its run's installation
 // keeps to, whichever process GitHub announced it to, and POST /rate-limit reports a refusal GitHub gave the cell, which
@@ -575,4 +583,17 @@ export function cellOctokit(pacing: CellPacing): typeof Octokit {
       }) as never);
     }
   } as unknown as typeof Octokit;
+}
+
+/**
+ * #1166, #1168: the client a cell sends through on the token `getToken` gives for its run. With `pacing`, every request
+ * keeps to the factory's rate-limit holds, and the token is asked for after the pacing wait, inside the request hook,
+ * since the cell API refuses it while a hold stands. With no `pacing`, the client is TimedOctokit, which keeps to no hold.
+ */
+export function cellClient(getToken: () => Promise<string>, pacing?: CellPacing): () => Promise<Octokit> {
+  if (pacing) {
+    const Kit = cellOctokit(pacing);
+    return async () => new Kit({ cellToken: getToken } as never);
+  }
+  return async () => new TimedOctokit({ auth: await getToken() });
 }

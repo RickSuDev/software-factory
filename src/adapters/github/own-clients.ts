@@ -7,6 +7,9 @@
 // - imports a value from one of Octokit's client packages (CLIENT_PACKAGES); a type-only import makes nothing;
 // - builds an @octokit/app App whose `Octokit` option isn't a name it imports from the tracker's module, or that has no
 //   `Octokit` option at all, since the App then makes Octokit's own default client.
+// - uses one of the tracker's module's unpaced clients (UNPACED), which keep to no hold, anywhere but as the `Octokit`
+//   option of an App it builds: an App mints its JWT on that class, and the installation clients it hands out are
+//   paced by the App the tracker's module gives for that installation. It's named for re-exporting one, too.
 // Test files (`*.test.ts`) aren't read: a unit test builds clients against stand-ins of its own.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -17,6 +20,8 @@ export const TRACKER_MODULE = "adapters/github/rate-limit.ts";
 /** Packages whose values make or send through a GitHub API client of their own. */
 const CLIENT_PACKAGES = new Set(["@octokit/core", "@octokit/rest", "@octokit/graphql", "@octokit/request", "octokit"]);
 const APP_PACKAGE = "@octokit/app";
+/** The tracker's module's clients that keep to no hold: allowed only as the class an App is built on. */
+const UNPACED = new Set(["TimedOctokit", "timedOctokit"]);
 
 /** Every `.ts` file under `dir` but test files, as absolute paths. */
 function modules(dir: string): string[] {
@@ -93,15 +98,39 @@ function makesOwnClient(file: string, text: string, tracker: string): boolean {
   const code = withoutComments(text);
   const found = imports(code);
   if (found.some((i) => CLIENT_PACKAGES.has(i.from) && !i.typeOnly)) return true;
+  const isTracker = (from: string) => from.startsWith(".") && resolve(dirname(file), from) === tracker;
   const fromTracker = new Set<string>();
+  const unpaced = new Set<string>();
   for (const i of found) {
-    if (!i.typeOnly && i.from.startsWith(".") && resolve(dirname(file), i.from) === tracker) for (const n of i.names.keys()) fromTracker.add(n);
+    if (i.typeOnly || !isTracker(i.from)) continue;
+    for (const [local, imported] of i.names) {
+      fromTracker.add(local);
+      if (UNPACED.has(imported) || imported === "*") unpaced.add(local);
+    }
   }
+  for (const m of code.matchAll(/\bexport\s+(type\s+)?(\*|\{[^}]*\})[^;"'`]*?from\s+["']([^"']+)["']/g)) {
+    if (m[1] || !isTracker(m[3])) continue;
+    if (m[2] === "*" || [...UNPACED].some((n) => new RegExp(`(^|[\\s{,])${n}\\b`).test(m[2]))) return true;
+  }
+  // Where an App's `Octokit` option may name an unpaced client: the spans of each `new App(...)`'s arguments.
+  const appArgs: [number, number][] = [];
   const apps = found.filter((i) => i.from === APP_PACKAGE && !i.typeOnly).flatMap((i) => [...i.names].filter(([, imported]) => imported === "App").map(([local]) => local));
   for (const app of apps) {
     for (const m of code.matchAll(new RegExp(`\\bnew\\s+${app.replace(/\$/g, "\\$")}\\s*\\(`, "g"))) {
-      const client = /\bOctokit\s*:\s*([\w$]+)/.exec(argsAt(code, m.index + m[0].length - 1));
+      const open = m.index + m[0].length - 1;
+      const args = argsAt(code, open);
+      appArgs.push([open + 1, open + 1 + args.length]);
+      const client = /\bOctokit\s*:\s*([\w$]+)/.exec(args);
       if (!client || !fromTracker.has(client[1])) return true;
+    }
+  }
+  // Every use of an unpaced client but its import must be an App's `Octokit` option.
+  const body = code.replace(/(^|[;\n])\s*import\s+[^;"'`]*?\s+from\s+["'][^"']+["']/g, (s) => " ".repeat(s.length));
+  for (const name of unpaced) {
+    for (const m of body.matchAll(new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g"))) {
+      const asOption = /\bOctokit\s*:\s*$/.test(body.slice(Math.max(0, m.index - 40), m.index));
+      const inApp = appArgs.some(([from, to]) => m.index >= from && m.index < to);
+      if (!asOption || !inApp) return true;
     }
   }
   return false;

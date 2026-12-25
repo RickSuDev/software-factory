@@ -4540,6 +4540,24 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
+
+    The scenarios of one cucumber worker share one test database, and the factory settings live in its one <code>wip_policy</code> row:
+
+    the WIP limits and the current WIP, the WIP mode, the review capacity, the usage pause and the effort.
+
+    The shared test database snapshots that row as it starts, just after its migrations,
+
+    and a Before hook in <code>features/support</code>, which every run loads, puts it back as each scenario starts,
+
+    whatever the scenario before changed and whether it passed or failed.
+
+    A scenario's own Background and Givens then set what it needs on top (#1248).
+
+    Before this, a scenario that left no free WIP slot kept the walking skeleton after it from ever claiming its item.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>A coverage baseline for the suite.</b>
 
     <code>npm run coverage</code> runs the scenarios as <code>npm run bdd</code> runs them, arguments after <code>--</code> included,

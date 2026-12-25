@@ -12,7 +12,7 @@
 // - The code check is checkWaits(path) in src/testing/wait-check.ts. It reports a "gives-up-early" finding for each
 //   way the file gives up on a real wait after less than 60 seconds, an "own-helper" finding for each wait helper the
 //   file defines, and a "waits-without-helper" finding for each wait for something real it makes other than through
-//   the shared helper. It knows the shared helper by its import from a module path ending in `testing/wait.ts`.
+//   the shared helper. It doesn't read imports: it finds such a wait by its polling loop or its race against a timer.
 import { After, DataTable, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";

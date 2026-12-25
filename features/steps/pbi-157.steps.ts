@@ -486,9 +486,10 @@ async function runFor(world: object, ms: number): Promise<void> {
 export const ONE_CELL_LIMIT_MS = 30_000;
 /**
  * How long, in real time, the check waits for the lock holder's first tick to end before it counts down its limit, for
- * a first tick the fake clock doesn't hold (PBI 812). Since #1009 the clock holds it, so this wait ends at once.
+ * a first tick the fake clock doesn't hold (PBI 812). Since #1009 the clock holds it, so this wait ends at once. It's a
+ * real wait, so it never gives up before the shared helper's least limit of 60 seconds (#1211).
  */
-export const ONE_CELL_TICK_WAIT_MS = 30_000;
+export const ONE_CELL_TICK_WAIT_MS = LEAST_LIMIT_MS;
 
 /**
  * The check that exactly one cell started for item `label` among the workers started together: each worker's name, its

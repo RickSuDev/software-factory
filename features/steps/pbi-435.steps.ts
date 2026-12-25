@@ -92,9 +92,9 @@ let patched: Patched | undefined;
 /** The events held back, so the After hook can hand any still held to the client at once. */
 let held: { timer: NodeJS.Timeout; fire: () => void }[] = [];
 
-/** Holds back the first worker's lock client's news of its end until `lateMs()` after the lock loss. */
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Holds back the first worker's lock client's news of its end until `lateMs()` after the lock loss. */
 function delayNotice(world: object, lateMs: () => number | undefined): void {
   if (patched) return;
   const proto = pg.Client.prototype as unknown as Patched;

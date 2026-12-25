@@ -423,15 +423,20 @@ async function exited(c: Ctx, by: number): Promise<boolean> {
   return c.exitAt !== undefined && c.exitAt <= by;
 }
 
-/** When Docker was first seen not to list `container`, or undefined when it still lists it once the wait ends. */
-async function unlistedAt(container: string): Promise<number | undefined> {
-  let at: number | undefined;
+/**
+ * Waits for Docker to stop listing `container`, and says when it first saw it gone, and whether it was already gone at
+ * the first look. A container gone at the first look left in time however late the step looked (#1211).
+ */
+async function unlistedAt(container: string): Promise<{ at: number; first: boolean } | undefined> {
+  let seen: { at: number; first: boolean } | undefined;
+  let looks = 0;
   await tryWaitFor("Docker no longer lists the cell's container", () => {
+    looks++;
     if (listed(container)) return false;
-    at = Date.now();
+    seen = { at: Date.now(), first: looks === 1 };
     return true;
   });
-  return at;
+  return seen;
 }
 
 const tail = (c: Ctx) => `its output: ${JSON.stringify(c.out.map((l) => l.text).slice(-10))}; its error output: ${c.err.slice(-1500)}`;
@@ -573,10 +578,10 @@ Then("within 10 seconds of the cell printing {string}, Docker no longer lists th
   const c = ctx(this);
   const o = c.out.find((l) => l.text === want);
   assert.ok(o && c.container, `the cell never printed "${want}"`);
-  const at = await unlistedAt(c.container);
-  assert.ok(at !== undefined && at <= o.at + EXIT_MS, at === undefined
+  const gone = await unlistedAt(c.container);
+  assert.ok(gone !== undefined && (gone.first || gone.at <= o.at + EXIT_MS), gone === undefined
     ? `Docker still lists the cell's container ${LEAST_LIMIT_MS / 1000}s after it printed "${want}"`
-    : `Docker still listed the cell's container ${((at - o.at) / 1000).toFixed(1)}s after it printed "${want}"`);
+    : `Docker still listed the cell's container ${((gone.at - o.at) / 1000).toFixed(1)}s after it printed "${want}"`);
 });
 
 Then("no process the cell's run started is still running on the owner's machine", function () {

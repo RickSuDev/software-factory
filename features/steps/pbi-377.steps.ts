@@ -969,7 +969,7 @@ async function logShows(what: string, ms: number, ok: (log: string) => boolean):
 }
 
 const EXIT_LINE = /The worker exited with a non-zero code/;
-const START_LINE = /The worker resource waited [\d.]+ seconds, so it starts the worker again/;
+const START_LINE = /The worker resource waited ([\d.]+) seconds, so it starts the worker again/;
 
 Then("the worker's log in the dashboard records the worker's exit with a non-zero code", long, async function () {
   const l = lc(this);
@@ -984,19 +984,19 @@ Then(
   async function (s: number) {
     const l = lc(this);
     assert.ok(l.lostAt, "the worker's lock connection was never ended");
-    // The worker exits within 15 seconds of losing its lock connection, and is started again within `s` of that.
-    const deadline = l.lostAt + (s + 15) * 1_000;
-    let seenAt: number | undefined;
-    const ok = await logShows("the worker's log records that the worker was started again", deadline - Date.now(), (log) => {
+    // The wait is real time, so it never gives up before the shared helper's 60 seconds (#1211). The bound of `s` is
+    // checked against the seconds the log line itself says the resource waited, not against the clock, so a busy
+    // machine can't fail it.
+    let waited: number | undefined;
+    const ok = await logShows("the worker's log records that the worker was started again", LEAST_LIMIT_MS, (log) => {
       const exit = log.search(EXIT_LINE);
-      const shown = exit >= 0 && START_LINE.test(log.slice(exit));
-      if (shown) seenAt ??= Date.now();
-      return shown;
+      const m = exit >= 0 ? START_LINE.exec(log.slice(exit)) : null;
+      if (m) waited = Number(m[1]);
+      return m !== null;
     });
     const late = `the worker's log in the dashboard didn't record that the worker was started again within ${s} seconds of its exit`;
-    assert.ok(ok, late);
-    // logShows() waits at least the shared helper's 60 seconds, so the bound of `s` is checked here, after the wait.
-    assert.ok(seenAt! <= deadline, `${late}: it showed ${((seenAt! - deadline) / 1_000).toFixed(1)} seconds after the deadline`);
+    assert.ok(ok && waited !== undefined, late);
+    assert.ok(waited <= s, `${late}: it says the worker resource waited ${waited} seconds`);
     const state = workerState().state;
     assert.match(state, /running/i, `the dashboard shows the worker resource as ${state}`);
   },

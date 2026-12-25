@@ -18,7 +18,8 @@
 // - "left": the process a practice scenario left running, for #1232's, with its process id, so the After hook here ends it.
 // Every git process the run starts goes through a stand-in `git` first on PATH, which writes the time it started, and
 // its arguments, to the file PBI1136_GIT_LOG names and then runs the real git. src/bdd/git-processes.ts reads that log
-// and counts a scenario's git processes, from its "start" to its "counted".
+// and counts a scenario's git processes, from its "start" to its "counted", that came from that scenario: a Before hook
+// in the practice steps sets $PBI1136_SCENARIO to the scenario's name, which the processes it starts inherit (#1232).
 //
 // #1232's practice scenarios that start git processes of their own, from a list, and check them against a limit, read
 // that list and limit from the file PBI1136_PRACTICES names.
@@ -117,7 +118,7 @@ function endLeftRunning(records: Rec[]): void {
 
 const url = (path: string) => JSON.stringify(pathToFileURL(join(repo, path)).href);
 
-const PRACTICE_STEPS = `import { After, Given, Then, When } from "@cucumber/cucumber";
+const PRACTICE_STEPS = `import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -130,6 +131,12 @@ const BRANCH = ${JSON.stringify(BRANCH)};
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const write = (rec) => appendFileSync(process.env.PBI1136_RECORDS, JSON.stringify(rec) + "\\n");
 const pbi18 = (world) => world.pbi18;
+
+// #1232: every process this scenario starts, and the git processes they start, carry its name, so the stand-in git
+// logs which scenario each git process came from, and a process an earlier scenario left running carries that one's.
+Before(function ({ pickle }) {
+  process.env.PBI1136_SCENARIO = pickle.name;
+});
 
 /**
  * For #1232: when an earlier practice scenario in this run left a process running, waits, up to 5 seconds, until that
@@ -329,8 +336,8 @@ function cleanEnv(): NodeJS.ProcessEnv {
 /**
  * A stand-in `git` that writes a line to $PBI1136_GIT_LOG, then runs the real git. The line, as src/bdd/git-processes.ts
  * reads it, is the time it started, in milliseconds, the practice scenario that left running the process that started
- * it ($PBI1232_LEFT_RUNNING), and its arguments, split by \x1f. The whole line goes in one write, so lines that git
- * processes started at once write don't run into each other.
+ * it ($PBI1232_LEFT_RUNNING), the practice scenario it came from ($PBI1136_SCENARIO), and its arguments, split by
+ * \x1f. The whole line goes in one write, so lines that git processes started at once write don't run into each other.
  */
 function gitStandIn(bin: string): void {
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
@@ -339,7 +346,7 @@ function gitStandIn(bin: string): void {
   const file = join(bin, "git");
   writeFileSync(
     file,
-    `#!/bin/sh\nline="$(date +%s%3N)$(printf '\\037%s' "\${PBI1232_LEFT_RUNNING:-}" "$@")"\nprintf '%s\\n' "$line" >> "$PBI1136_GIT_LOG"\nexec ${JSON.stringify(real)} "$@"\n`,
+    `#!/bin/sh\nline="$(date +%s%3N)$(printf '\\037%s' "\${PBI1232_LEFT_RUNNING:-}" "\${PBI1136_SCENARIO:-}" "$@")"\nprintf '%s\\n' "$line" >> "$PBI1136_GIT_LOG"\nexec ${JSON.stringify(real)} "$@"\n`,
   );
   chmodSync(file, 0o755);
 }

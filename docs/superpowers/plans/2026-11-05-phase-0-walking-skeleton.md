@@ -6759,6 +6759,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and returns null for a `.git` file, an unborn branch, a symbolic ref or a reftable, so `shellGit` asks `git rev-parse HEAD` then.
   `shellGit`'s `head` and `commitAll` use it, and `onTopOf` and `historyFrom` return at once when HEAD is already the tip they're given.
   `src/cell/git.test.ts` covers it.
+  #1232 counts only a scenario's own git processes: a `Before` hook in #1136's practice steps sets `PBI1136_SCENARIO` to the scenario's name,
+  the stand-in git logs it with each process's arguments, and `countedGitProcesses` in `src/bdd/git-processes.ts` leaves out one that came from another scenario.
+  `checkGitProcessLimit` fails a count over its limit with a message that lists each counted process, one `git` line each, in the order they started.
+  `src/bdd/git-processes.test.ts` covers it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,

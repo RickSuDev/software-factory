@@ -4947,6 +4947,12 @@ Feature: Export invoices to CSV
 
     starts 27 git processes between its setup and the engine, where it started 66 on main at b668862.
 
+    That count holds only the git processes that scenario's own setup and the engine started (#1232):
+
+    each practice scenario passes its name to every process it starts, and a git process that a process an earlier scenario left running starts isn't counted,
+
+    so the same run gets the same count every time, and a count over its limit lists each counted process with its arguments.
+
     Every worker writes into the one Cucumber Messages report,
 
     so Red and Green read each scenario and its result as they did from a serial run.

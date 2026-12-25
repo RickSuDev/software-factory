@@ -7,7 +7,14 @@
 //
 // A log line is fields split by the unit separator, \x1f: the time the process started, in milliseconds since the
 // epoch, then the name of the practice scenario that left the process running that started it, empty for any other,
-// then each of the process's arguments.
+// then the scenario the process came from ($PBI1136_SCENARIO), then each of the process's arguments.
+//
+// Each practice scenario sets $PBI1136_SCENARIO to its own name as it begins, so every process its setup and the cell
+// engine start inherits it, and the git processes they start log it. A process a scenario leaves running keeps that
+// scenario's name, so the git processes it starts while a later scenario runs log the earlier one's, and aren't
+// counted for the later one (#1232). That makes a scenario's count the same however many git processes others start
+// in its time window. A git process whose environment was cleaned, such as one that a command the engine runs through
+// src/cell/engine.ts's commandEnv starts, logs no scenario, and is counted for whichever scenario's window it falls in.
 
 /** One git process the stand-in started. */
 export type GitStart = {
@@ -17,6 +24,8 @@ export type GitStart = {
   args: string[];
   /** The practice scenario whose left-running process started it, a test's marker; null for any other. */
   leftRunningBy: string | null;
+  /** The scenario the process came from, as its inherited $PBI1136_SCENARIO says; null when that wasn't passed on. */
+  scenario: string | null;
 };
 
 /** The span of one scenario's setup and cell engine. */
@@ -37,21 +46,33 @@ export function parseGitLog(text: string): GitStart[] {
     .split("\n")
     .filter(Boolean)
     .map((line) => {
-      const [at, left, ...args] = line.split(SEP);
-      return { at: Number(at), args, leftRunningBy: left ? left : null };
+      const [at, left, scenario, ...args] = line.split(SEP);
+      return { at: Number(at), args, leftRunningBy: left ? left : null, scenario: scenario ? scenario : null };
     });
 }
 
-/** The git processes counted for the scenario of `window`, in the order they started. */
+/**
+ * The git processes counted for the scenario of `window`, in the order they started: those that started within the
+ * window and that came from that scenario, or from no scenario that's known. One that another scenario's process
+ * started isn't counted.
+ */
 export function countedGitProcesses(starts: GitStart[], window: GitWindow): GitStart[] {
-  // Stub (#1232): still every git process that started within the window, whoever started it.
-  return starts.filter((s) => s.at >= window.start && s.at <= window.end);
+  return starts
+    .filter((s) => s.at >= window.start && s.at <= window.end && (s.scenario === null || s.scenario === window.scenario))
+    .sort((a, b) => a.at - b.at);
 }
 
-/** Fails when `counted`, the git processes counted for the scenario `name`, are more than `limit`. */
+/** A git process as a shell would run it: `git`, then its arguments, one with whitespace in it in double quotes. */
+export function showGitProcess(s: GitStart): string {
+  return ["git", ...s.args.map((a) => (/\s/.test(a) || a === "" ? `"${a}"` : a))].join(" ");
+}
+
+/**
+ * Fails when `counted`, the git processes counted for the scenario `name`, are more than `limit`. The message gives
+ * the count and the limit, then lists each counted process with its arguments, one to a line, in the order they started.
+ */
 export function checkGitProcessLimit(name: string, counted: GitStart[], limit: number): void {
-  // Stub (#1232): the message still gives only the number.
-  if (counted.length > limit) {
-    throw new Error(`"${name}"'s setup and the cell engine together started ${counted.length} git processes, more than ${limit}`);
-  }
+  if (counted.length <= limit) return;
+  const lines = counted.map((s) => `  ${showGitProcess(s)}`).join("\n");
+  throw new Error(`"${name}" counted ${counted.length} git processes, more than its limit of ${limit}:\n${lines}`);
 }

@@ -19,7 +19,7 @@
 import { Given, Then, When } from "@cucumber/cucumber";
 import type { DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import type { GitStart } from "../../src/bdd/git-processes.ts";
+import { showGitProcess as show, type GitStart } from "../../src/bdd/git-processes.ts";
 import {
   addPractice,
   ctx as ctx1136,
@@ -133,7 +133,6 @@ When(
 
 const runs = (world: object): Run[] => ctx1136(world).runs;
 
-const show = (s: GitStart) => `git ${s.args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}`;
 const list = (ss: GitStart[]) => ss.map((s) => `  ${new Date(s.at).toISOString()} ${show(s)}${s.leftRunningBy ? ` (left running by "${s.leftRunningBy}")` : ""}`).join("\n");
 
 /** Asserts that, in `run`, the process `left` left running started git processes while `name`'s setup and engine ran. */

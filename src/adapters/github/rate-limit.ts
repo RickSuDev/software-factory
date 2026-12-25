@@ -126,6 +126,8 @@ export class GitHubRateLimits {
   private readonly store: HoldStore | null;
   private refreshed = -Infinity;
   private refreshing: Promise<void> | null = null;
+  /** True once share()'s stop has run: the store may be gone by then, so a read that fails is no news. */
+  private stopped = false;
 
   /**
    * `now` is the tracker's clock, the real one by default; `log` is where it says it holds an installation back; `sleep`
@@ -162,7 +164,7 @@ export class GitHubRateLimits {
         }
         this.refreshed = now.getTime();
       } catch (e) {
-        console.error("rate limit: reading the shared holds failed, so this process keeps to its own:", e);
+        if (!this.stopped) console.error("rate limit: reading the shared holds failed, so this process keeps to its own:", e);
       } finally {
         this.refreshing = null;
       }
@@ -172,14 +174,18 @@ export class GitHubRateLimits {
 
   /**
    * Refreshes from the hold store every SHARED_REFRESH_MS in the background, off every request's path, for a process
-   * with no loop of its own that refreshes. Answers the function that stops it.
+   * with no loop of its own that refreshes. Answers the function that stops it, which must run before the store closes:
+   * a read still under way then fails without a word (#1184).
    */
   share(): () => void {
     if (!this.store) return () => {};
     const timer = setInterval(() => void this.refresh(), SHARED_REFRESH_MS);
     timer.unref();
     void this.refresh();
-    return () => clearInterval(timer);
+    return () => {
+      this.stopped = true;
+      clearInterval(timer);
+    };
   }
 
   /** Learns from one of GitHub's answers on `installation`, as of now. */

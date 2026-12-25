@@ -1285,7 +1285,7 @@ export async function checkDefinitionOfDone(d: {
       const { problem } = await checkLiveEvidenceFindable({ dir, body: d.prBody! });
       if (problem === null) continue;
       rest.splice(rest.indexOf(c), 1);
-      verdicts.push({ index: c.index, criterion: c.text, status: "failed", reason: problem });
+      verdicts.push({ index: c.index, criterion: c.text, status: "failed", reason: `The PR body's "${section}" section names evidence the factory can't find. ${problem}` });
       continue;
     }
     rest.splice(rest.indexOf(c), 1);

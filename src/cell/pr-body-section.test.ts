@@ -66,6 +66,13 @@ describe("checkDefinitionOfDone with a PR body line", () => {
     assert.equal(judged, 0);
   });
 
+  test("#1139: the finding for live evidence the factory couldn't find names the section, and doesn't call it missing", async () => {
+    const { v } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\nThe worker prints `outbox drained 0 rows`.");
+    assert.equal(v.status, "failed");
+    assert.match(v.reason, /"Live evidence" section/);
+    assert.doesNotMatch(v.reason, /missing|lacks|without/i);
+  });
+
   test("#1139: live evidence the factory can find goes to the judge", async () => {
     const { v, judged } = await check("## Problem\n\nIt asked.\n\n## Live evidence\n\n`GET /v1/floor` answers with a body that holds `startNowFrom`.");
     assert.equal(v.status, "passed");

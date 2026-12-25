@@ -92,7 +92,7 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 const short = (sha: string) => sha.slice(0, 7);
 
 /** Every Definition of Done line by number: the Background table's, then the ones steps set. */
-function lines(world: object): Map<number, string> {
+function dodLines(world: object): Map<number, string> {
   const run = cell(world);
   const out = new Map<number, string>();
   for (const r of run.dodRows ?? []) if (r.line !== undefined && r.text !== undefined) out.set(Number(r.line), r.text);
@@ -101,13 +101,13 @@ function lines(world: object): Map<number, string> {
 }
 
 function dodText(world: object): string {
-  const all = lines(world);
+  const all = dodLines(world);
   const max = Math.max(0, ...all.keys());
   return Array.from({ length: max }, (_, i) => `- [ ] ${all.get(i + 1) ?? FILLER}`).join("\n") + "\n";
 }
 
 function lineText(world: object, n: number): string {
-  const t = lines(world).get(n);
+  const t = dodLines(world).get(n);
   assert.ok(t, `the scenario set no Definition of Done line ${n}`);
   return t;
 }

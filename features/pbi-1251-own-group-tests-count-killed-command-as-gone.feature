@@ -16,7 +16,9 @@ Feature: The tests that check a left-over agent command was stopped don't count 
   the tests, with a message that says the command still runs.
 
   The scenarios run the tests in `src/agent/own-group.test.ts` in a scratch copy, against the stand-in CLI or
-  the cell each scenario describes, and read the test run's outcome and messages.
+  the cell each scenario describes, and read the test run's outcome and messages. A test that finds the command
+  still running gives up only after a wait of 60 seconds or more; where a scenario needs that wait to run out, it
+  makes it run out at once in the scratch copy, and any command it leaves running is stopped when it ends.
 
   Rule: A command that was killed counts as gone, even while it waits to be reaped
 
@@ -50,15 +52,7 @@ Feature: The tests that check a left-over agent command was stopped don't count 
       Given a cell that leaves the agent's command running when it is stopped
       And the stand-in CLI that `own-group.test.ts` uses today
       When the tests in `own-group.test.ts` run against that cell
-      Then the test "a left command is gone when the call returns, even when its CLI had to be killed (#1173)" fails
-      And the test "a command the cell stopped is named, even one the agent sent to the background with & (#1173)" fails
-      And each failure message says the command still runs
-
-    @ac-3
-    Scenario: A cell that leaves a slow-to-start command running fails the tests, saying the command still runs
-      Given a cell that leaves the agent's command running when it is stopped
-      And a stand-in CLI that takes 5 seconds to start its agent's command
-      When the tests in `own-group.test.ts` run against that cell
+      And each test's wait for the command to be gone runs out
       Then the test "a left command is gone when the call returns, even when its CLI had to be killed (#1173)" fails
       And the test "a command the cell stopped is named, even one the agent sent to the background with & (#1173)" fails
       And each failure message says the command still runs

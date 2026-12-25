@@ -3577,7 +3577,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await writeDescription(summary, risk);
       return [];
     } catch (e) {
-      if (fence.signal.aborted || e instanceof LeaseLost) throw e;
+      // A lost lease, an abort, a Stop and a rate-limited token fetch (#1167) end the attempt as they do elsewhere, uncharged.
+      if (fence.signal.aborted || e instanceof LeaseLost || e instanceof RateLimitedCall || e instanceof Stop) throw e;
       return [`The factory couldn't write the PR addresser's new summary into PR #${ctx.prNumber}'s description, so the threads it marked fixed stay open: ${e instanceof Error ? e.message : String(e)}`];
     }
   };

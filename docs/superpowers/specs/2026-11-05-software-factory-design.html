@@ -5043,7 +5043,7 @@ Feature: Export invoices to CSV
 
     and nor is one that git itself starts, such as a newer git's background maintenance, whose timing differs from run to run,
 
-    and nor is one that ran outside that scenario's own copy of the starting repo, even when it carries the scenario's name, as work an earlier scenario left going does when it starts git after the next scenario began,
+    and nor is one that ran in another practice scenario's copy of the starting repo, even when it carries the scenario's name, as work an earlier scenario left going does when it starts git after the next scenario began, while git the engine runs anywhere else, such as in a temporary worktree, still counts, as does one whose directory isn't known,
 
     so the same run gets the same count every time, and a count over its limit lists each counted process with its arguments.
 

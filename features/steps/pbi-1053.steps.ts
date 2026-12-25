@@ -63,7 +63,7 @@ import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { RERUN_WORD, sentences } from "./pbi-233.steps.ts";
 import { ctx as ci292, namesWord, saysFailedOn } from "./pbi-292.steps.ts";
 import { nextClaim } from "./pbi-423.steps.ts";
-import { m389, mine as p550, prepare as prepare550 } from "./pbi-550.steps.ts";
+import { greenAttemptOnCi, m389, mine as p550, prepare as prepare550 } from "./pbi-550.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const RERUN = "/rerun-checks";
@@ -302,7 +302,8 @@ Then("the green attempt's message doesn't say the check {string} passed on the r
 Then("the green attempt's message doesn't say Green's gate ran in the cell", function () {
   const label = m389(this).greenLabel;
   assert.ok(label, "no step named Green's commit");
-  const b = greenAttempt(this, label);
+  // #1175's green attempt is PBI 550's, the one that ended to wait for CI, with no re-run asked for.
+  const b = (this as { pbi1175?: unknown }).pbi1175 ? greenAttemptOnCi(this) : greenAttempt(this, label);
   const msg = String(b.message ?? "");
   const saying = sentences(msg).filter((s) => GATE_RAN_IN_CELL.test(s) && !GATE_DIDNT_RUN.test(s));
   assert.deepEqual(saying, [], `the green attempt ${b.attempt} says Green's gate ran in the cell: ${msg}`);

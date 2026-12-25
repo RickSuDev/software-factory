@@ -16,6 +16,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["InProgress", "lease_expired", "Queued"], ["InProgress", "usage_limited", "Queued"],
   ["InProgress", "ci_superseded", "Queued"],
   ["InProgress", "ci_pending", "Queued"],
+  ["InProgress", "rate_limited", "Queued"],
   ["NeedsInput", "ci_finished", "Queued"],
   ["InProgress", "attempt_failed", "Queued"],
   // PBI 549: the third lease in a row to run out at one stage sends the item to Failed.

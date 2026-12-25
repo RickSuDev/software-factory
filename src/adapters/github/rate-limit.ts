@@ -43,11 +43,26 @@ export type RateLimitHold = {
 /**
  * The tracker and the installation a reader's GitHub calls go to, which the poll, the scheduler and the cell API take.
  * `board` is the key of the owner's board token, when the board's calls go on it rather than the installation's.
+ * `boards` are more such keys, for a reader that works for several boards: the scheduler's tick takes every source's.
  */
-export type RateLimitScope = { limits: GitHubRateLimits; installation: string; board?: string };
+export type RateLimitScope = { limits: GitHubRateLimits; installation: string; board?: string; boards?: readonly string[] };
 
+const BOARD_PREFIX = "board:";
 /** The tracker's key for the owner's board token of `login`, whose budget is the owner's, not an installation's. */
-export const boardKey = (login: string) => `board:${login}`;
+export const boardKey = (login: string) => `${BOARD_PREFIX}${login}`;
+
+/**
+ * #1165: the hold on a scope's installation or on any of its owners' board tokens, the one that ends latest, or null
+ * when none is held. The scheduler claims no item while one stands, since a new cell spends both budgets.
+ */
+export function scopeHold(scope: RateLimitScope): RateLimitHold | null {
+  let hold: RateLimitHold | null = null;
+  for (const key of [scope.installation, scope.board, ...(scope.boards ?? [])]) {
+    const h = key === undefined ? null : scope.limits.backgroundHold(key);
+    if (h && (!hold || h.until > hold.until)) hold = h;
+  }
+  return hold;
+}
 
 /** Where a refusal's hold is kept for every process to see (src/store/rate-holds.ts). */
 export type HoldStore = {
@@ -126,6 +141,8 @@ export class GitHubRateLimits {
   private readonly store: HoldStore | null;
   private refreshed = -Infinity;
   private refreshing: Promise<void> | null = null;
+  /** True once share()'s stop has run: the store may be gone by then, so a read that fails is no news. */
+  private stopped = false;
 
   /**
    * `now` is the tracker's clock, the real one by default; `log` is where it says it holds an installation back; `sleep`
@@ -162,7 +179,7 @@ export class GitHubRateLimits {
         }
         this.refreshed = now.getTime();
       } catch (e) {
-        console.error("rate limit: reading the shared holds failed, so this process keeps to its own:", e);
+        if (!this.stopped) console.error("rate limit: reading the shared holds failed, so this process keeps to its own:", e);
       } finally {
         this.refreshing = null;
       }
@@ -172,14 +189,18 @@ export class GitHubRateLimits {
 
   /**
    * Refreshes from the hold store every SHARED_REFRESH_MS in the background, off every request's path, for a process
-   * with no loop of its own that refreshes. Answers the function that stops it.
+   * with no loop of its own that refreshes. Answers the function that stops it, which must run before the store closes:
+   * a read still under way then fails without a word (#1184).
    */
   share(): () => void {
     if (!this.store) return () => {};
     const timer = setInterval(() => void this.refresh(), SHARED_REFRESH_MS);
     timer.unref();
     void this.refresh();
-    return () => clearInterval(timer);
+    return () => {
+      this.stopped = true;
+      clearInterval(timer);
+    };
   }
 
   /** Learns from one of GitHub's answers on `installation`, as of now. */
@@ -204,6 +225,18 @@ export class GitHubRateLimits {
     if (hold) this.store!.save(hold).catch((e) => console.error(`rate limit: sharing ${installation}'s hold failed:`, e));
   }
 
+  /**
+   * #1166: keeps `hold`, one GitHub announced to another process that reported it (a cell, through the cell API), as a
+   * refusal of this tracker's own, until its time. It doesn't go to the hold store: the caller saves it there.
+   */
+  keep(hold: RateLimitHold): void {
+    if (hold.until <= this.now()) return;
+    const b = this.budget(hold.installation);
+    if (b.retryUntil && b.retryUntil >= hold.until) return;
+    b.retryUntil = hold.until;
+    b.shared = { remaining: hold.remaining, limit: hold.limit };
+  }
+
   /** The hold background reads on `installation` keep to now, or null when they may go. Logs a new hold once. */
   backgroundHold(installation: string): RateLimitHold | null {
     const b = this.budgets.get(installation);
@@ -214,7 +247,8 @@ export class GitHubRateLimits {
     if (!hold) return null;
     if (this.logged.get(installation) !== hold.until.getTime()) {
       this.logged.set(installation, hold.until.getTime());
-      this.log(`rate limit: GitHub installation ${installation} has ${hold.remaining ?? "an unknown number of"} of ${hold.limit ?? "its"} requests left, so the board poll and the CI reads wait until ${hold.until.toISOString()}`);
+      const who = installation.startsWith(BOARD_PREFIX) ? `owner ${installation.slice(BOARD_PREFIX.length)}'s board token` : `installation ${installation}`;
+      this.log(`rate limit: GitHub ${who} has ${hold.remaining ?? "an unknown number of"} of ${hold.limit ?? "its"} requests left, so the board poll and the CI reads wait, and the scheduler claims no item, until ${hold.until.toISOString()}`);
     }
     return hold;
   }
@@ -262,6 +296,16 @@ export class GitHubRateLimits {
   }
 }
 
+/**
+ * #1166: the hold GitHub's `answer` on `installation` announces as of `now`, as a tracker that knew nothing before would
+ * keep it, or null when the answer refuses nothing.
+ */
+export function holdOf(installation: string, answer: RateLimitAnswer, now: Date): RateLimitHold | null {
+  const scratch = new GitHubRateLimits({ now: () => now, log: () => {} });
+  scratch.record(installation, answer);
+  return scratch.limitReached(installation);
+}
+
 /** True for the App's own requests, made with its JWT, which aren't the installation's budget. */
 function appRequest(input: Parameters<typeof fetch>[0]): boolean {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -273,7 +317,7 @@ function appRequest(input: Parameters<typeof fetch>[0]): boolean {
 }
 
 /** The message of a refusal's body: REST's `message`, or for GraphQL the messages of its `errors` array alone. */
-function refusalMessage(data: unknown): string | undefined {
+export function refusalMessage(data: unknown): string | undefined {
   if (typeof data !== "object" || data === null) return undefined;
   const d = data as { message?: unknown; errors?: unknown };
   if (typeof d.message === "string") return d.message;

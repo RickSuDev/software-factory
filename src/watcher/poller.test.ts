@@ -1791,6 +1791,26 @@ describe("pollOnce", dbTest, () => {
       assert.deepEqual(await events("factory_merged"), []);
     });
 
+    test("a failed read of the PR's commit messages logs no attempt, so a person's later merge isn't the factory's (#1132)", async () => {
+      await allow("octo");
+      const { ext, p } = await ready();
+      const prCommitMessages = host.prCommitMessages.bind(host);
+      host.prCommitMessages = async () => {
+        throw new Error("502 Bad Gateway");
+      };
+      try {
+        await poll();
+      } finally {
+        host.prCommitMessages = prCommitMessages;
+      }
+      assert.deepEqual(host.mergeCalls, []);
+      assert.deepEqual(await events("factory_merge_attempt"), []);
+      Object.assign(p, { open: false, merged: true, mergeSha: "m1" });
+      await poll();
+      assert.equal((await row(ext)).state, "Accepted");
+      assert.deepEqual(await events("factory_merged"), []);
+    });
+
     test("a hold that lands after the attempt is logged stops the merge and closes the attempt, so a person's merge isn't the factory's", async () => {
       await allow("octo");
       const { ext, id, pr, p } = await ready();
@@ -2007,6 +2027,51 @@ describe("pollOnce", dbTest, () => {
         assert.deepEqual(moved.cause, { kind: "merge_check_failed", check: "mc", sha: "m-h1-b1", headSha: "h1", baseSha: "b1", base: "main", output: "Two steps match" });
         assert.ok(moved.findings[0].includes("Two steps match"));
         assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a merge check log with a NUL sends the item back with U+FFFD in its place (#1249)", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr } = await ready();
+        await poll();
+        report("m-h1-b1", "failure");
+        host.logs.set(`${REPO}@m-h1-b1:mc`, "Two steps match\u0000the row");
+        await poll();
+        await poll();
+        assert.equal((await row(ext)).state, "Queued");
+        const moved = (await db.pool.query<{ payload: any }>("select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'changes_requested'", [(await row(ext)).id])).rows[0].payload;
+        assert.equal(moved.cause.output, "Two steps match\uFFFDthe row");
+        assert.ok(moved.findings[0].includes("Two steps match\uFFFDthe row"));
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+      });
+
+      test("a send-back the store refuses keeps the branch, and the next poll stores it from the same failed merge (#1249)", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { ext, pr } = await ready();
+        await poll();
+        report("m-h1-b1", "failure");
+        host.logs.set(`${REPO}@m-h1-b1:mc`, "Two steps match");
+        await poll();
+        const id = (await row(ext)).id;
+        await db.pool.query(`create function refuse_1249() returns trigger language plpgsql as $$
+          begin
+            if new.item_id = '${id}' and new.payload->>'event' = 'changes_requested' then raise exception 'refused'; end if;
+            return new;
+          end $$`);
+        await db.pool.query("create trigger refuse_1249 before insert on event for each row execute function refuse_1249()");
+        try {
+          await poll();
+        } finally {
+          await db.pool.query("drop trigger refuse_1249 on event");
+          await db.pool.query("drop function refuse_1249()");
+        }
+        assert.equal((await row(ext)).state, "InReview");
+        assert.deepEqual(host.branches.get(`${REPO}@merge-check/pr-${pr}`), ["b1", "m-h1-b1"], "the failed merge's branch stays");
+        await poll();
+        assert.equal((await row(ext)).state, "Queued");
+        assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`));
+        assert.deepEqual(host.reruns, [{ key: `${REPO}@m-h1-b1`, checks: ["mc"] }], "no second re-run");
       });
     });
   });

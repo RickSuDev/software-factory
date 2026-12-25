@@ -7,6 +7,8 @@
 // PBI 158's steps run this file's worker too, so its hooks run for @pbi-158. There, and under PBI 157, the worker runs
 // on a fake clock, so the steps that wait for its ticks, polls and outbox passes move that clock on as they wait
 // (features/support/worker-clocks.ts, PBI 396).
+// Each wait for something real goes through the shared wait helper, src/testing/wait.ts, which gives up only after at
+// least 60 real seconds (#1211). A wait bounded in the workers' own fake time keeps that bound.
 // Each process mirrors only the transitions it commits, so the API and the cell API get a pool of their own on the same
 // database, as they have in their own processes.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
@@ -23,6 +25,7 @@ import type { Policy } from "../../src/policy/policy.ts";
 import { createPool } from "../../src/store/db.ts";
 import { TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
 import { startedWorker } from "../support/started-workers.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 import { passUntil } from "../support/worker-clocks.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as p17, freshDb, newItem } from "./pbi-17.steps.ts";
@@ -53,6 +56,11 @@ type ApiModule = { apiApp?: (d: object) => { app: { fetch: (req: Request) => Res
 type CellApiModule = { serveCellApi?: (d: object, port: number) => Promise<{ stop(): Promise<void> }> };
 
 export type Ctx = {
+  /**
+   * The check that exactly one cell started for an item, set by PBI 157's steps when three workers started together, so
+   * a winner still waiting on a slow database is waited for (PBI 812). Without it, the cells are counted at once.
+   */
+  oneCell?: (name: string) => Promise<void>;
   /** Deps another feature's steps add to, or put in place of, the worker's, as PBI 157's steps give it a pool of its own. */
   deps?: Record<string, unknown>;
   boards: Board[];
@@ -119,14 +127,6 @@ After({ tags: "@pbi-156 or @pbi-158", ...long }, async function () {
 });
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
-    await sleep(25);
-  }
-}
 
 /** A board adapter that records each call, and refuses the calls the scenario says it refuses. */
 function recording(b: Omit<Board, "adapter">): BacklogAdapter {
@@ -289,14 +289,14 @@ export async function startWorker(world: object, n: number): Promise<void> {
     await sleep(RUN_FOR_MS);
     return;
   }
-  await waitFor(world, n);
+  await runTicks(world, n);
 }
 
 /**
  * Waits for the start-up poll of each board, then for `n` ticks that ran wholly after it. A tick beside the poll can
  * find an item's row locked by it, and claimNext skips locked rows, so its claim waits for the next tick.
  */
-async function waitFor(world: object, n: number): Promise<void> {
+async function runTicks(world: object, n: number): Promise<void> {
   const c = ctx(world);
   const w = c.worker!;
   for (const b of c.boards) await passUntil(world, `the worker polls board ${b.name}`, () => (w.runs.get(`polling source ${b.id}`) ?? 0) >= 1);
@@ -629,9 +629,10 @@ Then("the factory holds no item {string}", async function (ext: string) {
   assert.equal((await pool().query("select 1 from item where external_id = $1", [ext])).rowCount, 0);
 });
 
-Then("exactly one cell starts for item {string}", function (name: string) {
+Then("exactly one cell starts for item {string}", long, async function (name: string) {
   const c = ctx(this);
   started(c);
+  if (c.oneCell) return await c.oneCell(name);
   const id = p17(this).items[name];
   assert.equal(p17(this).started.filter((env) => env.ITEM_ID === id).length, 1);
 });
@@ -712,5 +713,5 @@ Then("Aspire shows a worker resource started from src/worker/main.ts", function 
 });
 
 Then("the worker resource's console shows its first scheduler tick", long, async function () {
-  await until("the worker logs its first scheduler tick", () => /first scheduler tick/.test(aspire('logs worker --search "first scheduler tick"').stdout ?? ""), 120_000);
+  await waitFor("the worker logs its first scheduler tick", () => /first scheduler tick/.test(aspire('logs worker --search "first scheduler tick"').stdout ?? ""), { limitMs: 120_000 });
 });

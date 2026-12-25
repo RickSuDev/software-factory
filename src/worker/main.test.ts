@@ -7,11 +7,13 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { format } from "node:util";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { boardKey, GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
+import { tryWaitFor, waitFor, waitForSettled } from "../testing/wait.ts";
 import { readStartLines } from "./start-lines.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
@@ -24,13 +26,6 @@ const write = (dir: string, path: string, text: string) => {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
-    await sleep(20);
-  }
-}
 
 describe("the worker lock", dbTest, () => {
   let db: Awaited<ReturnType<typeof startTestDb>>;
@@ -79,7 +74,7 @@ describe("the worker lock", dbTest, () => {
     const one = deps("one", egress);
     const two = deps("two", egress);
     const first = await start(one.d);
-    await until("the first worker ticks", () => ticks(first) > 0);
+    await waitFor("the first worker ticks", () => ticks(first) > 0);
     const second = await start(two.d);
     await sleep(300);
     assert.equal(ticks(second), 0);
@@ -89,7 +84,7 @@ describe("the worker lock", dbTest, () => {
 
     await first.stop();
     await first.done;
-    await until("the second worker ticks", () => ticks(second) > 0);
+    await waitFor("the second worker ticks", () => ticks(second) > 0);
     assert.deepEqual(egress, ["one", "two"]);
     assert.ok(two.lines.some((l) => /took the worker lock/.test(l)));
     assert.equal((await lockPids("two")).length, 1);
@@ -101,7 +96,7 @@ describe("the worker lock", dbTest, () => {
   test("a worker whose lock connection Postgres ends stops ticking and its done rejects", async () => {
     const one = deps("lost");
     const w = await start(one.d);
-    await until("the worker ticks", () => ticks(w) > 0);
+    await waitFor("the worker ticks", () => ticks(w) > 0);
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("lost")]);
     // A tick's own pg_locks check can beat the connection's news, as Postgres may drop the lock from pg_locks first.
     await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message)
@@ -119,7 +114,7 @@ describe("the worker lock", dbTest, () => {
     const one = deps("fake-one");
     const two = deps("fake-two");
     const first = await start(one.d);
-    await until("the first worker ticks", () => ticks(first) > 0);
+    await waitFor("the first worker ticks", () => ticks(first) > 0);
     const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
     const { lockRetryMs: _, ...rest } = two.d;
     const second = await start({ ...rest, clock });
@@ -130,7 +125,7 @@ describe("the worker lock", dbTest, () => {
     assert.ok(!two.lines.some((l) => /took the worker lock/.test(l)));
     await clock.advance(1);
     assert.ok(two.lines.some((l) => /took the worker lock/.test(l)), two.lines.join("\n"));
-    await until("the second worker ticks", () => ticks(second) > 0);
+    await waitFor("the second worker ticks", () => ticks(second) > 0);
     assert.equal((await lockPids("fake-two")).length, 1);
   });
 
@@ -139,7 +134,7 @@ describe("the worker lock", dbTest, () => {
     const one = deps("first-tick-one");
     const two = deps("first-tick-two");
     const first = await start(one.d);
-    await until("the first worker ticks", () => ticks(first) > 0);
+    await waitFor("the first worker ticks", () => ticks(first) > 0);
     const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
     const at: string[] = [];
     const { lockRetryMs: _, ...rest } = two.d;
@@ -161,7 +156,7 @@ describe("the worker lock", dbTest, () => {
     const due: number[] = [];
     clock.onFire((t) => void due.push(t.due - start0));
     const w = await start({ ...one.d, clock, tickMs: 3_600_000, pollMs: 3_600_000, outboxMs: 3_600_000, lockCheckMs: 60_000 });
-    await until("the worker ticks", () => ticks(w) > 0);
+    await waitFor("the worker ticks", () => ticks(w) > 0);
     assert.equal(clock.nextDue(), start0 + 60_000, "the first timer due isn't the lock check a minute on");
     await clock.advance(120_000);
     assert.deepEqual(due.filter((ms) => ms % 60_000 === 0), [60_000, 120_000]);
@@ -194,7 +189,7 @@ describe("the worker lock", dbTest, () => {
     } finally {
       release();
     }
-    await until("the outbox runs", () => (w.runs.get("working through the outbox") ?? 0) > 0);
+    await waitFor("the outbox runs", () => (w.runs.get("working through the outbox") ?? 0) > 0);
   });
 
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
@@ -202,7 +197,7 @@ describe("the worker lock", dbTest, () => {
     const one = deps("fake-ticks");
     const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
     const w = await start({ ...one.d, clock, tickMs: 3_000 });
-    await until("the worker ticks", () => ticks(w) > 0);
+    await waitFor("the worker ticks", () => ticks(w) > 0);
     await clock.advance(45_000);
     assert.equal(ticks(w), 16);
     const h = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows;
@@ -212,7 +207,7 @@ describe("the worker lock", dbTest, () => {
   test("a worker on a fake clock that never moves still exits once its lock connection closes", async () => {
     const one = deps("fake-lost");
     const w = await start({ ...one.d, clock: fakeClock() });
-    await until("the worker ticks", () => ticks(w) > 0);
+    await waitFor("the worker ticks", () => ticks(w) > 0);
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("fake-lost")]);
     await assert.rejects(w.done, /lost the worker lock/);
   });
@@ -231,10 +226,10 @@ describe("the worker lock", dbTest, () => {
     };
     try {
       const w = await start({ ...one.d, clock, tickMs: 1_000 });
-      await until("the worker ticks", () => ticks(w) > 0);
+      await waitFor("the worker ticks", () => ticks(w) > 0);
       [deaf] = await lockPids("deaf");
       await db.pool.query("select pg_terminate_backend($1)", [deaf]);
-      await until("Postgres frees the lock", async () => (await lockPids("deaf")).length === 0);
+      await waitFor("Postgres frees the lock", async () => (await lockPids("deaf")).length === 0);
       await clock.advance(1_000);
       await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message) && e.heardBy === "pg_locks");
       const beats = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows.map((r) => r.ticked_at.toISOString());
@@ -256,7 +251,7 @@ describe("the worker lock", dbTest, () => {
     };
     const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
     const w = await start({ ...one.d, clock, tickMs: 600_000, pollMs: 600_000, outboxMs: 600_000 });
-    await until("the worker ticks", () => ticks(w) > 0);
+    await waitFor("the worker ticks", () => ticks(w) > 0);
     const [lockPid] = await lockPids("hang");
     const proto = pg.Client.prototype as unknown as { query: (...a: unknown[]) => unknown };
     const q = proto.query;
@@ -289,7 +284,7 @@ describe("the worker lock", dbTest, () => {
     try {
       // No tick is due after the first, so no tick's pg_locks check can beat the connection's end to the worker.
       const w = await start({ ...one.d, tickMs: 60_000 });
-      await until("the worker ticks", () => ticks(w) > 0);
+      await waitFor("the worker ticks", () => ticks(w) > 0);
       [quiet] = await lockPids("ended");
       await db.pool.query("select pg_terminate_backend($1)", [quiet]);
       await assert.rejects(w.done, (e: Error & { heardBy?: LockNews }) => /lost the worker lock/.test(e.message) && e.heardBy === "end");
@@ -309,11 +304,11 @@ describe("the worker lock", dbTest, () => {
     });
     try {
       const w = await start({ ...one.d, cellEvents });
-      await until("the worker ticks", () => ticks(w) > 0);
+      await waitFor("the worker ticks", () => ticks(w) > 0);
       await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("hung-job")]);
       // It waits up to FAIL_WAIT_MS for the job, then exits anyway.
-      const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(FAIL_WAIT_MS + 5_000).then(() => "still running")]);
-      assert.equal(exited, "rejected");
+      await waitForSettled("the worker's done settles", w.done);
+      await assert.rejects(w.done);
       // A tick under way as the lock went may still end after done rejects, but no tick starts after it.
       await sleep(100);
       const n = ticks(w);
@@ -336,7 +331,7 @@ describe("the worker lock", dbTest, () => {
     pool.connect = (...a: unknown[]) => (hang ? new Promise(() => {}) : connect(...a));
     const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
     const w = await start({ ...one.d, clock, tickMs: 1_000, pollMs: 600_000, outboxMs: 600_000 });
-    await until("the worker ticks", () => ticks(w) > 0);
+    await waitFor("the worker ticks", () => ticks(w) > 0);
     const pids = await lockPids("hung-tick-fake");
     hang = true;
     // The next tick falls due and hangs, so this move doesn't end while that tick holds the clock.
@@ -345,11 +340,12 @@ describe("the worker lock", dbTest, () => {
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [pids]);
     let exited: string | undefined;
     void w.done.then(() => (exited = "resolved"), () => (exited = "rejected"));
-    const end = Date.now() + 5_000;
-    while (!exited && Date.now() < end) {
-      void clock.advance(250);
-      await sleep(25);
-    }
+    await tryWaitFor("the worker's done settles", () => exited !== undefined, {
+      between: async () => {
+        void clock.advance(250);
+        await sleep(25);
+      },
+    });
     assert.equal(exited ?? "still running", "rejected");
   });
 
@@ -367,10 +363,10 @@ describe("the worker lock", dbTest, () => {
       } : Reflect.get(t, k, r),
     });
     const w = await start({ ...one.d, sources: [{ id, adapter }], clock: fakeClock(new Date("2026-01-01T09:00:00Z")) });
-    await until("the poll hangs", () => polled);
+    await waitFor("the poll hangs", () => polled);
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("hung-poll-fake")]);
-    const exited = await Promise.race([w.done.then(() => "resolved", () => "rejected"), sleep(FAIL_WAIT_MS + 3_000).then(() => "still running")]);
-    assert.equal(exited, "rejected");
+    await waitForSettled("the worker's done settles", w.done);
+    await assert.rejects(w.done);
   });
 
   // PBI 377: a job that ends within FAIL_WAIT_MS, as a tick recording the cell it launched does, ends before the exit.
@@ -387,7 +383,7 @@ describe("the worker lock", dbTest, () => {
     });
     try {
       const w = await start({ ...one.d, cellEvents });
-      await until("the worker ticks", () => ticks(w) > 0);
+      await waitFor("the worker ticks", () => ticks(w) > 0);
       await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("slow-job")]);
       setTimeout(release, 1_000);
       let releasedFirst: boolean | undefined;
@@ -421,13 +417,50 @@ describe("the worker lock", dbTest, () => {
       stop: async () => {},
     };
     const w = await start({ ...one.d, launcher, tickMs: 600_000 });
-    await until("the launch begins", () => launched);
+    await waitFor("the launch begins", () => launched);
     await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("slow-launch")]);
     let returnedFirst: boolean | undefined;
     await assert.rejects(w.done.finally(() => void (returnedFirst = returned)), /lost the worker lock/);
     assert.equal(returnedFirst, true, "the worker exited while its launch was under way");
     const r = await db.pool.query<{ execution_name: string | null }>("select execution_name from run where id = $1", [runId]);
     assert.equal(r.rows[0].execution_name, "slow-cell", "the worker exited before it recorded the cell it launched");
+  });
+
+  // #1165: the worker gives its tick every source's board token, so a hold on the owner's token alone claims nothing.
+  test("a worker whose source's owner's board token is held claims no item, and claims it once nothing is held", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user" cascade');
+    await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 3, usage_paused_until = null");
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'board-hold') returning id")).rows[0].id;
+    const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/held') returning id")).rows[0].id;
+    const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
+    await db.pool.query("insert into run (item_id, next_stage, config_sha, repo_id, sop_version) values ($1, 'green', 'pinned', $2, 'v0')", [itemId, repo]);
+    const reset = new Date(Date.now() + 3_600_000);
+    const budget = (remaining: number) => ({
+      status: 200,
+      headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": String(Math.floor(reset.getTime() / 1000)) },
+    });
+    const run = async (app: string, octoLeft: number) => {
+      const holds: string[] = [];
+      const rateLimits = new GitHubRateLimits({ log: (l) => void holds.push(l) });
+      rateLimits.record("acme", budget(4800));
+      rateLimits.record(boardKey("octo"), budget(octoLeft));
+      const started: string[] = [];
+      const launcher = { start: async (env: Record<string, string>) => (started.push(env.ITEM_ID), "cell"), stop: async () => {} };
+      const one = deps(app);
+      const w = await start({
+        ...one.d, launcher, tickMs: 600_000, pollMs: 600_000, rateLimits, installation: "acme",
+        sources: [{ id: source, adapter: fakeBacklog().adapter, installation: "acme", board: boardKey("octo") }],
+      });
+      await waitFor("the worker ticks", () => ticks(w) > 0);
+      await w.stop();
+      return { started, holds };
+    };
+    const held = await run("board-held", 400);
+    assert.deepEqual(held.started, [], "a cell started under a hold on the owner's board token");
+    assert.equal((await db.pool.query<{ state: string }>("select state from item where id = $1", [itemId])).rows[0].state, "Queued");
+    assert.ok(held.holds.some((l) => l.includes("owner octo's board token") && l.includes("the scheduler claims no item")), held.holds.join("\n"));
+    const free = await run("board-free", 4800);
+    assert.deepEqual(free.started, [itemId], "a worker with nothing held claims the item");
   });
 
   test("each way of hearing of a lost lock has its words", () => {
@@ -442,7 +475,7 @@ describe("the worker lock", dbTest, () => {
     const one = deps("timed");
     const clock = fakeClock(new Date("2026-01-01T09:00:00Z"));
     const w = await start({ ...one.d, clock });
-    await until("the worker ticks", () => ticks(w) > 0);
+    await waitFor("the worker ticks", () => ticks(w) > 0);
     assert.ok(one.lines.includes("The worker took the worker lock at 2026-01-01T09:00:00.000Z, so it starts work."), one.lines.join("\n"));
   });
 
@@ -451,7 +484,7 @@ describe("the worker lock", dbTest, () => {
     const one = deps("unlock");
     for (let i = 0; i < 5; i++) {
       const w = await startWorker(one.d);
-      await until("the worker ticks", () => ticks(w) > 0);
+      await waitFor("the worker ticks", () => ticks(w) > 0);
       await w.stop();
       const r = await db.pool.query<{ n: number }>(
         "select count(*)::int as n from pg_locks where locktype = 'advisory' and granted");
@@ -469,9 +502,18 @@ describe("the worker lock", dbTest, () => {
       ended = true;
     }
     const w = await startWorker({ ...one.d, cellEvents });
-    await until("the worker logs the cap", () => one.lines.some((l) => /unknown-cel.*process cap/.test(l)));
+    await waitFor("the worker logs the cap", () => one.lines.some((l) => /unknown-cel.*process cap/.test(l)));
     await w.stop();
     assert.ok(ended, "the cell events stream is still open after the worker stopped");
+  });
+
+  // PBI 1076: the worker polls the package cache keeper on its poll interval while it holds the lock.
+  test("a worker polls its package cache keeper while it holds the lock", async () => {
+    const one = deps("setup-cache");
+    let polls = 0;
+    const w = await startWorker({ ...one.d, setupCache: { poll: async () => void polls++, volumeFor: async () => null } });
+    await waitFor("the keeper is polled", () => polls > 0 && (w.runs.get("polling main for package caches") ?? 0) > 0);
+    await w.stop();
   });
 
   // PBI 582: a claim runs on the lock connection, so it holds a row lock only while the lock session lives.
@@ -525,13 +567,13 @@ describe("the worker lock", dbTest, () => {
           await c.query(`select n from ${table} where n = 1 for update`);
           assert.ok(await rowLocked(), "the claim holds the row");
           await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("claim-lost")]);
-          await until("Postgres frees the row", async () => !(await rowLocked()));
+          await waitFor("Postgres frees the row", async () => !(await rowLocked()));
           freed = true;
           await c.query(`update ${table} set claimed = true where n = 1`);
         }));
         assert.ok(freed);
         assert.equal((await db.pool.query(`select claimed from ${table} where n = 1`)).rows[0].claimed, false);
-        await until("the lock connection reports it closed", () => closed.length > 0);
+        await waitFor("the lock connection reports it closed", () => closed.length > 0);
       } finally {
         await l.close();
       }
@@ -559,7 +601,7 @@ describe("the worker lock", dbTest, () => {
         await clock.advance(LOCK_CHECK_MS - 1);
         assert.equal(checked, false, "the check gave up its wait before LOCK_CHECK_MS");
         await clock.advance(1);
-        await until("the check gives up its wait and answers", () => checked);
+        await waitFor("the check gives up its wait and answers", () => checked);
         await check;
         assert.deepEqual(closed, [], "a claim still in progress counts as a live connection");
         letGo();
@@ -574,11 +616,45 @@ describe("the worker lock", dbTest, () => {
     test("is refused once the lock connection has closed", async () => {
       const { l, closed } = await open("claim-after");
       await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("claim-after")]);
-      await until("the lock connection reports it closed", () => closed.length > 0);
+      await waitFor("the lock connection reports it closed", () => closed.length > 0);
       let ran = false;
       await assert.rejects(l.claim(async () => void (ran = true)), /lock connection/);
       assert.equal(ran, false);
       await l.close();
+    });
+  });
+
+  // #1184: a worker that left these reads running printed their errors into other scenarios in CI, and turned main red.
+  describe("reading the shared rate-limit holds", () => {
+    /** Stands in for the tracker, counting the times the worker starts and stops its reads. */
+    function shared() {
+      const n = { started: 0, stopped: 0 };
+      const rateLimits = { share: () => (n.started++, () => void n.stopped++) } as unknown as NonNullable<WorkerDeps["rateLimits"]>;
+      return { n, rateLimits };
+    }
+
+    test("goes on while the worker runs and ends when it stops", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-stop").d, rateLimits });
+      await waitFor("the worker ticks", () => ticks(w) > 0);
+      assert.deepEqual(n, { started: 1, stopped: 0 });
+      await w.stop();
+      assert.equal(n.stopped, 1);
+    });
+
+    test("ends when the worker's start fails", async () => {
+      const { n, rateLimits } = shared();
+      await assert.rejects(startWorker({ ...deps("share-fail").d, rateLimits, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
+      assert.deepEqual(n, { started: 1, stopped: 1 });
+    });
+
+    test("ends when the worker loses its lock", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-lost").d, rateLimits });
+      await waitFor("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("share-lost")]);
+      await assert.rejects(w.done, /lost the worker lock/);
+      assert.equal(n.stopped, 1);
     });
   });
 
@@ -609,11 +685,10 @@ describe("the worker lock", dbTest, () => {
         child.stderr!.on("data", (b: Buffer) => void (stderr += b));
         const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
         try {
-          await until("the worker process takes the lock", async () => (await lockPids(app)).length === 1, 30_000);
+          await waitFor("the worker process takes the lock", async () => (await lockPids(app)).length === 1);
           end(child);
-          const code = await Promise.race([exited, new Promise<string>((resolve) =>
-            setTimeout(() => resolve("still running 15 s later"), 15_000).unref())]);
-          assert.equal(code, 0, stderr);
+          await waitForSettled("the worker process exits", exited);
+          assert.equal(await exited, 0, stderr);
           assert.equal((await lockPids(app)).length, 0, stderr);
         } finally {
           if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -637,9 +712,8 @@ describe("a worker process whose worker is stuck", () => {
     try {
       await new Promise((resolve) => child.once("message", resolve));
       child.kill("SIGTERM");
-      const code = await Promise.race([exited, new Promise<string>((resolve) =>
-        setTimeout(() => resolve("still running 10 s later"), 10_000).unref())]);
-      assert.equal(code, 0, stderr);
+      await waitForSettled("the worker process exits", exited);
+      assert.equal(await exited, 0, stderr);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
@@ -678,11 +752,11 @@ describe("the worker heartbeat", dbTest, () => {
     });
     try {
       const ticks = () => w.runs.get("scheduler tick") ?? 0;
-      await until("the worker ticks", () => ticks() > 0);
+      await waitFor("the worker ticks", () => ticks() > 0);
       assert.ok(lines.some((l) => /heartbeat couldn't be written/.test(l)), lines.join("\n"));
       failHeartbeat = false;
       const n = ticks();
-      await until("the worker ticks again", () => ticks() > n + 1);
+      await waitFor("the worker ticks again", () => ticks() > n + 1);
       const h = (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows;
       assert.equal(h.length, 1);
       assert.ok(times.some((t) => t.getTime() === h[0].ticked_at.getTime()));
@@ -721,7 +795,7 @@ describe("the worker's stall check", dbTest, () => {
     });
     try {
       const status = async () => (await db.pool.query("select status from stage_run where run_id = $1", [run])).rows[0].status;
-      await until("the stall check fails the exited cell's attempt", async () => (await status()) === "failed");
+      await waitFor("the stall check fails the exited cell's attempt", async () => (await status()) === "failed");
       assert.ok(asked.includes("cell-a"), "the stall check asked the launcher whether cell-a exited");
     } finally {
       await w.stop();
@@ -752,7 +826,7 @@ describe("the worker's stall check", dbTest, () => {
     });
     try {
       const row = async () => (await db.pool.query("select status, message from stage_run where run_id = $1", [run])).rows[0];
-      await until("the stall check fails the exited cell's attempt", async () => (await row()).status === "failed");
+      await waitFor("the stall check fails the exited cell's attempt", async () => (await row()).status === "failed");
       assert.ok(watched.includes("cell-b"), "the stall check asked the launcher whether its watch on cell-b was still running");
       assert.match((await row()).message, /exited with code 1\. Its last line of output:\nboom$/);
     } finally {
@@ -812,7 +886,7 @@ describe("the worker's default policies", dbTest, () => {
       cellImage: { checkout, builder },
     });
     try {
-      await until("the judge is asked", () => asked.length > 0);
+      await waitFor("the judge is asked", () => asked.length > 0);
       assert.deepEqual([...new Set(asked)], ["Size is 5 or less"]);
     } finally {
       await w.stop();
@@ -844,7 +918,7 @@ describe("the worker's default policies", dbTest, () => {
         sopVersion: "default@1", tickMs: 600_000, pollMs: 600_000, lockRetryMs: 50, log: { log: line, warn: line, error: line },
       });
       try {
-      await until("the first poll runs", () => (w.runs.get(`polling source ${id}`) ?? 0) > 0 && (w.runs.get("rechecking accepted rewrites") ?? 0) > 0);
+      await waitFor("the first poll runs", () => (w.runs.get(`polling source ${id}`) ?? 0) > 0 && (w.runs.get("rechecking accepted rewrites") ?? 0) > 0);
       const before = lists;
       const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'NotReady') returning id", [id])).rows[0].id;
       const owner = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, github_login, role) values ('https://dev.example.com', 'o', 'olive', 'owner') returning id`)).rows[0].id;
@@ -854,7 +928,7 @@ describe("the worker's default policies", dbTest, () => {
       const rechecked = async () => (await db.pool.query("select 1 from item_rewrite where id = $1 and rechecked_at is not null", [p.id])).rowCount === 1;
       // Its tick and poll are 10 minutes off, so a minute still shows the acceptance woke it. A tighter bound failed
       // under load when the BDD suite ran this file beside other workers (#990).
-      await until("the accepted rewrite is rechecked", rechecked, 60_000);
+      await waitFor("the accepted rewrite is rechecked", rechecked);
       assert.equal(lists, before + 1, "the acceptance runs one poll of its board");
       if (fails) assert.ok(lines.some((l) => /rechecking the rewrites accepted on source/.test(l) && /rate limited/.test(l)), lines.join("\n"));
       } finally {
@@ -876,7 +950,7 @@ describe("the worker's default policies", dbTest, () => {
     });
     try {
       const beats = async () => (await db.pool.query<{ ticked_at: Date }>("select ticked_at from worker_heartbeat")).rows[0]?.ticked_at.getTime();
-      await until("the first tick runs", async () => (w.runs.get("scheduler tick") ?? 0) > 0 && (await beats()) !== undefined);
+      await waitFor("the first tick runs", async () => (w.runs.get("scheduler tick") ?? 0) > 0 && (await beats()) !== undefined);
       const first = await beats();
       const ext = await board.seed({ repo: "acme/app" });
       const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, $2, 't', 'SignOff') returning id", [id, ext])).rows[0].id;
@@ -891,7 +965,7 @@ describe("the worker's default policies", dbTest, () => {
         )).rows[0].id;
         await writeOutboxRows(c, "comment_commands", e, [itemId]);
       });
-      await until("the /approve's scheduling pass runs", async () => ((await beats()) ?? 0) > (first ?? 0), 5_000);
+      await waitFor("the /approve's scheduling pass runs", async () => ((await beats()) ?? 0) > (first ?? 0));
       assert.equal(w.runs.get("scheduler tick"), 1, "the periodic tick ran again");
     } finally {
       await w.stop();

@@ -22,20 +22,27 @@
 // passes with no output and no scenario finished, it asks cucumber-js for a diagnostic report, says which worker was
 // blocked in which scenario and step and where its thread was waiting, kills cucumber-js and every process under it,
 // and exits STOPPED_EXIT.
+//
+// The run holds to a memory budget (#661, src/bdd/memory.ts). While cucumber-js runs, the run samples the resident
+// memory of the test process, cucumber-js's own, and every process under it, and the test process writes a line of each
+// scenario to a directory the run names in RUN_MEMORY (features/support/memory.ts). Once cucumber-js has ended, the run
+// writes its memory record to MEMORY_RECORD. A run whose peak reached the budget exits non-zero, saying so last, with
+// the budget, the peak and the scenarios running at the peak. On GitHub Actions it says so and keeps the suite's verdict.
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
+import { budgetFrom, enforcesBudget, MEMORY_RECORD, memoryRecord, overBudget, REPORTED_ONLY, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
 import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
 import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, loadingWindow, Progress, STOPPED_EXIT, stopReport, takeReport, workerStacks, type Envelope } from "./watchdog.ts";
 
 export { IDLE_SETTING };
 
 /** The plugin that orders the @serial scenarios last, so they don't leave workers idle (src/bdd/parallel.ts). */
-const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
+export const SERIAL_LAST = pathToFileURL(join(import.meta.dirname, "serial-last.ts")).href;
 /** The plugin that writes the run's progress for the watchdog (#649). */
 const WATCH_PLUGIN = pathToFileURL(join(import.meta.dirname, "watch-plugin.ts")).href;
 
@@ -75,6 +82,11 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     process.stderr.write(`npm run bdd: ${count.error}\n`);
     return 2;
   }
+  const budget = budgetFrom(env);
+  if ("error" in budget) {
+    process.stderr.write(`npm run bdd: ${budget.error}\n`);
+    return 2;
+  }
   const idle = idleWindow(env);
   if ("error" in idle) {
     process.stderr.write(`npm run bdd: ${idle.error}\n`);
@@ -85,6 +97,7 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
   const guard = startGuard(registry);
   const bin = join(cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
   const listed = mkdtempSync(join(tmpdir(), "bdd-run-processes-"));
+  const memory = mkdtempSync(join(tmpdir(), "bdd-run-memory-"));
   const watch = mkdtempSync(join(tmpdir(), "bdd-watch-"));
   const progressFile = join(watch, "progress.ndjson");
   writeFileSync(progressFile, "");
@@ -94,10 +107,14 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     ["--report-on-signal", "--report-signal=SIGUSR2", `--report-directory=${reports}`, bin, ...cucumberArgs(count.workers, argv), "--plugin", WATCH_PLUGIN],
     {
       cwd,
-      env: { ...env, [REGISTRY_ENV]: registry, [RUN_PROCESSES]: listed, [WATCH_FILE]: progressFile, [WATCH_PARENT]: String(process.pid) },
+      env: { ...env, [REGISTRY_ENV]: registry, [RUN_PROCESSES]: listed, [WATCH_FILE]: progressFile, [WATCH_PARENT]: String(process.pid), [RUN_MEMORY]: `${process.pid}:${memory}` },
       stdio: ["inherit", "pipe", "pipe"],
     },
   );
+  const samples: Sample[] = [];
+  const sampler = setInterval(() => {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) samples.push(sample(child.pid));
+  }, SAMPLE_MS);
   const clock = new IdleClock(idle.seconds * 1000, Date.now, loadingWindow(idle.seconds) * 1000);
   const progress = new Progress();
   const threads = new Map<string, number>();
@@ -152,14 +169,21 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     stopped = true;
     void stop();
   }, Math.min(1000, idle.seconds * 100));
+  let killed = false;
+  let code: number;
   try {
-    const code = await new Promise<number>((resolve, reject) => {
+    code = await new Promise<number>((resolve, reject) => {
       child.on("error", reject);
-      child.on("exit", (c, signal) => resolve(c ?? (signal ? 1 : 0)));
+      child.on("exit", (c, signal) => {
+        // A SIGKILL the watchdog didn't send, as from the out-of-memory killer.
+        killed = signal === "SIGKILL" && !stopped;
+        resolve(c ?? (signal ? 1 : 0));
+      });
     });
     await drained(child);
-    return stopped ? STOPPED_EXIT : code;
+    if (stopped) code = STOPPED_EXIT;
   } finally {
+    clearInterval(sampler);
     clearInterval(watching);
     await stopRegistered(registry);
     // The guard finds the registry empty, removes it, and exits. One that never started leaves it to this process.
@@ -170,6 +194,41 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
     if (left.length > 0) process.stderr.write(`npm run bdd: processes ${left.join(", ")} the run started were still running when it gave up on them\n`);
     rmSync(watch, { recursive: true, force: true });
   }
+  const record = writeRecord(cwd, memoryRecord({ budgetBytes: budget.bytes, testPid: child.pid ?? -1, samples, lines: readLines(memory), testKilled: killed }));
+  rmSync(memory, { recursive: true, force: true });
+  const over = overBudget(record);
+  // Said last, so the budget's message is the last thing the run says.
+  process.stderr.write(`${over ?? underBudget(record)}\n`);
+  if (over && !enforcesBudget(env)) {
+    process.stderr.write(`${REPORTED_ONLY}\n`);
+    return code;
+  }
+  return over ? code || 1 : code;
+}
+
+/** The lines the test process wrote of its scenarios in the run's directory `dir`. */
+function readLines(dir: string): ScenarioLine[] {
+  const file = join(dir, SCENARIO_LINES);
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8").split("\n").filter(Boolean).flatMap((l) => {
+    try {
+      return [JSON.parse(l) as ScenarioLine];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Writes `record` to MEMORY_RECORD under `cwd`, and gives it back. */
+function writeRecord(cwd: string, record: MemoryRecord): MemoryRecord {
+  const file = join(cwd, MEMORY_RECORD);
+  try {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`);
+  } catch (e) {
+    process.stderr.write(`npm run bdd: couldn't write the run's memory record to ${MEMORY_RECORD}: ${String(e)}\n`);
+  }
+  return record;
 }
 
 /**

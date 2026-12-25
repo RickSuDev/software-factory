@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { githubFailed } from "./errors.ts";
-import { GitHubRateLimits, githubOctokit, RATE_LIMIT_LINE, RateLimited, rateLimited, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
+import { boardKey, GitHubRateLimits, githubOctokit, holdOf, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, SHARED_REFRESH_MS, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
 
 const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
 const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
@@ -48,6 +48,41 @@ test("one installation's hold doesn't hold another", () => {
   assert.ok(limits.backgroundHold("acme"));
   assert.equal(limits.backgroundHold("globex"), null);
   assert.equal(limits.backgroundHold("initech"), null);
+});
+
+test("#1165: a scope is held while its installation or the owner's board token is, until the later reset", () => {
+  const { t, limits } = tracker(at("14:10"));
+  limits.record("acme", budget(5000, 4800, at("14:30")));
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") }), null);
+  limits.record(boardKey("octo"), budget(5000, 400, at("14:45")));
+  assert.equal(scopeHold({ limits, installation: "acme" }), null, "a scope whose board calls go on the installation keeps only its hold");
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") })?.until.toISOString(), at("14:45").toISOString());
+  limits.record("acme", budget(5000, 100, at("14:30")));
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") })?.until.toISOString(), at("14:45").toISOString());
+  t.now = at("14:46");
+  assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") }), null);
+});
+
+test("#1165: a scope with several owners' board tokens is held while any one of them is", () => {
+  const { limits } = tracker(at("14:10"));
+  const scope = { limits, installation: "acme", boards: [boardKey("octo"), boardKey("hubot")] };
+  limits.record("acme", budget(5000, 4800, at("14:30")));
+  limits.record(boardKey("octo"), budget(5000, 4800, at("14:30")));
+  assert.equal(scopeHold(scope), null);
+  limits.record(boardKey("hubot"), budget(5000, 300, at("14:50")));
+  assert.equal(scopeHold(scope)?.until.toISOString(), at("14:50").toISOString());
+  assert.equal(scopeHold({ limits, installation: "acme", boards: [] }), null);
+});
+
+test("#1165: a hold's line says the scheduler claims nothing, and names the owner's board token as one", () => {
+  const { limits, t } = tracker(at("14:10"));
+  limits.record(boardKey("octo"), budget(5000, 400, at("14:30")));
+  limits.backgroundHold(boardKey("octo"));
+  assert.equal(t.logs.length, 1);
+  assert.match(t.logs[0], /owner octo's board token/);
+  assert.doesNotMatch(t.logs[0], /installation/);
+  assert.match(t.logs[0], /scheduler claims no item/);
+  assert.match(t.logs[0], /2026-12-24T14:30:00\.000Z/);
 });
 
 test("a refusal with nothing left holds every request until the reset", () => {
@@ -227,6 +262,28 @@ test("a refusal's hold goes to the store, and another process's tracker keeps to
   assert.equal(worker.backgroundHold("acme"), null);
 });
 
+test("share reads the store every SHARED_REFRESH_MS until its stop runs, and a read that fails after that prints nothing (#1184)", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const printed = t.mock.method(console, "error", () => {});
+  const reads: ((e: Error) => void)[] = [];
+  const store: HoldStore = { save: async () => {}, load: () => new Promise((_, reject) => void reads.push(reject)) };
+  const now = { now: at("14:00") };
+  const stop = new GitHubRateLimits({ now: () => now.now, log: () => {}, store }).share();
+  const settled = () => new Promise((r) => setImmediate(r));
+  assert.equal(reads.length, 1);
+  reads[0](new Error("the database is away"));
+  await settled();
+  assert.equal(printed.mock.callCount(), 1, "a running process says that a read failed");
+  t.mock.timers.tick(SHARED_REFRESH_MS);
+  assert.equal(reads.length, 2);
+  stop();
+  reads[1](new Error("the database has closed"));
+  await settled();
+  assert.equal(printed.mock.callCount(), 1, "the read under way at the stop failed and said so");
+  t.mock.timers.tick(10 * SHARED_REFRESH_MS);
+  assert.equal(reads.length, 2, "it read the store again after its stop");
+});
+
 test("a low budget isn't shared, since each process learns the count from its own answers", async () => {
   const rows: RateLimitHold[] = [];
   const store: HoldStore = { save: async (h) => void rows.push(h), load: async () => rows };
@@ -253,4 +310,21 @@ test("the tracker counts from a 304's own headers, not the remembered answer's, 
   for (let i = 0; i < 2; i++) assert.equal((await kit.request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" })).status, 200);
   assert.deepEqual(asked, [null, '"a"']);
   assert.equal(limits.backgroundHold("826")?.remaining, 400);
+});
+
+test("#1166: holdOf answers the hold a refusal announces, and null for an answer that refuses nothing", () => {
+  const now = at("14:20");
+  assert.equal(holdOf("acme", { status: 429, headers: { "retry-after": "300" } }, now)?.until.toISOString(), at("14:25").toISOString());
+  assert.equal(holdOf("acme", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": epoch(at("14:30")) } }, now)?.until.toISOString(), at("14:30").toISOString());
+  assert.equal(holdOf("acme", { status: 403, headers: { "x-ratelimit-remaining": "4000" }, message: "Resource not accessible" }, now), null);
+});
+
+test("#1166: a hold kept from another process holds background reads and the cell API until its time, and a sooner one changes nothing", () => {
+  const { t, limits } = tracker(at("14:20"));
+  limits.keep({ installation: "acme", until: at("14:25"), remaining: null, limit: null });
+  limits.keep({ installation: "acme", until: at("14:22"), remaining: null, limit: null });
+  assert.equal(limits.backgroundHold("acme")?.until.toISOString(), at("14:25").toISOString());
+  assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:25").toISOString());
+  t.now = at("14:25");
+  assert.equal(limits.limitReached("acme"), null);
 });

@@ -41,6 +41,8 @@ import { delimiter, join } from "node:path";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, newPass, ordinal } from "./pbi-128.steps.ts";
 import { addRule, ctx as ci292, keyOf } from "./pbi-292.steps.ts";
+import { pbi515 } from "./pbi-515.steps.ts";
+import { pbi980 } from "./pbi-980.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const ADDRESSER = "factory-pr-addresser";
@@ -542,6 +544,8 @@ function record(run: CellCtx, stage: string, attempt: number): Record<string, an
 }
 
 Then("address ran {int} attempt(s)", function (n: number) {
+  // #980 says it of its own run.
+  if (pbi980.active(this)) return pbi980.ranAttempts(this, n);
   const run = settled(this);
   const started = new Set(run.calls.filter((x) => x.route === "/stage" && x.body.stageId === "address" && x.body.status === "started").map((x) => Number(x.body.attempt)));
   assert.equal(started.size, n, `address ran attempts ${[...started].join(", ") || "none"}`);
@@ -579,9 +583,13 @@ Then("the PR reviewer's second brief names {string} as the head to review", func
   assert.ok(r.prompt.includes(sha), `the PR reviewer's second brief doesn't name ${name} (${sha})`);
 });
 
+// #1150's scenarios name the commit they review by PBI 515's labels, as their run is on PBI 515's harness.
 Then("the PR reviewer reviewed {string}", function (name: string) {
-  settled(this);
-  const sha = shaOf(this, name);
+  const own = !!(this as { pbi1074?: Mine }).pbi1074;
+  if (own) settled(this);
+  else assert.equal(cell(this).error, null, `the cell failed: ${String(cell(this).error)}`);
+  const sha = own ? shaOf(this, name) : pbi515.shaNow(this, name);
+  assert.ok(sha, `CI was never asked about the commit labelled "${name}"`);
   const c = pr128(this);
   assert.ok(c.reviewerCalls.some((r) => r.head === sha || r.prompt.includes(sha)), `the PR reviewer didn't review ${name} (${short(sha)}): it reviewed ${c.reviewerCalls.map((r) => short(r.head)).join(", ") || "nothing"}`);
 });

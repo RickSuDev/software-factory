@@ -9,6 +9,7 @@ import { appendEvent } from "../store/events.ts";
 import { expireLeases, transitionItem } from "../store/items.ts";
 import { clearRestartOnStart, setOverride, type OverrideKind } from "../store/overrides.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { fakeLauncher } from "./launcher.ts";
 import { FAILED_RECHECK_MS, tick, type CiMemo, type FilesMemo } from "./scheduler.ts";
 import { STALL_TIMEOUT_MS } from "./stall.ts";
@@ -135,6 +136,38 @@ describe("scheduler", dbTest, () => {
     repoHost.checks.set(`${REPO}@c0ffee1`, "failure");
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, waiting]);
+  });
+
+  test("an item GitHub's rate limit stopped is passed over until the reset its transition names, then claimed (#1167)", async () => {
+    const id = await item("1", "Queued", "backlog_rank = 1");
+    const runId = await openRun(id, `next_stage = 'pr-review', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'pr-review', 1, 'stopped')", [runId]);
+    const until = new Date(NOW.getTime() + 20 * 60_000);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: runId, itemId: id, kind: "transition", at: ago(60_000),
+      payload: { event: "rate_limited", from: "InProgress", to: "Queued", stageId: "pr-review", attempt: 1, until: until.toISOString(), pushed: true } }));
+    const behind = await item("2", "Queued", "backlog_rank = 2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [behind], "the limit hasn't reset, so the next in line is claimed instead");
+    await db.pool.query("update item set state = 'Done' where id = $1", [behind]);
+    await run(new Date(until.getTime() - 1));
+    assert.equal(started.length, 1, "still before the reset");
+    await run(until);
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [behind, id]);
+  });
+
+  test("a hold that begins during the claim step stops the claim (#1165)", async () => {
+    await waitingOnCi("1", "c0ffee1", new Date(NOW.getTime() - 5 * 60_000));
+    const next = await item("2", "Queued", "backlog_rank = 2");
+    await openRun(next, `next_stage = 'green', config_sha = 'pinned', repo_id = '${repoId}', sop_version = 'v0'`);
+    const logs: string[] = [];
+    const limits = new GitHubRateLimits({ now: () => NOW, log: (l) => void logs.push(l) });
+    const budget = (remaining: number) => limits.record("acme", { status: 200, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": String(NOW.getTime() / 1000 + 1200) } });
+    budget(501);
+    // The tick's own CI read is the answer that takes the budget to 10%.
+    repoHost.checksOnSha = async () => (budget(500), "pending");
+    await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", rateLimits: { limits, installation: "acme" } });
+    assert.equal(logs.length, 1);
+    assert.deepEqual(started.map((e) => e.ITEM_ID), []);
   });
 
   test("an item whose CI failed while another check still runs is passed over until that check finishes (PBI 515)", async () => {
@@ -1430,6 +1463,29 @@ describe("scheduler", dbTest, () => {
     };
     await run();
     assert.equal(calls, 1);
+  });
+
+  test("a cell starts with its repo's filled package cache, and without one when the repo has none or the lookup fails (PBI 1076)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 3");
+    const opts: unknown[] = [];
+    launcher.start = async (_env, o) => {
+      opts.push(o);
+      return `cell-${opts.length}`;
+    };
+    const asked: string[] = [];
+    let answer: () => Promise<string | null> = async () => "factory-cache-acme-app-aaa111";
+    const withCache = () => tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret",
+      controlUrl: "http://control:7400", sopVersion: "default@1", cacheVolumeFor: (r) => { asked.push(r); return answer(); } });
+    await item("1", "Queued", "backlog_rank = 1");
+    await withCache();
+    answer = async () => null;
+    await item("2", "Queued", "backlog_rank = 2");
+    await withCache();
+    answer = async () => { throw new Error("store down"); };
+    await item("3", "Queued", "backlog_rank = 3");
+    await withCache();
+    assert.deepEqual(asked, [REPO, REPO, REPO]);
+    assert.deepEqual(opts, [{ cacheVolume: "factory-cache-acme-app-aaa111" }, undefined, undefined]);
   });
 
   test("a start that fails ends the tick's starts, so the item it sent back isn't claimed again the same tick", async () => {

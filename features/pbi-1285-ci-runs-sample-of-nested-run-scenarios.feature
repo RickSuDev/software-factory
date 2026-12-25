@@ -4,8 +4,8 @@ Feature: CI runs a named sample of the nested-run scenarios together, and the ru
   all report a result without an out-of-memory kill. CI runs it, and it takes one test job over 10 minutes.
   With this item the harness keeps a named list of nested-run scenarios, four at most: "the sample list". The practice
   run of nested-run scenarios that CI runs holds exactly the scenarios on that list. The unit tests check that each name
-  on the list is a scenario of the suite. The practice run of every scenario that starts a nested run is tagged
-  @local, so CI and cells skip it and the owner runs it.
+  on the list is a scenario of the suite. The practice run of every scenario that starts a nested run
+  is tagged @local, so CI and cells skip it and the owner runs it.
   "The scenarios CI runs" are the ones `npm run bdd -- --tags "not @local"` selects, as CI's test jobs run it.
   "A practice run" is `npm run bdd`, run the way a cell runs it, which a scenario starts on a few named scenarios, as
   #661 uses the term. "The scenarios that start a nested run" are the ones the harness lists as starting a nested

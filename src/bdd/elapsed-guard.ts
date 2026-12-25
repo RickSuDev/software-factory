@@ -17,7 +17,8 @@
 //   comparison counts when its statement asserts or throws, or it is an `if`'s condition whose block does, so a loop
 //   that polls until a deadline isn't one. The earlier reading may be a method's, such as `since.getTime()`.
 // - A step definition or unit test holds a short wait when it gives up waiting after less than 60 real seconds, as
-//   `timers` reads a wait. A wait on a fake clock is none.
+//   `timers` reads a wait: a deadline, a timer that rejects, `AbortSignal.timeout`, a `timeout` or `timeoutMs` option
+//   such as `{ timeout: 5_000 }`, or a polling loop whose condition holds its deadline. A wait on a fake clock is none.
 // - A step definition sleeps before an assertion when it sleeps for a fixed real time and then asserts something in
 //   the same block. A sleep that is the bare body of a polling loop isn't one.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
@@ -389,7 +390,8 @@ type Timer = { at: number; ms: number; kind: "gives-up" | "sleep" };
 /**
  * Each real timer in the code with a fixed time: a wait that gives up after it, or a fixed sleep. A wait that gives up
  * is a deadline kept in a name, `const deadline = Date.now() + 10_000`, a `setTimeout` whose callback rejects or
- * throws, a `setTimeout` that resolves one side of a `Promise.race`, or an `AbortSignal.timeout(...)`. A fixed sleep is
+ * throws, a `setTimeout` that resolves one side of a `Promise.race`, an `AbortSignal.timeout(...)`, a `timeout` or `timeoutMs` option, such as `{ timeout: 5_000 }`, or a polling loop
+ * whose condition holds its deadline, `while (Date.now() < start + 10_000)`. A fixed sleep is
  * an awaited `sleep(...)` or `delay(...)`, a one-argument `setTimeout(...)` of `node:timers/promises`, or an awaited
  * promise that a `setTimeout` resolves, unless it is the bare body of a polling loop. A time not written in number
  * literals, such as a name, gives no wait that gives up, as its length can't be told. A fake clock's move, such as
@@ -414,6 +416,37 @@ function timers(text: string): Timer[] {
     const a = args(text, m.index + m[0].length - 1);
     const ms = a.length === 1 ? evalMs(a[0].text) : undefined;
     if (ms !== undefined) out.push({ at: m.index, ms, kind: "gives-up" });
+  }
+  // A timeout passed as an option, `{ timeout: 5_000 }` or `{ timeoutMs: 800 }`: to a test, a step, a request or a
+  // child process. The property opens an object or follows a comma, so a ternary's `: ` isn't read as one.
+  for (const m of text.matchAll(new RegExp(String.raw`[{,]\s*(timeout(?:Ms)?)\s*:(?!:)`, "g"))) {
+    const start = m.index + m[0].length;
+    let depth = 0;
+    let end = start;
+    for (; end < text.length; end++) {
+      const c = text[end];
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") {
+        if (depth === 0) break;
+        depth--;
+      } else if ((c === "," || c === ";") && depth === 0) break;
+    }
+    const ms = evalMs(text.slice(start, end));
+    if (ms !== undefined) out.push({ at: m.index + m[0].indexOf(m[1]), ms, kind: "gives-up" });
+  }
+  // A polling loop whose condition holds its own deadline: `while (Date.now() < start + 10_000)`, or
+  // `while (Date.now() - start < 10_000)`.
+  const deadline = new RegExp(String.raw`${NOW}\s*<=?\s*${ID}\s*\+\s*([\d_.\s*+\-/()]+)|${NOW}\s*-\s*${ID}\s*<=?\s*([\d_.\s*+\-/()]+)`, "g");
+  for (const m of text.matchAll(/\b(?:while|for)\s*\(/g)) {
+    const open = m.index + m[0].length - 1;
+    const shut = closing(text, open);
+    const cond = text.slice(open + 1, shut < 0 ? text.length : shut);
+    for (const d of cond.matchAll(deadline)) {
+      let expr = (d[1] ?? d[2]).replace(/&&|\|\|/g, "");
+      while ((expr.match(/\)/g)?.length ?? 0) > (expr.match(/\(/g)?.length ?? 0)) expr = expr.slice(0, expr.lastIndexOf(")"));
+      const ms = evalMs(expr);
+      if (ms !== undefined) out.push({ at: open + 1 + (d.index ?? 0), ms, kind: "gives-up" });
+    }
   }
   for (const m of text.matchAll(/(?<![\w$.])setTimeout\s*\(/g)) {
     const a = args(text, m.index + m[0].length - 1);

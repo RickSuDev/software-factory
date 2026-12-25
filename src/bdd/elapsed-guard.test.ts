@@ -252,6 +252,23 @@ test("a wait that gives up after less than 60 seconds is short, with its line an
   assert.deepEqual(shortWaits(code), [{ line: 1, ms: 10_000 }, { line: 2, ms: 5_000 }, { line: 3, ms: 5_000 }, { line: 4, ms: 2_000 }]);
 });
 
+test("a timeout passed as an option, or a deadline in a polling loop's condition, is a wait that gives up", () => {
+  const code = [
+    "execFileSync('node', ['w.js'], { timeout: 5_000 });",
+    "test('x', { timeout: 2_000 }, async () => {});",
+    "while (Date.now() < start + 10_000) await sleep(50);",
+    "const r = await nestedRun({ cwd, timeoutMs: 800, slot: false });",
+    "while (!done && Date.now() - t0 < 3 * 1000) await sleep(50);",
+    "When('y', { timeout: 60_000 }, async function () {});",
+    "spawnSync('docker', args, { encoding: 'utf8', timeout: 120_000 });",
+    "const long = { timeout: RUN_TIMEOUT_MS };",
+    "const r = flag ? timeout : 5_000;",
+    "while (Date.now() < start + 60_000) await sleep(50);",
+    "write(`{ timeout: 1_000 }`);",
+  ].join("\n");
+  assert.deepEqual(shortWaits(code), [{ line: 1, ms: 5_000 }, { line: 2, ms: 2_000 }, { line: 3, ms: 10_000 }, { line: 4, ms: 800 }, { line: 5, ms: 3_000 }]);
+});
+
 test("a fixed sleep followed by an assertion in its block is named, and a sleep in a polling loop or on a fake clock isn't", () => {
   assert.deepEqual(sleepAsserts("await sleep(500);\nassert.equal(world.calls, 1);"), [1]);
   assert.deepEqual(sleepAsserts("await new Promise((r) => setTimeout(r, 200));\nassert.ok(world.done);"), [1]);

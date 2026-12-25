@@ -99,16 +99,24 @@
     "checks": 1,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
+  "features/steps/pbi-222.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or socket it started, through a timeout option, and gives up after less than 60 seconds. It held the wait before #1209 added option timeouts to the guard."
+  },
   "features/steps/pbi-223.steps.ts": {
     "checks": 1,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-281.steps.ts": {
+    "checks": 2,
+    "reason": "Waits on a real process, server or socket it started, through a timeout option, and gives up after less than 60 seconds. It held the wait before #1209 added option timeouts to the guard."
   },
   "features/steps/pbi-286.steps.ts": {
     "checks": 1,
     "reason": "Sleeps for a fixed real time and then asserts what has or hasn't happened. It held the sleep before #1209 added such sleeps to the guard."
   },
   "features/steps/pbi-288.steps.ts": {
-    "checks": 2,
+    "checks": 3,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
   "features/steps/pbi-289.steps.ts": {
@@ -127,6 +135,10 @@
     "checks": 1,
     "reason": "Checks a time the step set is a few seconds before the real clock's now, which a fake clock can't show."
   },
+  "features/steps/pbi-486.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or socket it started, through a timeout option, and gives up after less than 60 seconds. It held the wait before #1209 added option timeouts to the guard."
+  },
   "features/steps/pbi-519.steps.ts": {
     "checks": 1,
     "reason": "Sleeps for a fixed real time and then asserts what has or hasn't happened. It held the sleep before #1209 added such sleeps to the guard."
@@ -134,6 +146,10 @@
   "features/steps/pbi-6.steps.ts": {
     "checks": 1,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-89.steps.ts": {
+    "checks": 1,
+    "reason": "Its steps' cucumber time limit is 30 seconds, for pages the real BFF renders. It held the limit before #1209 added option timeouts to the guard."
   },
   "features/steps/pbi-944.steps.ts": {
     "checks": 1,
@@ -155,6 +171,10 @@
     "checks": 1,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
+  "src/bdd/nested-run.test.ts": {
+    "checks": 3,
+    "reason": "Its nested runs are real child processes, and one test checks that the run's own time limit stops a hung one. It held the limits before #1209 added option timeouts to the guard."
+  },
   "src/bdd/run.test.ts": {
     "checks": 1,
     "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
@@ -170,6 +190,10 @@
   "src/cell/live-evidence-check.test.ts": {
     "checks": 1,
     "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
+  },
+  "src/scheduler/egress-proxy.test.ts": {
+    "checks": 2,
+    "reason": "Waits on a real process, server or socket it started, through a timeout option, and gives up after less than 60 seconds. It held the wait before #1209 added option timeouts to the guard."
   },
   "src/store/ci-wait.test.ts": {
     "checks": 1,

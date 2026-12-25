@@ -6619,7 +6619,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   It says the standby made no retry of the worker lock, or that it retried it and took it, or that it retried it and never took it.
   #798's @ac-2 scenario runs the takeover scenario through `bdd:repeat` as a scenario CI selects, beside the rest of the suite,
   3 times since #681, which lets no scenario CI runs repeat one of the suite's own more than 3 times.
-  PBI 812 has the check in PBI 157's scenario "Three workers started together leave exactly one working" wait for the winner's cell.
+  #812 has the check in #157's scenario "Three workers started together leave exactly one working" wait for the winner's cell.
   The winner is the worker that took the worker lock.
   The check moves the workers' fake clocks on a second at a time, for up to 30 seconds, and once it finds a cell it watches 5 seconds more,
   so a second worker's cell a scheduler tick later still fails it.
@@ -6627,7 +6627,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   It fails when more than one worker launched a cell for the item, naming each.
   It also fails when no cell had started by its limit, saying how long it waited, which worker held the worker lock in `pg_locks` or that none did, and whether that worker had ticked.
   `exactlyOneCell` in `src/bdd/one-cell-check.ts` holds it, and `src/bdd/one-cell-check.test.ts` covers it.
-  PBI 812's steps put a fault on the winner's proxy, so every answer Postgres sends it comes 1 second late.
+  #812's steps put a fault on the winner's proxy, so every answer Postgres sends it comes 1 second late.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.

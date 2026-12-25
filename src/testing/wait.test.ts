@@ -76,3 +76,8 @@ test("tryWaitFor answers false at its limit, and waitForSettled waits for a prom
   assert.equal(await tryWaitFor("now", () => true), true);
   await waitForSettled("a rejected promise", Promise.reject(new Error("no")));
 });
+
+test("tryWaitFor lets an error from its check through, in place of answering false", async () => {
+  await assert.rejects(tryWaitFor("x", () => { throw new Error("db down"); }), /db down/);
+  await assert.rejects(tryWaitFor("x", async () => { throw new Error("aspire failed"); }), /aspire failed/);
+});

@@ -985,11 +985,18 @@ Then(
     const l = lc(this);
     assert.ok(l.lostAt, "the worker's lock connection was never ended");
     // The worker exits within 15 seconds of losing its lock connection, and is started again within `s` of that.
-    const ok = await logShows("the worker's log records that the worker was started again", l.lostAt + (s + 15) * 1_000 - Date.now(), (log) => {
+    const deadline = l.lostAt + (s + 15) * 1_000;
+    let seenAt: number | undefined;
+    const ok = await logShows("the worker's log records that the worker was started again", deadline - Date.now(), (log) => {
       const exit = log.search(EXIT_LINE);
-      return exit >= 0 && START_LINE.test(log.slice(exit));
+      const shown = exit >= 0 && START_LINE.test(log.slice(exit));
+      if (shown) seenAt ??= Date.now();
+      return shown;
     });
-    assert.ok(ok, `the worker's log in the dashboard didn't record that the worker was started again within ${s} seconds of its exit`);
+    const late = `the worker's log in the dashboard didn't record that the worker was started again within ${s} seconds of its exit`;
+    assert.ok(ok, late);
+    // logShows() waits at least the shared helper's 60 seconds, so the bound of `s` is checked here, after the wait.
+    assert.ok(seenAt! <= deadline, `${late}: it showed ${((seenAt! - deadline) / 1_000).toFixed(1)} seconds after the deadline`);
     const state = workerState().state;
     assert.match(state, /running/i, `the dashboard shows the worker resource as ${state}`);
   },

@@ -40,6 +40,11 @@ const processClock: Clock = {
   clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
 };
 
+/** The error waitFor() fails with once a limit passes, so tryWaitFor() tells its own time-out from an error in `holds`. */
+export class WaitTimeout extends Error {
+  override name = "WaitTimeout";
+}
+
 const seconds = (ms: number) => `${ms / 1000} second${ms === 1000 ? "" : "s"}`;
 
 /** Waits until `holds` returns true, and fails, naming `what`, once its limit passes. */
@@ -55,23 +60,27 @@ export async function waitFor(what: string, holds: () => boolean | Promise<boole
   for (;;) {
     if (await holds()) return;
     const realLeft = start + limitMs - clock.now().getTime();
-    if (realLeft <= 0) throw new Error(`timed out after ${seconds(limitMs)} waiting until ${what}`);
+    if (realLeft <= 0) throw new WaitTimeout(`timed out after ${seconds(limitMs)} waiting until ${what}`);
     const fakeLeft = fake ? fakeStart + fake.limitMs - fake.clock.now().getTime() : Infinity;
-    if (fakeLeft <= 0) throw new Error(`timed out after ${seconds(fake!.limitMs)} of a worker's own fake time waiting until ${what}`);
+    if (fakeLeft <= 0) throw new WaitTimeout(`timed out after ${seconds(fake!.limitMs)} of a worker's own fake time waiting until ${what}`);
     if (options.between) await options.between();
     else await pause(clock, Math.min(POLL_MS, realLeft), fake?.clock, fakeLeft);
   }
 }
 
-/** waitFor(), but false once its limit passes, in place of failing. It still refuses a limit under the least limit. */
+/**
+ * waitFor(), but false once its limit passes, in place of failing. It still refuses a limit under the least limit, and
+ * an error that `holds` or `between` throws still comes through: only the helper's own time-out answers false.
+ */
 export async function tryWaitFor(what: string, holds: () => boolean | Promise<boolean>, options: WaitOptions = {}): Promise<boolean> {
   const limitMs = options.limitMs ?? LEAST_LIMIT_MS;
   if (!(limitMs >= LEAST_LIMIT_MS)) await waitFor(what, holds, options);
   try {
     await waitFor(what, holds, options);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof WaitTimeout) return false;
+    throw error;
   }
 }
 

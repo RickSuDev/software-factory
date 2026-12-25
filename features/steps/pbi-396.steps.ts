@@ -557,25 +557,41 @@ Then("the second worker launched a cell for item {string}", function (name: stri
 
 /**
  * The real time left until `deadline`, and never under the shared wait helper's least limit of 60 seconds, so a busy
- * machine can't fail a step that waits for something real (#1211).
+ * machine can't make the wait give up early (#1211).
  */
 const realLimit = (deadline: number) => Math.max(deadline - Date.now(), LEAST_LIMIT_MS);
 
-async function tookLock(world: object, deadline: number): Promise<void> {
+/**
+ * Waits through the shared helper for `seen`, noting the real time it first held, then checks that time against the
+ * step's "within N real seconds" bound (#396). The wait itself never gives up before 60 seconds (#1211); the bound is a
+ * check on when the thing happened, not a wait's limit.
+ */
+async function assertSeenBy(what: string, seen: () => boolean, from: number, s: number, fail: () => string): Promise<void> {
+  const deadline = from + s * 1_000;
+  let at: number | undefined;
+  const ok = await tryWaitFor(what, () => {
+    if (at === undefined && seen()) at = Date.now();
+    return at !== undefined;
+  }, { limitMs: realLimit(deadline) });
+  assert.ok(ok && at !== undefined, fail());
+  assert.ok(at <= deadline, `${what} ${((at - from) / 1_000).toFixed(1)} real seconds in, past ${s} real seconds`);
+}
+
+async function tookLock(world: object, from: number, s: number): Promise<void> {
   const w = second(world);
   started(world, w);
-  const ok = await tryWaitFor("the second worker's log says it took the lock", () => w.log.lines.some((l) => TOOK.test(l)), { limitMs: realLimit(deadline) });
-  assert.ok(ok, `the second worker's log doesn't say it took the lock: ${JSON.stringify(w.log.lines)}`);
+  await assertSeenBy("the second worker's log says it took the lock", () => w.log.lines.some((l) => TOOK.test(l)), from, s,
+    () => `the second worker's log doesn't say it took the lock: ${JSON.stringify(w.log.lines)}`);
 }
 
 Then("within {int} real seconds of the first worker stopping, the second worker's log records that it took the lock", long, async function (s: number) {
   const at = w157(this).stoppedAt;
   assert.ok(at !== undefined, "the first worker never stopped");
-  await tookLock(this, at + s * 1_000);
+  await tookLock(this, at, s);
 });
 
 Then("within {int} real seconds the second worker's log records that it took the lock", long, async function (s: number) {
-  await tookLock(this, Date.now() + s * 1_000);
+  await tookLock(this, Date.now(), s);
 });
 
 Then("within {int} real seconds the worker exits with an error saying it lost the worker lock", long, async function (s: number) {
@@ -583,8 +599,7 @@ Then("within {int} real seconds the worker exits with an error saying it lost th
   started(this, w);
   const c157 = w157(this);
   if (c157.noLock) assert.fail(c157.noLock);
-  const deadline = (c157.stoppedAt ?? Date.now()) + s * 1_000;
-  assert.ok(await tryWaitFor("the worker exits", () => w.exit !== undefined, { limitMs: realLimit(deadline) }), "the worker kept running after its lock connection closed");
+  await assertSeenBy("the worker exits", () => w.exit !== undefined, c157.stoppedAt ?? Date.now(), s, () => "the worker kept running after its lock connection closed");
   assert.match(String((w.exit!.error as Error | undefined)?.message), /lost the worker lock/);
 });
 
@@ -593,8 +608,7 @@ Then("within {int} real seconds the second worker exits with an error saying its
   started(this, w);
   const c157 = w157(this);
   if (c157.noLock) assert.fail(c157.noLock);
-  const deadline = (c157.stoppedAt ?? Date.now()) + s * 1_000;
-  assert.ok(await tryWaitFor("the second worker exits", () => w.exit !== undefined, { limitMs: realLimit(deadline) }), "the second worker kept running after its lock connection closed");
+  await assertSeenBy("the second worker exits", () => w.exit !== undefined, c157.stoppedAt ?? Date.now(), s, () => "the second worker kept running after its lock connection closed");
   assert.match(String((w.exit!.error as Error | undefined)?.message), /lock connection closed while it stood by/);
 });
 

@@ -7,8 +7,9 @@
 //   `fake` option, is not giving up.
 // - "own-helper": the file defines its own wait helper, a function that checks something again and again until it
 //   holds or a limit passes.
-// - "waits-without-helper": the file waits for something real other than through the shared wait helper, which it
-//   imports from a module path ending in `testing/wait.ts`.
+// - "waits-without-helper": the file waits for something real other than through the shared wait helper in
+//   `testing/wait.ts`. The check doesn't read imports: it finds such a wait by its polling loop or its race against a
+//   timer, and a function of the file's own that waits is reported as "own-helper".
 //
 // How it reads the code. The check strips the file's types with node:module, which keeps every line where it was, and
 // reads the JavaScript left as tokens, matching brackets. TypeScript 7 has no JavaScript API to parse with.

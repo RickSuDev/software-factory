@@ -32,6 +32,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nestedRun, WITHOUT_HELPER, type NestedRun, type WithoutHelper } from "../../src/bdd/nested-run.ts";
+import { AstBuilder, GherkinClassicTokenMatcher, Parser } from "@cucumber/gherkin";
+import { IdGenerator } from "@cucumber/messages";
 import { findRepeats, type FeatureText, type Repeat } from "../../src/bdd/repeats.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { cleanEnv, run, scratchRepo } from "./pbi-390.steps.ts";
@@ -217,6 +219,7 @@ function needScratch(world: object): string {
 function write(dir: string, path: string, text: string): void {
   mkdirSync(join(dir, path, ".."), { recursive: true });
   writeFileSync(join(dir, path), text);
+  assert.equal(readFileSync(join(dir, path), "utf8"), text, `${path} in the scratch copy doesn't hold what was written`);
 }
 
 const filesUnder = (root: string): string[] =>
@@ -251,11 +254,13 @@ function loadedUnder(world: object, sub: string): string[] {
 Given("a practice feature with three scenarios, one that passes, one that fails on its last step and one that passes", copying, function () {
   write(scratch(this), PRACTICE_FEATURE, THREE);
   ctx(this).kind = "three";
+  assert.ok(existsSync(join(needScratch(this), PRACTICE_FEATURE)), `the scratch copy has no ${PRACTICE_FEATURE}`);
 });
 
 Given("a practice feature whose steps carry a number and a quoted name", copying, function () {
   write(scratch(this), PRACTICE_FEATURE, VALUES);
   ctx(this).kind = "values";
+  assert.ok(existsSync(join(needScratch(this), PRACTICE_FEATURE)), `the scratch copy has no ${PRACTICE_FEATURE}`);
 });
 
 Given("its steps are defined across two practice step files, named for other items than the feature", function () {
@@ -506,6 +511,9 @@ Given("the suite's step files", function () {
 });
 
 When("each place that starts a nested run is read", function () {
+  const read = filesUnder(join(repo, "features", "steps")).filter((f) => f.endsWith(".ts"));
+  assert.ok(read.length > 0, "there is no step file under features/steps to read");
+  // An empty list is recorded, not thrown: the Thens say that no place was found.
   ctx(this).places = placesIn(repo);
 });
 
@@ -542,6 +550,9 @@ Given("the shared helper's own file", function () {
 
 When("its list of places that start a nested run without the helper is read", function () {
   const c = ctx(this);
+  assert.ok(Array.isArray(WITHOUT_HELPER), "src/bdd/nested-run.ts's WITHOUT_HELPER isn't a list");
+  assert.match(readFileSync(join(repo, "src", "bdd", "nested-run.ts"), "utf8"), /export const WITHOUT_HELPER\b/, "src/bdd/nested-run.ts doesn't export WITHOUT_HELPER");
+  // An empty list is recorded, not thrown: the Thens say the list is missing.
   c.listed = WITHOUT_HELPER.length ? { list: WITHOUT_HELPER } : { error: "src/bdd/nested-run.ts lists no place that starts a nested run without the helper" };
 });
 
@@ -577,17 +588,30 @@ function suiteFeatures(): FeatureText[] {
 
 const PRACTICE_REPEATS = "features/pbi-9681-practice-repeats.feature";
 
-function practiceText(p: Practice): string {
+function practiceText(p: Practice, partial = false): string {
   const lines = ["Feature: Practice repeats for #681", ""];
   if (p.tags.length) lines.push(`  ${p.tags.join(" ")}`);
   lines.push(`  ${p.kind === "outline" ? "Scenario Outline" : "Scenario"}: ${p.name}`);
   for (const s of p.steps) lines.push(`    ${s}`);
-  if (p.kind === "outline") {
+  if (p.kind === "outline" && !(partial && p.times === undefined)) {
     assert.ok(p.times !== undefined, "the practice outline has no example row");
     lines.push("", "    Examples:", "      | times |", `      | ${p.times} |`);
   }
   if (p.extra) lines.push("", `  Scenario: ${p.extra}`, "    Given the practice kettle of #681 is filled", "    Then the practice kettle of #681 boils");
   return lines.join("\n") + "\n";
+}
+
+/** Sets `p` as the scenario's practice feature, once its text parses to one scenario of the given kind, name and tags. */
+function setPractice(world: object, p: Practice): void {
+  const text = practiceText(p, true);
+  const doc = new Parser(new AstBuilder(IdGenerator.uuid()), new GherkinClassicTokenMatcher()).parse(text);
+  const scenarios = (doc.feature?.children ?? []).flatMap((c) => (c.scenario ? [c.scenario] : []));
+  assert.equal(scenarios.length, 1, `the practice feature holds ${scenarios.length} scenarios, not 1:\n${text}`);
+  const [s] = scenarios;
+  assert.equal(s.name, p.name, `the practice scenario is named "${s.name}"`);
+  assert.equal(s.keyword, p.kind === "outline" ? "Scenario Outline" : "Scenario", `the practice scenario's keyword is "${s.keyword}"`);
+  assert.deepEqual(s.tags.map((t) => t.name), p.tags, "the practice scenario's tags");
+  ctx(world).practice = p;
 }
 
 function needPractice(world: object): Practice {
@@ -605,6 +629,7 @@ Given("the suite's feature files", function () {
 When("the scenarios CI runs are read", function () {
   const c = ctx(this);
   const suite = c.suite ?? suiteFeatures();
+  assert.ok(suite.length > 0, "no feature file under features/ was read");
   try {
     c.checked = { repeats: findRepeats(suite, suite) };
   } catch (e) {
@@ -627,15 +652,15 @@ Then("none of them runs one of the suite's own scenarios more than 3 times, back
 });
 
 Given("a practice feature CI would run, with the scenario {string}", function (name: string) {
-  ctx(this).practice = { kind: "scenario", name, tags: [], steps: [] };
+  setPractice(this, { kind: "scenario", name, tags: [], steps: [] });
 });
 
 Given("a practice feature CI would run, with the scenario outline {string}", function (name: string) {
-  ctx(this).practice = { kind: "outline", name, tags: [], steps: [] };
+  setPractice(this, { kind: "outline", name, tags: [], steps: [] });
 });
 
 Given("a practice feature with the scenario {string}, tagged @local", function (name: string) {
-  ctx(this).practice = { kind: "scenario", name, tags: ["@local"], steps: [] };
+  setPractice(this, { kind: "scenario", name, tags: ["@local"], steps: [] });
 });
 
 Given("that scenario has the step {string}", function (step: string) {

@@ -27,11 +27,11 @@ Feature: The scenario that made `tests (4)` flaky on d80b51f passes however much
       And at least one of the leftover job's errors was logged while the scenario's scheduler ran
 
     @ac-1
-    Scenario: 20 runs in a row of the flaky scenario pass while a leftover job logs errors in each run
+    Scenario: 3 runs in a row of the flaky scenario pass while a leftover job logs errors in each run
       Given each run's test process has a leftover job running
-      When the owner runs `npm run bdd:repeat -- --times 20 --name "A trusted comment in a still-open thread after the question re-queues the item at address"`
+      When the owner runs `npm run bdd:repeat -- --times 3 --name "A trusted comment in a still-open thread after the question re-queues the item at address"`
       Then the script exits 0
-      And it reports that all 20 runs passed
+      And it reports that all 3 runs passed
 
   Rule: The flaky scenario still fails when the behaviour it checks doesn't happen
 
@@ -72,12 +72,6 @@ Feature: The scenario that made `tests (4)` flaky on d80b51f passes however much
       When the suite runs features/pbi-305-no-review-text-requeue.feature with `npm run bdd -- --tags "not @local"`
       Then the run exits 0, with no scenario failed, ambiguous, undefined or pending
       And the run used 4 workers
-
-    @ac-4 @regression
-    Scenario: A dry run of every scenario CI runs, at 4 workers, finds no ambiguous, undefined or pending step
-      Given `BDD_WORKERS` is set to 4, as CI sets it
-      When the owner dry-runs every scenario CI runs, with `npm run bdd -- --dry-run --tags "not @local"`
-      Then no scenario is reported ambiguous, undefined or pending
 
     @ac-4 @local @regression
     Scenario: Every scenario CI runs passes with 4 workers

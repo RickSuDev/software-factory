@@ -42,6 +42,7 @@ import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, newPass, ordinal } from "./pbi-128.steps.ts";
 import { addRule, ctx as ci292, keyOf } from "./pbi-292.steps.ts";
 import { pbi515 } from "./pbi-515.steps.ts";
+import { pbi980 } from "./pbi-980.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const ADDRESSER = "factory-pr-addresser";
@@ -543,6 +544,8 @@ function record(run: CellCtx, stage: string, attempt: number): Record<string, an
 }
 
 Then("address ran {int} attempt(s)", function (n: number) {
+  // #980 says it of its own run.
+  if (pbi980.active(this)) return pbi980.ranAttempts(this, n);
   const run = settled(this);
   const started = new Set(run.calls.filter((x) => x.route === "/stage" && x.body.stageId === "address" && x.body.status === "started").map((x) => Number(x.body.attempt)));
   assert.equal(started.size, n, `address ran attempts ${[...started].join(", ") || "none"}`);

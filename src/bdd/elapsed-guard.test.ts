@@ -71,6 +71,18 @@ test("a check written over several lines, kept in a property, rounded, or from a
   assert.deepEqual(clockChecks("const s = (Date.now() - from) / 1000;\nif (s > 5) {\n  throw new Error('slow');\n}"), [2]);
 });
 
+test("a difference less a method's reading of the earlier time is a check", () => {
+  assert.deepEqual(clockChecks("assert.ok(Date.now() - since.getTime() < 2000);"), [1]);
+  assert.deepEqual(clockChecks("assert.ok(Date.now() - start.valueOf() < 2000);"), [1]);
+  assert.deepEqual(clockChecks("const el = Date.now() - c.since.getTime();\nassert.ok(el < 2000);"), [2]);
+});
+
+test("an if whose block throws after other statements is a check, and one whose block only logs is not", () => {
+  const code = 'const el = performance.now() - t0;\nif (el > 1500) {\n  console.log(el);\n  throw new Error("slow");\n}';
+  assert.deepEqual(clockChecks(code), [2]);
+  assert.deepEqual(clockChecks("const el = performance.now() - t0;\nif (el > 1500) {\n  console.log(el);\n}\nthrow x;"), []);
+});
+
 test("a check in a string, a comment or a polling loop is no check", () => {
   const code = [
     "// assert.ok(Date.now() - from < 1500);",

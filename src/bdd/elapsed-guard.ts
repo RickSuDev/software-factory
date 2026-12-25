@@ -11,8 +11,9 @@
 //   `performance.now()`, or a name holding one's reading, less an earlier reading, to a limit: inline, or through a
 //   name or property it kept the difference in, bare or wrapped in a call such as `Math.round(`. A difference it only
 //   logs, or a time it builds from `Date.now()`, isn't one. Each statement is judged whole, so an `assert.ok(` wrapped
-//   onto several lines counts, and the comparison counts when its statement asserts or throws, so a loop that polls
-//   until a deadline isn't one.
+//   onto several lines counts, and the comparison counts when its statement asserts or throws, or it is an `if`'s
+//   condition whose block does, so a loop that polls until a deadline isn't one. The earlier reading may be a
+//   method's, such as `since.getTime()`.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
 // Each such check is a finding naming the file and its line, with the alternative: fake timers, or a count of the work
 // in flight, in place of a time limit.
@@ -159,19 +160,52 @@ const WRAP = String.raw`(?:[\w$.]+\(\s*|\(\s*)*`;
 const ASSERTS = /\bassert\b|\bexpect\(|\bthrow\b/;
 const esc = (s: string) => s.replace(/[$]/g, "\\$");
 
+/** The offset of the bracket that closes the one at `open`, or -1. */
+function closing(text: string, open: number): number {
+  const o = text[open];
+  const c = o === "(" ? ")" : "}";
+  let depth = 0;
+  for (let k = open; k < text.length; k++) {
+    if (text[k] === o) depth++;
+    else if (text[k] === c && --depth === 0) return k;
+  }
+  return -1;
+}
+
+/**
+ * Whether the comparison at `at` sits in the condition of an `if (...)` opened in the statement from `from`, whose
+ * `{ ... }` block asserts or throws: `if (el > 1500) { console.log(el); throw ... }` is one check, though the split
+ * at `;` leaves the `throw` in a later piece.
+ */
+function ifBlockAsserts(text: string, from: number, at: number): boolean {
+  for (const m of text.slice(from, at).matchAll(/\bif\s*\(/g)) {
+    const open = from + (m.index ?? 0) + m[0].length - 1;
+    const shut = closing(text, open);
+    if (shut < at) continue;
+    const brace = text.slice(shut + 1).search(/\S/);
+    if (brace < 0 || text[shut + 1 + brace] !== "{") continue;
+    const start = shut + 1 + brace;
+    const end = closing(text, start);
+    if (ASSERTS.test(text.slice(start, end < 0 ? text.length : end))) return true;
+  }
+  return false;
+}
+
 /**
  * The lines, by number, of a step definition that compare a difference of two clock readings to a limit.
  * A difference is `Date.now()` or `performance.now()`, or a name that holds one's reading, less an earlier reading. It
  * counts inline, or through a name or a property it was kept in, bare or wrapped in a call such as `Math.round(`. Each
  * statement, up to a `;` or `}`, is judged whole, so an `assert.ok(` wrapped onto several lines counts. The comparison
- * counts when its statement asserts or throws, so a loop that polls until a deadline isn't one.
+ * counts when its statement asserts or throws, or it is an `if`'s condition whose block does, so a loop that polls
+ * until a deadline isn't one.
  */
 export function clockChecks(code: string): number[] {
   const text = blank(code);
   const readings = new Set<string>();
   for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.])(${ID})\s*=\s*${NOW}\s*(?=[;,)}\n]|$)`, "g"))) readings.add(m[1]);
   const later = readings.size ? `|(?<![\\w$.])(?:${[...readings].map(esc).join("|")})` : "";
-  const diff = String.raw`(?:${NOW}${later})\s*-\s*(?:${ID}\.)*${ID}`;
+  // The earlier reading may be a name, a property, or a method's reading of one, such as `since.getTime()`.
+  const diff = String.raw`(?:${NOW}${later})\s*-\s*${ID}(?:\(\s*\))?(?:\.${ID}(?:\(\s*\))?)*`;
   const names = new Set<string>();
   const props = new Set<string>();
   for (const m of text.matchAll(new RegExp(String.raw`(?:(\.)|(?<![\w$.]))(${ID})\s*(?::\s*number\s*)?=(?![=>])\s*${WRAP}${diff}`, "g"))) {
@@ -189,14 +223,12 @@ export function clockChecks(code: string): number[] {
   let from = 0;
   for (const m of [...text.matchAll(/[;}]/g), { index: text.length }]) {
     const stmt = text.slice(from, m.index);
-    if (ASSERTS.test(stmt)) {
-      compared.lastIndex = 0;
-      const hit = compared.exec(stmt);
-      if (hit) {
-        // The comparison opens the match, or closes it: its line is the check's line.
-        const at = /^[<>]/.test(hit[0]) ? 0 : hit[0].search(/[<>]=?$/);
-        out.add(lineAt(from + hit.index + at));
-      }
+    compared.lastIndex = 0;
+    const hit = compared.exec(stmt);
+    if (hit && (ASSERTS.test(stmt) || ifBlockAsserts(text, from, from + hit.index))) {
+      // The comparison opens the match, or closes it: its line is the check's line.
+      const at = /^[<>]/.test(hit[0]) ? 0 : hit[0].search(/[<>]=?$/);
+      out.add(lineAt(from + hit.index + at));
     }
     from = (m.index ?? text.length) + 1;
   }

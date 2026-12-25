@@ -54,8 +54,10 @@ import { ctx as ci292, install as install292, keyOf, namesWord, settled, shaOf }
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
+import { pbi1102 } from "./pbi-1102.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
 import { pbi947 } from "./pbi-947.steps.ts";
+import { pbi1074 } from "./pbi-1074.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -409,9 +411,17 @@ When("the next claim's cell runs from open-pr", LONG, async function () {
 });
 
 When("the next claim's cell runs from address", LONG, async function () {
+  if (pbi1102.active(this)) return pbi1102.nextClaim(this, "address");
+  // #1074's claim runs alone when no earlier claim ran in the scenario.
+  if (pbi1074.alone(this)) return pbi1074.run(this, "address");
   if (pbi941.active(this)) return pbi941.nextClaim(this, "address");
   await runNextClaim(this, "address");
 });
+
+/** #964: no next claim ran, for the reason given, which the Thens about the next claim fail on. */
+export function noNextClaim(world: object, why: string): void {
+  mine(world).noNextClaim = why;
+}
 
 /** The next claim, once it ran. PBI 515's Thens read it too. */
 export function nextClaim(world: object): Claim {

@@ -7,17 +7,13 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import { format } from "node:util";
 import pg from "pg";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { boardKey, GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
 import { acceptRewrite, keepRewrite, proposedRewrites } from "../store/rewrites.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fakeClock, realClock } from "../clock.ts";
-import { CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE } from "../core/ci-wait.ts";
-import { RETRO_NOT_PLANNED_LINE } from "../control/retro-filing.ts";
-import { DOD_MERGE_HOLD_LINE } from "../watcher/poller.ts";
-import { TEST_RUN_LINE } from "../core/pipefail.ts";
-import { FINDINGS_REASON_LINE } from "../core/failure-reason.ts";
-import { LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE } from "../scheduler/live-evidence.ts";
+import { readStartLines } from "./start-lines.ts";
 import { FAIL_WAIT_MS, HEARD_BY, LOCK_CHECK_MS, LOCK_RETRY_MS, lockConnection, main, startWorker, type LockNews, type Worker, type WorkerDeps } from "./main.ts";
 
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -181,6 +177,25 @@ describe("the worker lock", dbTest, () => {
     await clock.advance(0);
     assert.equal(ticks(w), 1, "the move ended before the worker's first tick did");
     assert.equal(w.runs.get("working through the outbox"), 1, "the move ended before the worker's first outbox run did");
+  });
+
+  test("the outbox starts only once the first scheduler tick has ended (#775)", async () => {
+    const one = deps("first-tick-alone");
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => void (release = resolve));
+    // The first tick records its heartbeat, so holding that query keeps the tick under way.
+    const query = one.d.pool.query.bind(one.d.pool) as (...a: unknown[]) => Promise<unknown>;
+    (one.d.pool as unknown as { query: unknown }).query = (...a: unknown[]) =>
+      typeof a[0] === "string" && a[0].includes("worker_heartbeat") ? released.then(() => query(...a)) : query(...a);
+    const w = await start(one.d);
+    try {
+      await sleep(300);
+      assert.equal(ticks(w), 0);
+      assert.equal(w.runs.get("working through the outbox"), undefined, "the outbox ran beside the first tick");
+    } finally {
+      release();
+    }
+    await until("the outbox runs", () => (w.runs.get("working through the outbox") ?? 0) > 0);
   });
 
   test("a worker on a fake clock ticks at the clock's times, waiting for each tick before the next", async () => {
@@ -416,6 +431,43 @@ describe("the worker lock", dbTest, () => {
     assert.equal(r.rows[0].execution_name, "slow-cell", "the worker exited before it recorded the cell it launched");
   });
 
+  // #1165: the worker gives its tick every source's board token, so a hold on the owner's token alone claims nothing.
+  test("a worker whose source's owner's board token is held claims no item, and claims it once nothing is held", async () => {
+    await db.pool.query('truncate item, backlog_source, repo, "user" cascade');
+    await db.pool.query("update wip_policy set current_wip = 1, review_capacity = 3, usage_paused_until = null");
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'board-hold') returning id")).rows[0].id;
+    const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('fake', 'https://github.com/acme/held') returning id")).rows[0].id;
+    const itemId = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [source])).rows[0].id;
+    await db.pool.query("insert into run (item_id, next_stage, config_sha, repo_id, sop_version) values ($1, 'green', 'pinned', $2, 'v0')", [itemId, repo]);
+    const reset = new Date(Date.now() + 3_600_000);
+    const budget = (remaining: number) => ({
+      status: 200,
+      headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": String(remaining), "x-ratelimit-reset": String(Math.floor(reset.getTime() / 1000)) },
+    });
+    const run = async (app: string, octoLeft: number) => {
+      const holds: string[] = [];
+      const rateLimits = new GitHubRateLimits({ log: (l) => void holds.push(l) });
+      rateLimits.record("acme", budget(4800));
+      rateLimits.record(boardKey("octo"), budget(octoLeft));
+      const started: string[] = [];
+      const launcher = { start: async (env: Record<string, string>) => (started.push(env.ITEM_ID), "cell"), stop: async () => {} };
+      const one = deps(app);
+      const w = await start({
+        ...one.d, launcher, tickMs: 600_000, pollMs: 600_000, rateLimits, installation: "acme",
+        sources: [{ id: source, adapter: fakeBacklog().adapter, installation: "acme", board: boardKey("octo") }],
+      });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await w.stop();
+      return { started, holds };
+    };
+    const held = await run("board-held", 400);
+    assert.deepEqual(held.started, [], "a cell started under a hold on the owner's board token");
+    assert.equal((await db.pool.query<{ state: string }>("select state from item where id = $1", [itemId])).rows[0].state, "Queued");
+    assert.ok(held.holds.some((l) => l.includes("owner octo's board token") && l.includes("the scheduler claims no item")), held.holds.join("\n"));
+    const free = await run("board-free", 4800);
+    assert.deepEqual(free.started, [itemId], "a worker with nothing held claims the item");
+  });
+
   test("each way of hearing of a lost lock has its words", () => {
     assert.deepEqual(HEARD_BY, {
       error: "an error on its lock connection",
@@ -458,6 +510,15 @@ describe("the worker lock", dbTest, () => {
     await until("the worker logs the cap", () => one.lines.some((l) => /unknown-cel.*process cap/.test(l)));
     await w.stop();
     assert.ok(ended, "the cell events stream is still open after the worker stopped");
+  });
+
+  // PBI 1076: the worker polls the package cache keeper on its poll interval while it holds the lock.
+  test("a worker polls its package cache keeper while it holds the lock", async () => {
+    const one = deps("setup-cache");
+    let polls = 0;
+    const w = await startWorker({ ...one.d, setupCache: { poll: async () => void polls++, volumeFor: async () => null } });
+    await until("the keeper is polled", () => polls > 0 && (w.runs.get("polling main for package caches") ?? 0) > 0);
+    await w.stop();
   });
 
   // PBI 582: a claim runs on the lock connection, so it holds a row lock only while the lock session lives.
@@ -565,6 +626,40 @@ describe("the worker lock", dbTest, () => {
       await assert.rejects(l.claim(async () => void (ran = true)), /lock connection/);
       assert.equal(ran, false);
       await l.close();
+    });
+  });
+
+  // #1184: a worker that left these reads running printed their errors into other scenarios in CI, and turned main red.
+  describe("reading the shared rate-limit holds", () => {
+    /** Stands in for the tracker, counting the times the worker starts and stops its reads. */
+    function shared() {
+      const n = { started: 0, stopped: 0 };
+      const rateLimits = { share: () => (n.started++, () => void n.stopped++) } as unknown as NonNullable<WorkerDeps["rateLimits"]>;
+      return { n, rateLimits };
+    }
+
+    test("goes on while the worker runs and ends when it stops", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-stop").d, rateLimits });
+      await until("the worker ticks", () => ticks(w) > 0);
+      assert.deepEqual(n, { started: 1, stopped: 0 });
+      await w.stop();
+      assert.equal(n.stopped, 1);
+    });
+
+    test("ends when the worker's start fails", async () => {
+      const { n, rateLimits } = shared();
+      await assert.rejects(startWorker({ ...deps("share-fail").d, rateLimits, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
+      assert.deepEqual(n, { started: 1, stopped: 1 });
+    });
+
+    test("ends when the worker loses its lock", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-lost").d, rateLimits });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("share-lost")]);
+      await assert.rejects(w.done, /lost the worker lock/);
+      assert.equal(n.stopped, 1);
     });
   });
 
@@ -886,10 +981,12 @@ describe("the worker's default policies", dbTest, () => {
 });
 
 describe("the worker's start", () => {
-  test("prints #985's merge-hold line, #974's CI re-run line, #1053's unlisted re-run line, #827's test-run line, #1028's not-planned line, #1012's live evidence reading line, #1034's re-reading line and #1005's failure-reason line as main() starts, before it reads its settings", async (t) => {
+  test("prints each startup line once, in file order, as main() starts, before it reads its settings", async (t) => {
     const logged: string[] = [];
     t.mock.method(console, "log", (...a: unknown[]) => { logged.push(format(...a)); });
     await assert.rejects(main({ FACTORY_ENV: "azure" }), /Azure mode/);
-    assert.deepEqual(logged, [DOD_MERGE_HOLD_LINE, CI_RERUN_LINE, CI_RERUN_UNLISTED_LINE, TEST_RUN_LINE, RETRO_NOT_PLANNED_LINE, LIVE_EVIDENCE_READING_LINE, LIVE_EVIDENCE_REREAD_LINE, FINDINGS_REASON_LINE]);
+    // #1083: each line comes from its own file in src/worker/start-lines/, so a new file adds a line here with no edit.
+    const lines = (await readStartLines()).flatMap((l) => "line" in l ? [l.line] : []);
+    assert.deepEqual(logged, lines);
   });
 });

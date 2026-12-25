@@ -20,7 +20,9 @@
 // MAX_TRIES failed sweeps, as when a repo has issues turned off, the filing is given up and the log says so. Each issue
 // the factory files holds a marker naming its Retro and improvement, so an issue filed on the repo but not recorded, as
 // when the worker stops between the two, is found on the next try instead of filed again. A comment made but not
-// recorded that way is made again.
+// recorded that way is made again. Since #666 the retro PBIs a Retro filed for its earlier improvements are among the
+// issues weighed for a later one, so a later improvement with the same problem comments on that retro PBI, naming its
+// own stage and record, when the coverage call says that retro PBI covers it.
 //
 // Since PBI 752 the request to write a retro PBI for the factory's repo carries the factory's rules as `main` holds
 // them now: the spec, each section's text as the readiness check reads it (src/gate/rule-changes.ts), and each policy
@@ -35,6 +37,7 @@ import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { CloseReason } from "../adapters/types.ts";
+import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
@@ -49,6 +52,12 @@ import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement }
  * cucumber's dry run, keeps a clean stdout.
  */
 export const RETRO_NOT_PLANNED_LINE = "worker: the Retro's filing comments on the newest covering closed retro issue when it was closed as not planned (#1028)";
+
+/**
+ * #666: two improvements of one Retro with the same problem are rare, so the worker prints this line as it starts
+ * (src/worker/start-lines/666.ts), to show the factory it runs weighs the Retro's own earlier filings.
+ */
+export const RETRO_OWN_FILINGS_LINE = "worker: the Retro's filing weighs the retro PBIs it filed for its earlier improvements, so one Retro files one problem once (#666)";
 
 /** The label every retro PBI carries, and that makes a closed issue count when the factory looks for one covering a problem. */
 export const RETRO_LABEL = "retro";
@@ -363,6 +372,7 @@ export function writerPrompt(p: { source: RetroSource; imp: RetroImprovement; re
     "",
     'Reply with one JSON object and nothing else, in this shape: {"title": "...", "body": "...", "acceptanceCriteria": ["...", "..."]}.',
     "The title says the change to make. The body says why, and what to change, in Markdown without an acceptance criteria section. Each acceptance criterion is one testable statement, and there is at least one.",
+    ISSUE_REFERENCE_RULE,
   ].join("\n");
 }
 
@@ -599,11 +609,11 @@ async function fileImprovement(
     await board?.add(repo, mine.number);
     return { repo, action: "filed", number: mine.number };
   }
-  // Each improvement of one Retro gets its own retro PBI, so one this Retro filed for another improvement doesn't count.
-  // Nor does the issue of the item the Retro is on, which stays open when the item closes Not Done: a comment there would
-  // file nothing, and the improvement would never become work.
-  const others = candidates.filter((i) => !i.body.includes(`<!-- factory-retro ${retroId}#`)
-    && !(i.repo === source.repo && String(i.number) === source.externalId));
+  // #666: a retro PBI this Retro filed for an earlier improvement counts like any other issue, so a later improvement with
+  // the same problem comments on it instead of filing that problem twice. The issue of the item the Retro is on never
+  // counts: it stays open when the item closes Not Done, a comment there would file nothing, and the improvement would
+  // never become work.
+  const others = candidates.filter((i) => !(i.repo === source.repo && String(i.number) === source.externalId));
   const covering = new Set(others.length ? await d.covering(imp, others) : []);
   const covered = others.filter((i) => covering.has(i.number)).sort((a, b) => b.number - a.number);
   const open = covered.find((i) => i.open);

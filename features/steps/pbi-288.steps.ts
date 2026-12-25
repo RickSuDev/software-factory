@@ -367,8 +367,11 @@ Given("a test sign-in provider is running with the user {string}", long, async f
  * none, so the step runs as they've always had it.
  */
 export type StartHooks = {
-  /** Runs with each port the step picks for the BFF, after the pick and before the BFF starts on it. */
-  picked?: (port: number) => Promise<void>;
+  /**
+   * Runs with each port the step picks for the BFF, after the pick and before the BFF starts on it. When it gives back
+   * a port, the step starts the BFF there instead: the port a scenario's stand-in took for itself (PBI 815).
+   */
+  picked?: (port: number) => Promise<number | void>;
   /** Runs once the step counts the BFF as up, with the port it counts it up on, before the step returns. */
   up?: (port: number) => Promise<void> | void;
   /** The BFF's settings over the step's own. A setting of undefined is left out. */
@@ -389,7 +392,8 @@ export async function startScenarioBff(c: Ctx, hooks: StartHooks = {}): Promise<
   await pool().query("truncate session");
   await audit();
   c.audited = true;
-  c.port = await freePort();
+  const picked = await freePort();
+  c.port = (await hooks.picked?.(picked)) ?? picked;
   c.key = randomBytes(32).toString("base64");
   c.env = {
     FACTORY_DB_URI: url,
@@ -406,11 +410,9 @@ export async function startScenarioBff(c: Ctx, hooks: StartHooks = {}): Promise<
     else c.env[k] = v;
   }
   c.main = hooks.main;
-  await hooks.picked?.(c.port);
   await startBff(c, async () => {
     const port = await freePort();
-    await hooks.picked?.(port);
-    return port;
+    return (await hooks.picked?.(port)) ?? port;
   });
   await hooks.up?.(c.port);
 }

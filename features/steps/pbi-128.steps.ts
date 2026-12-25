@@ -26,7 +26,10 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeRepoHost } from "../../src/adapters/fake.ts";
+import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import type { LineComment } from "../../src/adapters/types.ts";
+import { headFromFiles } from "../../src/cell/git.ts";
+import { branchesOf } from "../support/starting-repo.ts";
 import { commitWork, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 
 const REPO = "acme/app";
@@ -245,7 +248,9 @@ function install(world: object): Ctx {
   run.wrapAgent = (base) => async (a) => {
     const rec: AgentRecord = {
       stage: run.stage, agent: a.agent, prompt: a.prompt, mode: a.mode, index: run.calls.length,
-      head: git(a.cwd, "rev-parse", "HEAD"), originHead: git(run.root, "--git-dir", run.origin, "rev-parse", BRANCH),
+      // PBI 1136: read from the files, so an agent call starts no git process; git answers only when they can't.
+      head: headFromFiles(a.cwd) ?? git(a.cwd, "rev-parse", "HEAD"),
+      originHead: branchesOf(run.origin, [BRANCH])[BRANCH] ?? git(run.root, "--git-dir", run.origin, "rev-parse", BRANCH),
       ...(a.resume ? { resume: a.resume } : {}),
     };
     c.agentCalls.push(rec);
@@ -332,7 +337,8 @@ function addresser(c: Ctx, rec: AgentRecord, cwd: string): string {
     git(cwd, "commit", "-q", "-m", `address the PR review, pass ${k + 1}`);
     c.addresserShas.push(git(cwd, "rev-parse", "HEAD"));
   }
-  return fixed.length ? `Fixed: ${fixed.join("; ")}` : "Replied on each thread.";
+  // It ends with the address stage's completion result, as a finished addresser does (PBI 545).
+  return `${fixed.length ? `Fixed: ${fixed.join("; ")}` : "Replied on each thread."}\n${ADDRESS_DONE}`;
 }
 
 // ---- Givens: CI ----

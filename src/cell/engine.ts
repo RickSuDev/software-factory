@@ -1570,7 +1570,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const push = async (): Promise<string> => {
     await guard();
     if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
+    const before = await git.head();
     const head = await git.dropSkipMarkers(pushedTip);
+    // The rewrite changes messages only, never a tree, so Green's gate run at the old head held at the new one. It
+    // moves there, so its evidence names the commit GitHub got and a later check matched by SHA still finds it.
+    if (head !== before && gateRun?.sha === before) {
+      const moved: GateRun = { ...gateRun, sha: head };
+      if (current?.gateRun === gateRun) {
+        current.gateRun = moved;
+        current.gate = gateLines(moved);
+      }
+      gateRun = moved;
+    }
     // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
     // would anywhere else. Only the push's own failure is a PushFailed.
     let checked: unknown;

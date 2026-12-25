@@ -2888,6 +2888,27 @@ describe("runCell", () => {
     assert.ok(!h.calls.some((c) => c.route === "/stage" && c.body.stageId !== "green" && c.body.gateRun), "another stage reported a gate run");
   });
 
+  // #1132: the push takes the marker out of Green's commit, so the gate run moves to the commit GitHub got.
+  test("green's commit with [skip ci] has its gate run name the commit the push sent, not the local one", async () => {
+    let local = "";
+    const h = harness({ nextStage: "green", script: (a, stage) => {
+      if (stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done") && !local) {
+        writeFileSync(join(a.cwd, "app.txt"), "passing\n");
+        git(a.cwd, "commit", "-q", "-am", "Make it pass [skip ci]");
+        local = git(a.cwd, "rev-parse", "HEAD");
+      }
+    } });
+    assert.equal(await h.run(), "done");
+    const pushed = git(h.origin, "rev-parse", BRANCH);
+    assert.ok(local, "green committed nothing");
+    assert.notEqual(pushed, local, "the push rewrote the commit");
+    assert.doesNotMatch(git(h.origin, "log", "-1", "--format=%B", BRANCH), /\[skip ci\]/);
+    const g = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
+    assert.equal(g.gateRun?.sha, pushed);
+    assert.ok(g.gate.every((l: { reason: string }) => !l.reason.includes(local.slice(0, 7))), JSON.stringify(g.gate));
+    assert.ok(g.gate.some((l: { reason: string }) => l.reason.includes(pushed.slice(0, 7))), JSON.stringify(g.gate));
+  });
+
   const selfReviewBrief = (h: ReturnType<typeof harness>) => h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!.prompt;
 
   test("a self-review claim names an earlier claim's gate run at its head and asks CI nothing (PBI 680)", async () => {

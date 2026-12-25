@@ -23,7 +23,7 @@ import { appendEvent } from "../store/events.ts";
 import { rerunNotShown } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
-import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
+import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
@@ -498,12 +498,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
         await move(pool, row.id, "changes_requested", (c) => c.query("update run set next_stage = 'address' where id = $1", [row.run_id]), cause ? { cause } : undefined);
       }
     } else if (row.state === "InReview" && (failed = await headCiFailure(
-      repoHost, repo, row.pr_number, { head: pr.headSha }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
+      repoHost, repo, row.pr_number, { head: pr.headSha, fixesBreak: await fixesStandingBreak(pool, row.id) }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
     ))) {
       // CI failed on the PR's head, so the item goes back to address with the failure detail as its findings (PBI 235).
       // A failure on an older commit of the PR never counts, so a person's push that CI hasn't judged yet waits.
       // The failed checks are re-run once first, and only a check still red after its re-run sends the item back (PBI 233).
       // A re-run GitHub never showed by the deadline sends it back too, and the log names the checks (PBI 394).
+      // A standing break's bug item goes back even for tests main's head fails too, since its PR is meant to fix them
+      // (PBI 618). Any other item stays In review on such a failure, and the failing check holds the merge.
       await sendBackForCi(pool, { itemId: row.id, runId: row.run_id!, externalId: row.external_id }, failed, system);
     } else if ((row.state === "InReview" || row.state === "NeedsInput") && !row.held && eligible(fi) && (row.criteria_hash === null || row.criteria_hash === criteriaHash(fi!.acceptanceCriteria))
       && !(await rulesEdited(pool, row.id, fi!))) {
@@ -1051,13 +1053,14 @@ async function mergeChecked(
   const check = mergeCheckName(await host.readFile(repo, baseSha, ".factory/config.yml"));
   if (!check) return yes;
   const ledger = row.run_id ? rerunLedger(pool, row.run_id) : undefined;
-  // Only an InReview item goes back to Queued on a failure. Any other keeps the failed merge's branch, so a later poll
-  // reads that result again and doesn't have GitHub make a new merge for CI to run on at every poll.
-  const sendsBack = row.state === "InReview" && !!row.run_id;
-  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready, keepOnFailure: !sendsBack }, ledger, clock);
+  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready }, ledger, clock);
   if (v.kind === "merge") return { merge: true, ...(v.branch ? { branch: v.branch } : {}) };
-  if (v.kind === "failed" && sendsBack && row.run_id) {
+  // Only an InReview item goes back to Queued on a failure, and its branch goes once the send-back is stored, or once
+  // another path moved the item first. Until then the failed merge's branch stays, as it does for any other item, such
+  // as a NeedsInput one, so a later poll reads that result again and GitHub makes no new merge for CI to run on (#1249).
+  if (v.kind === "failed" && row.state === "InReview" && row.run_id) {
     await sendBackForMergeCheck(pool, { itemId: row.id, runId: row.run_id, externalId: row.external_id, prNumber }, v.failure, system);
+    await dropMergeCheckBranch(host, repo, prNumber, "was sent back for its merge check");
   }
   return { merge: false };
 }

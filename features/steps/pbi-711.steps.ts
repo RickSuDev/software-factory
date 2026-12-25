@@ -73,7 +73,7 @@ function nameOf(world: object, id: string): string {
   return Object.entries(p17(world).items).find(([, v]) => v === id)?.[0] ?? id;
 }
 
-Before({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
+Before({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-1258 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, event, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -86,7 +86,7 @@ Before({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi
   };
 });
 
-After({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
+After({ tags: "@pbi-711 or @pbi-735 or @pbi-897 or @pbi-899 or @pbi-921 or @pbi-1258 or @pbi-596 or (@pbi-974 and @db)", ...long }, async function () {
   // PBI 379's "green passes and cell ... ends its claim at the stage boundary" runs PBI 301's cell engine.
   mock.timers.reset();
   for (const root of p301(this).roots) rmSync(root, { recursive: true, force: true });
@@ -171,13 +171,13 @@ Given(re(`items ${LIST} are Queued to address requested changes`), long, async f
   for (const name of names(list)) await prRunAt(this, name, "address", SO_FAR);
 });
 
-Given(re(`item "([^"]+)" has an open factory PR whose head is "([^"]+)", and is Queued at (pr-review|address|green)`), long, async function (name: string, sha: string, stage: string) {
+Given(re(`item "([^"]+)" has an open factory PR whose head is "([^"]+)", and is Queued at (pr-review|address|green|open-pr)`), long, async function (name: string, sha: string, stage: string) {
   await repo(this);
   await newItem(this, name, "Queued");
   await endedOnCi(this, name, stage, sha);
 });
 
-Given(re(`item "([^"]+)" has an open factory PR whose head is "([^"]+)", is Queued at (pr-review|address|green), and has priority (\\d+)`), long, async function (name: string, sha: string, stage: string, p: string) {
+Given(re(`item "([^"]+)" has an open factory PR whose head is "([^"]+)", is Queued at (pr-review|address|green|open-pr), and has priority (\\d+)`), long, async function (name: string, sha: string, stage: string, p: string) {
   await repo(this);
   await newItem(this, name, "Queued");
   await endedOnCi(this, name, stage, sha);
@@ -402,6 +402,9 @@ Then(re(`item "([^"]+)" is "([^"]+)" at (pr-review)`), long, async function (nam
 });
 
 Then(re(`item "([^"]+)"'s run resumes from "([^"]+)"`), long, async function (name: string, stage: string) {
+  // PBI 618's scenarios read the run of an item they hold on PBI 235's harness, through `runResumesFrom`.
+  const own = (this as { runResumesFrom?: (name: string, stage: string) => Promise<void> }).runResumesFrom;
+  if (own) return own(name, stage);
   const r = await stateOf(this, name);
   assert.equal(r.next_stage, stage, `item "${name}"'s run resumes from ${r.next_stage}`);
 });

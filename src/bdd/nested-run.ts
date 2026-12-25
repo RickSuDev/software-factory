@@ -10,7 +10,9 @@
 // The run is cucumber-js's bin, started as `npm run bdd` starts it (src/bdd/run.ts): from `cwd`, with every file under
 // features/support, and from features/steps only what src/bdd/step-files.ts chooses for the scenarios the run selects.
 // It runs in one worker unless the arguments say otherwise, with --force-exit, writes its Cucumber Messages report to a
-// temp file it reads back, and prints progress. It's started in a process group of its own, so its time limit kills
+// temp file it reads back, and prints progress. It starts through startNestedRun (src/bdd/nested-runs.ts), so it runs
+// with the harness's heap cap and belongs to the scenario running now (#661): it rejects when it runs out of heap or
+// is killed by a signal it wasn't sent. It's started in a process group of its own, so its time limit kills
 // everything under it. It takes one of the suite's nested-run slots (features/support/nested-runs.ts) unless told not
 // to, so a caller that holds one already doesn't wait on itself.
 //
@@ -20,12 +22,12 @@
 // that names the run by the feature files and tags it was started with. A run whose workers are still running isn't
 // killed for it, and a coordinator that ends within the time limit isn't killed. The run's test servers go in a
 // registry of its own, and those its scenarios left running are stopped once it has ended.
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inNestedSlot } from "../../features/support/nested-runs.ts";
+import { startNestedRun } from "./nested-runs.ts";
 import { running } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
 import { DEFAULT_IDLE_SECONDS, descendants, idleWindow } from "./watchdog.ts";
@@ -195,6 +197,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "It checks `npm run bdd`'s watchdog over practice suites, so it starts `npm run bdd` itself.",
   },
   {
+    file: "features/steps/pbi-661.steps.ts",
+    reason: "It measures `npm run bdd`'s own memory harness, its heap cap, budget and record, over practice suites and the whole suite, so it starts scripts/bdd.ts itself through startNestedRun.",
+  },
+  {
     file: "features/steps/pbi-681.steps.ts",
     reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
   },
@@ -213,6 +219,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
   {
     file: "features/steps/pbi-990.steps.ts",
     reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
+  },
+  {
+    file: "features/steps/pbi-1197.steps.ts",
+    reason: "It checks that `npm test` and `npm run bdd` fetch the suite's Docker images before their first test, so it starts `npm run bdd` itself, in a scratch copy with a stand-in `docker`.",
   },
   {
     file: "features/steps/pbi-1190.steps.ts",
@@ -286,27 +296,29 @@ function coordinate(options: NestedRunOptions, stepFiles: string[], env: NodeJS.
   const report = join(dir, "report.ndjson");
   delete env.CUCUMBER_WORKER_ID;
   const bin = options.bin ?? join(options.cwd, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const child = spawn(process.execPath, ["--import", PROBE, bin, ...nestedArgs(options, stepFiles, report)], {
+  // A nested suite run, so it runs in a child process with the harness's heap cap, for the scenario running now (#661),
+  // with the probe preloaded into its coordinator and a pipe for the probe's lines (#695).
+  const nested = startNestedRun({
+    command: process.execPath,
+    args: ["--import", PROBE, bin, ...nestedArgs(options, stepFiles, report)],
     cwd: options.cwd,
     env,
-    stdio: ["ignore", "pipe", "pipe", ...Array.from({ length: PROBE_FD - 2 }, () => "pipe" as const)],
     detached: true,
+    pipes: PROBE_FD - 2,
   });
-  const out: string[] = [];
-  for (const s of [child.stdout, child.stderr]) s?.on("data", (b: Buffer) => out.push(b.toString()));
-  // Every process under the coordinator first, while they can still be found by their parent, then its process group.
+  const child = nested.child;
+  // Every process under the coordinator first, found while they still have their parent, then its process group. The
+  // group goes through nested.kill, so startNestedRun counts it as the harness's kill and not as an out-of-memory one.
   const killAll = () => {
-    for (const pid of [...descendants(child.pid!), child.pid!]) {
+    const under = child.pid === undefined ? [] : descendants(child.pid);
+    nested.kill("SIGKILL", { group: true });
+    nested.kill("SIGKILL");
+    for (const pid of under) {
       try {
         if (running(pid)) process.kill(pid, "SIGKILL");
       } catch {
         // gone
       }
-    }
-    try {
-      process.kill(-child.pid!, "SIGKILL");
-    } catch {
-      child.kill("SIGKILL");
     }
   };
   let stopped = false;
@@ -349,27 +361,25 @@ function coordinate(options: NestedRunOptions, stepFiles: string[], env: NodeJS.
       }
     }
   });
-  return new Promise<NestedRun>((resolve, reject) => {
-    const done = () => {
-      clearTimeout(timer);
-      clearTimeout(coordinatorTimer);
-      const text = existsSync(report) ? readFileSync(report, "utf8") : "";
-      rmSync(dir, { recursive: true, force: true });
-      return text;
-    };
-    child.on("error", (e) => {
-      done();
-      reject(e);
-    });
-    child.on("close", (status, signal) => {
-      const result: NestedRun = { status, signal, stopped, out: out.join(""), report: done(), stepFiles };
-      if (!unfinished) return resolve(result);
-      reject(
-        new NestedRunUnfinished(
-          `${describeRun(options)} didn't finish: its workers had all exited and its coordinator was still running after ${seconds(limitMs)}, so it was killed. What it printed:\n${result.out.slice(-4_000)}`,
-          result,
-        ),
+  const done = () => {
+    clearTimeout(timer);
+    clearTimeout(coordinatorTimer);
+    const text = existsSync(report) ? readFileSync(report, "utf8") : "";
+    rmSync(dir, { recursive: true, force: true });
+    return text;
+  };
+  return nested.ended.then(
+    ({ code, signal, out }) => {
+      const result: NestedRun = { status: code, signal, stopped, out, report: done(), stepFiles };
+      if (!unfinished) return result;
+      throw new NestedRunUnfinished(
+        `${describeRun(options)} didn't finish: its workers had all exited and its coordinator was still running after ${seconds(limitMs)}, so it was killed. What it printed:\n${result.out.slice(-4_000)}`,
+        result,
       );
-    });
-  });
+    },
+    (e: unknown) => {
+      done();
+      throw e;
+    },
+  );
 }

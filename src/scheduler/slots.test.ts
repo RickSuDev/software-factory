@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { lendsSlot, shareSlots } from "./slots.ts";
+import { lendsSlot, OPEN_PR_LENDING_LINE, shareSlots } from "./slots.ts";
 
 // PBI 711: each item with an open factory PR keeps one slot until its PR closes, in claim order, and the open factory
 // PRs at review_capacity leave no slot for any other item.
@@ -117,8 +117,18 @@ describe("lendsSlot", () => {
     for (const stage of ["pr-review", "address", "green"]) assert.equal(at("Queued", stage, true), true, stage);
   });
 
+  test("#1258: a PR item Queued at open-pr while CI on its commit runs lends its slot", () => {
+    assert.equal(at("Queued", "open-pr", true), true);
+  });
+
+  test("#1258: the worker's startup line comes from start-lines/1258.ts and names the rule", async () => {
+    const { line } = await import("../worker/start-lines/1258.ts");
+    assert.equal(line(), OPEN_PR_LENDING_LINE);
+    assert.match(OPEN_PR_LENDING_LINE, /open-pr.*lends its kept WIP slot \(#1258\)/);
+  });
+
   test("once CI on its commit finishes, a Queued PR item keeps its slot", () => {
-    for (const stage of ["pr-review", "address", "green"]) assert.equal(at("Queued", stage, false), false, stage);
+    for (const stage of ["pr-review", "address", "green", "open-pr"]) assert.equal(at("Queued", stage, false), false, stage);
   });
 
   test("a PR item waiting on CI at another stage keeps its slot", () => {

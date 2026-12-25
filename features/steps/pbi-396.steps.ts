@@ -699,8 +699,15 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   const options = { cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env: runEnv, timeoutMs: suiteRunMs() };
   // Worker threads that block never exit, so only the run's own time limit ends it; nestedRunToEnd then fails naming it.
   const r: NestedRun = await nestedRunToEnd(options).catch((error: unknown) => {
+    if (error instanceof NestedRunUnfinished) {
+      failure = { error };
+      return error.result;
+    }
+    // A run that runs out of heap or is killed (#661) still gives back what it printed, as a failed run.
+    const e = error as Error & { out?: string };
+    if (typeof e?.out === "string") return { status: null, signal: null, stopped: false, out: `${e.out}\n${e.message}`, report: "", stepFiles: [] };
     failure = { error };
-    return error instanceof NestedRunUnfinished ? error.result : { status: null, signal: null, stopped: false, out: "", report: "", stepFiles: [] };
+    return { status: null, signal: null, stopped: false, out: "", report: "", stepFiles: [] };
   });
   const { status: code, out } = r;
   const suite: Suite = { code, out, cases: [], pickles: 0, finished: false };
@@ -787,6 +794,9 @@ When("the owner runs every scenario of PBI {int}", SUITE, async function (pbi: n
 });
 
 Then("the scenario passes", function () {
+  // #1194's scenarios word their Then alike, and leave how to judge their own nested run on the world.
+  const other = (this as { theScenarioPasses?: () => void }).theScenarioPasses;
+  if (other) return other();
   const s = suiteOf(this);
   // A Scenario Outline runs once for each of its examples, all under the scenario's one name (PBI 283).
   assert.ok(s.cases.length > 0, `no scenario ran: ${tail(s)}`);
@@ -817,12 +827,15 @@ Then("no scenario was skipped or left undefined", function () {
   assert.deepEqual(bad.map((k) => `${k.name}: ${JSON.stringify(k.statuses)}`), []);
 });
 
+// Since #661 #157's own scenarios run their workers in #157's worker host, a child process of the test's. The host loads
+// features/support/real-timers.ts before anything from src/ and inherits PBI396_REAL_TIMERS, so its workers' real
+// timers land in the same record, and this check covers them as it covers the workers in the test process.
 Then("every worker their steps started in the test's own process was started on a fake clock", function () {
   const s = suiteOf(this);
   const lines = (s.timers ?? []).map((l) => JSON.parse(l) as { installed?: number; kind?: string; ms?: number; caller?: string });
   assert.ok(lines.some((l) => l.installed), "the run's processes never installed the real timer spy");
   const real = lines.filter((l) => l.kind).map((l) => `${l.kind}(${l.ms} ms) from ${l.caller}`);
-  assert.deepEqual([...new Set(real)], [], "the factory's code set timers on the real clock in the test's own process");
+  assert.deepEqual([...new Set(real)], [], "the factory's code set timers on the real clock in the test's own process or #157's worker host");
 });
 
 Then("the feature file of PBI {int} is the same as on main before this item", function (pbi: number) {

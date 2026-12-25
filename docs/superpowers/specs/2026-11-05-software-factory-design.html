@@ -1148,7 +1148,9 @@ stateDiagram-v2
 
     While CI on the PR runs at PR review (PBI 735),
 
-    or at address or Green (#921),
+    at address or Green (#921),
+
+    or at Open PR once its PR is open,
 
     while the item is InReview and its PR waits on a reviewer (PBI 897),
 
@@ -1210,7 +1212,7 @@ stateDiagram-v2
 
     then to those waiting only on CI,
 
-    at PR review, address or Green alike (PBI 899),
+    at Open PR, PR review, address or Green alike (PBI 899),
 
     then to those waiting on a person,
 
@@ -2964,6 +2966,8 @@ stateDiagram-v2
 
       and each commit gets its own <code>ci_pending_minutes</code> (PBI 234, PBI 853).
 
+      A read of CI that still fails on a network or GitHub error after the cell's tries counts as CI still running (#1150).
+
       A stage that pushed a commit doesn't wait inside its claim while CI on it is still running (PBI 515).
 
       Its first read of CI on the commit answers running,
@@ -3446,6 +3450,12 @@ stateDiagram-v2
 
       and the failing check only holds the merge.
 
+      The bug item of a break on main that still stands is the exception, as in the cell (PBI 564):
+
+      the base's failures are the ones it exists to fix,
+
+      so the failure sends it back to address.
+
       A base whose CI can't be read leaves the failure the item's.
 
       A cancelled check on the head isn't a failure,
@@ -3880,7 +3890,11 @@ stateDiagram-v2
 
       the PR's head and the base's tip.
 
-      The poller deletes the temporary branch once the check failed for good,
+      Each NUL character in the check's output is stored as U+FFFD, the replacement character, since Postgres stores no NUL (#1249).
+
+      The poller deletes the temporary branch once it stored that send-back on a check that failed for good,
+
+      so a send-back the store refuses on one poll is stored by a later poll from the same failed check, with no new merge of the pair,
 
       or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
 
@@ -4494,9 +4508,11 @@ Feature: Export invoices to CSV
 
     A fix for a flaky scenario shows 20 passing runs in a row,
 
-    and a scenario that waits for something keeps the same deadline,
+    and a scenario that waits for something keeps a deadline,
 
     so it still fails when the behaviour doesn't happen (PBI 376).
+
+    The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
     A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
 
@@ -4537,6 +4553,24 @@ Feature: Export invoices to CSV
     And no scenario CI runs repeats one of the suite's own scenarios more than 3 times;
 
     a repeat of 20 runs in a row is tagged <code>@local</code>, for the owner to run (#681).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
+
+    The scenarios of one cucumber worker share one test database, and the factory settings live in its one <code>wip_policy</code> row:
+
+    the WIP limits and the current WIP, the WIP mode, the review capacity, the usage pause and the effort.
+
+    The shared test database snapshots that row as it starts, just after its migrations,
+
+    and a Before hook in <code>features/support</code>, which every run loads, puts it back as each scenario starts,
+
+    whatever the scenario before changed and whether it passed or failed.
+
+    A scenario's own Background and Givens then set what it needs on top (#1248).
+
+    Before this, a scenario that left no free WIP slot kept the walking skeleton after it from ever claiming its item.
 
     <span class="tag call">My call</span></li>
 
@@ -4764,6 +4798,30 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Fetching the suite's Docker images first.</b>
+
+    <code>npm test</code> and <code>npm run bdd</code> first run <code>scripts/fetch-test-images.ts</code> (#1197),
+
+    which downloads every Docker image the suite uses, <code>postgres:17</code> and Testcontainers' reaper, before the first test starts,
+
+    so one bad answer from Docker Hub can't fail a single test and turn main red.
+
+    An image the machine already has isn't downloaded again.
+
+    A failed download is tried again after 5, then 10, then 20 seconds, 4 tries in all.
+
+    One still running after 10 minutes is stopped and counts as failed.
+
+    When the 4th fails too, the run stops before any test, with a message that names the image and Docker's last error.
+
+    With <code>FACTORY_PG_BIN</code> set, as in a cell, the suite needs no image, so Docker is asked for nothing.
+
+    With <code>FACTORY_DB_TESTS=skip</code>, as on a machine with the <code>docker</code> command but no daemon, the DB tests are skipped and need no image, so Docker is asked for nothing there either,
+
+    and on a machine with no <code>docker</code> command the fetch says so and lets the tests start.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Running the suite in parallel.</b>
 
     <code>npm run bdd</code> runs the scenarios in cucumber-js's own parallel workers (PBI 390),
@@ -4788,6 +4846,8 @@ Feature: Export invoices to CSV
 
     and starts no other while it runs.
 
+    The suite queues the <code>@serial</code> scenarios last.
+
     The @local scenarios that drive the AppHost, Docker or the owner's accounts carry it.
 
     A step that sets no time limit of its own gets 60 seconds, not cucumber-js's default of 5 (#1190),
@@ -4795,6 +4855,22 @@ Feature: Export invoices to CSV
     so a step that starts a worker or a nested run on a busy machine isn't ended with nothing wrong.
 
     A step that sets its own limit keeps it.
+
+    No test's result depends on how busy the machine is.
+
+    A test never checks that something took less than a given real time:
+
+    it counts what the code did, checks the order it happened in, or moves a fake clock.
+
+    A wait for something real, such as a process, a server or a row in the database,
+
+    ends as soon as it happens and gives up after 60 seconds or more.
+
+    A test never sleeps for a fixed time and then expects something to have happened.
+
+    A check that something took at least a given time is allowed, since a busy machine only makes it longer.
+
+    A guard test in <code>npm test</code> fails on a new test that breaks this.
 
     A step or test that waits for something real, such as a worker taking the lock or a row reaching the database,
 
@@ -4808,15 +4884,25 @@ Feature: Export invoices to CSV
 
     so a scenario that checks one still fails when the behaviour comes too late in fake time.
 
-    No scenario or step definition asserts elapsed time (#783),
+    A check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers (#783, #1209),
 
-    since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
+    so a scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
 
-    A scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
+    The guard reads every feature file, step definition and unit test, and names each break of the rule by file and line:
 
-    A guard among the unit tests reads every feature file and step definition and names each such check by file and line.
+    a step that bounds how long something takes,
 
-    Files that held such checks before the guard are on its allowlist, each with its count, so none can gain another.
+    a step definition or unit test that compares a clock difference with an upper limit,
+
+    a step definition or unit test that gives up waiting after less than 60 real seconds,
+
+    and a step definition that sleeps for a fixed time and then asserts that something has happened.
+
+    A wait on a fake clock passes it.
+
+    Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
+
+    The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
     No step starts a server on, or connects to, a port fixed in its code:
 
@@ -4917,6 +5003,10 @@ Feature: Export invoices to CSV
 
     and the failure names each one by its process id, its port and the scenario that started it.
 
+    It also gives the run's exit code, or the signal that ended it, and the last lines the run printed,
+
+    so the failure tells why the BFFs were left (#1180).
+
     They don't ask whether each port such a BFF listened on is free:
 
     once a BFF has exited, its port is the machine's again,
@@ -4973,11 +5063,89 @@ Feature: Export invoices to CSV
 
     Once cucumber-js exits, the run stops each server still recorded.
 
+    The run cleans up in steps: it stops its test databases, then every other process it started, its BFFs among them.
+
+    Each step runs whether or not the one before it failed,
+
+    so a failure to stop the test databases still leaves no BFF running (#1180).
+
+    A step that fails is named in the run's output with why it failed,
+
+    and a run that would otherwise have passed exits 1, so it doesn't pass.
+
+    A process the run started that is still running once the run has killed it and given up waiting fails its step too,
+
+    so a BFF left running fails the run rather than only being mentioned (#1180).
+
+    Each listed process the run leaves alone gets a line in the run's output saying why:
+
+    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
+
     A guard in a session of its own does the same once the pipe from the run's main process closes,
 
     so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
 
     A server another run, or no run, started is in no registry of this run's, so it keeps running.
+
+    The full suite stays under a cell's 4 GiB (#661).
+
+    A scenario that starts a nested suite or factory run,
+
+    such as a run of <code>bdd:repeat</code> or the workers of #157's own standby-takeover scenarios,
+
+    runs it in a child process of its own,
+
+    started with an explicit heap cap of 1536 MiB, below 4 GiB,
+
+    whatever cap the test process itself was started with.
+
+    That process has exited by the time its scenario finishes:
+
+    one still running then is killed, and its scenario fails, naming it.
+
+    Other features' scenarios that start workers through #157's steps, as #158's, #435's, #581's, #582's, #798's and #377's do,
+
+    still start them in the test process, as a call, not as a nested run:
+
+    their faults patch the test process's own <code>pg.Client</code> or hand each worker a synchronous function of the test process,
+
+    which a child process can't share.
+
+    The test faults that #157's own scenarios run under are set in the worker host, where its workers run:
+
+    #376's first-keeps-working and #435's late lock-loss notice, both at once when a run sets both,
+
+    and #396's real-timer record, which the host loads before any factory code.
+
+    A run with the late notice fails when the notice never reached the first worker's lock client,
+
+    or when that client heard of the loss sooner than the delay set.
+
+    A nested run killed by a signal, as the out-of-memory killer kills a process, or one that runs out of heap,
+
+    fails only its own scenario.
+
+    While a nested run runs, it says every 2 minutes that it is still running, naming its process and its scenario,
+
+    so the run's watchdog doesn't read a long nested run as a stalled suite.
+
+    The harness reads the test process's resident memory just before and just after each scenario,
+
+    and a scenario that started a nested run and grew it by more than 384 MiB fails, naming the threshold, the increase and the scenario.
+    On GitHub Actions, as with the budget below, the run reports that growth without failing the scenario, unless the run is given a budget of its own.
+
+    The increase leaves out what the other worker threads' own isolates grew by over the scenario, since their scenarios grow the same process at the same time,
+    and over a scenario that ran for minutes on a CI runner their growth alone went past the threshold.
+
+    The run samples the resident memory of the test process and its child processes together while it runs,
+
+    each child counted by its share of the pages it shares with other processes, as a cell's memory limit counts each page once,
+
+    and records the peak, the scenarios running at the peak, and each scenario's growth and nested runs in <code>reports/bdd-memory.json</code>.
+
+    A run whose peak reaches the suite's memory budget, 3584 MiB, fails, naming the budget, the peak and the scenarios at the peak.
+
+    On GitHub Actions, whose runners have more memory than a cell, the run reports that without failing.
 
     A run never hangs silently (#649).
 
@@ -5920,7 +6088,9 @@ Feature: Export invoices to CSV
 
         no tag hides a scenario,
 
-        and no scenario asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit (PBI 1091).
+        no scenario asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit (PBI 1091),
+
+        and no test's result depends on how busy the machine is (#1209).
 
         They outrank anything in <code>pr-review.md</code>.</li>
 
@@ -7051,6 +7221,11 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     The factory starts every cell with <code>--rm</code>, so Docker then removes its container, and a finished cell stops using CPU.
 
     A cell that fails still exits non-zero (PBI 503).
+
+    A stage's agent session keeps its input open after its first result, until no background task it started is left,
+    so a turn that a background task's notification starts runs its tool calls through the cell, as the first turn's do,
+    and none is cancelled as if a user declined it unless the cell itself refused or interrupted it (#842).
+    The worker prints a line saying so once as it starts, as the change's live evidence.
 
     When a test run a stage's agent started ends, the agent gets its exit status and its last lines of output, and the stage goes on from there.
 
@@ -9810,6 +9985,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the attempt's message names the call and says it failed on a network or GitHub error after so many tries.
 
+    A read of CI through <code>GET /checks</code> on a commit a stage pushed is the one exception (#1150).
+
+    The stage's work is done and pushed, and only the read failed,
+
+    so a read that still fails on a network or GitHub error after the cell's tries counts as CI still running on that commit.
+
+    The attempt ends stopped through <code>ci_pending</code>, as for a first CI wait, and counts against no retries.
+
+    Its message names the call, the commit and the last answer.
+
+    This holds at address, at Green's CI gate, at Open PR and at PR review,
+
+    and the next claim reads CI on that commit again, going on as after a pass without the stage's agent when it has passed.
+
+    Once the repo's <code>ci_pending_minutes</code> have passed since the stage began waiting on the commit,
+
+    a read that fails once more asks the pending-CI question,
+
+    which says the last read of CI failed and gives its last answer.
+
+    That attempt is recorded as stopped too.
+
+    A 400 for a commit the branch doesn't hold and a 409 for a lost lease are handled as before.
+
     When that call is the fetch of the claim's opening base merge,
 
     which runs before any stage,
@@ -9967,7 +10166,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
     The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
-    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
+    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).

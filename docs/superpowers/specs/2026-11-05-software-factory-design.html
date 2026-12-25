@@ -10135,7 +10135,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     Every GitHub API client the factory builds comes from the tracker's module (#1168), so a new client can't skip the tracker without the change showing there.
     Only the installation and board clients the tracker paces, and a cell's client given the cell API, keep to its holds.
     The module's unpaced class, with the time limit and ETags alone, is what an App mints its JWT on, and what a board token or a cell's token sends through when its caller gives no tracker; requests on it keep to no hold.
-    A unit test reads the modules under <code>src/</code> and fails, naming that file, when one makes its own client, sends a request to GitHub's API itself, or uses the unpaced class at all, even as the class an App is built on. A short list in the test names each module excepted, with its reason.</li>
+    A unit test reads the modules under <code>src/</code> and fails, naming that file, when one makes its own client, sends a request to GitHub's API itself, or uses the unpaced class at all, even as the class an App is built on.
+    A short list in the test names each module excepted, with its reason.</li>
 
     <li><b>Lost database connection.</b>
 

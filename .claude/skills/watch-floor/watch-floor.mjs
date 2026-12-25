@@ -176,6 +176,18 @@ export function packageJsonChange(path, before, after) {
 }
 
 /**
+ * Every reason the changed files need work by hand, so the STOP line names each one: every package.json whose change
+ * isn't scripts only, with its keys, then the other BY_HAND files. before and after answer a file's text at the commit
+ * the services run and on main, null where git has no such file. Empty when a restart alone will do.
+ */
+export function byHandReasons(changed, before, after) {
+  const why = changed.filter((p) => PACKAGE_JSON.test(p)).map((p) => packageJsonChange(p, before(p), after(p))).filter(Boolean);
+  const byHand = changed.filter((p) => BY_HAND.test(p) && !PACKAGE_JSON.test(p));
+  if (byHand.length) why.push(`main changes ${byHand.join(", ")}, which needs an npm install or an AppHost restart by hand`);
+  return why;
+}
+
+/**
  * Answers the Floor's "restart needed" prompt: posts Prepare restart, waits until no cell runs, fast-forwards the main
  * checkout to the origin/main it checked, restarts the services through Aspire, and waits until the worker runs it.
  * Every check runs before anything is posted, on the change from the commit the services run (cellImage.started) to
@@ -205,13 +217,9 @@ async function restart() {
   try { base = git("rev-parse", `${first.cellImage.started ?? head}^{commit}`); } catch { stop(`the services run ${first.cellImage.started}, a commit this checkout lacks`, 3); }
   // What the deploy changes, from what the services run; --no-renames so a file moved out of a BY_HAND path still lists.
   const changed = base === to ? [] : lines(git("diff", "--no-renames", "--name-only", base, to));
-  const byHand = changed.filter((p) => BY_HAND.test(p) && !PACKAGE_JSON.test(p));
-  if (byHand.length) stop(`main changes ${byHand.join(", ")}, which needs an npm install or an AppHost restart by hand`, 3);
   const show = (rev, p) => { try { return git("show", `${rev}:${p}`); } catch { return null; } };
-  for (const p of changed.filter((p) => PACKAGE_JSON.test(p))) {
-    const why = packageJsonChange(p, show(base, p), show(to, p));
-    if (why) stop(why, 3);
-  }
+  const why = byHandReasons(changed, (p) => show(base, p), (p) => show(to, p));
+  if (why.length) stop(why.join("; "), 3);
   try { git("merge-base", "--is-ancestor", head, to); } catch { stop(`the main checkout's HEAD ${head.slice(0, 7)} has commits origin/main lacks, so it can't fast-forward`, 4); }
   const pulled = head === to ? [] : lines(git("diff", "--no-renames", "--name-only", head, to));
   const dirty = new Set(lines(git("status", "--porcelain", "-uall", "--no-renames")).map((l) => l.slice(3)));
@@ -329,6 +337,16 @@ function selftest() {
   check("not an object", packageJsonChange("package.json", pkg(was), "[]"), "package.json on main can't be read as JSON");
   check("missing on main", packageJsonChange("package.json", pkg(was), null), "main has no package.json, so it deletes it, which needs an npm install by hand");
   check("missing before", packageJsonChange("package.json", null, pkg(was)), "the commit the services run has no package.json, so main adds it, which needs an npm install by hand");
+  // A dependency bump with its lock file, as npm install writes it, still names package.json and the key.
+  const files = { "package.json": [pkg(was), pkg({ ...was, dependencies: { zod: "2" } })], "web/package.json": [pkg(was), pkg({ ...was, dependencies: { zod: "3" } })] };
+  const reasons = (changed) => byHandReasons(changed, (p) => files[p]?.[0] ?? "", (p) => files[p]?.[1] ?? "").join("; ");
+  check("bump with lock file", reasons(["package-lock.json", "package.json"]),
+    "main changes dependencies in package.json, which needs an npm install by hand; main changes package-lock.json, which needs an npm install or an AppHost restart by hand");
+  check("bump in both package.json", reasons(["package.json", "web/package.json"]),
+    "main changes dependencies in package.json, which needs an npm install by hand; main changes dependencies in web/package.json, which needs an npm install by hand");
+  check("scripts only with lock file", byHandReasons(["package-lock.json", "package.json"], () => pkg(was), () => pkg({ ...was, scripts: {} })).join("; "),
+    "main changes package-lock.json, which needs an npm install or an AppHost restart by hand");
+  check("nothing by hand", byHandReasons(["src/worker/main.ts"], () => null, () => null).length, 0);
   console.log("selftest passed");
 }
 

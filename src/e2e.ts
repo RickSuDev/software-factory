@@ -23,7 +23,7 @@ import { loadInputs, runCell } from "./cell/engine.ts";
 import { cloneRun, shellGit } from "./cell/git.ts";
 import { startServer } from "./http/server.ts";
 import type { Launcher } from "./scheduler/launcher.ts";
-import { tick } from "./scheduler/scheduler.ts";
+import { tick, type TickResult } from "./scheduler/scheduler.ts";
 import { handleWebhook } from "./watcher/webhook.ts";
 import { pollOnce } from "./watcher/poller.ts";
 import { withTx } from "./store/db.ts";
@@ -35,6 +35,8 @@ const SECRET = "cell-secret";
 const WEBHOOK_SECRET = "webhook-secret";
 export const REPO = "acme/app";
 export const OWNER_LOGIN = "owner";
+/** #1207: how long a step that takes an item further waits for a tick to claim it, by default. */
+export const CLAIM_TIMEOUT_MS = 30_000;
 const sop = loadSop(readFileSync(join(import.meta.dirname, "..", "sop", "default.yml"), "utf8"));
 const fwd = (p: string) => p.replace(/\\/g, "/");
 
@@ -270,12 +272,31 @@ export async function startFactory(pool: pg.Pool) {
       });
       await worker();
     },
+    /** #1207: every scheduler tick so far, in order, with what each started. */
+    ticks: [] as TickResult[],
+    /** #1207: run before and after each scheduler tick, given the tick's number counted from 1. */
+    onTick: {} as { before?: (n: number) => Promise<void>; after?: (n: number) => Promise<void> },
+    /** #1207: how long `advance` keeps ticking for its item to be claimed before it fails. */
+    claimTimeoutMs: CLAIM_TIMEOUT_MS,
     /** One scheduler tick, then waits for the cell it started, if any, to finish. */
     async tick() {
-      await tick({ pool, launcher, now: new Date(), killFlag: false, repoHost: host, backlogFor, secret: SECRET, controlUrl, sopVersion: sop.version });
+      const n = f.ticks.length + 1;
+      await f.onTick.before?.(n);
+      try {
+        f.ticks.push(await tick({ pool, launcher, now: new Date(), killFlag: false, repoHost: host, backlogFor, secret: SECRET, controlUrl, sopVersion: sop.version }));
+      } finally {
+        await f.onTick.after?.(n);
+      }
       await Promise.all(running.splice(0));
       if (errors.length) throw errors[0];
       await worker();
+    },
+    /**
+     * #1207: takes the item `ext` one stage further. Ticks until a tick claims it, for up to `claimTimeoutMs`, then
+     * waits for its cell. Throws, naming the item and its state, if no tick claimed it in that time.
+     */
+    async advance(_ext: string) {
+      await f.tick(); // stub: #1207's Green stage gives this its behaviour
     },
     async approveInRunDetail(ext: string) {
       const id = (await itemId(ext))!;

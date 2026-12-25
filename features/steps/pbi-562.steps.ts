@@ -266,8 +266,13 @@ async function breaks(world: object, sha: string, branch: string, name: string):
 }
 
 Given("commit {string} broke {string} and the factory filed bug item {string} for it", long, async function (sha: string, branch: string, name: string) {
-  // PBI 618's scenarios record the break on their own harness, through `brokeWithBug`.
-  const own = (this as { brokeWithBug?: (sha: string, branch: string, name: string) => Promise<void> }).brokeWithBug;
+  // PBI 618's scenarios record the break on their own harness, through `brokeWithBug`; #1165's through `brokeMain`
+  // (features/steps/pbi-1165.steps.ts).
+  const w = this as {
+    brokeWithBug?: (sha: string, branch: string, name: string) => Promise<void>;
+    brokeMain?: (sha: string, branch: string, name: string) => Promise<void>;
+  };
+  const own = w.brokeWithBug ?? w.brokeMain;
   if (own) return own(sha, branch, name);
   await breaks(this, sha, branch, name);
 });

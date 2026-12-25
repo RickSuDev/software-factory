@@ -767,6 +767,42 @@ describe("gate: a rewrite proposed for an item a person wrote (PBI 439)", () => 
     assert.doesNotMatch((await s.fake.comments(s.id))[0], /proposed a rewrite/);
   });
 
+  describe("a proposed body's rules section is held to main (PBI 880)", () => {
+    const SPEC = `<section id="sop">\n<h2><span class="n">06</span>SOP</h2>\n<p>A lease lasts ten minutes.</p>\n</section>`;
+    const files: Record<string, string> = { [SPEC_PATH]: SPEC, "policy/dor.md": "The item fits one Sprint.", "src/x.ts": "The item fits one Sprint." };
+    const factoryRules = async (path: string) => files[path] ?? null;
+    const entry = (heading: string, before: string) => `${heading}\n**Before**\n> ${before}\n\n**After**\n> Something else.\n`;
+    const rewrite = (...entries: string[]) => JSON.stringify({ body: `Make the checkout page faster.\n\n## Changes the factory's rules\n\n${entries.join("\n")}` });
+    const run = async (text: string) => {
+      const s = await setup(DOR, item);
+      const st = store();
+      const out = await gate(s.item, s.ctx(reply(fails(2, "No screen is named")), { split: coder(text).deps, rewrites: st.rewrites, factoryRules }));
+      return { out, kept: st.kept, comment: (await s.fake.comments(s.id))[0] };
+    };
+
+    for (const [name, text] of [
+      ["a Before for a spec section that differs from main", rewrite(entry("### Spec §6", "A lease lasts five minutes."))],
+      ["a Before for a policy file that differs from main", rewrite(entry("### policy/dor.md", "The item fits two Sprints."))],
+      ["a spec section main doesn't hold", rewrite(entry("### Spec §99", "A lease lasts ten minutes."))],
+      ["a path that isn't a policy file", rewrite(entry("### src/x.ts", "The item fits one Sprint."))],
+      ["one entry that holds and one that doesn't", rewrite(entry("### Spec §6", "A lease lasts ten minutes."), entry("### policy/dor.md", "The item fits two Sprints."))],
+    ] as const) {
+      test(`a rewrite with ${name} is not kept, and the comment offers none`, async () => {
+        const { out, kept, comment } = await run(text);
+        assert.equal(out.proposed, undefined);
+        assert.deepEqual(kept, [null]);
+        assert.match(comment, /No screen is named/);
+        assert.doesNotMatch(comment, /proposed a rewrite/);
+      });
+    }
+
+    test("a rewrite whose every entry holds against main is kept", async () => {
+      const { out, kept } = await run(rewrite(entry("### Spec §6", "A lease lasts ten minutes."), entry("### policy/dor.md", "The item fits one Sprint.")));
+      assert.equal(out.proposed, true);
+      assert.match(kept[0]!, /### Spec §6/);
+    });
+  });
+
   test("a flag, an engine rule or a split's child gets no proposal", async () => {
     const cases: [Partial<FactoryItem>, string, Partial<GateContext>][] = [
       [item, reply(fails(2, "No screen is named"), ["asks for a new credential"]), {}],

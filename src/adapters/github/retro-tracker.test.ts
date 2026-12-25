@@ -1,7 +1,8 @@
 // PBI 452: GitHub as the issue host a Retro files through.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { githubPullDiff, githubRetroTracker } from "./retro-tracker.ts";
+import { githubFlakyTracker, githubPullDiff, githubRetroTracker } from "./retro-tracker.ts";
+import { fileFlaky, FLAKY_LABEL } from "../../control/flaky-filing.ts";
 
 type Call = { route: string; params: Record<string, unknown> };
 
@@ -112,4 +113,27 @@ test("reads a pull request's diff, and none for one GitHub has gone or can't ren
   }
   fail = 502;
   await assert.rejects(diff("acme/shop", 42), /502/);
+});
+
+test("the flaky tracker creates the flaky label before its first filing, and reads an issue's comments page by page (#1065)", async () => {
+  const calls: Call[] = [];
+  const client = async () => ({
+    async request(route: string, params: Record<string, unknown> = {}) {
+      calls.push({ route, params });
+      if (route === "GET /repos/{owner}/{repo}/labels/{name}") throw failing(404);
+      if (route === "GET /repos/{owner}/{repo}/issues/{issue_number}/comments") {
+        return { data: params.page === 1 ? Array.from({ length: 100 }, (_, n) => ({ body: `c${n}` })) : [{ body: null }, { body: "last" }] };
+      }
+      return { data: route.startsWith("GET") ? [] : { number: 1 } };
+    },
+  });
+  const tracker = githubFlakyTracker(client);
+  await fileFlaky(tracker, "acme/widgets", "#482", [{ check: "ci", sha: "c0ffee1", firstRunUrl: "https://ci/1", rerunUrl: "https://ci/2", tests: ["totals"] }]);
+  const routes = calls.map((c) => c.route);
+  const made = routes.indexOf("POST /repos/{owner}/{repo}/labels");
+  assert.ok(made >= 0 && made < routes.indexOf("POST /repos/{owner}/{repo}/issues"), routes.join(", "));
+  assert.equal(calls[made].params.name, FLAKY_LABEL);
+  const comments = await tracker.comments("acme/widgets", 7);
+  assert.equal(comments.length, 102);
+  assert.deepEqual(comments.slice(-2), ["", "last"]);
 });

@@ -34,6 +34,7 @@ import { ctx as pbi390, runInScratch, type Run } from "./pbi-390.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { isPbi468, practiceResult, runTwoPractices } from "./pbi-468.steps.ts";
+import { isPbi1136, practiceResult as practiceResult1136, runTwoPractices as runTwoPractices1136 } from "./pbi-1136.steps.ts";
 
 const repo = process.cwd();
 const PBI_284_FEATURE = "features/pbi-284-api-bearer-auth-roles.feature";
@@ -507,6 +508,8 @@ Given(
 When("the two practice scenarios run one after the other in a single cucumber worker", innerRun, async function () {
   // PBI 468's scenarios use this step too, for practice scenarios of their own.
   if (isPbi468(this)) return runTwoPractices(this);
+  // So do PBI 1136's.
+  if (isPbi1136(this)) return runTwoPractices1136(this);
   assert.equal(ctx(this).practices.length, 2, "there aren't two practice scenarios");
   await runInner(this);
 });
@@ -536,8 +539,8 @@ Then("no write to the heartbeat row happened while {string} ran", function (name
 });
 
 Then("{string} is reported as failed", function (name: string) {
-  // PBI 468's scenarios use this step too, for practice scenarios of their own.
-  const r = isPbi468(this) ? practiceResult(this, name) : result(inner(this), name);
+  // PBI 468's and PBI 1136's scenarios use this step too, for practice scenarios of their own.
+  const r = isPbi468(this) ? practiceResult(this, name) : isPbi1136(this) ? practiceResult1136(this, name) : result(inner(this), name);
   assert.equal(r.verdict, "red", `"${name}" is reported ${r.verdict}${r.reason ? `: ${r.reason}` : ""}`);
 });
 

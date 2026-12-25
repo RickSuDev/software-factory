@@ -47,6 +47,7 @@ import type { FakeClock } from "../../src/clock.ts";
 import { startedWorker } from "../support/started-workers.ts";
 import { moved, onFakeClocks, pass, passUntil, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
+import { exactlyOneCell, type OneCellCheck } from "../../src/bdd/one-cell-check.ts";
 import { board, ctx as w156, fakes, learnItems, rehome, type Running, startWorker as startWorker156 } from "./pbi-156.steps.ts";
 
 const REPO = "ricksu978/software-factory";
@@ -65,9 +66,12 @@ const EXIT_WITHIN_MS = 15_000;
 /**
  * stall() makes the database stop answering, as a hung server would: the connections stay open, but the bytes each way
  * are held, and so are those of each connection opened meanwhile, until answer() lets them all through (PBI 377).
- * accept() undoes refuse(), as a database that comes back up does.
+ * accept() undoes refuse(), as a database that comes back up does. lag(ms) holds each answer the database sends back
+ * `ms` before passing it on, in order, as a slow, loaded server would answer late (PBI 812).
  */
-export type Proxy = { port: number; cut(): void; refuse(): void; accept(): void; stall(): void; answer(): void; close(): Promise<void> };
+export type Proxy = {
+  port: number; cut(): void; refuse(): void; accept(): void; stall(): void; answer(): void; lag(ms: number): void; close(): Promise<void>;
+};
 /** What a proxy is handed for each connection it accepts: the bytes each way, and the connection's close. */
 export type Tap = () => { client(b: Buffer): void; server(b: Buffer): void; close(): void };
 /** `at` holds, for each line, the time its worker's clock read as it was logged, when the logger was given that clock (PBI 435). */
@@ -121,6 +125,8 @@ type Ctx = {
   reserved?: number;
   /** Deps another feature's steps add to each worker's, by the worker's name, as PBI 158's steps add a clock. */
   deps?: (name: string) => Record<string, unknown>;
+  /** A tap another feature's steps put on each worker's proxy, by the worker's name, beside the one counting its lock asks (PBI 812). */
+  tap?: (name: string) => Tap | undefined;
 };
 
 export function ctx(world: object): Ctx {
@@ -186,11 +192,17 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
   const pairs = new Set<[net.Socket, net.Socket]>();
   let refusing = false;
   let stalled = false;
+  let lagMs = 0;
+  /** The answers held back by lag(), in order: each passes on once the one before it has. */
+  let lagged = Promise.resolve();
   /** The bytes held while stalled, each with the socket it's bound for, in the order they came. */
   const held: [net.Socket, Buffer][] = [];
-  const forward = (to: net.Socket) => (b: Buffer) => {
+  const forward = (to: net.Socket, answers = false) => (b: Buffer) => {
     if (stalled) held.push([to, b]);
-    else if (!to.destroyed) to.write(b);
+    else if (answers && lagMs > 0) {
+      const due = Date.now() + lagMs;
+      lagged = lagged.then(() => sleep(due - Date.now())).then(() => void (to.destroyed || to.write(b)));
+    } else if (!to.destroyed) to.write(b);
   };
   const server = net.createServer((client) => {
     if (refusing) return void client.resetAndDestroy();
@@ -215,7 +227,7 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
       s.on("close", close);
     }
     client.on("data", forward(up));
-    up.on("data", forward(client));
+    up.on("data", forward(client, true));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as net.AddressInfo).port;
@@ -237,6 +249,9 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
     stall() {
       stalled = true;
     },
+    lag(ms: number) {
+      lagMs = ms;
+    },
     answer() {
       stalled = false;
       for (const [to, b] of held.splice(0)) if (!to.destroyed) to.write(b);
@@ -244,6 +259,7 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
     async close() {
       refusing = true;
       stalled = false;
+      lagMs = 0;
       held.length = 0;
       cut();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -303,6 +319,20 @@ function countLockAsks(into: { n: number }): Tap {
       },
       server() {},
       close() {},
+    };
+  };
+}
+
+/** Both taps on one proxy's connections, or just the first when there is no second. */
+function both(a: Tap, b?: Tap): Tap {
+  if (!b) return a;
+  return () => {
+    const x = a();
+    const y = b();
+    return {
+      client: (buf: Buffer) => (x.client(buf), y.client(buf)),
+      server: (buf: Buffer) => (x.server(buf), y.server(buf)),
+      close: () => (x.close(), y.close()),
     };
   };
 }
@@ -400,7 +430,7 @@ async function startOne(world: object): Promise<Worker> {
   const i = c.reserved = (c.reserved ?? 0) + 1;
   const name = ordinal[i - 1];
   const lockAsks = { n: 0 };
-  const own = await ownPool(name, countLockAsks(lockAsks));
+  const own = await ownPool(name, both(countLockAsks(lockAsks), c.tap?.(name)));
   const w: Worker = {
     name, ...own, log: logger(`${name} worker`), launched: [], polls: 0, judged: [], tickMs: TICK_MS[i - 1], clock: workerClock(world), lockAsks,
   };
@@ -468,6 +498,33 @@ async function runFor(world: object, ms: number): Promise<void> {
   await pass(world, ms);
   await rehome(world);
   await learnItems(world);
+}
+
+/** How long the check that exactly one cell started waits for it, in the workers' time (PBI 812). */
+export const ONE_CELL_LIMIT_MS = 30_000;
+/**
+ * How long, in real time, the check waits for the lock holder's first tick to end before it counts down its limit, for
+ * a first tick the fake clock doesn't hold (PBI 812). Since #1009 the clock holds it, so this wait ends at once.
+ */
+export const ONE_CELL_TICK_WAIT_MS = 30_000;
+
+/**
+ * The check that exactly one cell started for item `label` among the workers started together: each worker's name, its
+ * cells, whether its scheduler tick has run and whether its session holds the worker lock. It waits by moving every
+ * fake clock of the scenario on, as runFor does (PBI 812).
+ */
+export async function oneCellCheck(world: object, label: string, limitMs = ONE_CELL_LIMIT_MS): Promise<OneCellCheck> {
+  await learnItems(world);
+  const item = p17(world).items[label];
+  assert.ok(item, `item ${label} was never queued`);
+  const workers = ctx(world).workers.map((w) => ({
+    name: w.name,
+    launched: () => [...w.launched],
+    ticked: () => (w.running?.runs.get("scheduler tick") ?? 0) > 0,
+    holdsLock: async () => (await lockSessions(w.app)).length > 0,
+  }));
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  return { item, label, workers, limitMs, wait: (ms) => runFor(world, ms), pause, tickWaitMs: ONE_CELL_TICK_WAIT_MS };
 }
 
 /** Fails when the worker module is missing, or when any worker threw at start, so a crashed worker never passes for an idle standby. */
@@ -637,6 +694,11 @@ When("three workers start at the same time", long, async function () {
     return;
   }
   await Promise.all([startOne(this), startOne(this), startOne(this)]);
+  // The check waits for the winner's first tick in real time and for its cell in the workers' time (PBI 812).
+  w156(this).oneCell = async (name) => {
+    started(c);
+    await exactlyOneCell(await oneCellCheck(this, name));
+  };
 });
 
 When("both workers have run for longer than one scheduler tick", long, async function () {

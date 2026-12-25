@@ -4634,6 +4634,10 @@ Feature: Export invoices to CSV
 
     and whether the standby asked Postgres for the lock again once standing by.
 
+    The check that three workers started together leave exactly one cell waits up to 30 seconds of the workers' time for the cell of the worker holding the lock (PBI 812).
+
+    When it fails, its message names each worker that launched a cell, or says which worker held the lock and whether it had ticked.
+
     <span class="tag call">My call</span></li>
 
     <li><b>A holder that hears of its lost lock late.</b>

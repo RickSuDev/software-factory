@@ -2,7 +2,7 @@
 // as src/bdd/parallel.ts explains.
 import { serialLast } from "./parallel.ts";
 
-type Pickles = readonly { pickle: { tags: readonly { name: string }[] } }[];
+type Pickles = readonly { pickle: { name: string; tags: readonly { name: string }[] } }[];
 type Context = { transform: (event: "pickles:order", handler: (pickles: Pickles) => Pickles) => void };
 
 export default {

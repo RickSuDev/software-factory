@@ -396,6 +396,27 @@ const oneOf = <T extends string>(v: unknown, name: string, allowed: readonly T[]
   if (!allowed.includes(v as T)) throw new BadRequest(`${name} must be one of ${allowed.join(", ")}`);
   return v as T;
 };
+/** #1167: an ISO time a report names, or a BadRequest naming the field. */
+const isoTime = (v: unknown, name: string): Date => {
+  const d = typeof v === "string" ? new Date(v) : null;
+  if (!d || Number.isNaN(d.getTime())) throw new BadRequest(`${name} must be an ISO time`);
+  return d;
+};
+
+/** #1167: the longest GitHub takes to reset a rate limit, and so the longest a stopped report's reset holds its item. */
+export const RATE_LIMIT_HOLD_MAX_MS = 60 * 60_000;
+/**
+ * #1167: a stopped report's `rateLimitedUntil`, cut to at most `RATE_LIMIT_HOLD_MAX_MS` after `now`. The cell is
+ * untrusted, and the scheduler passes the item over until that time (waitingOnRateLimit), so a far-off reset would hold
+ * the item Queued for good with no question to the owner, as `ciPendingOf` cuts a `since` in the future. If GitHub's
+ * limit still stands after the cut, the scheduler's own hold on the installation keeps the item from being claimed.
+ */
+export const rateLimitResetOf = (v: unknown, now: Date): Date => {
+  const d = isoTime(v, "rateLimitedUntil");
+  const max = now.getTime() + RATE_LIMIT_HOLD_MAX_MS;
+  return d.getTime() > max ? new Date(max) : d;
+};
+
 const strings = (v: unknown, name: string): string[] => {
   if (!Array.isArray(v) || v.some((s) => typeof s !== "string")) throw new BadRequest(`${name} must be a list of strings`);
   return v;
@@ -768,7 +789,9 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the pending-CI cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
+    // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
+    // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
@@ -779,12 +802,15 @@ const routes: Record<string, Route> = {
                      and e.at >= s.started_at
                    order by e.at limit 1), false) as restarted,
          exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_superseded'
-                   and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as superseded
+                   and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as superseded,
+         exists (select from event e where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'rate_limited'
+                   and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at
+                   and e.payload->>'pushed' = 'false') as unpushed
        from stage_run s where s.run_id = $1 and s.stage_id = $2 order by s.attempt desc limit 1`,
       [run.run_id, stageId, run.item_id],
     );
-    const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
+    const resumable = (x: { status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
+      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
     // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
     const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
@@ -1082,6 +1108,10 @@ const routes: Record<string, Route> = {
     // PBI 515: read before anything is written, so a malformed one changes nothing.
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
     const ciCap = ciPending === null ? undefined : await pinnedCiCapMinutes(deps, run);
+    // #1167: read before anything is written too, so a malformed reset changes nothing.
+    const rateLimitedUntil = status === "stopped" && body.rateLimitedUntil !== undefined ? rateLimitResetOf(body.rateLimitedUntil, now) : null;
+    if (body.workPushed !== undefined && typeof body.workPushed !== "boolean") throw new BadRequest("workPushed must be true or false");
+    const workPushed = body.workPushed !== false;
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
@@ -1154,8 +1184,14 @@ const routes: Record<string, Route> = {
       // PBI 549: a cell that reported its attempt stopped was alive to report it, so this claim's lease running out,
       // should a pause, the kill switch or an operator's stop keep the claim, isn't a cell death.
       await markCellStopped(c, run);
-      const ciStop = (supersededBy !== null || ciPending !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
-      if (ciStop && supersededBy === null) {
+      const ciStop = (supersededBy !== null || ciPending !== null || rateLimitedUntil !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
+      if (ciStop && supersededBy === null && ciPending === null) {
+        // #1167: a call GitHub's rate limit still refused after all of the cell's tries ends the claim at its own stage,
+        // charging nothing, as a wait on CI does. The event names the reset GitHub gave.
+        await closeStartedAttempts(c, run.item_id, now);
+        await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
+        await transitionItem(c, run.item_id, "rate_limited", { actor: "agent", actorId: run.run_id }, { stageId, attempt, until: rateLimitedUntil!.toISOString(), pushed: workPushed });
+      } else if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);
         await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
         await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending!, ...(ciCap === undefined ? {} : { capMinutes: ciCap }) });

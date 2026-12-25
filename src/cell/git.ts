@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { dropSkipMarkers, holdsSkipMarker } from "../core/skip-ci.ts";
-import { realSleep, type RetryFence, withRetries } from "./retry.ts";
+import { rateLimitedFrom, realSleep, type RetryFence, withRetries } from "./retry.ts";
 
 const run = promisify(execFile);
 
@@ -153,9 +153,12 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
   const git = async (...args: string[]) => (await exec(args, { cwd: dir })).stdout.trim();
   // A push or fetch talks to GitHub, so a network fault is retried, and it has a time limit (PBI 259). The fence's
   // signal kills the git child and ends the retries.
+  // #1167: when the credential helper's token call was refused for GitHub's rate limit on all its tries, its stderr line
+  // comes back as the RateLimitedCall it was, which isn't tried again: the helper already spent the tries.
   const remote = (fence: RetryFence, ...args: string[]) =>
-    withRetries(`git ${args[0]}`, (signal) => exec(args, { cwd: dir, timeout: REMOTE_TIMEOUT_MS, signal }),
-      { transient: gitNetworkFault, sleep, ...fence });
+    withRetries(`git ${args[0]}`, (signal) => exec(args, { cwd: dir, timeout: REMOTE_TIMEOUT_MS, signal }).catch((e: unknown) => {
+      throw rateLimitedFrom(e) ?? e;
+    }), { transient: gitNetworkFault, sleep, ...fence });
   // PBI 1136: HEAD is read from the files when they say it plainly, so the engine's many reads of it start no git process.
   const head = async () => headFromFiles(dir) ?? git("rev-parse", "HEAD");
   const readHead = head;

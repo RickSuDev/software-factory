@@ -34,10 +34,10 @@ const BRANCH = "factory/pbi-482-r1";
 const START = Date.parse("2026-11-14T10:00:00Z");
 const NETWORK = /network or GitHub error/i;
 
-type Answer = { status: number; body?: unknown } | { fault: "refused" | "reset" | "timeout" };
-type Plan = { tries: (Answer | null)[]; every?: Answer; forMs?: { ms: number; answer: Answer } };
+export type Answer = { status: number; body?: unknown } | { fault: "refused" | "reset" | "timeout" };
+export type Plan = { tries: (Answer | null)[]; every?: Answer; forMs?: { ms: number; answer: Answer } };
 /** `stage` is the stage the cell had last reported started when it made the try. */
-type Try = { call: string; at: number; seq: number; url: string; body: string; status: number | null; stage: string };
+export type Try = { call: string; at: number; seq: number; url: string; body: string; status: number | null; stage: string };
 type GitFault = "resolve" | "refused" | "reset" | "proxy502" | "proxy503" | "proxy504" | "timeout" | "rejected";
 type GitPlan = { tries: (GitFault | null)[]; every?: GitFault };
 type GitTry = { op: "push" | "fetch"; at: number; seq: number; ok: boolean };
@@ -90,7 +90,8 @@ function cell(world: object): Pbi18 {
   return c;
 }
 
-const clock = (c: Ctx) => ({
+/** The scenario's clock: `sleep` moves it on at once. #1167 reuses it. */
+export const clock = (c: Ctx) => ({
   now: () => new Date(c.t),
   sleep: async (ms: number) => {
     c.t += Math.max(0, ms);
@@ -124,7 +125,8 @@ function answerFor(c: Ctx, call: string, n: number): Answer | null {
   return p.every ?? null;
 }
 
-function fakeCellApi(c: Ctx, cellCtx: Pbi18): typeof fetch {
+/** The fake cell API, as the cell's fetch. #1167 reuses it. */
+export function fakeCellApi(c: Ctx, cellCtx: Pbi18): typeof fetch {
   const record = (route: string, body: Record<string, any> = {}) => cellCtx.calls.push({ route, body });
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);

@@ -873,7 +873,7 @@ stateDiagram-v2
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
+  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, GitHub's rate limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -1513,6 +1513,10 @@ stateDiagram-v2
     A priority-1 item still never gets past a hold,
 
     an open blocker or the readiness gate (PBI 320).
+
+    The bug item of a red main passes the readiness gate without a judge while its body is as the factory wrote it,
+
+    as Red main in §10 describes.
 
     <span class="tag call">My call</span></li>
 
@@ -7030,6 +7034,18 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A call that ended on its own gets the result with no such note (PBI 517).
 
+    An interrupted call goes on once its agent's turn has ended with its result message, with that message's cost, tokens and session,
+
+    even when a background command the agent left running, such as a loop waiting on a log, never ends.
+
+    The cell stops each such command, and the stage's next call, which resumes the session, names each command the cell stopped.
+
+    A turn that hasn't ended 20 seconds after the interrupt is cut off: the cell ends the agent's process and every command it started,
+
+    and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
+
+    A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
+
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 
     and a run that sent its output to a file is told to read that file.
@@ -9221,15 +9237,37 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
-    Its acceptance criteria ask for each failed check,
+    Its acceptance criteria are Given/When/Then lines,
 
-    and each failing test its log names,
+    one for each failed check:
 
-    to pass on every run,
+    given what made the check and the failing tests its log names fail on the merge commit,
 
-    so the same cause can't break <code>main</code> again,
+    when it happens again,
 
-    and say that a CI run passing on a re-run doesn't meet them (#1058).
+    then they pass,
+
+    so the same cause can't break <code>main</code> again.
+
+    No criterion asks for anything to pass "on every run" (#1185).
+
+    A line under the criteria says that a CI run passing on a re-run doesn't meet them,
+
+    so the same cause can't break <code>main</code> again (#1058).
+
+    While the item's body is still the one the factory filed,
+
+    the readiness gate passes it without asking the judge,
+
+    so the factory can start on the fix by itself.
+
+    Once a person edits the body,
+
+    the judge reads it like any other item.
+
+    An issue a person files with the same body isn't the break's bug item,
+
+    so the judge reads that too (#1185).
 
     The scheduler claims it before anything else in the queue,
 
@@ -9871,6 +9909,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
     Once GitHub says the installation's rate limit is reached, by a refusal with nothing left or a <code>retry-after</code>, the cell API sends GitHub nothing until the reset and answers 503 with an error that says GitHub's rate limit was reached and names the reset time.
     The cell waits and tries again, as it does for any 5xx.
+    A refusal for the rate limit is a reason to wait, not a failure (#1167).
+    A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
+    Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
+    The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
+    The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
+    A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
+    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
+    A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
+    An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
     It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
 

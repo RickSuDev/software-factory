@@ -7,6 +7,7 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
@@ -687,6 +688,19 @@ describe("cell API", dbTest, () => {
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
     assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
     assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed: "no" })).status, 400);
+  });
+
+  test("a stopped report can't hold its item past an hour after now with a far-off reset (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "9999-01-01T00:00:00.000Z", message: "GET /checks was refused" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => r.payload.until), [new Date(at.getTime() + 60 * 60_000).toISOString()]);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(at.getTime() + 59 * 60_000))).has(cell.itemId), true);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(at.getTime() + 61 * 60_000))).has(cell.itemId), false);
   });
 
   test("a stopped report whose rateLimitedUntil isn't a time is turned down (#1167)", async () => {

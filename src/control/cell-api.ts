@@ -403,6 +403,20 @@ const isoTime = (v: unknown, name: string): Date => {
   return d;
 };
 
+/** #1167: the longest GitHub takes to reset a rate limit, and so the longest a stopped report's reset holds its item. */
+export const RATE_LIMIT_HOLD_MAX_MS = 60 * 60_000;
+/**
+ * #1167: a stopped report's `rateLimitedUntil`, cut to at most `RATE_LIMIT_HOLD_MAX_MS` after `now`. The cell is
+ * untrusted, and the scheduler passes the item over until that time (waitingOnRateLimit), so a far-off reset would hold
+ * the item Queued for good with no question to the owner, as `ciPendingOf` cuts a `since` in the future. If GitHub's
+ * limit still stands after the cut, the scheduler's own hold on the installation keeps the item from being claimed.
+ */
+export const rateLimitResetOf = (v: unknown, now: Date): Date => {
+  const d = isoTime(v, "rateLimitedUntil");
+  const max = now.getTime() + RATE_LIMIT_HOLD_MAX_MS;
+  return d.getTime() > max ? new Date(max) : d;
+};
+
 const strings = (v: unknown, name: string): string[] => {
   if (!Array.isArray(v) || v.some((s) => typeof s !== "string")) throw new BadRequest(`${name} must be a list of strings`);
   return v;
@@ -1095,7 +1109,7 @@ const routes: Record<string, Route> = {
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
     const ciCap = ciPending === null ? undefined : await pinnedCiCapMinutes(deps, run);
     // #1167: read before anything is written too, so a malformed reset changes nothing.
-    const rateLimitedUntil = status === "stopped" && body.rateLimitedUntil !== undefined ? isoTime(body.rateLimitedUntil, "rateLimitedUntil") : null;
+    const rateLimitedUntil = status === "stopped" && body.rateLimitedUntil !== undefined ? rateLimitResetOf(body.rateLimitedUntil, now) : null;
     if (body.workPushed !== undefined && typeof body.workPushed !== "boolean") throw new BadRequest("workPushed must be true or false");
     const workPushed = body.workPushed !== false;
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's

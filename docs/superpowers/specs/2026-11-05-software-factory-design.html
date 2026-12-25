@@ -9864,6 +9864,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal for the rate limit is a reason to wait, not a failure (#1167).
     A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
     Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
+    The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
     The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.

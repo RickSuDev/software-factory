@@ -27,7 +27,7 @@ import { join } from "node:path";
 import { answers } from "./pbi-288.steps.ts";
 import { ctx as p376 } from "./pbi-376.steps.ts";
 import { ctx as p468, FAKE_BFF, portCheck, readRecords, recordsIn, running, type BffRecord } from "./pbi-468.steps.ts";
-import { childListens, startOnFreePort } from "../support/port-clash.ts";
+import { startChildOnFreePort } from "../support/port-clash.ts";
 import { livenessCheckFailed, livenessCheckPassed, madeLivenessCheck } from "./pbi-993.steps.ts";
 import { tryWaitFor, waitFor } from "../../src/testing/wait.ts";
 import { madeRepeatCheck, repeatCheckPassed } from "./pbi-681.steps.ts";
@@ -291,17 +291,16 @@ async function makeRun(world: object, keep: number, listening: boolean): Promise
   writeFileSync(records, "");
   const started: { child: ChildProcess; port: number; scenario: string }[] = [];
   for (const p of h.practices) {
-    // Each BFF starts on a free port, or another when that one is taken (features/support/port-clash.ts).
-    const { value: child, port } = await startOnFreePort(world, "a practice scenario's BFF", async (port) => {
+    // Each BFF starts on a free port, or another when that one is taken (features/support/port-clash.ts, startChildOnFreePort).
+    const { value: child, port } = await startChildOnFreePort(world, "a practice scenario's BFF", (port) => {
       const child = spawn(process.execPath, [FAKE_BFF], {
         cwd: repo,
         env: { PATH: process.env.PATH ?? "", PORT: String(port), PBI468_MODE: "plain", PBI468_RECORDS: records, PBI468_SCENARIO: p.name },
         stdio: ["ignore", "pipe", "pipe"],
       });
       h.children.push(child);
-      await childListens(child, `listening on port ${port}`, `the BFF of "${p.name}" on port ${port}`);
       return child;
-    }, { instance: p.name });
+    }, answers, { instance: p.name });
     started.push({ child, port, scenario: p.name });
   }
   for (const s of started) assert.ok(await answers(s.port), `the BFF of "${s.scenario}" doesn't answer on port ${s.port}`);

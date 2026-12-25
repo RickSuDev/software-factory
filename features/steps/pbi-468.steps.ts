@@ -28,7 +28,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
-import { childListens, startOnFreePort } from "../support/port-clash.ts";
+import { startChildOnFreePort } from "../support/port-clash.ts";
 import { runEndCheck, type RunEnd } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 import { tryWaitFor } from "../../src/testing/wait.ts";
@@ -756,15 +756,12 @@ Given("a BFF the test started itself, outside any BDD run, answering on its port
  * a free port, or another when that one is taken (features/support/port-clash.ts). */
 export async function startOwnBff(world: object): Promise<void> {
   const c = ctx(world);
-  const { value: child, port } = await startOnFreePort(world, "the test's own BFF", async (port) => {
+  const { value: child, port } = await startChildOnFreePort(world, "the test's own BFF", (port) => {
     const child = spawn(process.execPath, [FAKE_BFF], { cwd: repo, env: { PATH: process.env.PATH ?? "", PORT: String(port) }, stdio: ["ignore", "pipe", "pipe"] });
     c.children.push(child);
     assert.ok(child.pid !== undefined, "the test's own BFF didn't start");
-    await childListens(child, `listening on port ${port}`, `the test's own BFF on port ${port}`);
-    child.stdout!.resume();
-    child.stderr!.resume();
     return child;
-  });
+  }, answers);
   c.outside = { child, pid: child.pid!, port };
   const ok = await tryWaitFor(`the test's own BFF answers on port ${port}`, async () => child.exitCode !== null || (await answers(port)));
   assert.ok(ok && child.exitCode === null, `the test's own BFF didn't answer on port ${port}`);

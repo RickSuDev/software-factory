@@ -4,17 +4,23 @@
 // A step that starts a server picks a free port and then starts the server on it. In between, another program can
 // take the port. startOnFreePort is the one way the named steps start their server: PBI 284's "the API starts from
 // src/api/main.ts", PBI 223's orchestrator API and cell API services, PBI 224's orchestrator API, PBI 468's test's
-// own BFF and PBI 829's practice scenarios' BFFs. When the server's start fails because the port is taken
-// (EADDRINUSE), it picks another free port and starts it there, 5 ports at most, and the step's message then says the
-// port was in use. Any other failure fails at once with its own reason.
+// own BFF and PBI 829's practice scenarios' BFFs, whose child processes start through startChildOnFreePort. When the
+// server's start fails because the port is taken (EADDRINUSE), it picks another free port and starts it there, 5 ports
+// at most, and the step's message then says the port was in use. Any other failure fails at once with its own reason.
+// No retry loop of its own: an in-process server moves through ScenarioPorts.listen (src/bdd/ports.ts), and a child
+// process through startOnPort (src/bdd/start-on-port.ts), which reads a process's output only once all of it has
+// arrived (PBI 511).
 //
 // The scenario's plan, kept on its world, says which picks the other program takes and on which try a server fails
 // for another reason. Each pick is recorded, so a scenario can count them. The other program is an HTTP server of the
 // test's own on every address of the picked port. It records each request it gets and answers 503 with the header
 // x-port-taker, so a request meant for the server that reaches it instead shows.
+import type { ChildProcess } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { freePort } from "../../src/bdd/ports.ts";
-import { startRetrying } from "../../src/bdd/start-retrying.ts";
+import { freePort, ScenarioPorts } from "../../src/bdd/ports.ts";
+import { startOnPort } from "../../src/bdd/start-on-port.ts";
+import { LEAST_LIMIT_MS } from "../../src/testing/wait.ts";
+import { takeOwnPort } from "../steps/start-step.steps.ts";
 
 export type ClashPlan = {
   /** How many of the server's first picks the other program takes, Infinity for every one. */
@@ -66,23 +72,37 @@ export async function asStep(world: object, step: () => Promise<void>): Promise<
   }
 }
 
-/** The other program: a server of the test's own that takes `port` on every address and records what reaches it. */
-export async function takePort(world: object, port: number): Promise<void> {
-  const c = portClash(world);
-  const server = createServer((req, res) => {
+/** The other program's server, not yet listening: it records each request it gets and answers 503. */
+function taker(c: PortClash, port: number): Server {
+  return createServer((req, res) => {
     c.received.push({ port, method: req.method ?? "", path: req.url ?? "/" });
     req.resume();
     res.writeHead(503, { "content-type": "text/plain", "x-port-taker": "1" }).end("another program holds this port\n");
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen({ port, exclusive: true }, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
+}
+
+/**
+ * The other program: a server of the test's own that takes `port` on every address and records what reaches it. When
+ * another worker's server has taken `port` already, it takes another free port instead (takeOwnPort, PBI 815), and
+ * gives back the port it holds.
+ */
+export async function takePort(world: object, port: number): Promise<number> {
+  const c = portClash(world);
+  const { port: held, held: server } = await takeOwnPort(
+    (p) =>
+      new Promise<Server>((resolve, reject) => {
+        const s = taker(c, p);
+        s.once("error", reject);
+        s.listen({ port: p, exclusive: true }, () => {
+          s.off("error", reject);
+          resolve(s);
+        });
+      }),
+    { first: port },
+  );
   c.takers.push(server);
-  c.taken.push(port);
+  c.taken.push(held);
+  return held;
 }
 
 /** Closes every server the other program opened. */
@@ -96,72 +116,106 @@ export async function releaseTaken(world: object): Promise<void> {
   c.takers = [];
 }
 
-/** Records the pick, then does what the plan asks between the pick and the listen. */
-async function picked(world: object, server: string, instance: string, port: number, attempt: number): Promise<void> {
+/**
+ * Does what the plan asks between the pick and the listen, records the pick, and gives back the port to offer the
+ * server: the one the other program took when it takes one, which can differ from `port` when another worker's server
+ * held that.
+ */
+async function picked(world: object, server: string, instance: string, port: number, attempt: number): Promise<number> {
   const c = portClash(world);
-  c.picks.push({ server, instance, port, attempt });
   const plan = c.plans.get(server);
-  if (!plan) return;
-  if (plan.failOnTry === attempt) throw new Error(`${server} couldn't start on port ${port}: ${c.reason}`);
-  if (attempt <= plan.take) await takePort(world, port);
+  if (plan && attempt <= plan.take && plan.failOnTry !== attempt) port = await takePort(world, port);
+  c.picks.push({ server, instance, port, attempt });
+  if (plan?.failOnTry === attempt) throw new Error(`${server} couldn't start on port ${port}: ${c.reason}`);
+  return port;
+}
+
+/** The port for try `attempt` (1 for the first): `first` when the step picked it already, as apiPort does, else freePort's. */
+const pickFor = (attempt: number, first: number | undefined) => (attempt === 1 && first !== undefined ? Promise.resolve(first) : freePort());
+
+function recordStarted(world: object, server: string, port: number): void {
+  const c = portClash(world);
+  c.started.set(server, [...(c.started.get(server) ?? []), port]);
 }
 
 /**
- * Starts `server` with `start` on a free port: `first` when the step picked it already (as apiPort does), else one
- * freePort picks. When the port is taken, it starts it on another free port, TRIES ports at most
- * (src/bdd/start-retrying.ts). Answers what `start` answered and the port it started on.
+ * Starts the in-process `server` with `start` on a free port: `first` when the step picked it already (as apiPort
+ * does), else one freePort picks. When the port is taken, ScenarioPorts.listen starts it on another free port, 5 ports
+ * at most, and rethrows the last EADDRINUSE when every one was taken. Answers what `start` answered and the port it
+ * started on.
  */
 export async function startOnFreePort<T>(
   world: object, server: string, start: (port: number) => Promise<T>, opts: { first?: number; instance?: string } = {},
 ): Promise<{ value: T; port: number }> {
   const instance = opts.instance ?? server;
-  const r = await startRetrying({
-    name: server === instance ? server : `${server} for ${instance}`,
-    pick: async (attempt) => (attempt === 1 && opts.first !== undefined ? opts.first : await freePort()),
-    start: async (port, attempt) => {
-      await picked(world, server, instance, port, attempt);
-      return start(port);
-    },
+  let attempt = 0;
+  let port = 0;
+  const ports = new ScenarioPorts(async () => {
+    attempt++;
+    return picked(world, server, instance, await pickFor(attempt, opts.first), attempt);
   });
-  const c = portClash(world);
-  c.started.set(server, [...(c.started.get(server) ?? []), r.port]);
-  return r;
+  const value = await ports.listen(0, (p) => {
+    port = p;
+    return start(p);
+  });
+  recordStarted(world, server, port);
+  return { value, port };
 }
 
 /**
- * Waits until the child process `child` prints `line`, as a server it runs says it listens. Rejects when it exits
- * first, with what it printed, and with code EADDRINUSE when it says its port was taken.
+ * Starts `server` as the child process `spawn` starts on a free port, through startOnPort (src/bdd/start-on-port.ts):
+ * it counts the server up once the process says "listening on port <port>", is still running and the port answers,
+ * and moves to another free port when the process exits on EADDRINUSE, 5 ports at most. It reads the output of a
+ * process that exited only after its "close" event, since the exit can arrive before the output that says why
+ * (PBI 511). It waits LEAST_LIMIT_MS on each try, as the steps' waits for something real do (#1211).
  */
-export function childListens(child: import("node:child_process").ChildProcess, line: string, what: string, ms = 30_000): Promise<void> {
-  const out: string[] = [];
-  return new Promise((resolve, reject) => {
-    const done = () => {
-      clearTimeout(timer);
-      child.stdout?.off("data", seen);
-      child.stderr?.off("data", seen);
-      child.off("exit", exited);
-    };
-    const seen = (b: Buffer) => {
-      out.push(b.toString());
-      if (out.join("").includes(line)) {
-        done();
-        resolve();
-      }
-    };
-    const exited = (code: number | null, signal: string | null) => {
-      done();
-      const text = out.join("");
-      const e = new Error(`${what} exited with code ${code}, signal ${signal}, before it said "${line}":\n${text}`);
-      reject(text.includes("EADDRINUSE") ? Object.assign(e, { code: "EADDRINUSE" }) : e);
-    };
-    const timer = setTimeout(() => {
-      done();
-      reject(new Error(`${what} didn't say "${line}" within ${ms} ms:\n${out.join("")}`));
-    }, ms);
-    child.stdout?.on("data", seen);
-    child.stderr?.on("data", seen);
-    child.once("exit", exited);
+export async function startChildOnFreePort(
+  world: object,
+  server: string,
+  spawn: (port: number) => ChildProcess,
+  answers: (port: number) => Promise<boolean>,
+  opts: { instance?: string } = {},
+): Promise<{ value: ChildProcess; port: number }> {
+  const instance = opts.instance ?? server;
+  let attempt = 0;
+  const { port, started } = await startOnPort({
+    name: server === instance ? server : `${server} for ${instance}`,
+    pick: async () => {
+      attempt++;
+      return picked(world, server, instance, await pickFor(attempt, undefined), attempt);
+    },
+    start: (port) => {
+      const child = spawn(port);
+      let out = "";
+      let exited = false;
+      let closed = false;
+      const seen = (b: Buffer) => {
+        out += b.toString();
+      };
+      child.stdout?.on("data", seen);
+      child.stderr?.on("data", seen);
+      child.once("exit", () => {
+        exited = true;
+      });
+      child.once("close", () => {
+        closed = true;
+      });
+      return {
+        child,
+        output: () => out,
+        exited: () => exited || child.exitCode !== null || child.signalCode !== null,
+        outputComplete: () => closed,
+        listeningOn: () => {
+          const m = /listening on port (\d+)/.exec(out);
+          return m ? Number(m[1]) : undefined;
+        },
+      };
+    },
+    answers,
+    wait: LEAST_LIMIT_MS,
   });
+  recordStarted(world, server, port);
+  return { value: started.child, port };
 }
 
 /** What the step under test failed with, or undefined when it passed or didn't run: PBI 284's API start keeps its own. */

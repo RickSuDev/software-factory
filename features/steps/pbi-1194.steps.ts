@@ -203,7 +203,8 @@ When("the owner reads CI's workflow", function () {
   const doc = parse(readFileSync(join(repo, ".github", "workflows", "ci.yml"), "utf8")) as { jobs: Record<string, { steps?: Step[] }> };
   const job = doc.jobs.tests;
   assert.ok(job?.steps, "CI's workflow has no tests job with steps");
-  ctx(this).workflow = { steps: job.steps, machines: 4 };
+  // CI_MACHINES sets 1 to 8 machines, so check all 8 the workflow allows.
+  ctx(this).workflow = { steps: job.steps, machines: 8 };
 });
 
 async function suiteRun(world: object, paths: string[], limit: number): Promise<void> {
@@ -289,9 +290,9 @@ Then("each step has {int} minutes to finish", function (minutes: number) {
 
 /** Whether a step's `if` lets it run on machine `shard`. */
 function runsOn(step: Step, shard: number): boolean {
-  const cond = step.if ?? "";
-  const m = /matrix\.shard\s*==\s*(\d+)/.exec(cond);
-  return !m || Number(m[1]) === shard;
+  // Every machine the condition names, so `matrix.shard == 1 || matrix.shard == 4` counts as both.
+  const named = [...(step.if ?? "").matchAll(/matrix\.shard\s*==\s*(\d+)/g)].map((m) => Number(m[1]));
+  return named.length === 0 || named.includes(shard);
 }
 const unitTests = (s: Step) => /\bnpm (?:test|run test)\b/.test(s.run ?? "");
 const scenarios = (s: Step) => /\bnpm run bdd\b/.test(s.run ?? "");

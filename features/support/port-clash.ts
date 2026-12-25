@@ -20,7 +20,7 @@ import { createServer, type Server } from "node:http";
 import { freePort, ScenarioPorts } from "../../src/bdd/ports.ts";
 import { startOnPort } from "../../src/bdd/start-on-port.ts";
 import { LEAST_LIMIT_MS } from "../../src/testing/wait.ts";
-import { takeOwnPort } from "../steps/start-step.steps.ts";
+import { takeOwnPort } from "./own-port.ts";
 
 export type ClashPlan = {
   /** How many of the server's first picks the other program takes, Infinity for every one. */

@@ -171,7 +171,8 @@ Feature: Address runs the PR addresser on a Definition of Done line it carries, 
       Given the PR addresser commits a change that leaves the spec as it was, each time it runs
       And the judge first answers line 3 "failed" with the reason "the spec omits the retry" at every check, then, asked again, answers "failed" with the reason "section 11 describes one ask only"
       When the cell runs
-      Then address ran 3 attempts
+      Then the PR addresser ran in address's second attempt
+      And address ran 3 attempts
       And the item moves to NeedsInput
       And the owner's question quotes Definition of Done line 3 "The spec describes any behaviour this change adds."
       And the owner's question holds "the spec omits the retry"
@@ -243,7 +244,7 @@ Feature: Address runs the PR addresser on a Definition of Done line it carries, 
       And address's second attempt's message doesn't say "went unread"
       And address's second attempt's message doesn't say "no agent ran"
 
-    @ac-6
+    @ac-6 @regression
     Scenario: A passing attempt that also answers a trusted comment doesn't say its carried findings went unread
       Given "octo"'s unresolved thread "Why not use the tax table?" on line 12 of "src/totals.ts" on PR 57 sent the item back to address
       And the PR addresser fixes that thread and the spec with a new commit

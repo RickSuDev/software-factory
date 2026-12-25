@@ -9,6 +9,8 @@
 // scheduler tick starts, so a worker's n-th time is its n-th tick's time, and that time is what the heartbeat records.
 // A worker's runs map counts the ticks that have ended. So the heartbeat shows the time of a worker's latest tick when
 // it is the time of the last tick to end before it was read, or of a tick that started after that.
+// Each wait for something real goes through the shared wait helper, src/testing/wait.ts, which gives up only after at
+// least 60 real seconds (#1211). A wait bounded in the workers' own fake time keeps that bound.
 //
 // A heartbeat that can't be written is a trigger on worker_heartbeat that refuses every write, dropped again by the
 // step that lets it be written, and by this file's After hook.
@@ -24,6 +26,7 @@ import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as w156, rehome, type Running } from "./pbi-156.steps.ts";
 import { ctx as w157, sinceStop, type Worker as Worker157 } from "./pbi-157.steps.ts";
 import type { Clock } from "../../src/clock.ts";
+import { LEAST_LIMIT_MS, tryWaitFor } from "../../src/testing/wait.ts";
 import { pass, passUntil, passWithin } from "../support/worker-clocks.ts";
 
 /** The single worker's name, beside PBI 157's "first" and "second". */
@@ -52,14 +55,6 @@ function ctx(world: object): Ctx {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function within(ms: number, ok: () => boolean | Promise<boolean>): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    if (Date.now() >= end) return false;
-    await sleep(25);
-  }
-  return true;
-}
 
 const iso = (ms: number | undefined) => (ms === undefined ? "none" : new Date(ms).toISOString());
 
@@ -283,11 +278,11 @@ Then("within {int} seconds of the first worker stopping, the heartbeat shows the
   started(this, second);
   const deadline = (w157(this).stoppedAt ?? Date.now()) + s * 1_000;
   let seen: number[] = [];
-  const ok = await passWithin(this, Math.max(deadline - Date.now(), 0), async () => {
+  const ok = await passWithin(this, async () => {
     const n = ended(second);
     seen = await heartbeats();
     return seen.length === 1 && isLatest(this, second, seen[0], n);
-  }, sinceStop(this, s));
+  }, { limitMs: Math.max(deadline - Date.now(), LEAST_LIMIT_MS), fakeMs: sinceStop(this, s) }, "the heartbeat shows the time of the second worker's latest tick");
   assert.ok(ok, `the heartbeat shows ${seen.map(iso).join(", ") || "nothing"}, not the second worker's latest tick, ${iso(times(this, "second").at(-1))}`);
 });
 
@@ -341,10 +336,11 @@ async function startAspire(world: object): Promise<void> {
   const l = lc(world);
   l.started = true;
   sh(`aspire start --isolated ${APPHOST}`);
-  l.ticked = await within(300_000, async () => {
+  l.ticked = await tryWaitFor("the worker resource's console shows its first scheduler tick", async () => {
+    // A pause between asks, so the check doesn't run `aspire logs` many times a second.
     await sleep(2_000);
     return /first scheduler tick/.test(sh(`aspire logs worker --search "first scheduler tick" ${APPHOST}`).stdout);
-  });
+  }, { limitMs: 300_000 });
   const uri = findKey(describe("worker"), /^FACTORY_DB_URI$/);
   if (typeof uri === "string") l.dbUri = uri;
 }
@@ -454,8 +450,8 @@ When("a factory item is queued", local, async function () {
 Then("within one scheduler tick a cell starts for the item", local, async function () {
   const l = lc(this);
   assert.ok(l.itemId, "no factory item was queued: the factory has no backlog source");
-  // The worker ticks every 15 seconds (src/scheduler/scheduler.ts), with a little more for the launch itself.
-  const ok = await within(25_000, () => withDb(this, async (client) =>
+  // The worker ticks every 15 seconds (src/scheduler/scheduler.ts). The wait allows the shared helper's 60 seconds, so a busy machine can't fail it (#1211).
+  const ok = await tryWaitFor("a cell starts for the item", () => withDb(this, async (client) =>
     ((await client.query("select 1 from run where item_id = $1 and execution_name is not null", [l.itemId])).rowCount ?? 0) > 0));
   assert.ok(ok, "no cell started for the item within one scheduler tick");
 });

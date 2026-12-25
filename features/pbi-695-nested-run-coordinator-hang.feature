@@ -26,7 +26,7 @@ Feature: A nested cucumber run that a scenario starts can't hang its cell once i
     @ac-1 @local @serial
     Scenario: Run in a fresh cell under the cell's caps, the @pbi-396 scenarios end, and no nested run of theirs is left hanging
       Given the factory runs in the owner's Docker
-      When a fresh cell, under the cell's caps, runs `npm run bdd -- --tags "@pbi-396"` on this item's branch
+      When a fresh cell, under the cell's caps, runs `npm run bdd -- --tags "@pbi-396"` on a copy of the checkout it runs from
       Then the command ends with an exit status of its own before the cell's command timeout
       And every nested run the scenarios started either ended with a `testRunFinished` in its report, or the scenario that started it failed within its time limit and named that nested run
       And no process of any nested run is still running in the cell

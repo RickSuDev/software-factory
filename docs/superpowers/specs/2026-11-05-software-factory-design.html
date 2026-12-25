@@ -1148,7 +1148,9 @@ stateDiagram-v2
 
     While CI on the PR runs at PR review (PBI 735),
 
-    or at address or Green (#921),
+    at address or Green (#921),
+
+    or at Open PR once its PR is open,
 
     while the item is InReview and its PR waits on a reviewer (PBI 897),
 
@@ -1210,7 +1212,7 @@ stateDiagram-v2
 
     then to those waiting only on CI,
 
-    at PR review, address or Green alike (PBI 899),
+    at Open PR, PR review, address or Green alike (PBI 899),
 
     then to those waiting on a person,
 
@@ -4967,6 +4969,10 @@ Feature: Export invoices to CSV
 
     and the failure names each one by its process id, its port and the scenario that started it.
 
+    It also gives the run's exit code, or the signal that ended it, and the last lines the run printed,
+
+    so the failure tells why the BFFs were left (#1180).
+
     They don't ask whether each port such a BFF listened on is free:
 
     once a BFF has exited, its port is the machine's again,
@@ -5012,6 +5018,24 @@ Feature: Export invoices to CSV
     and the test database records each server there before it starts it and takes the record out when it is stopped.
 
     Once cucumber-js exits, the run stops each server still recorded.
+
+    The run cleans up in steps: it stops its test databases, then every other process it started, its BFFs among them.
+
+    Each step runs whether or not the one before it failed,
+
+    so a failure to stop the test databases still leaves no BFF running (#1180).
+
+    A step that fails is named in the run's output with why it failed,
+
+    and a run that would otherwise have passed exits 1, so it doesn't pass.
+
+    A process the run started that is still running once the run has killed it and given up waiting fails its step too,
+
+    so a BFF left running fails the run rather than only being mentioned (#1180).
+
+    Each listed process the run leaves alone gets a line in the run's output saying why:
+
+    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
     A guard in a session of its own does the same once the pipe from the run's main process closes,
 

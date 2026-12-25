@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { mirroredStatus, splitStatus, waitingNote } from "./board.ts";
+import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
+import { mirror, mirroredStatus, splitStatus, waitingNote } from "./board.ts";
 
 describe("the board status a Split parent mirrors to (PBI 227)", () => {
   test("is the status the field map names for Split, whatever its name", () => {
@@ -39,5 +40,25 @@ describe("the comment a move into a wait mirrors (PBI 583)", () => {
     assert.equal(waitingNote("NeedsInput", "blocked"), "Waiting for an answer. Reply `/answer <text>`.");
     assert.equal(waitingNote("NeedsInput", "taken_off_board"), undefined);
     assert.equal(waitingNote("InReview", "back_on_board"), undefined);
+  });
+});
+
+describe("the mirror of a move through taken_off_board (PBI 583)", () => {
+  test("makes no board call that needs the item on the project, since a person took it off", async () => {
+    const calls: string[] = [];
+    const board = new Proxy({} as BacklogAdapter, {
+      get: (_t, name) => (name === "capabilities" ? { webhooks: false } : async (...args: unknown[]) => { calls.push(`${String(name)}(${args.map(String).join(", ")})`); }),
+    });
+    const row = {
+      external_id: "583", source_id: "src", final_stage: null, field_map: { statusFor: { NeedsInput: "In Progress", InReview: "In Review" } },
+      run_number: 1, branch: "factory/pbi-583-r1", pr_number: 7, pr_url: "https://github.com/o/r/pull/7", repo_url: "https://github.com/o/r",
+    };
+    const pool = { query: async (sql: string) => ({ rows: sql.includes("from item i") ? [row] : [] }) };
+    const deps = { pool: pool as never, backlogFor: () => board, repoHost: {} as RepoHost };
+    await mirror(deps, "item-1", "NeedsInput", "taken_off_board", { eventId: "e1", seq: "1", question: "Put it back?" });
+    assert.equal(calls.length, 0, calls.join("; "));
+    // A move into NeedsInput by any other event still sets the status, so the skip is this event's alone.
+    await mirror(deps, "item-1", "NeedsInput", "blocked", { eventId: "e2", seq: "2" });
+    assert.ok(calls.includes("setStatus(583, In Progress)"));
   });
 });

@@ -109,7 +109,9 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
       console.error(`board mirroring: recording ${what} failed for item ${itemId}, row ${e.seq}, though the call itself took place:`, err);
     }
   };
-  const status = mirroredStatus(row.field_map, to, row.final_stage);
+  // PBI 583: an item moves through `taken_off_board` because a person took its issue off the project, so a status call
+  // can't find it there. It would fail on each retry and hold up the item's later board rows, so the move sets none.
+  const status = event === "taken_off_board" ? null : mirroredStatus(row.field_map, to, row.final_stage);
   if (status) await attempt("setStatus", () => board.setStatus(id, status));
   if (to === "InProgress") await attempt("claim", () => board.claim(id));
   if (event === "pr_opened" && row.pr_url) await attempt("linkPr", () => board.linkPr(id, row.pr_url!));

@@ -1276,6 +1276,31 @@ describe("cell API", dbTest, () => {
     assert.equal((await go("GET", "/context")).body.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "claim 3");
   });
 
+  test("a wait taken up after the pending-CI question still names the answer its commit was briefed with (#1102)", async () => {
+    const cell = await claimed("green");
+    await answer(cell.itemId);
+    // Dated before the poller's answer below, as a real one would be.
+    await db.pool.query("update question set answered_at = '2026-12-20T12:30:00Z' where item_id = $1", [cell.itemId]);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    const as = (n: { runId: string; generation: number }) => (method: string, route: string, body?: unknown) => send(n.runId, runToken(secret, n.runId, n.generation), method, route, body);
+    let go = as(cell);
+    // Claim 1: Green's agent is briefed with the answer, pushes f1x0001 and stops while CI on it runs.
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2026-12-20T12:30:00Z", ciPending: { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" }, message: "CI is still running" });
+    // Claim 2: no agent runs, the wait reaches the cap, and Green asks the pending-CI question.
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!);
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "failed", message: "CI on f1x0001 stayed pending" });
+    await go("POST", "/transition", { event: "blocked", question: { kind: "needs_input", body: "CI on f1x0001 stayed pending", pendingCi: { stageId: "green", sha: "f1x0001" } } });
+    // The poller answers it once CI passed.
+    await db.pool.query("update question set answer = 'CI passed on f1x0001.', decision = 'answer', answered_at = now() where item_id = $1 and answer is null", [cell.itemId]);
+    await db.pool.query("update item set state = 'Queued' where id = $1", [cell.itemId]);
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-c", at)))!);
+    const ctx = (await go("GET", "/context")).body;
+    assert.equal(ctx.ciWait.sha, "f1x0001");
+    assert.equal(ctx.ciWait.answeredAt, "2026-12-20T12:30:00.000Z", "claim 3's wait");
+  });
+
   test("the poller's own answer doesn't replace the owner's unused one (#1102)", async () => {
     const cell = await claimed("green");
     await db.pool.query(

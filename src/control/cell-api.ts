@@ -776,24 +776,29 @@ const routes: Record<string, Route> = {
       x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
     // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
-    const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean }>(
-      `select s.stage_id, s.attempt, s.status, s.answered_at,
-         exists (select from event e where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
-                   and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as ci_pending
-       from stage_run s where s.run_id = $1`,
+    const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
+      `select s.stage_id, s.attempt, s.status, s.answered_at, p.at is not null as ci_pending, p.sha as ci_pending_sha
+       from stage_run s
+       left join lateral (select e.at, e.payload->>'sha' as sha from event e
+                          where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+                            and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at
+                          order by e.at desc limit 1) p on true
+       where s.run_id = $1`,
       [run.run_id, run.item_id],
-    )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null, ciPending: a.ci_pending }));
+    )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null,
+      ciPending: a.ci_pending, ciPendingSha: a.ci_pending_sha }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
-    const ciWait = l?.status === "stopped" && l.ci_wait
+    const pendingWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
-        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}),
-        // #1102: the answer the attempt that pushed the waited commit was briefed with, so the claim that takes the
-        // wait up and passes counts it used, as answerForBrief does. A claim that only waited on CI and stopped with it
-        // still running briefed no agent, so the wait steps back over such attempts to the one that pushed.
-        ...((() => { const at = waitAnsweredAt(runAttempts, run.next_stage!); return at ? { answeredAt: at } : {}; })()) } : await answeredWait(c, run);
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+    // #1102: the answer an attempt that stopped on the waited commit was briefed with, so the claim that takes the wait
+    // up and passes counts it used, as answerForBrief does. Found by commit, so it holds both for a wait a CI-only claim
+    // handed on and for one taken up again after the answer to the pending-CI question.
+    const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
+    const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.

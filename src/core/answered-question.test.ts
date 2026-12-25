@@ -77,10 +77,11 @@ test("a briefed attempt stopped for another reason keeps the answer when a later
   assert.equal(answerForBrief(qs, [a("stopped", "2026-12-20T10:15:00Z", "green", 1), a("passed", null, "green", 2)])?.answer, "This one.");
 });
 
-test("a CI wait names the answer of the attempt that pushed, past attempts that only took the wait up", () => {
-  const pending = (attempt: number, answeredAt: string | null = null): RunAttempt => ({ stageId: "green", attempt, status: "stopped", answeredAt, ciPending: true });
-  assert.equal(waitAnsweredAt([pending(1, "2026-12-20T10:15:00Z"), pending(2), pending(3)], "green"), "2026-12-20T10:15:00.000Z");
-  assert.equal(waitAnsweredAt([pending(1), pending(2)], "green"), undefined, "the pushing attempt carried no answer");
-  assert.equal(waitAnsweredAt([pending(1, "2026-12-20T10:15:00Z"), a("failed", null, "green", 2), pending(3)], "green"), undefined, "an attempt that ran in between ends the step back");
-  assert.equal(waitAnsweredAt([pending(1, "2026-12-20T10:15:00Z")], "address"), undefined, "another stage's attempts don't count");
+test("a CI wait names the answer of an attempt that stopped on its commit, past attempts that only took the wait up", () => {
+  const pending = (attempt: number, sha: string, answeredAt: string | null = null): RunAttempt => ({ stageId: "green", attempt, status: "stopped", answeredAt, ciPending: true, ciPendingSha: sha });
+  assert.equal(waitAnsweredAt([pending(1, "f1", "2026-12-20T10:15:00Z"), pending(2, "f1"), pending(3, "f1")], "green", "f1"), "2026-12-20T10:15:00.000Z");
+  assert.equal(waitAnsweredAt([pending(1, "f1"), pending(2, "f1")], "green", "f1"), undefined, "the pushing attempt carried no answer");
+  assert.equal(waitAnsweredAt([pending(1, "f1", "2026-12-20T10:15:00Z"), a("failed", null, "green", 2), pending(3, "f2")], "green", "f2"), undefined, "a wait on another commit doesn't count");
+  assert.equal(waitAnsweredAt([pending(1, "f1", "2026-12-20T10:15:00Z"), a("failed", null, "green", 2)], "green", "f1"), "2026-12-20T10:15:00.000Z", "a capped wait taken up again after the pending-CI question");
+  assert.equal(waitAnsweredAt([pending(1, "f1", "2026-12-20T10:15:00Z")], "address", "f1"), undefined, "another stage's attempts don't count");
 });

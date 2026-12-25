@@ -29,6 +29,8 @@ export type RunAttempt = {
   answeredAt?: string | null;
   /** The attempt ended its claim while CI on the commit it pushed was still running (its ci_pending transition). */
   ciPending?: boolean;
+  /** The commit its ci_pending transition named, when it has one. */
+  ciPendingSha?: string | null;
 };
 
 /** The question and the owner's answer a claim's agent is briefed with, and when the owner answered. */
@@ -57,17 +59,16 @@ export function answerForBrief(questions: RunQuestion[], attempts: RunAttempt[])
 }
 
 /**
- * The answer's time a CI wait at `stageId` names: that of the attempt whose push it waits on. The wait's last attempt
- * may be one that only took the wait up and stopped with CI still running, which briefed no agent, so this steps back
- * over such attempts to the first one with an answer. Undefined when the attempt that pushed carried none.
+ * The answer's time a CI wait at `stageId` on commit `sha` names: that of the newest attempt at the stage that stopped
+ * while CI on that same commit was running and whose brief carried an answer. The attempt that pushed the commit may be
+ * followed by ones that only took the wait up, which briefed no agent, or the wait may come back through the answer to
+ * the pending-CI question; matching by commit covers both. Undefined when no attempt that stopped on it carried one.
  */
-export function waitAnsweredAt(attempts: RunAttempt[], stageId: string): string | undefined {
-  const mine = attempts.filter((a) => a.stageId === stageId).sort((a, b) => b.attempt - a.attempt);
-  for (const a of mine) {
-    if (a.status !== "stopped" || !a.ciPending) return undefined;
-    if (a.answeredAt) return new Date(a.answeredAt).toISOString();
-  }
-  return undefined;
+export function waitAnsweredAt(attempts: RunAttempt[], stageId: string, sha: string): string | undefined {
+  const briefed = attempts
+    .filter((a) => a.stageId === stageId && a.status === "stopped" && a.ciPendingSha === sha && a.answeredAt)
+    .sort((a, b) => b.attempt - a.attempt)[0];
+  return briefed ? new Date(briefed.answeredAt!).toISOString() : undefined;
 }
 
 /** The section of an agent's brief that carries the question and the owner's answer. */

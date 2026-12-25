@@ -19,6 +19,8 @@ import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../co
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { summaryOf } from "./pr-body.ts";
+import { checkLiveEvidenceFindable } from "./live-evidence-check.ts";
+import { describeCheck, parseLiveEvidence } from "../core/live-evidence-reading.ts";
 import { criterionChangeQuestion } from "./criterion-change.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from "../config/sop.ts";
@@ -1323,7 +1325,15 @@ export async function checkDefinitionOfDone(d: {
     const section = c.run ? null : prBodySection(c.text);
     if (section === null) continue;
     const held = d.prBody === undefined ? null : hasSection(d.prBody, section);
-    if (held === true) continue;
+    if (held === true && !isLiveEvidence(section)) continue;
+    if (held === true) {
+      // #1139: the section is read as the factory will read it after merge, and fails when it can't find what it reads.
+      const { problem } = await checkLiveEvidenceFindable({ dir, body: d.prBody! });
+      if (problem === null) continue;
+      rest.splice(rest.indexOf(c), 1);
+      verdicts.push({ index: c.index, criterion: c.text, status: "failed", reason: `The PR body's "${section}" section names evidence the factory can't find. ${problem}` });
+      continue;
+    }
     rest.splice(rest.indexOf(c), 1);
     verdicts.push(held === null
       ? { index: c.index, criterion: c.text, status: "passed", reason: `The cell holds no PR body yet, so Open PR checks this line against the "${section}" section of the body it writes.` }
@@ -1417,6 +1427,21 @@ export function prBodySection(line: string): string | null {
 export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
 // #980: the worker prints this as it starts, the live evidence that address runs the PR addresser on a carried line.
 export const CARRIED_DOD_LINE = "worker: an address attempt that carries a failed Definition of Done line runs the PR addresser on it, and passes only once the line holds at its head (#980)";
+
+/** #1139: whether a section the Definition of Done requires is the "Live evidence" one the factory reads after merge. */
+const isLiveEvidence = (section: string) => section.trim().toLowerCase() === "live evidence";
+
+/**
+ * #1139: for the judge, the check the factory will wait for after merge, in the words Floor uses for it, as the PR
+ * body's "Live evidence" section names it. Empty when the section names nothing the factory reads.
+ */
+export function liveEvidenceNote(body: string): string {
+  const e = parseLiveEvidence(body);
+  return e === null ? "" : [
+    `After the PR merges, the factory reads the "Live evidence" section and waits for ${describeCheck(e)}.`,
+    "Floor names the check in those words. Judge whether that check proves the change in the running factory.",
+  ].join(" ");
+}
 
 /** #1075: whether a Definition of Done line is about the PR body, judging the body the PR opens with, not the branch. */
 export const aboutBody = (c: Criterion): boolean => !c.run && prBodySection(c.text) !== null;
@@ -2110,6 +2135,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           // PBI 960: a line about the PR body is judged on the body the cell will open the PR with.
           prBody !== undefined && judged.some((c) => prBodySection(c.text) !== null)
             ? `The summary part of the PR body, as the cell will open the PR with it:\n\n${fenced(prBody, "markdown")}` : "",
+          // #1139: the judge sees what the factory will wait for after merge.
+          prBody !== undefined && judged.some((c) => isLiveEvidence(prBodySection(c.text) ?? "")) ? liveEvidenceNote(prBody) : "",
           "The lines to judge, one JSON line each:",
           judged.map((c) => JSON.stringify({ index: c.index, criterion: c.text })).join("\n"),
           // PBI 382: the second ask about a failed line names what the judge answered the first time.

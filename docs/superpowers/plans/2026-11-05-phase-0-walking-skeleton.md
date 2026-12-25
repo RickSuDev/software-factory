@@ -1951,6 +1951,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
   A step that sets its own limit keeps it,
   and a step that never ends still fails after 60 seconds, saying it timed out.
+  `elapsedGuard` in `src/bdd/elapsed-guard.ts`, run by `src/bdd/elapsed-guard.test.ts` over the repo (#783),
+  fails on a step in a `.feature` file that bounds elapsed time, such as "in under 1.5 seconds",
+  and on a line of a step definition under `features/steps/` that asserts a `Date.now()` or `performance.now()` difference against a limit,
+  inline or through a name the difference was kept in.
+  Each finding names the file and the line and suggests fake timers, or a count of the work in flight, in place of the limit.
+  `src/bdd/elapsed-guard-allowlist.json` maps each file that held such checks before the guard to its count,
+  and a file that holds more than its count fails the guard.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -6242,6 +6249,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.
+    #728's scenarios show this by count, not by clock (#783):
+    their fake repo host holds every read of CI open until a step releases it,
+    and a step checks it held a read for each waiting commit before it released any.
     A read that fails leaves only the items on its commit claimable.
     Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
@@ -6677,6 +6687,21 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   It says the standby made no retry of the worker lock, or that it retried it and took it, or that it retried it and never took it.
   #798's @ac-2 scenario runs the takeover scenario through `bdd:repeat` as a scenario CI selects, beside the rest of the suite,
   3 times since #681, which lets no scenario CI runs repeat one of the suite's own more than 3 times.
+  #812 has the check in #157's scenario "Three workers started together leave exactly one working" wait for the winner's cell.
+  The winner is the worker that took the worker lock.
+  It used to count the cells at once, and until #1009 the fake clock didn't wait for a worker's first scheduler tick,
+  so on a slow CI runner the winner could still be waiting on Postgres when the count ran.
+  #1009's `clock.hold` closed that race.
+  The check guards it again for a first tick the clock doesn't hold:
+  it first waits in real time, for up to 30 seconds, until the worker holding the worker lock has ended a scheduler tick,
+  because moving the fake clocks on doesn't hurry a tick waiting on Postgres.
+  Then it moves the workers' fake clocks on a second at a time, for up to 30 seconds, and once it finds a cell it watches 5 seconds more,
+  so a second worker's cell a scheduler tick later still fails it.
+  It counts cells, not workers, so it fails when more than one cell started for the item, by one worker or by several, naming each worker.
+  It also fails when no cell had started by its limit, saying how long it waited, which worker held the worker lock in `pg_locks` or that none did, and whether that worker had ticked.
+  `exactlyOneCell` in `src/bdd/one-cell-check.ts` holds it, and `src/bdd/one-cell-check.test.ts` covers it.
+  #812's steps put a fault on the winner's proxy, so every answer Postgres sends it comes 1 second late.
+  Under that fault the workers tick every 3 seconds but poll and work through the outbox every 10 minutes, so each of those runs once and the scenarios stay short.
   PBI 419 makes sure no worker a scenario started keeps ticking into the next scenario in the same cucumber worker.
   A step hands each worker it starts to `startedWorker` in `features/support/started-workers.ts`,
   with a `stop` and a `halt`.
@@ -7374,6 +7399,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A named line in the worker's output since the current worker started, or a 2xx answer on the route holding the named text, comments once on the issue (key `live-evidence:<run>`) and moves the item to Done through `dod_verified`.
     Past `live_evidence_hours` without it, `run.live_evidence_overdue` holds the check, what was found and the commit, and Floor lists the item under Waiting on you with `why: "live-evidence"`.
     Open PR's Definition of Done check passes `checkDefinitionOfDone` the summary as `prBody`: a line requiring a quoted section of the PR body fails when the summary lacks it.
+    #1139: for the "Live evidence" line, `checkDefinitionOfDone` first runs `checkLiveEvidenceFindable` from `src/cell/live-evidence-check.ts` on the checkout.
+    It reads the section with `parseLiveEvidence`, now in `src/core/live-evidence-reading.ts` with `describeCheck`, so the cell loads no store code.
+    A log line under three words, a log line no tracked code file prints (outside `features/` and `*.test.*` files) as written or through `templateEmits`, or a route or answer holding a `<placeholder>` fails the line with the check's `problem`, and no judge is asked.
+    `templateEmits` lets each `${...}` value take any text, finding where a value ends by counting braces, and lets the line start or end inside the template's fixed text; the fixed text the line takes must hold at least `LOG_LINE_MIN_WORDS` words.
+    It matches with plain string search, not a generated pattern.
+    A log line also passes when a file holds it once its string's escapes, such as `\"`, are undone.
+    Otherwise the line goes to the judge, whose prompt adds `liveEvidenceNote`: the check in `describeCheck`'s words, as Floor shows it.
+    The worker prints `LIVE_EVIDENCE_FINDABLE_LINE` from `src/worker/start-lines/1139.ts` as it starts, as #1139's live evidence.
     #1075: `aboutBody` names such a line.
     Green's `checkDod` leaves every such line out, so it stores no verdict for one and its judge never sees a PR body.
     At Open PR, `splitFindings` splits the failed lines into those about the branch and those about the PR body.

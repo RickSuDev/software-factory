@@ -894,9 +894,31 @@ describe("runCell", () => {
   test("open-pr with no PR yet doesn't ask about one", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
     await h.run();
-    assert.ok(!h.routes().includes("/repo/prState"));
+    // #1202: only the passing PR review reads the PR, for a person's edit to its summary, once open-pr has opened it.
+    const routes = h.routes();
+    assert.ok(routes.indexOf("/repo/openOrUpdatePr") >= 0);
+    assert.ok(!routes.slice(0, routes.indexOf("/repo/openOrUpdatePr")).includes("/repo/prState"));
     // Opened once, then written again with the PR review's rounds.
     assert.equal(h.prs.length, 2);
+  });
+
+  test("open-pr and the passing PR review each report what they wrote the PR's description from (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    assert.equal(await h.run(), "done");
+    const written = h.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).map((c) => [c.body.stageId, c.body.prWrittenFrom.summary, c.body.prWrittenFrom.tier]);
+    assert.deepEqual(written, [["open-pr", "## Problem\n\nItem 482 asked for it.", "Low"], ["pr-review", "## Problem\n\nItem 482 asked for it.", "Low"]]);
+  });
+
+  test("the passing PR review keeps a person's edit to the summary and writes the factory's own parts again (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null,
+      body: `${edited}\n\nRefs #481\n\n## Shadow risk tier\n\n**High**. A person's edit.` });
+    assert.equal(await h.run(), "done");
+    const last = h.prs.at(-1)!.body;
+    assert.ok(last.startsWith(`${edited}\n\nRefs #482\n`), last);
+    assert.ok(!last.includes("Refs #481") && !last.includes("**High**"), last);
+    assert.ok(last.includes("**Low**"), last);
   });
 
   test("open-pr briefs its agent with the PR body's findings an earlier claim's Open PR held while it went back to Green (#1075)", async () => {

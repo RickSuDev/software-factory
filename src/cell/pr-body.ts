@@ -4,6 +4,77 @@
  */
 export const NEW_SUMMARY_KEY = "prSummary";
 
+/** Whether `body` has a Markdown heading named `section`, at any level. */
+export function hasSection(body: string, section: string): boolean {
+  const want = section.trim().toLowerCase();
+  return body.split(/\r?\n/).some((l) => {
+    const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(l.trim());
+    return m !== null && m[1]!.trim().toLowerCase() === want;
+  });
+}
+
+/** #1202: the line the factory's own parts of a PR's description start with. */
+const REFS_LINE = /^Refs #\d+[ \t]*$/m;
+
+/** #1202: the headings of the sections the factory writes itself, below the `Refs` line. */
+const FACTORY_HEADINGS = /^## (Scenarios|Scenario notes for the person who merges|Definition of Done|Shadow risk tier)[ \t]*$/m;
+
+/**
+ * #1202: the summary part of a PR's description: what comes before its first `Refs #<n>` line, trimmed. Null when it
+ * has no such line, as when a person deleted it, since the summary can't then be told from the factory's own parts.
+ */
+export function summaryPart(body: string): string | null {
+  const at = body.search(REFS_LINE);
+  return at < 0 ? null : body.slice(0, at).trim();
+}
+
+/**
+ * #1202: a new summary with any of the factory's own parts cut off: everything from its first `Refs #<n>` line, or
+ * from the first heading of a section the factory writes itself, whichever comes first. Those parts are always the
+ * factory's, so a summary can't replace them.
+ */
+export function factoryPartsOut(summary: string): string {
+  const cuts = [summary.search(REFS_LINE), summary.search(FACTORY_HEADINGS)].filter((i) => i >= 0);
+  return (cuts.length ? summary.slice(0, Math.min(...cuts)) : summary).trim();
+}
+
+/** #1202: the new summary the reply file's lines give: the last `{"prSummary":"..."}` line's, or null when none does. */
+export function newSummaryIn(lines: Record<string, unknown>[]): string | null {
+  const last = lines.findLast((l) => typeof l[NEW_SUMMARY_KEY] === "string");
+  return last ? (last[NEW_SUMMARY_KEY] as string) : null;
+}
+
+/**
+ * #1202: what fails a new summary from the PR addresser, the factory's own parts already cut off: it must start with a
+ * `## Problem` heading, close every code block it opens, and hold each section a Definition of Done line requires of
+ * the PR body. `required` gives each such section with its line. Empty when the summary passes.
+ */
+export function newSummaryFindings(summary: string, required: { section: string; criterion: string }[]): string[] {
+  const findings: string[] = [];
+  const text = summary.trim();
+  if (!/^## Problem[ \t]*(\n|$)/.test(text)) {
+    const first = text.split("\n", 1)[0]!.slice(0, 80);
+    findings.push(`The new summary must start with a \`## Problem\` heading, and it ${first ? `starts with ${JSON.stringify(first)}` : "is empty"}.`);
+  }
+  const open = blocksOf(text.split("\n")).find((b) => b.to === null);
+  if (open) findings.push(`The new summary leaves a code block open: the fence on its line ${open.from + 1} never closes.`);
+  for (const r of required) {
+    if (!hasSection(text, r.section)) findings.push(`The new summary lacks the \`## ${r.section}\` section that this Definition of Done line requires: ${r.criterion}`);
+  }
+  return findings;
+}
+
+/**
+ * #1202: the summary a PR's description is written again with. A person may have edited the summary on GitHub since
+ * the factory wrote `written`, and their edit is kept: the summary part of `onHost`, the description GitHub holds,
+ * when it differs from `written`. Without a description to read, or one whose summary can't be told apart, it's
+ * `written`.
+ */
+export function keptSummary(written: string, onHost: string | null | undefined): string {
+  const part = typeof onHost === "string" ? summaryPart(onHost) : null;
+  return part && part !== written.trim() ? part : written;
+}
+
 const ALONE = "Reply with the PR body alone, with nothing before or after it: no note to the reader and no fenced block around it.";
 
 /**
@@ -215,3 +286,10 @@ function spacing(lines: string[], i: number): "opening" | "closing" | "either" {
   if (!before && after) return "closing";
   return "either";
 }
+
+/**
+ * #1202: a review comment that asks for a change to the PR's description is rare, so the worker prints this line as
+ * main() starts, as the item's live evidence. It isn't printed as this module loads, so a process that only imports it
+ * keeps a clean stdout.
+ */
+export const DESCRIPTION_LINE = "worker: the PR addresser can write a new summary for a PR's description, and a passing PR review keeps a person's edit to the summary (#1202)";

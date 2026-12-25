@@ -3564,6 +3564,28 @@ stateDiagram-v2
 
       Each tool call denied during an address attempt goes on that attempt's record (#545).
 
+      A review comment may ask for a change to the PR's description.
+
+      The PR addresser then writes a new summary to its reply file and marks the thread fixed, with no commit.
+
+      The summary is the part of the description before the factory's <code>Refs</code> line, and the factory's own parts follow from that line on: the review rounds, the scenario table, the Definition of Done list and the shadow risk tier.
+
+      The cell checks the new summary as it checks Open PR's: it must start with <code>## Problem</code> and hold every section a <code>dod.md</code> line requires of the PR body.
+
+      Any of the factory's own parts the summary holds are cut off, so they stay the factory's.
+
+      A summary that passes goes on the PR above the factory's own parts, written from what the factory last wrote the description from,
+
+      and the thread marked fixed is resolved with no commit.
+
+      A summary that fails leaves the description as it was, and goes back to the PR addresser with the failed check in the same attempt, at most twice, before the attempt fails on it.
+
+      A write GitHub still refuses after the cell's tries fails the attempt with a message that names the write, and the thread stays open.
+
+      A passing PR review that writes the description again keeps a summary a person edited on GitHub since the factory last wrote it, and writes only the factory's own parts again.
+
+      Each attempt that writes the description records what it wrote it from, and the next claim's context hands back the newest (#1202).
+
       The webhook can't see a review's line comments,
 
       so it leaves a review with no summary to the poller.

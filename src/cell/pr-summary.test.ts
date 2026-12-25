@@ -1,0 +1,84 @@
+// #1202: the PR addresser's new summary for a PR's description, and a person's edit to the summary kept.
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { factoryPartsOut, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, summaryPart } from "./pr-body.ts";
+
+const SUMMARY = "## Problem\n\nOrders time out.\n\n## Live evidence\n\nThe worker prints `orders saved`.";
+const PARTS = "Refs #482\n\nSelf-review took 1 round.\n\n## Shadow risk tier\n\n**Medium**. Recorded only.";
+const LINE = 'The PR body\'s "Live evidence" section names one check';
+const REQUIRED = [{ section: "Live evidence", criterion: LINE }];
+
+describe("summaryPart", () => {
+  test("is what comes before the first Refs line, trimmed", () => {
+    assert.equal(summaryPart(`${SUMMARY}\n\n${PARTS}`), SUMMARY);
+  });
+
+  test("is null for a description with no Refs line", () => {
+    assert.equal(summaryPart(SUMMARY), null);
+    assert.equal(summaryPart("## Problem\n\nSee Refs #482 in the text."), null);
+  });
+});
+
+describe("factoryPartsOut", () => {
+  test("cuts a new summary at its own Refs line", () => {
+    assert.equal(factoryPartsOut(`${SUMMARY}\n\nRefs #999\n\n## Scenarios\n\n| a |`), SUMMARY);
+  });
+
+  test("cuts it at a section the factory writes, with no Refs line before it", () => {
+    assert.equal(factoryPartsOut(`${SUMMARY}\n\n## Definition of Done\n\n- [x] Everything is done`), SUMMARY);
+    assert.equal(factoryPartsOut(`${SUMMARY}\n\n## Shadow risk tier\n\n**Low**.`), SUMMARY);
+  });
+
+  test("keeps a summary that holds none of the factory's parts", () => {
+    assert.equal(factoryPartsOut(`\n${SUMMARY}\n`), SUMMARY);
+  });
+});
+
+describe("newSummaryIn", () => {
+  test("is the last line's summary", () => {
+    assert.equal(newSummaryIn([{ threadId: "PT-1", fixed: true }, { [NEW_SUMMARY_KEY]: "a" }, { [NEW_SUMMARY_KEY]: "b" }]), "b");
+  });
+
+  test("is null when no line gives one", () => {
+    assert.equal(newSummaryIn([{ threadId: "PT-1", fixed: true }, { [NEW_SUMMARY_KEY]: 3 }]), null);
+  });
+});
+
+describe("newSummaryFindings", () => {
+  test("passes a summary that starts with ## Problem and holds each required section", () => {
+    assert.deepEqual(newSummaryFindings(SUMMARY, REQUIRED), []);
+  });
+
+  test("fails one that doesn't start with ## Problem, saying it must", () => {
+    const f = newSummaryFindings("## What changes\n\nx\n\n## Live evidence\n\ny", REQUIRED);
+    assert.equal(f.length, 1);
+    assert.match(f[0]!, /must start with a `## Problem` heading/);
+    assert.match(f[0]!, /"## What changes"/);
+  });
+
+  test("fails one that lacks a required section, naming the line", () => {
+    const f = newSummaryFindings("## Problem\n\nOrders time out.", REQUIRED);
+    assert.deepEqual(f, [`The new summary lacks the \`## Live evidence\` section that this Definition of Done line requires: ${LINE}`]);
+  });
+
+  test("fails one that leaves a code block open", () => {
+    const f = newSummaryFindings(`${SUMMARY}\n\n\`\`\`ts\nconst x = 1;`, REQUIRED);
+    assert.equal(f.length, 1);
+    assert.match(f[0]!, /leaves a code block open/);
+  });
+});
+
+describe("keptSummary", () => {
+  test("keeps a person's edit of the summary on GitHub", () => {
+    const edited = "## Problem\n\nOrders time out, as support reported.";
+    assert.equal(keptSummary(SUMMARY, `${edited}\n\nRefs #481\n\n**Low**`), edited);
+  });
+
+  test("is the factory's summary when GitHub holds it unchanged, none, or one with no Refs line", () => {
+    assert.equal(keptSummary(SUMMARY, `${SUMMARY}\n\n${PARTS}`), SUMMARY);
+    assert.equal(keptSummary(SUMMARY, undefined), SUMMARY);
+    assert.equal(keptSummary(SUMMARY, null), SUMMARY);
+    assert.equal(keptSummary(SUMMARY, "## Problem\n\nall new, no refs"), SUMMARY);
+    assert.equal(keptSummary(SUMMARY, `\n\n${PARTS}`), SUMMARY);
+  });
+});

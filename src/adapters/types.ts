@@ -332,6 +332,8 @@ export interface RepoHost {
     headSha?: string | null;
     /** What `lastChangesRequestedAt` dates: the review summary or the thread comment (PBI 258). */
     lastChangesRequested?: ChangeCause | null;
+    /** #1202: the PR's description as GitHub holds it, a person's edits included, so a rewrite can keep their summary. */
+    body?: string | null;
   }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;

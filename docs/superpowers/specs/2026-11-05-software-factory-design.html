@@ -4796,6 +4796,16 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
+    No scenario or step definition asserts elapsed time (#783),
+
+    since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
+
+    A scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
+
+    A guard among the unit tests reads every feature file and step definition and names each such check by file and line.
+
+    Files that held such checks before the guard are on its allowlist, each with its count, so none can gain another.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,

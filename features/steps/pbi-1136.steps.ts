@@ -374,18 +374,25 @@ function distinct(world: object, a: string, b: string): void {
 
 // ---- Givens ----
 
+/** Adds a practice scenario, asserting no other one already has its name, since one() looks up a practice's records by name. */
+function addPractice(world: object, p: Practice): void {
+  const { practices } = ctx(world);
+  assert.ok(!practices.some((q) => q.name === p.name), `a practice scenario named "${p.name}" is already set up`);
+  practices.push(p);
+}
+
 const signedOff = (name: string, more: Partial<Practice> = {}): Practice => ({ name, changes: [], ...more });
 
 Given("a practice scenario {string} whose signed-off run the cell engine runs", function (name: string) {
-  ctx(this).practices.push(signedOff(name));
+  addPractice(this, signedOff(name));
 });
 
 Given("a practice scenario {string} whose signed-off run the cell engine runs, and which then fails on its last step", function (name: string) {
-  ctx(this).practices.push(signedOff(name, { fails: true }));
+  addPractice(this, signedOff(name, { fails: true }));
 });
 
 Given("three practice scenarios whose signed-off runs the cell engine runs", function () {
-  for (const n of ["First of three", "Second of three", "Third of three"]) ctx(this).practices.push(signedOff(n));
+  for (const n of ["First of three", "Second of three", "Third of three"]) addPractice(this, signedOff(n));
 });
 
 const CHANGE_ROWS: [RegExp, (m: RegExpMatchArray) => Change][] = [
@@ -404,36 +411,36 @@ Given(
       }
       throw new Error(`no practice change reads "${row.change}"`);
     });
-    ctx(this).practices.push(signedOff(name, { changes }));
+    addPractice(this, signedOff(name, { changes }));
   },
 );
 
 Given("a practice scenario {string} whose signed-off run the cell engine runs, and which records its checkout when it begins", function (name: string) {
-  ctx(this).practices.push(signedOff(name, { records: "checkout" }));
+  addPractice(this, signedOff(name, { records: "checkout" }));
 });
 
 Given("a practice scenario {string} whose signed-off run the cell engine runs, and which records its origin when it begins", function (name: string) {
-  ctx(this).practices.push(signedOff(name, { records: "origin" }));
+  addPractice(this, signedOff(name, { records: "origin" }));
 });
 
 Given(
   "a practice scenario {string} whose signed-off run the cell engine runs, and which then pushes a commit to the run's branch and pushes the new branch {string} to its origin",
   function (name: string, branch: string) {
-    ctx(this).practices.push(signedOff(name, { changes: [{ kind: "push-commit" }, { kind: "push-branch", branch }] }));
+    addPractice(this, signedOff(name, { changes: [{ kind: "push-commit" }, { kind: "push-branch", branch }] }));
   },
 );
 
 Given(
   "a practice scenario {string} whose signed-off run the cell engine runs, and which then commits a new file {string}, creates the branch {string} and fails on its last step",
   function (name: string, file: string, branch: string) {
-    ctx(this).practices.push(signedOff(name, { changes: [{ kind: "commit-file", file }, { kind: "branch", branch }], fails: true }));
+    addPractice(this, signedOff(name, { changes: [{ kind: "commit-file", file }, { kind: "branch", branch }], fails: true }));
   },
 );
 
 Given(
   "a practice scenario {string} whose run resumes at Green, whose Green agent makes one commit, and which goes on to open its PR",
   function (name: string) {
-    ctx(this).practices.push({ name, green: true, changes: [] });
+    addPractice(this, { name, green: true, changes: [] });
   },
 );
 

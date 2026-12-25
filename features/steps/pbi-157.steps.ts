@@ -183,7 +183,7 @@ export async function startProxy(url: string, tap?: Tap): Promise<Proxy> {
     if (stalled) held.push([to, b]);
     else if (answers && lagMs > 0) {
       const due = Date.now() + lagMs;
-      lagged = lagged.then(() => sleep(due - Date.now())).then(() => void (to.destroyed || to.write(b)));
+      lagged = lagged.then(() => new Promise((resolve) => setTimeout(resolve, due - Date.now()))).then(() => void (to.destroyed || to.write(b)));
     } else if (!to.destroyed) to.write(b);
   };
   const server = net.createServer((client) => {

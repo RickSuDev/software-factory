@@ -27,6 +27,7 @@ import type { FakeClock } from "../../src/clock.ts";
 import type { Supervisor, SupervisedRun } from "../../src/worker/restart.ts";
 import { LOCK_CHECK_MS, WORKER_LOCK_KEY } from "../../src/worker/main.ts";
 import { startedWorker } from "../support/started-workers.ts";
+import { LEAST_LIMIT_MS, tryWaitFor, waitFor, waitForSettled } from "../../src/testing/wait.ts";
 import { clockStats, pass, passWithin, workerClock } from "../support/worker-clocks.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
@@ -88,12 +89,17 @@ export async function pass377(world: object, ms: number): Promise<void> {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const bounded = (p: Promise<unknown> | undefined, ms = 10_000) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(ms)]);
+/** Waits through the shared wait helper for `p` to settle, and goes on, however it settled, once its limit passes. */
+async function bounded(p: Promise<unknown> | undefined, what: string): Promise<void> {
+  try {
+    await waitForSettled(what, p);
+  } catch {
+    // A stop that never ends is left behind: the hook goes on to end the rest.
+  }
+}
 
 /** The real time a step waits for something the fake clock bounds, before it gives up on a hung run. */
 const GUARD_MS = 180_000;
-/** How long a step waits, in real time, for a worker to exit once its lock connection is gone. */
-const EXIT_WITHIN_MS = 15_000;
 /** How often the second worker, a standby, tries for the worker lock again. */
 const STANDBY_RETRY_MS = 200;
 /** One chunk of PBI 396's fake clocks, which a time read on them can be late by. */
@@ -117,23 +123,6 @@ const polls = async (world: object) => (await board(world)).calls.filter((call) 
 const cells = (world: object) => p17(world).started.length;
 const restarts = (c: Ctx) => Math.max(c.starts.length - 1, 0);
 const lockHeld = async (world: object) => (await lockSessions(single(world).app)).length > 0;
-
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms: number): Promise<void> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
-    await sleep(25);
-  }
-}
-
-async function within(ms: number, ok: () => boolean | Promise<boolean>): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    if (Date.now() >= end) return false;
-    await sleep(25);
-  }
-  return true;
-}
 
 function fmt(ms: number): string {
   return ms >= 60_000 ? `${(ms / 60_000).toFixed(2)} minutes` : `${(ms / 1000).toFixed(1)} seconds`;
@@ -202,7 +191,7 @@ async function startResource(world: object): Promise<void> {
   const sup = c.supervisor;
   // Halting it closes the worker's proxy, which cuts every connection, so no worker it started can work on (PBI 419).
   startedWorker(world, { name: "the worker resource", stop: () => sup.stop(), halt: () => s.proxy.close() });
-  await until("the worker resource starts the worker", () => c.starts.length > 0, 30_000);
+  await waitFor("the worker resource starts the worker", () => c.starts.length > 0);
 }
 
 const current = (c: Ctx) => c.starts.at(-1);
@@ -210,7 +199,7 @@ const current = (c: Ctx) => c.starts.at(-1);
 /**
  * The nth exit, or with no `nth` the exit of the worker started last. A worker winds down on its own clock once it has
  * heard its lock connection close, so the fake clocks move on while the step waits, up to two lock checks, and real time
- * up to EXIT_WITHIN_MS.
+ * up to the shared wait helper's 60 seconds.
  */
 async function lastExit(world: object, nth?: number): Promise<{ start: Start; index: number }> {
   const c = ctx(world);
@@ -219,7 +208,7 @@ async function lastExit(world: object, nth?: number): Promise<{ start: Start; in
   const exited = () => nth === undefined
     ? c.starts[index]?.exitAt !== undefined
     : c.starts.filter((s) => s.exitAt !== undefined).length >= nth;
-  await passWithin(world, EXIT_WITHIN_MS, exited, LOCK_CHECK_MS * 2);
+  await passWithin(world, exited, { fakeMs: LOCK_CHECK_MS * 2 }, "the worker exits");
   if (nth === undefined) {
     const start = c.starts[index];
     assert.ok(start?.exitAt !== undefined, `the worker never exited: ${history(c)}`);
@@ -235,7 +224,7 @@ async function startedAgainWithin(world: object, s: number, exit: { start: Start
   const c = ctx(world);
   const exitAt = exit.start.exitAt!;
   const left = Math.max(s * 1_000 - (now(world) - exitAt), 0);
-  await passWithin(world, GUARD_MS, () => c.starts.length > exit.index + 1, left);
+  await passWithin(world, () => c.starts.length > exit.index + 1, { limitMs: GUARD_MS, fakeMs: left });
   const next = c.starts[exit.index + 1];
   assert.ok(next, `the worker wasn't started again within ${s} seconds of its exit with code ${exit.start.code}: ${history(c)}`);
   assert.ok(next.at - exitAt <= s * 1_000 + SLACK_MS, `the worker was started again ${fmt(next.at - exitAt)} after its exit, not within ${s} seconds: ${history(c)}`);
@@ -248,8 +237,8 @@ async function endLock(world: object): Promise<void> {
   const pids = await lockSessions(s.app);
   assert.ok(pids.length, `the worker held no advisory lock when its lock connection was to be ended: ${history(ctx(world))}`);
   await terminate(pids);
-  await until("Postgres no longer lists the worker's lock session", async () =>
-    !(await need().pool.query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount, 10_000);
+  await waitFor("Postgres no longer lists the worker's lock session", async () =>
+    !(await need().pool.query("select 1 from pg_stat_activity where pid = any($1::int[])", [pids])).rowCount);
 }
 
 /** Takes the database down at the worker's proxy: no new connection, and every open one cut. */
@@ -260,11 +249,13 @@ function down(world: object): void {
 }
 
 /**
- * What a new connection through the worker's proxy meets within `ms` real milliseconds: a database that answers a query,
- * one that refuses the connection, or one that stays silent, so a step that takes the database down or brings it back
- * can check it did.
+ * What a new connection through the worker's proxy meets: a database that answers a query, one that refuses the
+ * connection, or one that stays silent, so a step that takes the database down or brings it back can check it did.
+ * With no `silentForMs`, it waits through the shared wait helper for an answer or a refusal, and says "silent" once the
+ * helper's limit passes. Given `silentForMs`, it says what the connection met by then, so a step can check the database
+ * stayed silent that long.
  */
-async function probe(world: object, ms = 10_000): Promise<"answered" | "refused" | "silent"> {
+async function probe(world: object, silentForMs?: number): Promise<"answered" | "refused" | "silent"> {
   const client = new pg.Client({ connectionString: proxied(await dbUrl(), single(world).proxy.port, "pbi-377 probe") });
   client.on("error", () => {});
   const asked = (async () => {
@@ -276,8 +267,12 @@ async function probe(world: object, ms = 10_000): Promise<"answered" | "refused"
       return "refused" as const;
     }
   })();
+  let met: "answered" | "refused" | undefined;
+  void asked.then((m) => void (met = m));
   try {
-    return await Promise.race([asked, sleep(ms).then(() => "silent" as const)]);
+    if (silentForMs !== undefined) await sleep(silentForMs);
+    else await tryWaitFor("a connection through the worker's proxy is answered or refused", () => met !== undefined);
+    return met ?? "silent";
   } finally {
     void client.end().catch(() => {});
   }
@@ -343,12 +338,12 @@ After({ tags: "(@pbi-377 and not @local) or (@pbi-944 and @ac-3)", ...long }, as
 async function endResource(world: object): Promise<void> {
   const c = ctx(world);
   // Before PBI 157's hook, which runs after this one, stops the worker it knows and closes its pool.
-  await bounded(c.supervisor?.stop());
-  for (const s of c.starts) await bounded(s.run?.stop(), 2_000);
+  await bounded(c.supervisor?.stop(), "the worker resource stops");
+  for (const s of c.starts) await bounded(s.run?.stop(), "a worker the resource started stops");
   if (c.second) {
-    await bounded(c.second.running?.stop());
+    await bounded(c.second.running?.stop(), "the second worker stops");
     await c.second.proxy.close();
-    await bounded(c.second.pool.end());
+    await bounded(c.second.pool.end(), "the second worker's pool ends");
   }
 }
 
@@ -359,11 +354,11 @@ Given("the worker resource is running under `aspire run` and holds the worker lo
   await startResource(this);
   if (c.missing) return;
   const first = c.starts[0];
-  await until("the worker started", () => first.run !== undefined || first.exitAt !== undefined, 30_000);
+  await waitFor("the worker started", () => first.run !== undefined || first.exitAt !== undefined);
   assert.ok(first.run, `the worker failed to start: ${String(first.error)}`);
-  await passWithin(this, 60_000, () => lockHeld(this), 60_000);
+  await passWithin(this, () => lockHeld(this), { fakeMs: 60_000 });
   assert.ok(await lockHeld(this), "the worker resource's worker never took the worker lock");
-  await passWithin(this, 60_000, () => (first.run!.runs.get("scheduler tick") ?? 0) >= 1, 60_000);
+  await passWithin(this, () => (first.run!.runs.get("scheduler tick") ?? 0) >= 1, { fakeMs: 60_000 });
 });
 
 Given("the worker resource is running under `aspire run` and has polled the board once", long, async function () {
@@ -371,9 +366,9 @@ Given("the worker resource is running under `aspire run` and has polled the boar
   await startResource(this);
   if (c.missing) return;
   const first = c.starts[0];
-  await until("the worker started", () => first.run !== undefined || first.exitAt !== undefined, 30_000);
+  await waitFor("the worker started", () => first.run !== undefined || first.exitAt !== undefined);
   assert.ok(first.run, `the worker failed to start: ${String(first.error)}`);
-  await passWithin(this, 60_000, async () => (await polls(this)) >= 1, 60_000);
+  await passWithin(this, async () => (await polls(this)) >= 1, { fakeMs: 60_000 });
   assert.ok((await polls(this)) >= 1, "the worker resource's worker never polled the board");
 });
 
@@ -407,7 +402,7 @@ Given("a second worker is running beside it as a standby", long, async function 
     lockRetryMs: STANDBY_RETRY_MS,
   });
   handOver(this, "the second worker", () => second.running, own);
-  await until("the second worker stands by", () => log.lines.some((l) => /stand(s|ing)? by/i.test(l)), 30_000);
+  await waitFor("the second worker stands by", () => log.lines.some((l) => /stand(s|ing)? by/i.test(l)));
 });
 
 Given("the database refuses every connection", long, async function () {
@@ -420,7 +415,7 @@ Given("the database went down and the worker has been started again {int} times"
   down(this);
   // As long as a worker that backs off up to 5 minutes takes for n starts, and more.
   // The nth start has failed too, so the worker is waiting again when the database comes back.
-  const ok = await passWithin(this, GUARD_MS, () => restarts(c) >= n && current(c)?.exitAt !== undefined, (n + 2) * 5 * 60_000);
+  const ok = await passWithin(this, () => restarts(c) >= n && current(c)?.exitAt !== undefined, { limitMs: GUARD_MS, fakeMs: (n + 2) * 5 * 60_000 });
   assert.ok(ok, `the database went down, and the worker was started again ${restarts(c)} times, not ${n}, and then exited: ${history(c)}`);
 });
 
@@ -434,7 +429,7 @@ Given("the database came back and the worker has held the worker lock for {int} 
   const c = ctx(this);
   c.intervals = { tickMs: undefined, outboxMs: undefined };
   single(this).proxy.accept();
-  const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && current(c)?.exitAt === undefined, 10 * 60_000);
+  const took = await passWithin(this, async () => (await lockHeld(this)) && current(c)?.exitAt === undefined, { limitMs: GUARD_MS, fakeMs: 10 * 60_000 });
   assert.ok(took, `the database came back, and no worker took the worker lock within 10 minutes: ${history(c)}`);
   await pass(this, m * 60_000);
   assert.ok(await lockHeld(this), `the worker didn't hold the worker lock ${m} minutes after the database came back: ${history(c)}`);
@@ -444,7 +439,7 @@ Given("the database came back and the worker has held the worker lock for {int} 
 Given("the database went down and the worker is waiting to be started again", long, async function () {
   const c = ctx(this);
   down(this);
-  const exited = await within(EXIT_WITHIN_MS, () => current(c)?.exitAt !== undefined);
+  const exited = await tryWaitFor("the worker exits", () => current(c)?.exitAt !== undefined);
   assert.ok(exited, `the database went down, and the worker didn't exit: ${history(c)}`);
 });
 
@@ -454,13 +449,11 @@ When("the database stops answering for longer than the worker's lock check allow
   const p = single(this).proxy;
   p.stall();
   // A connection opened now gets no answer either, for as long as the stall lasts.
-  const silent = probe(this, LOCK_CHECK_MS * 2 + 1_000);
   // A fake clock fires its timers one after another, so a tick stuck on the stalled database would hold back the lock
   // check behind it, and the fake clock stands still here. The stall lasts longer, in real time, than the lock check's
   // query may take, and then the connections it held end, as a timeout ends them. Connections opened from here on stay
   // held until the database answers again.
-  await sleep(LOCK_CHECK_MS * 2 + 1_000);
-  const met = await silent;
+  const met = await probe(this, LOCK_CHECK_MS * 2 + 1_000);
   p.cut();
   assert.equal(met, "silent", `the stalled database didn't stay silent for longer than the lock check allows: a connection through it was ${met}`);
 });
@@ -484,7 +477,7 @@ When("the started worker has run with the worker lock for {int} minutes", long, 
   assert.ok(started && started.exitAt === undefined, `no started worker is running: ${history(c)}`);
   // The started worker takes the lock on the real clock, with no timer of its own, and a move with no timer waiting goes
   // to its end in one chunk (PBI 944), so the worker holds the lock before the 10 minutes start.
-  const took = await passWithin(this, GUARD_MS, async () => (await lockHeld(this)) && started.exitAt === undefined, 60_000);
+  const took = await passWithin(this, async () => (await lockHeld(this)) && started.exitAt === undefined, { limitMs: GUARD_MS, fakeMs: 60_000 });
   assert.ok(took, `the started worker didn't take the worker lock within a minute: ${history(c)}`);
   const from = Date.now();
   const before = clockStats(this).fired;
@@ -533,7 +526,7 @@ When("the started worker's lock connection is ended by Postgres within {int} min
   assert.ok(start, "the worker resource started no worker");
   const left = m * 60_000 - (now(this) - start.at);
   // The started worker needs the lock before its lock connection can be ended.
-  await passWithin(this, GUARD_MS, () => lockHeld(this), Math.max(left - 5_000, 0));
+  await passWithin(this, () => lockHeld(this), { limitMs: GUARD_MS, fakeMs: Math.max(left - 5_000, 0) });
   assert.ok(await lockHeld(this), `the started worker didn't take the worker lock: ${history(c)}`);
   assert.ok(now(this) - start.at < m * 60_000, `the started worker didn't take the worker lock within ${m} minute of its start: ${history(c)}`);
   await endLock(this);
@@ -552,10 +545,10 @@ When("`aspire run` ends", long, async function () {
   c.endedAt = now(this);
   c.startsAtEnd = c.starts.length;
   assert.ok(c.supervisor, c.missing ?? "the worker resource was never started");
-  const stopped = await Promise.race([
-    c.supervisor.stop().then(() => "stopped", (e: unknown) => `failed: ${String(e)}`),
-    sleep(30_000).then(() => "still stopping after 30 seconds"),
-  ]);
+  let stopped = "still stopping after 60 seconds";
+  let settled = false;
+  void c.supervisor.stop().then(() => void (stopped = "stopped"), (e: unknown) => void (stopped = `failed: ${String(e)}`)).finally(() => void (settled = true));
+  await tryWaitFor("the worker resource stops", () => settled);
   assert.equal(stopped, "stopped", `the worker resource didn't stop as \`aspire run\` ended: ${stopped}`);
 });
 
@@ -576,7 +569,7 @@ Then("within {int} seconds of that second exit, the worker is started again", lo
 Then("the started worker takes the worker lock", long, async function () {
   const c = ctx(this);
   assert.ok(c.starts.length > 1, `the worker was never started again: ${history(c)}`);
-  const ok = await passWithin(this, GUARD_MS, async () => current(c)!.exitAt === undefined && (await lockHeld(this)), 60_000);
+  const ok = await passWithin(this, async () => current(c)!.exitAt === undefined && (await lockHeld(this)), { limitMs: GUARD_MS, fakeMs: 60_000 });
   assert.ok(ok, `the started worker didn't take the worker lock within a minute: ${history(c)}`);
 });
 
@@ -592,7 +585,7 @@ Then("within one scheduler tick a cell starts for item {string}", long, async fu
   // The fake second goes by in a few real milliseconds, and on a loaded machine the tick it fired may not have reached
   // the database yet. The clocks then stay where they are while that tick finishes on the real clock, so no later tick
   // can launch the cell.
-  const ok = (await passWithin(this, 30_000, launched, 1_000)) || (await within(10_000, launched));
+  const ok = (await passWithin(this, launched, { fakeMs: 1_000 })) || (await tryWaitFor(`a cell starts for item ${name}`, launched));
   await learnItems(this);
   assert.ok(ok, `no cell started for item ${name} within one scheduler tick`);
 });
@@ -601,7 +594,7 @@ Then("the started worker polls the board", long, async function () {
   const c = ctx(this);
   const start = current(c);
   assert.ok(start && c.starts.length > 1, `the worker was never started again: ${history(c)}`);
-  const ok = await passWithin(this, GUARD_MS, async () => (await polls(this)) > start.polls, 30_000);
+  const ok = await passWithin(this, async () => (await polls(this)) > start.polls, { limitMs: GUARD_MS, fakeMs: 30_000 });
   assert.ok(ok, "the started worker didn't poll the board within 30 seconds");
 });
 
@@ -609,7 +602,7 @@ Then("the second worker takes the worker lock", long, async function () {
   const c = ctx(this);
   assert.ok(c.second, "no second worker was started");
   const app = c.second.app;
-  const ok = await passWithin(this, GUARD_MS, async () => (await lockSessions(app)).length > 0, 60_000);
+  const ok = await passWithin(this, async () => (await lockSessions(app)).length > 0, { limitMs: GUARD_MS, fakeMs: 60_000 });
   assert.ok(ok, "the second worker didn't take the worker lock within a minute");
 });
 
@@ -617,7 +610,7 @@ Then("the started worker's log records that another worker holds the lock and it
   const c = ctx(this);
   const start = current(c);
   assert.ok(start && c.starts.length > 1, `the worker was never started again: ${history(c)}`);
-  const ok = await within(5_000, () => logLines(this, start.logFrom).some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l)));
+  const ok = await tryWaitFor("the started worker's log says it is standing by", () => logLines(this, start.logFrom).some((l) => /another worker holds the (worker )?lock/i.test(l) && /stand(s|ing)? by/i.test(l)));
   assert.ok(ok, `the started worker's log says nothing of standing by: ${JSON.stringify(logLines(this, start.logFrom))}`);
 });
 
@@ -626,18 +619,18 @@ Then("within {int} seconds of the second worker stopping, the started worker tak
   assert.ok(c.second?.stoppedAt !== undefined, "the second worker never stopped");
   assert.ok(c.starts.length > 1, `the worker was never started again: ${history(c)}`);
   const left = Math.max(s * 1_000 - (now(this) - c.second.stoppedAt), 0);
-  const ok = await passWithin(this, GUARD_MS, async () => current(c)!.exitAt === undefined && (await lockHeld(this)), left);
+  const ok = await passWithin(this, async () => current(c)!.exitAt === undefined && (await lockHeld(this)), { limitMs: GUARD_MS, fakeMs: left });
   assert.ok(ok, `the started worker didn't take the worker lock within ${s} seconds of the second worker stopping`);
 });
 
 Then("the started worker launches a cell for item {string}", long, async function (name: string) {
   const c = ctx(this);
   assert.ok(c.starts.length > 1, `the worker was never started again: ${history(c)}`);
-  const ok = await passWithin(this, GUARD_MS, async () => {
+  const ok = await passWithin(this, async () => {
     await rehome(this);
     const id = p17(this).items[name];
     return id !== undefined && w156(this).launched.includes(id);
-  }, 30_000);
+  }, { limitMs: GUARD_MS, fakeMs: 30_000 });
   await learnItems(this);
   assert.ok(ok, `the started worker didn't launch a cell for item ${name} within 30 seconds`);
 });
@@ -724,15 +717,15 @@ Then("the worker is started again no later than {int} minutes after the database
   const c = ctx(this);
   assert.ok(c.backAt !== undefined, "the database never came back");
   const left = Math.max(m * 60_000 - (now(this) - c.backAt), 0);
-  const ok = await passWithin(this, GUARD_MS, () => c.starts.length > c.startsAtBack!, left);
+  const ok = await passWithin(this, () => c.starts.length > c.startsAtBack!, { limitMs: GUARD_MS, fakeMs: left });
   assert.ok(ok, `the worker wasn't started again within ${m} minutes of the database coming back: ${history(c)}`);
 });
 
 Then("the wait before the next start is longer than the wait before the last one", long, async function () {
   const c = ctx(this);
   const before = c.starts.length;
-  await within(EXIT_WITHIN_MS, () => current(c)?.exitAt !== undefined);
-  await passWithin(this, GUARD_MS, () => c.starts.length > before, 6 * 60_000);
+  await tryWaitFor("the worker exits", () => current(c)?.exitAt !== undefined);
+  await passWithin(this, () => c.starts.length > before, { limitMs: GUARD_MS, fakeMs: 6 * 60_000 });
   const w = waits(c);
   assert.ok(w.length >= 2, `the worker was started again ${w.length} time(s): ${history(c)}`);
   assert.ok(w.at(-1)! > w.at(-2)!, `the wait before the next start, ${fmt(w.at(-1)!)}, wasn't longer than the one before, ${fmt(w.at(-2)!)}`);
@@ -755,7 +748,7 @@ Then("the worker's log records that it exited cleanly and won't be started again
   const c = ctx(this);
   const { start } = await lastExit(this);
   assert.equal(start.code, 0, `the worker's last exit had code ${start.code}`);
-  const ok = await within(5_000, () => logLines(this, start.logFrom).some((l) => /cleanly|code 0/i.test(l) && NOT_AGAIN.test(l)));
+  const ok = await tryWaitFor("the worker's log says it exited cleanly", () => logLines(this, start.logFrom).some((l) => /cleanly|code 0/i.test(l) && NOT_AGAIN.test(l)));
   assert.ok(ok, `the worker's log doesn't say it exited cleanly and won't be started again: ${JSON.stringify(logLines(this, start.logFrom))}`);
 });
 
@@ -763,7 +756,7 @@ Then("the worker exits with code {int}", long, async function (code: number) {
   const c = ctx(this);
   const start = current(c);
   assert.ok(start, "the worker never started");
-  await within(EXIT_WITHIN_MS, () => start.exitAt !== undefined);
+  await tryWaitFor("the worker exits", () => start.exitAt !== undefined);
   assert.ok(start.exitAt !== undefined, "the worker kept running after `aspire run` ended");
   assert.equal(start.code, code, `the worker exited with code ${start.code}: ${String(start.error)}`);
 });
@@ -778,7 +771,7 @@ Then("no worker is started after `aspire run` ended", long, async function () {
 
 Then("no worker process is left running", long, async function () {
   const c = ctx(this);
-  const ok = await within(EXIT_WITHIN_MS, () => c.starts.every((s) => s.exitAt !== undefined));
+  const ok = await tryWaitFor("every worker the resource started exits", () => c.starts.every((s) => s.exitAt !== undefined));
   assert.ok(ok, `a worker the resource started is still running: ${history(c)}`);
   if (c.second) assert.ok(c.second.stoppedAt !== undefined, "the second worker is still running");
 });
@@ -786,7 +779,7 @@ Then("no worker process is left running", long, async function () {
 Then("the worker's log records that `aspire run` ended and the worker won't be started again", long, async function () {
   const c = ctx(this);
   const from = c.starts.at(-1)?.logFrom ?? 0;
-  const ok = await within(5_000, () => logLines(this, from).some((l) => /aspire run|shut(ting)? down|stopp(ed|ing)/i.test(l) && NOT_AGAIN.test(l)));
+  const ok = await tryWaitFor("the worker's log says `aspire run` ended", () => logLines(this, from).some((l) => /aspire run|shut(ting)? down|stopp(ed|ing)/i.test(l) && NOT_AGAIN.test(l)));
   assert.ok(ok, `the worker's log doesn't say \`aspire run\` ended and the worker won't be started again: ${JSON.stringify(logLines(this, from))}`);
 });
 
@@ -867,15 +860,16 @@ async function watchLockWhile(l: Local, stopped: Promise<unknown>): Promise<void
   let done = false;
   void stopped.finally(() => void (done = true));
   try {
-    while (!done) {
+    await tryWaitFor("`aspire stop` returns", async () => {
+      if (done) return true;
       try {
         seen.push({ at: Date.now(), held: await lockHeldOn(client) });
       } catch {
         // Postgres went away with `aspire run`: the answers before this one are the last it gave.
-        return;
+        return true;
       }
-      await sleep(250);
-    }
+      return done;
+    }, { limitMs: long.timeout, between: () => sleep(250) });
   } finally {
     await client.end().catch(() => {});
   }
@@ -925,10 +919,10 @@ Given("the owner has started the factory with `aspire run`", long, async functio
   const began = Date.now();
   const start = sh(`aspire start --isolated ${APPHOST}`);
   assert.equal(start.status, 0, `\`aspire start\` failed with status ${start.status}: ${start.stderr.trim()}`);
-  l.ticked = await within(Math.max(began + FIRST_TICK_MS - Date.now(), 0), async () => {
+  l.ticked = await tryWaitFor("the worker resource's console shows its first scheduler tick", async () => {
     await sleep(2_000);
     return /first scheduler tick/.test(sh(`aspire logs worker --search "first scheduler tick" ${APPHOST}`).stdout);
-  });
+  }, { limitMs: Math.max(began + FIRST_TICK_MS - Date.now(), LEAST_LIMIT_MS) });
   const uri = findKey(describeWorker(), /^FACTORY_DB_URI$/);
   if (typeof uri === "string") l.dbUri = uri;
   assert.ok(l.ticked, "the worker resource's console never showed its first scheduler tick");
@@ -963,21 +957,24 @@ export async function endLockLocal(world: object): Promise<void> {
 /** The worker resource's console in the dashboard, as `aspire logs` reads it. */
 const workerLog = () => sh(`aspire logs worker ${APPHOST}`).stdout;
 
-/** Whether `ok` holds of the worker's console log within `ms` real milliseconds, read every 2 seconds. */
-async function logShows(ms: number, ok: (log: string) => boolean): Promise<boolean> {
-  return within(Math.max(ms, 0), async () => {
+/**
+ * Whether `ok` holds of the worker's console log within `ms` real milliseconds, and never less than the shared wait
+ * helper's 60 seconds, read every 2 seconds.
+ */
+async function logShows(what: string, ms: number, ok: (log: string) => boolean): Promise<boolean> {
+  return tryWaitFor(what, async () => {
     await sleep(2_000);
     return ok(workerLog());
-  });
+  }, { limitMs: Math.max(ms, LEAST_LIMIT_MS) });
 }
 
 const EXIT_LINE = /The worker exited with a non-zero code/;
-const START_LINE = /The worker resource waited [\d.]+ seconds, so it starts the worker again/;
+const START_LINE = /The worker resource waited ([\d.]+) seconds, so it starts the worker again/;
 
 Then("the worker's log in the dashboard records the worker's exit with a non-zero code", long, async function () {
   const l = lc(this);
   assert.ok(l.lostAt, "the worker's lock connection was never ended");
-  const ok = await logShows(60_000, (log) => EXIT_LINE.test(log));
+  const ok = await logShows("the worker's log records its exit with a non-zero code", LEAST_LIMIT_MS, (log) => EXIT_LINE.test(log));
   assert.ok(ok, "the worker's log in the dashboard never recorded the worker's exit with a non-zero code");
 });
 
@@ -987,12 +984,19 @@ Then(
   async function (s: number) {
     const l = lc(this);
     assert.ok(l.lostAt, "the worker's lock connection was never ended");
-    // The worker exits within 15 seconds of losing its lock connection, and is started again within `s` of that.
-    const ok = await logShows(l.lostAt + (s + 15) * 1_000 - Date.now(), (log) => {
+    // The wait is real time, so it never gives up before the shared helper's 60 seconds (#1211). The bound of `s` is
+    // checked against the seconds the log line itself says the resource waited, not against the clock, so a busy
+    // machine can't fail it.
+    let waited: number | undefined;
+    const ok = await logShows("the worker's log records that the worker was started again", LEAST_LIMIT_MS, (log) => {
       const exit = log.search(EXIT_LINE);
-      return exit >= 0 && START_LINE.test(log.slice(exit));
+      const m = exit >= 0 ? START_LINE.exec(log.slice(exit)) : null;
+      if (m) waited = Number(m[1]);
+      return m !== null;
     });
-    assert.ok(ok, `the worker's log in the dashboard didn't record that the worker was started again within ${s} seconds of its exit`);
+    const late = `the worker's log in the dashboard didn't record that the worker was started again within ${s} seconds of its exit`;
+    assert.ok(ok && waited !== undefined, late);
+    assert.ok(waited <= s, `${late}: it says the worker resource waited ${waited} seconds`);
     const state = workerState().state;
     assert.match(state, /running/i, `the dashboard shows the worker resource as ${state}`);
   },
@@ -1001,7 +1005,7 @@ Then(
 Then("the worker's log records that it took the worker lock", long, async function () {
   const l = lc(this);
   assert.ok(l.lostAt, "the worker's lock connection was never ended");
-  const took = await within(60_000, async () => {
+  const took = await tryWaitFor("the worker's log records that it took the worker lock again", async () => {
     await sleep(2_000);
     return (sh(`aspire logs worker ${APPHOST}`).stdout.match(/took the worker lock/gi) ?? []).length >= 2;
   });
@@ -1022,7 +1026,7 @@ When("the owner stops `aspire run`", long, async function () {
 Then("no worker process is left running on the machine", long, async function () {
   const l = lc(this);
   assert.ok(l.stoppedAt, "`aspire run` was never stopped");
-  const gone = await within(30_000, async () => {
+  const gone = await tryWaitFor("no worker process is left running", async () => {
     await sleep(1_000);
     return workerProcesses().length === 0;
   });
@@ -1056,7 +1060,7 @@ Then("the worker lock is free", long, async function () {
       `a session still held the worker lock when the factory's database last answered, ${Math.round(((l.stoppedAt ?? last.at) - last.at) / 1000)} seconds before \`aspire stop\` returned`);
     return;
   }
-  const free = await within(10_000, async () => (await workerLockHolders()).length === 0);
+  const free = await tryWaitFor("the worker lock is free", async () => (await workerLockHolders()).length === 0);
   assert.ok(free, `sessions ${JSON.stringify(await workerLockHolders())} still hold the worker lock`);
 });
 
@@ -1065,9 +1069,10 @@ Then("no worker starts in the {int} minutes after `aspire run` ended", long, asy
   assert.ok(l.stoppedAt, "`aspire run` was never stopped");
   const seen: string[] = [];
   const end = l.stoppedAt + m * 60_000;
-  while (Date.now() < end) {
+  // Watches, every 5 seconds, until the minutes are up.
+  await waitFor(`${m} minutes pass after \`aspire run\` ended`, () => {
     seen.push(...workerProcesses());
-    await sleep(5_000);
-  }
+    return Date.now() >= end;
+  }, { limitMs: Math.max(end - Date.now(), 0) + LEAST_LIMIT_MS, between: () => sleep(5_000) });
   assert.deepEqual(seen, [], "a worker process started after `aspire run` ended");
 });

@@ -17,6 +17,7 @@
 //
 // PBI 419's step file defines "the two practice scenarios run one after the other in a single cucumber worker" and
 // "{string} is reported as failed" too. Those hand a scenario of this item's to runTwoPractices and practiceResult.
+// PBI 1136's scenarios use "{string} is reported as passed" too, which hands them to its step file.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -25,19 +26,21 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { freePort } from "../../src/bdd/ports.ts";
-import { runEndCheck } from "../../src/bdd/run-end-check.ts";
+import { runEndCheck, type RunEnd } from "../../src/bdd/run-end-check.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
+import { tryWaitFor } from "../../src/testing/wait.ts";
 import { answers } from "./pbi-288.steps.ts";
 import { isPbi721, outsideStillAnswers } from "./pbi-721.steps.ts";
+import { isPbi1136, reportedPassed } from "./pbi-1136.steps.ts";
 
 const repo = process.cwd();
 export const FAKE_BFF = join(repo, "features", "fixtures", "pbi-468-bff.ts");
 const RUN_TIMEOUT_MS = 5 * 60_000;
 /** Room for the wait for a nested-run slot as well, behind other items' runs, which can hold one for minutes. */
 const innerRun = { timeout: RUN_TIMEOUT_MS + 30 * 60_000 };
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What a practice scenario does. */
 type Kind =
@@ -49,6 +52,7 @@ type Kind =
   | "fails-starting"
   | "two"
   | "waits"
+  | "stubborn-waits"
   | "comes-next";
 
 type Practice = { name: string; kind: Kind };
@@ -72,7 +76,7 @@ export type Run = {
   forced: boolean;
 };
 
-type Live = { child: ChildProcess; dir: string; out: string[]; ended: Promise<{ status: number | null; signal: string | null }> };
+type Live = { child: ChildProcess; nested: NestedRun; dir: string; out: string[]; ended: Promise<{ status: number | null; signal: string | null }> };
 
 type Ctx = {
   practices: Practice[];
@@ -84,11 +88,15 @@ type Ctx = {
   dirs: string[];
   pids: number[];
   children: ChildProcess[];
+  /** Settings another item's steps add to the environment of the BDD run `npm run bdd` starts (#1180). */
+  env?: NodeJS.ProcessEnv;
+  /** The BDD runs the scenario started, as nested runs (#661). */
+  nested: NestedRun[];
 };
 
 export function ctx(world: object): Ctx {
   const w = world as { pbi468?: Ctx };
-  w.pbi468 ??= { practices: [], dirs: [], pids: [], children: [] };
+  w.pbi468 ??= { practices: [], dirs: [], pids: [], children: [], nested: [] };
   return w.pbi468;
 }
 
@@ -107,6 +115,7 @@ After({ tags: "@pbi-468", timeout: 60_000 }, async function () {
   const c = (this as { pbi468?: Ctx }).pbi468;
   if (!c) return;
   for (const ch of c.children) if (ch.pid !== undefined && ch.exitCode === null && ch.signalCode === null) kill(ch.pid);
+  for (const n of c.nested) if (n.child.exitCode === null && n.child.signalCode === null) n.kill("SIGKILL");
   // A BFF a practice run started may outlive the run: today nothing ends a BFF of a scenario with no BFF item's tag.
   for (const r of recordsIn(c)) if (r.event === "bff") kill(r.pid);
   for (const pid of c.pids) kill(pid);
@@ -208,19 +217,20 @@ function ofRun(pid: number, records: string): boolean {
  * says the BFF let go, not that it kept it. Returns why not, or undefined when it did.
  */
 async function released(port: number, bffPid: number, records: string | undefined): Promise<string | undefined> {
-  for (let i = 0; i < 3; i++) {
-    if (await free(port)) return undefined;
-    const held = holders(port);
-    if (held.length === 0) {
-      // The holder closed between the two checks, or /proc doesn't show it: look again.
-      await sleep(200);
-      continue;
+  let why: string | undefined = "something the test can't see listens on it";
+  await tryWaitFor(`the test can tell whether port ${port} is free`, async () => {
+    if (await free(port)) {
+      why = undefined;
+      return true;
     }
+    // The holder may close between the two checks, or /proc may not show it: then the helper looks again.
+    const held = holders(port);
+    if (held.length === 0) return false;
     const ours = held.filter((pid) => pid === bffPid || (records !== undefined && ofRun(pid, records)));
-    if (ours.length > 0) return `process ${ours.join(", ")}, which the BFF's run started, still listens on it`;
-    return undefined;
-  }
-  return "something the test can't see listens on it";
+    why = ours.length > 0 ? `process ${ours.join(", ")}, which the BFF's run started, still listens on it` : undefined;
+    return true;
+  });
+  return why;
 }
 
 /** The process ids of `pid`'s children. */
@@ -355,6 +365,9 @@ function practiceText(p: Practice): string {
     case "waits":
       steps.push('Given the PBI 468 practice scenario starts a "plain" BFF', "When the PBI 468 practice scenario waits", ok);
       break;
+    case "stubborn-waits":
+      steps.push('Given the PBI 468 practice scenario starts a "stubborn" BFF', "When the PBI 468 practice scenario waits", ok);
+      break;
     case "comes-next":
       steps.push("When the PBI 468 practice scenario records the running processes", ok);
       break;
@@ -401,17 +414,18 @@ export function recordsIn(c: Ctx): Rec[] {
   return c.dirs.flatMap((d) => readRecords(join(d, "records.ndjson")));
 }
 
-/** Starts `args` from `dir` and keeps its output. */
+/**
+ * Starts `args` from `dir` and keeps its output. A BDD run is a nested suite run, so it runs through
+ * src/bdd/nested-runs.ts, with the harness's heap cap, and the steps signal it through the nested run (#661).
+ */
 function launch(c: Ctx, dir: string, args: string[], env: NodeJS.ProcessEnv): Live {
-  const child = spawn(process.execPath, args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
-  c.children.push(child);
+  const nested = startNestedRun({ command: process.execPath, args, cwd: dir, env });
+  const child = nested.child;
+  c.nested.push(nested);
   const out: string[] = [];
   for (const s of [child.stdout!, child.stderr!]) s.on("data", (b: Buffer) => out.push(b.toString()));
-  const ended = new Promise<{ status: number | null; signal: string | null }>((resolve, reject) => {
-    child.on("error", reject);
-    child.on("close", (status, signal) => resolve({ status, signal }));
-  });
-  const live = { child, dir, out, ended };
+  const ended = nested.ended.then(({ code, signal }) => ({ status: code, signal: signal as string | null }));
+  const live = { child, nested, dir, out, ended };
   c.live = live;
   return live;
 }
@@ -425,7 +439,7 @@ async function finish(c: Ctx, ms = RUN_TIMEOUT_MS): Promise<Run> {
     forced = true;
     if (live.child.pid !== undefined) {
       for (const k of childrenOf(live.child.pid)) if (!recordsIn(c).some((r) => r.event === "bff" && r.pid === k)) kill(k);
-      kill(live.child.pid);
+      live.nested.kill("SIGKILL");
     }
   }, ms);
   const { status, signal } = await live.ended;
@@ -549,6 +563,8 @@ When("{string} runs in a single cucumber worker and ends", innerRun, async funct
 });
 
 Then("{string} is reported as passed", function (name: string) {
+  // PBI 1136's scenarios use this step too, for practice scenarios of their own.
+  if (isPbi1136(this)) return reportedPassed(this, name);
   const r = practiceResult(this, name);
   assert.equal(r.verdict, "green", `"${name}" is reported ${r.verdict}${r.reason ? `: ${r.reason}` : ""}`);
 });
@@ -631,8 +647,11 @@ Given("one practice scenario fails on its last step", function () {
   setFirstKind(this, "fails");
 });
 
+// In a run whose practice scenarios wait (#1180), the first one starts a stubborn BFF and waits too.
 Given("one practice scenario's BFF keeps running when it is asked to stop", function () {
-  setFirstKind(this, "stubborn");
+  const first = ctx(this).practices[0];
+  if (first?.kind === "waits") first.kind = "stubborn-waits";
+  else setFirstKind(this, "stubborn");
 });
 
 Given("one practice scenario runs a step that times out", function () {
@@ -647,6 +666,7 @@ function startBddRun(world: object): Live {
   const env = cleanEnv();
   env.PBI468_RECORDS = records;
   env.BDD_WORKERS = String(c.workers ?? 2);
+  Object.assign(env, c.env);
   return launch(c, dir, [join(dir, "scripts", "bdd.ts"), "--format", "progress", "--force-exit", feature], env);
 }
 
@@ -655,17 +675,14 @@ const bffs = (c: Ctx) => readRecords(recordsFile(c)).filter((r): r is BffRecord 
 Given("every practice scenario's BFF answers on its port", innerRun, async function () {
   const c = ctx(this);
   const live = startBddRun(this);
-  const end = Date.now() + RUN_TIMEOUT_MS;
-  for (;;) {
+  const ended = () => live.child.exitCode !== null || live.child.signalCode !== null;
+  const up = async () => {
     const list = bffs(c);
-    if (list.length === c.practices.length) {
-      const up = await Promise.all(list.map((b) => answers(b.port)));
-      if (up.every(Boolean)) return;
-    }
-    const done = live.child.exitCode !== null || live.child.signalCode !== null;
-    assert.ok(!done && Date.now() < end, `the practice scenarios' BFFs didn't all answer: ${list.length} of ${c.practices.length} started:\n${live.out.join("").split("\n").slice(-40).join("\n")}`);
-    await sleep(250);
-  }
+    return list.length === c.practices.length && (await Promise.all(list.map((b) => answers(b.port)))).every(Boolean);
+  };
+  const ok = await tryWaitFor("every practice scenario's BFF answers on its port", async () => (await up()) || ended(), { limitMs: RUN_TIMEOUT_MS });
+  if (ok && (await up())) return;
+  assert.fail(`the practice scenarios' BFFs didn't all answer: ${bffs(c).length} of ${c.practices.length} started:\n${live.out.join("").split("\n").slice(-40).join("\n")}`);
 });
 
 When("the BDD run ends", innerRun, async function () {
@@ -679,7 +696,8 @@ When("the BDD run ends", innerRun, async function () {
 When(/^the run is sent (SIGINT|SIGTERM)$/, function (signal: NodeJS.Signals) {
   const live = ctx(this).live;
   assert.ok(live, "no BDD run is running");
-  assert.ok(live.child.kill(signal), `the run couldn't be sent ${signal}`);
+  assert.ok(live.child.exitCode === null && live.child.signalCode === null, `the run couldn't be sent ${signal}: it has ended`);
+  live.nested.kill(signal);
 });
 
 When("one cucumber worker's process is killed outright", function () {
@@ -715,9 +733,10 @@ function runBffs(world: object): BffRecord[] {
   return list;
 }
 
+// The check for leftover BFFs (src/bdd/run-end-check.ts), whose message says how the run ended and what it last printed (#1180).
 Then("no BFF process the run started is still running", function () {
-  const left = runBffs(this).filter((b) => running(b.pid));
-  assert.equal(left.length, 0, `${left.length} BFFs the run started still run: ${left.map((b) => `${b.pid} on port ${b.port}, of "${b.scenario}"`).join("; ")}`);
+  const failure = runEndCheck(runBffs(this), running, runEnd(lastRun(this)));
+  assert.equal(failure, undefined, failure ?? "");
 });
 
 Then("every port a BFF in the run listened on is free", async function () {
@@ -725,18 +744,15 @@ Then("every port a BFF in the run listened on is free", async function () {
   assert.equal(failure, undefined, failure ?? "");
 });
 
-Given("a BFF the test started itself, outside any BDD run, answering on its port", { timeout: 60_000 }, async function () {
+Given("a BFF the test started itself, outside any BDD run, answering on its port", { timeout: 2 * 60_000 }, async function () {
   const c = ctx(this);
   const port = await freePort();
   const child = spawn(process.execPath, [FAKE_BFF], { cwd: repo, env: { PATH: process.env.PATH ?? "", PORT: String(port) }, stdio: "ignore" });
   c.children.push(child);
   assert.ok(child.pid !== undefined, "the test's own BFF didn't start");
   c.outside = { child, pid: child.pid, port };
-  const end = Date.now() + 30_000;
-  while (!(await answers(port))) {
-    assert.ok(child.exitCode === null && Date.now() < end, `the test's own BFF didn't answer on port ${port}`);
-    await sleep(100);
-  }
+  const ok = await tryWaitFor(`the test's own BFF answers on port ${port}`, async () => child.exitCode !== null || (await answers(port)));
+  assert.ok(ok && child.exitCode === null, `the test's own BFF didn't answer on port ${port}`);
 });
 
 Then("the BFF the test started itself is still running and answering on its port", async function () {
@@ -754,5 +770,10 @@ Then("the BFF the test started itself is still running and answering on its port
  * the run still running, which would still hold its port, and names it (src/bdd/run-end-check.ts).
  */
 export async function portCheck(world: object): Promise<string | undefined> {
-  return runEndCheck(runBffs(world), running);
+  return runEndCheck(runBffs(world), running, runEnd(lastRun(world)));
+}
+
+/** How `run` ended and what it printed, as the check for leftover BFFs is given it. */
+export function runEnd(run: Run): RunEnd {
+  return { status: run.status, signal: run.signal, output: run.out };
 }

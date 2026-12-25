@@ -35,6 +35,7 @@ import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi437 } from "./pbi-437.steps.ts";
+import { pbi1173 } from "./pbi-1173.steps.ts";
 import { pbi960 } from "./pbi-960.steps.ts";
 
 const repo = process.cwd();
@@ -503,6 +504,8 @@ Given("bdd.run writes a whole report with every scenario passed after that", fun
 When(/^the cell (?:runs Green|checks the Definition of Done in Green)$/, long, async function () {
   // PBI 382's feature shares "the cell runs Green", and its steps run the whole cell from Green.
   if (pbi382.active(this)) return pbi382.runGreen(this);
+  // PBI 1173's runs on PBI 437's harness world with its own agent and clock, so it's asked first.
+  if (pbi1173.active(this)) return pbi1173.run(this, "green");
   // PBI 437's feature shares it too, as it shares "the cell runs Red".
   if (pbi437.active(this)) return pbi437.run(this, "green");
   await runStage(this, "green");

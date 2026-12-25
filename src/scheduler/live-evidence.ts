@@ -7,6 +7,7 @@
 // the factory's own repo are held: a change merged into a repo the factory serves never runs in the factory, so such
 // an item is Done when CI passes on main, as before.
 import type pg from "pg";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { DEFAULT_LIVE_EVIDENCE_HOURS, liveEvidenceHours } from "../config/repo-config.ts";
 import { BASE } from "../control/cell-api.ts";
@@ -14,11 +15,11 @@ import { withTx } from "../store/db.ts";
 import type { Actor } from "../store/events.ts";
 import { transitionItem } from "../store/items.ts";
 import { repoName } from "../store/runs.ts";
+import { describeCheck, parseLiveEvidence, type LiveEvidence } from "../core/live-evidence-reading.ts";
+
+export { describeCheck, liveEvidenceSection, parseLiveEvidence, type LiveEvidence } from "../core/live-evidence-reading.ts";
 
 export { DEFAULT_LIVE_EVIDENCE_HOURS };
-
-/** What a PR body's "Live evidence" section names. */
-export type LiveEvidence = { kind: "log"; line: string } | { kind: "route"; route: string; holds: string };
 
 /** A line of the worker's output, with when it was printed. */
 export type OutputLine = { at: Date; text: string };
@@ -80,70 +81,8 @@ const HOUR_MS = 3_600_000;
 /** The most of an API answer a comment or Floor row quotes. */
 const QUOTE_MAX = 2_000;
 
-/**
- * The PR body's "Live evidence" section: the text under a Markdown heading "Live evidence", up to the next heading of
- * the same level or above. Null when the body has no such section.
- */
-export function liveEvidenceSection(body: string): string | null {
-  const lines = body.split(/\r?\n/);
-  const start = lines.findIndex((l) => /^#{1,6}\s+Live evidence\s*#*\s*$/i.test(l.trim()));
-  if (start < 0) return null;
-  const level = /^#+/.exec(lines[start]!.trim())![0].length;
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((l) => {
-    const m = /^(#{1,6})\s/.exec(l.trim());
-    return m !== null && m[1]!.length <= level;
-  });
-  return (end < 0 ? rest : rest.slice(0, end)).join("\n").trim();
-}
-
-/**
- * The section without the trailer the factory adds after the cell's summary (PBI 1012): a line "Refs #N" followed by
- * "Reviewed against" the review policy, which names the policy file in backticks. When "Live evidence" is the summary's
- * last section the trailer sits under its heading, and everything from it on is the factory's, not the section's.
- */
-function withoutTrailer(section: string): string {
-  const lines = section.split("\n");
-  const at = lines.findIndex((l, i) => {
-    if (!/^Refs #\d+\s*$/.test(l.trim())) return false;
-    const next = lines.slice(i + 1).find((n) => n.trim() !== "");
-    return next !== undefined && next.trim().startsWith("Reviewed against ");
-  });
-  return at < 0 ? section : lines.slice(0, at).join("\n").trim();
-}
-
-/**
- * What the PR body's "Live evidence" section names. A route is written `GET /route` in backticks, followed by what its
- * answer holds in backticks. A log line is the text in backticks on a line of its own, ahead of code the section's prose
- * names (PBI 1012), or else the first text in backticks. The factory's trailer is never read. Null when there's no
- * section, or it names neither, as a section saying the change touches no file the factory runs does: such an item is
- * Done when CI passes on main.
- */
-export function parseLiveEvidence(body: string): LiveEvidence | null {
-  const found = liveEvidenceSection(body);
-  if (found === null) return null;
-  const section = withoutTrailer(found);
-  const quoted = [...section.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]!.trim()).filter((q) => q !== "");
-  const at = quoted.findIndex((q) => /^GET\s+\/\S*$/i.test(q));
-  if (at >= 0) {
-    const route = quoted[at]!.replace(/^GET\s+/i, "");
-    const holds = quoted[at + 1];
-    return holds === undefined ? null : { kind: "route", route, holds };
-  }
-  const own = section.split("\n").map((l) => /^`([^`\n]+)`$/.exec(l.trim())?.[1]?.trim()).find((q) => q);
-  if (own) return { kind: "log", line: own };
-  return quoted.length ? { kind: "log", line: quoted[0]! } : null;
-}
-
 /** Printed once as the worker starts, as #1012's live evidence: the reading runs only when CI passes on main. */
 export const LIVE_EVIDENCE_READING_LINE = "live evidence: reads a PR's section up to the factory's trailer, and a log line quoted on its own line ahead of code its prose names (#1012)";
-
-/** The check the evidence names, in words, as Floor and the comment say it. */
-export function describeCheck(e: LiveEvidence): string {
-  return e.kind === "log"
-    ? `the worker log line \`${e.line}\` in the worker's output since it started`
-    : `\`GET ${e.route}\` answering with a body that holds \`${e.holds}\``;
-}
 
 const quote = (s: string) => (s.length > QUOTE_MAX ? `${s.slice(0, QUOTE_MAX)}…` : s);
 
@@ -234,6 +173,8 @@ async function currentReading(d: LiveEvidenceDeps, repo: string, row: Row): Prom
   try {
     body = (await d.repoHost.mergeView(repo, row.pr_number)).body;
   } catch (e) {
+    // #826: a rate-limit refusal is thrown, so this check waits for a later tick rather than going on an old reading.
+    if (rateLimited(e)) throw e;
     console.error(`live evidence: reading PR ${repo}#${row.pr_number}'s body failed, so the check looks for what it kept:`, e);
     return row.live_evidence;
   }
@@ -304,6 +245,8 @@ async function hoursOf(d: LiveEvidenceDeps, repo: string): Promise<number> {
   try {
     hours = liveEvidenceHours(await d.repoHost.readFile(repo, BASE, ".factory/config.yml"));
   } catch (e) {
+    // #826: a rate-limit refusal isn't the repo's setting, so the read is thrown and tried again on a later tick.
+    if (rateLimited(e)) throw e;
     console.error(`live evidence: reading live_evidence_hours for ${repo} failed, so it waits ${DEFAULT_LIVE_EVIDENCE_HOURS} hours:`, e);
   }
   d.memo?.hours.set(key, { hours, at: now });
@@ -312,13 +255,17 @@ async function hoursOf(d: LiveEvidenceDeps, repo: string): Promise<number> {
 
 /**
  * The evidence the merged PR's body names, read when CI passes on main. Null when it names none, or the PR can't be
- * read: an item whose PR can't be read is Done as it was before PBI 960, so it's never held for good.
+ * read: an item whose PR can't be read is Done as it was before PBI 960, so it's never held for good. A rate-limit
+ * refusal (#826) is thrown instead, so the read is tried again once GitHub lets it.
  */
 export async function evidenceOfPr(repoHost: RepoHost, repo: string, prNumber: number | null): Promise<LiveEvidence | null> {
   if (prNumber === null) return null;
   try {
     return parseLiveEvidence((await repoHost.mergeView(repo, prNumber)).body);
   } catch (e) {
+    // #826: a rate-limit refusal is thrown, so the item stays Accepted and a later tick reads its PR again, rather
+    // than going to Done unchecked.
+    if (rateLimited(e)) throw e;
     console.error(`live evidence: reading PR ${repo}#${prNumber}'s body failed, so its item is Done without live evidence:`, e);
     return null;
   }

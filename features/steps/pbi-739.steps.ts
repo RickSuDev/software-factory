@@ -26,6 +26,7 @@ import { ctx as p17, freshDb, newItem, tick } from "./pbi-17.steps.ts";
 import { runTheCell, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { CELL_SECRET } from "./pbi-89.steps.ts";
 import { serveCells } from "./pbi-140.steps.ts";
+import { tryWaitFor } from "../../src/testing/wait.ts";
 
 const REPO = "ricksu978/software-factory";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop/default.yml"), "utf8");
@@ -90,7 +91,6 @@ function ctx(world: object): Ctx {
 }
 
 const minutesFrom = (at: Date, n: number) => new Date(at.getTime() + n * MINUTE);
-const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Moves the scenario's clock, which the cell API and the scheduler read through PBI 17's context. */
 function setClock(world: object, at: Date) {
@@ -311,17 +311,16 @@ async function launchEngine(world: object, name: string, exec: string, run: { ru
   cell.engine = runTheCell(sub);
   let ended = false;
   void cell.engine.then(() => { ended = true; });
-  const deadline = Date.now() + 60_000;
-  for (;;) {
+  let status: string | undefined;
+  const started = await tryWaitFor(`the cell engine starts ${stage} attempt ${attempt} and calls its agent`, async () => {
     const r = await need().pool.query<{ status: string }>("select status from stage_run where run_id = $1 and stage_id = $2 and attempt = $3",
       [run.runId, stage, attempt]);
-    if (r.rows[0]?.status === "started" && cell.say) return cell;
-    if (ended || Date.now() > deadline) {
-      assert.fail(`the cell engine didn't start ${stage} attempt ${attempt} and call its agent: the attempt is ${r.rows[0]?.status ?? "not recorded"}, `
-        + `the engine ${ended ? `ended with ${String(e.error ?? e.result)}` : "is still busy"}, after ${cell.calls.map((x) => x.route).join(", ") || "no call"}`);
-    }
-    await pause(50);
-  }
+    status = r.rows[0]?.status;
+    return (status === "started" && !!cell.say) || ended;
+  });
+  if (started && status === "started" && cell.say) return cell;
+  assert.fail(`the cell engine didn't start ${stage} attempt ${attempt} and call its agent: the attempt is ${status ?? "not recorded"}, `
+    + `the engine ${ended ? `ended with ${String(e.error ?? e.result)}` : "is still busy"}, after ${cell.calls.map((x) => x.route).join(", ") || "no call"}`);
 }
 
 async function launch(world: object, name: string, stage: string, n: number, at: string) {
@@ -433,14 +432,17 @@ function happenings(world: object, from: Date, to: Date): Happening[] {
   return out.sort((a, b) => a.at.getTime() - b.at.getTime() || order[a.kind] - order[b.kind]);
 }
 
-/** The agent writes a message. Whatever the engine sends on for it, it sends now, so this waits a moment for it. */
+/**
+ * The agent writes a message. Whatever the engine sends on for it, such as its progress report, it starts in the turn
+ * it reads the message, or a few turns later. So this lets the event loop turn a few times, with no timed wait, until
+ * a call comes or the turns run out. A message may well send nothing, as the engine sends a report only so often.
+ */
 async function output(cell: Cell, at: Date) {
   assert.ok(cell.say, `item ${cell.item}'s engine never called its agent`);
   const before = cell.calls.length;
   cell.say(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `working, at ${at.toISOString()}` }] } }));
   cell.lastOutput = at;
-  const deadline = Date.now() + 1_000;
-  while (cell.calls.length === before && Date.now() < deadline) await pause(20);
+  for (let turn = 0; turn < 20 && cell.calls.length === before; turn++) await new Promise<void>((r) => setImmediate(r));
   // It lands at the time the agent wrote it, before the clock moves on or the stall check runs.
   await Promise.allSettled([...cell.inflight]);
 }

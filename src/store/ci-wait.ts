@@ -1,5 +1,6 @@
 // PBI 515: the Queued items the factory passes over while CI on the commit their stage pushed is still running.
 import type pg from "pg";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { NONE_AFTER_MS, PENDING_CI_CAP_MS, type CarriedRerun } from "../core/ci-wait.ts";
@@ -73,7 +74,7 @@ type CiCheck = NonNullable<Awaited<ReturnType<RepoHost["ciChecksOnSha"]>>>[numbe
  * #974: whether a re-run check still shows its old run, as the cell's rerunShown tells: a check shows its re-run once
  * it reads at a new URL, or has finished again after its old run finished. A check with neither is taken as it reads.
  */
-function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiCheck[]): boolean {
+export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiCheck[]): boolean {
   return old.some((o) => !now.some((c) => c.name === o.name && (
     (!!o.url && c.url !== o.url) ||
     (c.conclusion !== "pending" && !!o.completedAt && !!c.completedAt && Date.parse(c.completedAt) > Date.parse(o.completedAt)) ||
@@ -137,6 +138,8 @@ async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string
     if (status === "none") return "none";
     if (status !== "failure") return "free";
   } catch (e) {
+    // #826: GitHub's rate limit refused the read, so CI is taken as still running: the items are passed over, not claimed.
+    if (rateLimited(e)) return "running";
     console.error(`reading CI on ${sha} for ${who} failed, so it isn't held back for it:`, e);
     return "free";
   }
@@ -144,6 +147,7 @@ async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string
     const checks = await repoHost.ciChecksOnSha(repo, sha);
     return checks?.some((x) => x.conclusion === "pending") ? "running" : checks ? { failed: checks } : "free";
   } catch (e) {
+    if (rateLimited(e)) return "running";
     console.error(`reading the checks on ${sha} for ${who} failed, so it isn't held back for them:`, e);
     return "free";
   }

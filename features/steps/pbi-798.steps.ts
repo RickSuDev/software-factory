@@ -54,6 +54,7 @@ import { ctx as p157, lockSessions, takesOver } from "./pbi-157.steps.ts";
 import { ctx as p376, failedRuns } from "./pbi-376.steps.ts";
 import { ctx as p548 } from "./pbi-548.steps.ts";
 import { ctx as p581 } from "./pbi-581.steps.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 
 const repo = process.cwd();
 const LOSS_STEP = "the first worker's lock connection is ended by Postgres";
@@ -88,6 +89,17 @@ function ctx(world: object): Ctx {
   const w = world as { pbi798?: Ctx };
   w.pbi798 ??= { asks: 0, containers: [] };
   return w.pbi798;
+}
+
+/** The cell started for the scenario of `world` and the last command run in it, for #661's @local steps. */
+export function cellRun(world: object): { id: string | undefined; ran: Ctx["ran"] } {
+  const c = ctx(world);
+  return { id: c.cell, ran: c.ran };
+}
+
+/** Removes every cell started for the scenario of `world`, as this file's After does for its own scenarios. */
+export function removeCells(world: object): void {
+  for (const id of ctx(world).containers) docker(["rm", "-f", id]);
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -128,11 +140,8 @@ BeforeStep({ tags: "@pbi-798 and @ac-3", ...long }, async function ({ pickleStep
   c.holder = client;
   const pid = (await client.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0].pid;
   client.query("select pg_advisory_lock($1)", [WORKER_LOCK_KEY]).catch(() => {});
-  const end = Date.now() + 10_000;
-  while (!(await need().pool.query("select 1 from pg_locks where locktype = 'advisory' and not granted and pid = $1", [pid])).rowCount) {
-    assert.ok(Date.now() < end, "the test's session never queued on the worker lock");
-    await sleep(25);
-  }
+  await waitFor("the test's session queues on the worker lock", async () =>
+    !!(await need().pool.query("select 1 from pg_locks where locktype = 'advisory' and not granted and pid = $1", [pid])).rowCount);
 });
 
 After({ tags: "@pbi-798 and @ac-3" }, function () {
@@ -293,9 +302,11 @@ When("its diff against its merge base with main is read, every commit included",
   const main = ["origin/main", "main"].find((ref) => spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: repo }).status === 0);
   assert.ok(main, "the checkout has neither origin/main nor main");
   const base = git(["merge-base", main, "HEAD"]).trim();
-  // Only this item's own commits, those whose message names it, so the check still reads #798's diff once it has
-  // merged: on main and on every later item's branch no commit names it, and their src/ changes aren't its own.
-  const own = git(["log", "--no-merges", "--format=%H", "-E", "--grep=(#|@pbi-)798([^0-9]|$)", `${base}..HEAD`]).split("\n").filter(Boolean);
+  // Only this item's own commits, those whose message names it as its item, on a `Refs #798` line or with its
+  // `@pbi-798` tag, so the check still reads #798's diff once it has merged: on main and on every later item's branch
+  // no commit names it so, and their src/ changes aren't its own. A later item's commit that only mentions #798 in
+  // passing names its own item on its Refs line, so its src/ changes don't count here.
+  const own = git(["log", "--no-merges", "--format=%H", "-E", "--grep=^Refs #798([^0-9]|$)|@pbi-798([^0-9]|$)", `${base}..HEAD`]).split("\n").filter(Boolean);
   ctx(this).diff = own.flatMap((sha) => git(["diff-tree", "--no-commit-id", "--name-status", "--no-renames", "-r", sha]).split("\n").filter(Boolean));
 });
 
@@ -344,7 +355,11 @@ function readIn(id: string, file: string): string | null {
   return r.status === 0 ? r.out : null;
 }
 
-async function startCell(world: object): Promise<string> {
+/**
+ * Starts a cell as the factory's dockerLauncher does. `memory`, such as "4g" for #661's cells, replaces the memory and
+ * swap caps the launcher chooses.
+ */
+export async function startCell(world: object, opts: { memory?: string } = {}): Promise<string> {
   const c = ctx(world);
   if (!built) {
     const b = docker(["build", "-f", "cell/Dockerfile", "-t", IMAGE, "."], BUILD.timeout);
@@ -354,7 +369,7 @@ async function startCell(world: object): Promise<string> {
   const run: Run = async (file, args) => {
     if (args[0] !== "run") return execFileAsync(file, args);
     const at = args.lastIndexOf(IMAGE);
-    const opts: string[] = [];
+    const kept: string[] = [];
     const given = args.slice(0, at);
     for (let i = 0; i < given.length; i++) {
       if (given[i] === "--rm") continue;
@@ -362,20 +377,24 @@ async function startCell(world: object): Promise<string> {
       if (given[i].startsWith("--network=")) continue;
       // The egress proxy's variables point at the cells' network, which this cell isn't on.
       if (given[i] === "-e" && /^(HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|NODE_USE_ENV_PROXY)=/.test(given[i + 1] ?? "")) { i++; continue; }
-      opts.push(given[i]);
+      // The model gateway's address and the run's stand-in token point at a control service nothing runs here. With the
+      // token set, src/agent/run.live.test.ts makes a real Claude call that waits 2 minutes and fails, so a run of
+      // `npm test` in this cell could never pass. Without it that test skips itself, as it does in CI.
+      if (given[i] === "-e" && /^(ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN)=/.test(given[i + 1] ?? "")) { i++; continue; }
+      if (opts.memory && (given[i] === "--memory" || given[i] === "--memory-swap")) { kept.push(given[i], opts.memory); i++; continue; }
+      kept.push(given[i]);
     }
-    const r = await execFileAsync(file, [...opts, "-v", `${repo}:/checkout:ro`, "--entrypoint", "sh", IMAGE, "-c", PREPARE]);
+    const r = await execFileAsync(file, [...kept, "-v", `${repo}:/checkout:ro`, "--entrypoint", "sh", IMAGE, "-c", PREPARE]);
     c.containers.push(r.stdout.trim());
     return r;
   };
   const env = { RUN_ID: randomUUID(), ITEM_ID: `pbi-798-${c.containers.length + 1}`, GENERATION: "1", RUN_TOKEN: randomBytes(16).toString("hex"), CONTROL_URL: "http://host.docker.internal", RESUME_FROM: STAGE_IDS[0] };
   const id = await dockerLauncher({ image: IMAGE, run }).start(env);
-  const end = Date.now() + 30 * 60_000;
-  while (readIn(id, "/tmp/ready") === null) {
+  await waitFor("the cell is ready", () => {
+    if (readIn(id, "/tmp/ready") !== null) return true;
     assert.ok(inspect<{ Running: boolean }>(id, ".State").Running, `the cell stopped before it was ready:\n${docker(["logs", "--tail", "40", id]).out}${readIn(id, "/tmp/install.log") ?? ""}`);
-    assert.ok(Date.now() < end, "the cell wasn't ready within 30 minutes");
-    await sleep(1_000);
-  }
+    return false;
+  }, { limitMs: 30 * 60_000, between: () => sleep(1_000) });
   c.cell = id;
   p548(world).subject = id;
   return id;

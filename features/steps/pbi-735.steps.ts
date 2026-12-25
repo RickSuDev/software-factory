@@ -60,7 +60,7 @@ const PASSED: Record<string, string[]> = {
   "open-pr": ["understand", "specify", "sign-off", "red", "green", "self-review"],
 };
 
-Before({ tags: "@pbi-735 or @pbi-921", ...long }, function ({ pickle }) {
+Before({ tags: "@pbi-735 or @pbi-921 or @pbi-1258", ...long }, function ({ pickle }) {
   // PBI 562's standing break links its bug item once a later step sets it up, which it reads from the scenario's steps.
   p562(this).steps = pickle.steps.map((s) => s.text);
   // PBI 105's `item "BUG" is Queued` sets up the item on PBI 89's board, as PBI 265's scenarios do.

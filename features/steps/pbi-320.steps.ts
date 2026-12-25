@@ -283,22 +283,29 @@ Given(re(`items "([^"]+)" and "([^"]+)" each depend on item "([^"]+)" on the boa
 
 // The dependent stays blocked by an open issue outside the scenario, so the scenario sees only what the removed
 // dependency lent the item it named. Otherwise a Queued dependent, such as the priority-1 "H" of the @ac-6 scenarios,
-// would be claimable at its own priority and take the slot the scenario expects the other item to get.
+// would be claimable at its own priority and take the slot the scenario expects the other item to get. A feature whose
+// world sets `removalFreesDependent` (PBI 1080) has the dependent wait on nothing else, so it's claimable once it's free.
 When(re(`someone removes item "([^"]+)"'s dependency on item "([^"]+)" on the board`), function (dependent: string, on: string) {
   const deps = ctx(this).deps;
   deps.set(dependent, (deps.get(dependent) ?? []).filter((n) => n !== on));
-  ctx(this).outside.add(dependent);
+  if (!(this as { removalFreesDependent?: boolean }).removalFreesDependent) ctx(this).outside.add(dependent);
 });
 
 /** The open issue outside the scenario that a dependent whose dependency was removed still waits on. */
 const OUTSIDE = "999";
 
-/** Puts every dependency the scenario named on the board, by external id, so the next poll reads them. */
+/**
+ * Puts every dependency the scenario named on the board, by external id, so the next poll reads them. A feature that
+ * names the items whose issues are closed, in the world's `closedOnBoard`, has the board leave those out, as GitHub
+ * leaves a closed issue out of an item's open dependencies (PBI 1080).
+ */
 function syncDependencies(world: object): void {
   const fake = p89(world).fake!;
   const c = ctx(world);
+  const closed = (world as { closedOnBoard?: Set<string> }).closedOnBoard ?? new Set<string>();
   for (const [dependent, on] of c.deps) {
-    fake.setDependencies(itemOf(world, dependent).ext, [...on.map((n) => itemOf(world, n).ext), ...(c.outside.has(dependent) ? [OUTSIDE] : [])]);
+    const open = on.filter((n) => !closed.has(n));
+    fake.setDependencies(itemOf(world, dependent).ext, [...open.map((n) => itemOf(world, n).ext), ...(c.outside.has(dependent) ? [OUTSIDE] : [])]);
   }
 }
 
@@ -366,15 +373,15 @@ Then(re(`the page shows priority (\\d+), from item "([^"]+)"`), function (p: str
   showsPriority(lastPage(this), "the page", Number(p), ref(this, from));
 });
 
-Then(re(`item "([^"]+)"'s page shows priority (\\d+)`), async function (name: string, p: string) {
+Then(re(`item "([^"]+)"'s page shows priority (\\d+)`), long, async function (name: string, p: string) {
   showsPriority(await pageOf(this, name), `item "${name}"'s page`, Number(p), null);
 });
 
-Then(re(`item "([^"]+)"'s page shows priority (\\d+), its own`), async function (name: string, p: string) {
+Then(re(`item "([^"]+)"'s page shows priority (\\d+), its own`), long, async function (name: string, p: string) {
   showsPriority(await pageOf(this, name), `item "${name}"'s page`, Number(p), "own");
 });
 
-Then(re(`item "([^"]+)"'s page shows priority (\\d+), from item "([^"]+)"`), async function (name: string, p: string, from: string) {
+Then(re(`item "([^"]+)"'s page shows priority (\\d+), from item "([^"]+)"`), long, async function (name: string, p: string, from: string) {
   const t = await pageOf(this, name);
   showsPriority(t, `item "${name}"'s page`, Number(p), ref(this, from));
 });
@@ -400,11 +407,11 @@ Then(re(`the page doesn't name item "([^"]+)"`), function (name: string) {
   assert.ok(!new RegExp(`${escape(r)}(?!\\d)`).test(lastPage(this)), `the page names item "${name}" (${r})`);
 });
 
-Then(re(`item "([^"]+)"'s page shows it as final-stage`), async function (name: string) {
+Then(re(`item "([^"]+)"'s page shows it as final-stage`), long, async function (name: string) {
   assert.ok(finalStageIn(await pageOf(this, name)), `item "${name}"'s page doesn't show it as final-stage`);
 });
 
-Then(re(`item "([^"]+)"'s page doesn't show it as final-stage`), async function (name: string) {
+Then(re(`item "([^"]+)"'s page doesn't show it as final-stage`), long, async function (name: string) {
   assert.ok(!finalStageIn(await pageOf(this, name)), `item "${name}"'s page shows it as final-stage`);
 });
 

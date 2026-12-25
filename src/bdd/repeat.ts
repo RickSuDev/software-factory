@@ -4,14 +4,18 @@
 // nothing one run leaves in memory reaches the next.
 //
 // Each run lists the processes its scenario starts, such as a BFF, in a directory of its own named in RUN_PROCESSES, as
-// `npm run bdd` does (PBI 468), and once its cucumber-js has ended, however it ended, a kill included, the processes
-// still listed are killed and gone before the next run starts (PBI 721). So no run finds a BFF of the one before it
+// `npm run bdd` does (#468), and once its cucumber-js has ended, however it ended, a kill included, the processes
+// still listed are killed and gone before the next run starts (#721). So no run finds a BFF of the one before it
 // running, or its port taken.
+//
+// Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
+// (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.
 import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
+import { stepFilesFor } from "./step-files.ts";
 
 export type RepeatArgs = { times: number; name: string };
 export type RunResult = { passed: boolean; output: string };
@@ -78,12 +82,29 @@ export async function repeat(times: number, run: (i: number) => Promise<RunResul
   return failed.length === 0;
 }
 
-export type Cucumber = { cwd: string; env: NodeJS.ProcessEnv; bin: string };
+/** Where and how cucumber-js runs, and the step files it loads: every one under features/steps when `steps` is unset. */
+export type Cucumber = { cwd: string; env: NodeJS.ProcessEnv; bin: string; steps?: string[] };
 
-/** Runs cucumber-js with `npm run bdd`'s step definitions and `args`, and gives back its exit code and its output. */
+const ALL_STEPS = "features/steps/**/*.ts";
+
+/**
+ * The step files under `cwd`'s features/steps the scenarios named `name` need, or every one when the features can't be
+ * read or no file is needed, so cucumber-js still has a file to load.
+ */
+export function stepsFor(cwd: string, name: string): string[] {
+  try {
+    const files = stepFilesFor({ cwd, paths: [], args: ["--name", exactName(name)] });
+    return files.length ? files : [ALL_STEPS];
+  } catch {
+    return [ALL_STEPS];
+  }
+}
+
+/** Runs cucumber-js with the step definitions `c` names and `args`, and gives back its exit code and its output. */
 function cucumber(c: Cucumber, args: string[]): Promise<{ code: number | null; output: string }> {
+  const imports = (c.steps ?? [ALL_STEPS]).flatMap((f) => ["--import", f]);
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [c.bin, "--import", "features/steps/**/*.ts", ...args], { cwd: c.cwd, env: c.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [c.bin, ...imports, ...args], { cwd: c.cwd, env: c.env, stdio: ["ignore", "pipe", "pipe"] });
     const out: Buffer[] = [];
     child.stdout.on("data", (b: Buffer) => out.push(b));
     child.stderr.on("data", (b: Buffer) => out.push(b));
@@ -136,7 +157,8 @@ export async function main(argv: string[], repo: string, env: NodeJS.ProcessEnv)
     return 2;
   }
   // BDD_REPEAT_CWD runs the scenarios of another cucumber project, as PBI 376's own scenarios do with practice ones.
-  const c: Cucumber = { cwd: env.BDD_REPEAT_CWD || repo, env, bin: join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js") };
+  const cwd = env.BDD_REPEAT_CWD || repo;
+  const c: Cucumber = { cwd, env, bin: join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js"), steps: stepsFor(cwd, args.name) };
   const found = await countScenarios(c, args.name);
   if (found === 0) {
     console.error(`No run passed: no scenario is named "${args.name}".`);

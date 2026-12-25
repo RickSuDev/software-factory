@@ -30,8 +30,10 @@
 // The wait before the second worker's first claim (#775). The scenarios assume each item that was Queued before the
 // takeover is free when the new holder's first tick claims, but another session can hold its row lock for a moment
 // then, and the claim's pick skips a locked row. So the patch holds the second worker's first claim pick after
-// "the second worker takes the lock" back until no session holds the row lock of any item the pick could choose, for
-// up to the shared wait helper's 60 real seconds (#1211), then sends it as it was. Every pick of that first tick waits so, item J's in the
+// "the second worker takes the lock" back until no session holds the row lock of any item the pick could choose, apart
+// from a session that keeps it on purpose: the second worker's own claim session, the first worker's sessions, whose
+// claim can stay open past the takeover, and a session a #775 fault sets to hold it through that tick. It then sends
+// the pick as it was, as it does should the shared wait helper's limit pass first (#1211). Every pick of that first tick waits so, item J's in the
 // two item scenarios too, until "the second worker runs its first tick" turns the wait off. The worker's own claim doesn't change. Before the takeover,
 // the step also waits for the backends of a lock session Postgres ended to exit.
 //
@@ -54,6 +56,7 @@ import type { FakeClock } from "../../src/clock.ts";
 import { passUntil, workerClock } from "../support/worker-clocks.ts";
 import { tryWaitFor, waitFor, type WaitOptions } from "../../src/testing/wait.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { keptRowLockHolders } from "./pbi-775.steps.ts";
 import { ctx as p17, newItem } from "./pbi-17.steps.ts";
 import { ctx as w156, learnItems, rehome, startWorker as startWorker156 } from "./pbi-156.steps.ts";
 import { ctx as p157, dbUrl, lockSessions, terminate, watch } from "./pbi-157.steps.ts";
@@ -175,7 +178,7 @@ function patchClaims(world: object): void {
     const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
     const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
     if (c.settle && app && app === c.second?.app && PICK(text) && typeof args.at(-1) !== "function") {
-      return settle(text, args).then(() => original.apply(this, args));
+      return settle(world, text, args).then(() => original.apply(this, args));
     }
     if (!g || g.fired || app !== g.app || !PICK(text) || typeof args.at(-1) === "function") return original.apply(this, args);
     if ("before" in g.mode) {
@@ -198,18 +201,38 @@ function patchClaims(world: object): void {
 }
 
 /**
- * Waits until no session holds the row lock of any item the claim pick `text` could choose, or the shared wait helper's
- * limit has passed, and then lets the pick go either way. A pick whose form isn't known isn't waited for.
+ * Waits until no session holds the row lock of any item the claim pick `text` could choose, apart from a session that
+ * keeps it on purpose (keeps()), and then lets the pick go. A pick whose form isn't known isn't waited for. Should the
+ * shared wait helper's limit pass first, the pick goes as it was.
  */
-async function settle(text: string, args: unknown[]): Promise<void> {
+async function settle(world: object, text: string, args: unknown[]): Promise<void> {
   const all = text.replace(/\blimit\s+1\s+for\s+update\s+of\s+i\s+skip\s+locked\b/i, "");
   if (all === text) return;
   const values = Array.isArray(args[1]) ? args[1] : (args[0] as { values?: unknown[] } | undefined)?.values;
-  await tryWaitFor("no session holds the row lock of an item the claim could choose", async () => {
+  const kept = keeps(world);
+  await tryWaitFor("no session holds the row lock of an item the claim could choose, apart from one that keeps it on purpose", async () => {
     const ids = (await pool().query<{ id: string }>(all, values).catch(() => ({ rows: [] as { id: string }[] }))).rows.map((r) => r.id);
-    for (const id of ids) if (await rowLocked(id).catch(() => false)) return false;
-    return true;
+    const locked: string[] = [];
+    for (const id of ids) if (await rowLocked(id).catch(() => false)) locked.push(id);
+    if (!locked.length) return true;
+    const holders = await rowLockHolders(locked);
+    // A locked row whose holder can't be told is waited for, as one held by a session that lets go.
+    return locked.every((id) => {
+      const of = holders.filter((h) => h.id === id);
+      return of.length > 0 && of.every(kept);
+    });
   });
+}
+
+/**
+ * Whether a session that holds an item's row lock keeps it on purpose, so the second worker's first claim isn't held
+ * back for it: the second worker's own claim session, the first worker's sessions, whose claim can stay open past the
+ * takeover, and a session a #775 fault sets to hold the row lock through that first tick.
+ */
+function keeps(world: object): (h: { pid: number; app: string }) => boolean {
+  const firstApp = p157(world).workers.find((w) => w.name === "first")?.app;
+  const named = keptRowLockHolders();
+  return (h) => (ctx(world).claimPids ?? []).includes(h.pid) || (!!firstApp && h.app === firstApp) || named.includes(h.app);
 }
 
 function reach(world: object, g: Gate): void {
@@ -349,6 +372,28 @@ const BY_PGROWLOCKS = `select i.id, a.pid, a.application_name as app, a.query
 /** The session whose open transaction is a row's xmax, where pgrowlocks can't be had. It misses shared lockers. */
 const BY_XMAX = `select i.id, a.pid, a.application_name as app, a.query from item i join pg_stat_activity a on a.backend_xid = i.xmax
   where i.id = any($1::uuid[]) and a.pid <> pg_backend_pid()`;
+
+/** The query that reads who holds a row lock on items, by pgrowlocks where the extension can be made, else by xmax. */
+const lockSql = new WeakMap<object, Promise<string>>();
+function holdersSql(): Promise<string> {
+  const db = pool();
+  let sql = lockSql.get(db);
+  if (!sql) {
+    sql = (async () => {
+      await db.query("create extension if not exists pgrowlocks").catch(() => {});
+      const has = !!(await db.query("select 1 from pg_extension where extname = 'pgrowlocks'").catch(() => ({ rowCount: 0 }))).rowCount;
+      return has ? BY_PGROWLOCKS : BY_XMAX;
+    })();
+    lockSql.set(db, sql);
+  }
+  return sql;
+}
+
+/** Each session that holds a row lock on items `ids`, read once. */
+async function rowLockHolders(ids: string[]): Promise<{ id: string; pid: number; app: string }[]> {
+  const sql = await holdersSql();
+  return (await pool().query<{ id: string; pid: number; app: string }>(sql, [ids]).catch(() => ({ rows: [] }))).rows;
+}
 
 /**
  * Starts reading, on a connection of its own, each session that holds a row lock on items `ids`, and goes on until

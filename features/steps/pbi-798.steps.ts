@@ -379,6 +379,10 @@ export async function startCell(world: object, opts: { memory?: string } = {}): 
       if (given[i].startsWith("--network=")) continue;
       // The egress proxy's variables point at the cells' network, which this cell isn't on.
       if (given[i] === "-e" && /^(HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|NODE_USE_ENV_PROXY)=/.test(given[i + 1] ?? "")) { i++; continue; }
+      // The model gateway's address and the run's stand-in token point at a control service nothing runs here. With the
+      // token set, src/agent/run.live.test.ts makes a real Claude call that waits 2 minutes and fails, so a run of
+      // `npm test` in this cell could never pass. Without it that test skips itself, as it does in CI.
+      if (given[i] === "-e" && /^(ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN)=/.test(given[i + 1] ?? "")) { i++; continue; }
       if (opts.memory && (given[i] === "--memory" || given[i] === "--memory-swap")) { kept.push(given[i], opts.memory); i++; continue; }
       kept.push(given[i]);
     }

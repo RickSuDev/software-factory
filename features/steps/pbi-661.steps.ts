@@ -35,7 +35,10 @@
 //
 // The @local scenarios start their cell through PBI 798's startCell, with a memory cap of 4 GiB in place of the
 // launcher's, and run the suite through PBI 798's "the cell runs `npm run bdd -- --tags {string}` on this checkout".
-// The memory record is read from the cell's copy of this checkout.
+// The memory record is read from the cell's copy of this checkout. The outer run prints nothing while the cell runs
+// the suite, which takes well over an hour, and the watchdog (src/bdd/watchdog.ts) stops a run after BDD_IDLE_SECONDS
+// of silence, 600 when unset. So run them with a longer idle window:
+//   BDD_IDLE_SECONDS=14400 node scripts/bdd.ts --tags "@pbi-661 and @local"
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawnSync, type ChildProcess } from "node:child_process";

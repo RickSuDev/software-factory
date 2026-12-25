@@ -1,9 +1,7 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
-import { TimedOctokit } from "./timed.ts";
-import { cellOctokit, type CellPacing } from "./cell-pacing.ts";
-export type { CellPacing } from "./cell-pacing.ts";
-import { rateLimited } from "./rate-limit.ts";
+export type { CellPacing } from "./rate-limit.ts";
+import { cellClient, rateLimited, type CellPacing } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
@@ -835,10 +833,6 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
  * #1166: with `pacing`, every request keeps to the factory's rate-limit holds, learnt and reported through the cell API.
  */
 export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
-  if (pacing) {
-    // The token comes after the pacing wait, inside the request hook: the cell API refuses it while a hold stands.
-    const Kit = cellOctokit(pacing);
-    return prMethods(async () => new Kit({ cellToken: getToken } as never) as unknown as GitHubClient);
-  }
-  return prMethods(async () => new TimedOctokit({ auth: await getToken() }) as unknown as GitHubClient);
+  const client = cellClient(getToken, pacing);
+  return prMethods(async () => (await client()) as unknown as GitHubClient);
 }

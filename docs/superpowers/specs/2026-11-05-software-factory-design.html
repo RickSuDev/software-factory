@@ -10169,7 +10169,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal GitHub gives the cell is reported to the cell API, which keeps it as a hold and saves it, so the worker's board poll and CI reads, and the scheduler's claims, wait it out too.
     The cell is untrusted, so a hold a cell reports lasts at most an hour from its report, whatever reset or <code>retry-after</code> it names.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
-    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
+    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.
+    Every GitHub API client the factory builds comes from the tracker's module (#1168), so a new client can't skip the tracker without the change showing there.
+    Only the installation and board clients the tracker paces, and a cell's client given the cell API, keep to its holds.
+    The module's unpaced class, with the time limit and ETags alone, is what an App mints its JWT on, and what a board token or a cell's token sends through when its caller gives no tracker; requests on it keep to no hold.
+    A unit test reads the modules under <code>src/</code> and fails, naming that file, when one makes its own client, sends a request to GitHub's API itself, or uses the unpaced class at all, even as the class an App is built on.
+    A short list in the test names each module excepted, with its reason.</li>
 
     <li><b>Lost database connection.</b>
 

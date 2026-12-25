@@ -6,7 +6,7 @@ import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
 import type { CellContext, GateRun } from "./engine.ts";
-import { realSleep, Transient, withRetries } from "./retry.ts";
+import { RateLimitRefusal, realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
 import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
@@ -228,11 +228,24 @@ function reasonOf(text: string): string {
   return text;
 }
 
+/** #1167: the reset time a cell API 503 for GitHub's rate limit names in `resetAt` (#826), or null for any other 503. */
+function rateLimitReset(text: string): Date | null {
+  try {
+    const resetAt = (JSON.parse(text) as { resetAt?: unknown } | null)?.resetAt;
+    if (typeof resetAt !== "string") return null;
+    const d = new Date(resetAt);
+    return Number.isNaN(d.getTime()) ? null : d;
+  } catch {
+    return null;
+  }
+}
+
 export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: string; generation: number }, deps: HttpDeps = {}): HttpCellApi {
   const fetch = deps.fetch ?? globalThis.fetch;
   const base = `${cfg.controlUrl.replace(/\/$/, "")}/internal/cells/${encodeURIComponent(cfg.runId)}`;
   const log = deps.log ?? ((line: string) => console.error(line));
-  // One try: a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, and any 4xx goes to the shared
+  // One try: a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, a 503 naming GitHub's rate-limit
+  // reset a RateLimitRefusal (#1167), and any 4xx goes to the shared
   // rejected-report handler (#806), which makes a 409 LeaseLost and any other 4xx Rejected, logged once with the run's
   // id. Any other answer that isn't ok fails as it is. Each try sends the same request.
   const once = async (method: "GET" | "POST", path: string, body?: unknown): Promise<any> => {
@@ -247,7 +260,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     } catch (e) {
       throw new Transient(`${method} ${path}: ${describe(e)}`, { cause: e });
     }
-    if (res.status >= 500) throw new Transient(`${method} ${path}: ${res.status} ${await res.text().catch(() => "")}`);
+    if (res.status >= 500) {
+      const text = await res.text().catch(() => "");
+      const resetAt = res.status === 503 ? rateLimitReset(text) : null;
+      throw resetAt ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt) : new Transient(`${method} ${path}: ${res.status} ${text}`);
+    }
     if (res.status >= 400) {
       const e = rejectedReport(`${method} ${path.split("?")[0]}`, res.status, await res.text().catch(() => ""));
       if (e instanceof Rejected) log(`the cell API turned down ${e.route} for run ${cfg.runId} with ${e.status} "${e.why}"`);

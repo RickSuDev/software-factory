@@ -2,8 +2,10 @@
 // place outbox rows are handled: it mirrors each transition and override onto the item's board, runs each comment
 // command and posts each decision's announcement, and removes a row once every effect of it has succeeded. A row
 // whose effect fails stays in the outbox, is tried again with backoff, and holds back no other item. After its tenth
-// failed attempt it's marked failed and set aside (PBI 221).
+// failed attempt it's marked failed and set aside (PBI 221). A row whose call GitHub's rate limit refused keeps its
+// count of attempts and runs again once the reset has passed (#1167).
 import type pg from "pg";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { FactoryWebhookEvent } from "../adapters/types.ts";
 import { mirror, type BoardDeps } from "../control/board.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
@@ -92,7 +94,12 @@ async function workRows(deps: OutboxDeps): Promise<boolean> {
           await c.query("delete from outbox where seq = $1", [row.seq]);
         } catch (e) {
           const attempts = found.attempts + 1;
-          if (attempts >= MAX_ATTEMPTS) {
+          if (rateLimited(e)) {
+            // #1167: GitHub's rate limit refused the row's call, which is a reason to wait, not a failure. The row keeps
+            // its count of attempts, so it's never set aside for the hour, and runs again once the reset has passed.
+            console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} waits for GitHub's rate limit, and runs again at ${e.hold.until.toISOString()}`);
+            await c.query("update outbox set next_attempt_at = greatest(now(), $2) where seq = $1", [row.seq, e.hold.until]);
+          } else if (attempts >= MAX_ATTEMPTS) {
             console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} failed ${attempts} times, and is marked failed and set aside:`, e);
             await c.query("update outbox set attempts = $2, failed_at = now() where seq = $1", [row.seq, attempts]);
           } else {

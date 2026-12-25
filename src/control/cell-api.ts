@@ -396,6 +396,13 @@ const oneOf = <T extends string>(v: unknown, name: string, allowed: readonly T[]
   if (!allowed.includes(v as T)) throw new BadRequest(`${name} must be one of ${allowed.join(", ")}`);
   return v as T;
 };
+/** #1167: an ISO time a report names, or a BadRequest naming the field. */
+const isoTime = (v: unknown, name: string): Date => {
+  const d = typeof v === "string" ? new Date(v) : null;
+  if (!d || Number.isNaN(d.getTime())) throw new BadRequest(`${name} must be an ISO time`);
+  return d;
+};
+
 const strings = (v: unknown, name: string): string[] => {
   if (!Array.isArray(v) || v.some((s) => typeof s !== "string")) throw new BadRequest(`${name} must be a list of strings`);
   return v;
@@ -1082,6 +1089,8 @@ const routes: Record<string, Route> = {
     // PBI 515: read before anything is written, so a malformed one changes nothing.
     const ciPending = status === "stopped" && body.ciPending !== undefined ? ciPendingOf(body.ciPending, now) : null;
     const ciCap = ciPending === null ? undefined : await pinnedCiCapMinutes(deps, run);
+    // #1167: read before anything is written too, so a malformed reset changes nothing.
+    const rateLimitedUntil = status === "stopped" && body.rateLimitedUntil !== undefined ? isoTime(body.rateLimitedUntil, "rateLimitedUntil") : null;
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
@@ -1154,8 +1163,14 @@ const routes: Record<string, Route> = {
       // PBI 549: a cell that reported its attempt stopped was alive to report it, so this claim's lease running out,
       // should a pause, the kill switch or an operator's stop keep the claim, isn't a cell death.
       await markCellStopped(c, run);
-      const ciStop = (supersededBy !== null || ciPending !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
-      if (ciStop && supersededBy === null) {
+      const ciStop = (supersededBy !== null || ciPending !== null || rateLimitedUntil !== null) && !(await overridesOver(deps, c, run, now)).stopRun;
+      if (ciStop && supersededBy === null && ciPending === null) {
+        // #1167: a call GitHub's rate limit still refused after all of the cell's tries ends the claim at its own stage,
+        // charging nothing, as a wait on CI does. The event names the reset GitHub gave.
+        await closeStartedAttempts(c, run.item_id, now);
+        await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
+        await transitionItem(c, run.item_id, "rate_limited", { actor: "agent", actorId: run.run_id }, { stageId, attempt, until: rateLimitedUntil!.toISOString() });
+      } else if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);
         await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
         await transitionItem(c, run.item_id, "ci_pending", { actor: "agent", actorId: run.run_id }, { stageId, attempt, ...ciPending!, ...(ciCap === undefined ? {} : { capMinutes: ciCap }) });

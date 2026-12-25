@@ -9648,6 +9648,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A running cell's calls through the cell API still go to GitHub while any of the budget is left, so background reads never starve work in progress.
     Once GitHub says the installation's rate limit is reached, by a refusal with nothing left or a <code>retry-after</code>, the cell API sends GitHub nothing until the reset and answers 503 with an error that says GitHub's rate limit was reached and names the reset time.
     The cell waits and tries again, as it does for any 5xx.
+    A refusal for the rate limit is a reason to wait, not a failure (#1167).
+    A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
+    Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
+    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
+    A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
+    An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
     It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
 

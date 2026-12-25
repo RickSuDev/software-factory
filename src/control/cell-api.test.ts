@@ -649,6 +649,29 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.retry, null);
   });
 
+  // #1167: a call GitHub's rate limit still refused after all of the cell's tries.
+  test("a stopped attempt refused for GitHub's rate limit ends the claim through rate_limited, at its own stage, and counts against no retries", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    const until = "2026-11-06T10:30:00.000Z";
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: until, message: "GET /checks was refused" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    assert.equal((await runRow(cell.runId)).next_stage, "pr-review");
+    const s = (await db.pool.query("select status, retry_carry from stage_run where run_id = $1", [cell.runId])).rows[0];
+    assert.deepEqual([s.status, s.retry_carry], ["stopped", null]);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => [r.payload.stageId, r.payload.attempt, r.payload.until, r.payload.to]), [["pr-review", 1, until, "Queued"]]);
+  });
+
+  test("a stopped report whose rateLimitedUntil isn't a time is turned down (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "soon" })).status, 400);
+  });
+
   // PBI 853: the cell is untrusted, so the cap it names isn't the one the item is held by.
   test("a stopped attempt's ci_pending records the pinned config's ci_pending_minutes, not the cell's capMinutes", async () => {
     const cell = await claimed("open-pr");

@@ -33,6 +33,7 @@ import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } fr
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
 import type { Git } from "./git.ts";
+import { RateLimitedCall } from "./retry.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
 
 /** The body of GET /context (Run contract 5). */
@@ -1515,6 +1516,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
     ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+    /** #1167: the reset GitHub's rate limit named, when a call was still refused for it after all of the cell's tries. */
+    rateLimitedUntil?: string;
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
@@ -1668,6 +1671,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
+      ...(status === "stopped" && c.rateLimitedUntil ? { rateLimitedUntil: c.rateLimitedUntil } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
@@ -3946,6 +3950,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
         ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}) };
+      await end("stopped");
+      return "stopped";
+    }
+    // #1167: a call GitHub's rate limit still refused after all of the cell's tries is a reason to wait, not a failure.
+    // The attempt's stopped report names the call and the reset, ends the claim without charging the attempt, and the
+    // item goes back to Queued at the same stage. With no attempt open, the release ends the claim the same way.
+    if (e instanceof RateLimitedCall) {
+      if (!current) {
+        await release();
+        return "stopped";
+      }
+      current.message = e.message;
+      current.rateLimitedUntil = e.resetAt.toISOString();
       await end("stopped");
       return "stopped";
     }

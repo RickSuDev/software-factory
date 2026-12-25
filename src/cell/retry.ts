@@ -21,6 +21,39 @@ export class NetworkError extends Error {
 }
 
 /**
+ * #1167: a try the cell API refused because GitHub's rate limit was reached (its 503 naming `resetAt`, #826). It's
+ * tried again as any transient failure is, but a call still refused this way on its last try throws RateLimitedCall.
+ */
+export class RateLimitRefusal extends Transient {
+  override name = "RateLimitRefusal";
+  readonly resetAt: Date;
+  constructor(message: string, resetAt: Date) {
+    super(message);
+    this.resetAt = resetAt;
+  }
+}
+
+/** The reset as the stopped attempt's message gives it: the time of day in UTC, then the ISO time. */
+const hhmm = (d: Date) => `${d.toISOString().slice(11, 16)} UTC (${d.toISOString()})`;
+
+/**
+ * #1167: a call the cell API still refused for GitHub's rate limit on the last of its tries. Nothing failed, so the
+ * stage's attempt stops on it without spending a retry. Its message names the call, the tries and the reset time.
+ */
+export class RateLimitedCall extends Error {
+  override name = "RateLimitedCall";
+  readonly what: string;
+  readonly tries: number;
+  readonly resetAt: Date;
+  constructor(what: string, tries: number, resetAt: Date) {
+    super(`${what} was refused because GitHub's rate limit was reached, on all ${tries} tries; it resets at ${hhmm(resetAt)}`);
+    this.what = what;
+    this.tries = tries;
+    this.resetAt = resetAt;
+  }
+}
+
+/**
  * What stops a retry loop early. `signal` ends it, mid-try or mid-wait, with its reason. `beforeRetry` runs before
  * every try after the first, and its throw ends the loop: a git push checks the lease there, so a cell that lost its
  * lease while it waited pushes nothing (PBI 259).
@@ -31,7 +64,8 @@ const reasonOf = (s: AbortSignal) => (s.reason instanceof Error ? s.reason : new
 
 /**
  * Runs `once` until it succeeds or fails on something `transient` doesn't accept, waiting `waits` between tries.
- * After the last wait a transient failure throws NetworkError, naming `what` and the number of tries.
+ * After the last wait a transient failure throws NetworkError, naming `what` and the number of tries, or RateLimitedCall
+ * when that last try was refused for GitHub's rate limit (#1167).
  * `once` gets the signal, so it can kill what it started when the loop is aborted.
  */
 export async function withRetries<T>(
@@ -51,7 +85,7 @@ export async function withRetries<T>(
       // A try killed by the abort isn't a network fault, whatever it looks like.
       if (signal?.aborted) throw reasonOf(signal);
       if (!opts.transient(e)) throw e;
-      if (n >= waits.length) throw new NetworkError(what, n + 1, e);
+      if (n >= waits.length) throw e instanceof RateLimitRefusal ? new RateLimitedCall(what, n + 1, e.resetAt) : new NetworkError(what, n + 1, e);
       await abortable(opts.sleep(waits[n]), signal);
     }
   }

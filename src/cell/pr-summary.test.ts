@@ -1,7 +1,7 @@
 // #1202: the PR addresser's new summary for a PR's description, and a person's edit to the summary kept.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { factoryPartsOut, fixedThreadsIn, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
+import { FACTORY_END, factoryPartsOut, fixedThreadsIn, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
 
 const SUMMARY = "## Problem\n\nOrders time out.\n\n## Live evidence\n\nThe worker prints `orders saved`.";
 const PARTS = "Refs #482\n\nSelf-review took 1 round.\n\n## Shadow risk tier\n\n**Medium**. Recorded only.";
@@ -44,6 +44,16 @@ describe("personSections", () => {
     const notes = "## Rollout\n\nBehind a flag.";
     assert.equal(personSections(`${SUMMARY}\n\n${OWN}\n\n${shots}`), shots);
     assert.equal(personSections(`${SUMMARY}\n\n${OWN.replace("## Definition", `${notes}\n\n## Definition`)}\n\n${shots}`), `${notes}\n\n${shots}`);
+  });
+
+  test("are everything after the factory's end marker, an image with no heading or a ### section included", () => {
+    const bare = "![Floor](https://github.com/user-attachments/assets/floor.png)";
+    const h3 = "### Screenshots\n\n![Floor](floor.png)";
+    assert.equal(personSections(`${SUMMARY}\n\n${OWN}\n\n${FACTORY_END}\n\n${bare}`), bare);
+    assert.equal(personSections(`${SUMMARY}\n\n${OWN}\n\n${FACTORY_END}\n\n${h3}`), h3);
+    const notes = "## Rollout\n\nBehind a flag.";
+    assert.equal(personSections(`${SUMMARY}\n\n${OWN.replace("## Definition", `${notes}\n\n## Definition`)}\n\n${FACTORY_END}\n\n${bare}`), `${notes}\n\n${bare}`);
+    assert.equal(personSections(`${SUMMARY}\n\n${OWN}\n\n${FACTORY_END}`), "");
   });
 
   test("are empty with none, or with no Refs line to find", () => {

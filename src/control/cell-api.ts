@@ -261,7 +261,7 @@ async function pinnedCiCapMinutes(deps: CellApiDeps, run: { config_sha: string |
 }
 
 function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
-  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown } | null;
+  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown; byPerson?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   if (!p || !str(p.summary) || !(p.tier === "Low" || p.tier === "Medium" || p.tier === "High")
     || !Array.isArray(p.reasons) || !p.reasons.every(str)
@@ -272,7 +272,7 @@ function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
   const scenarios = (p.scenarios as [string, string | null, string][]).slice(0, 500)
     .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]);
   return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
-    selfReviewRounds: p.selfReviewRounds as number, scenarios };
+    selfReviewRounds: p.selfReviewRounds as number, scenarios, ...(p.byPerson === true ? { byPerson: true } : {}) };
 }
 
 /**

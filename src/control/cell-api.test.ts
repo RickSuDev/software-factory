@@ -1575,6 +1575,10 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, from("## Problem\n\nsecond"));
     await report("address", 3, "started");
     assert.equal((await report("address", 3, "failed", { prWrittenFrom: { summary: 1 } })).status, 400);
+    // A person's summary keeps its mark across claims, so a later write keeps it too.
+    await report("address", 4, "started");
+    assert.equal((await report("address", 4, "failed", { prWrittenFrom: { ...from("## Problem\n\ntheirs"), byPerson: true } })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, { ...from("## Problem\n\ntheirs"), byPerson: true });
   });
 
   test("context hands a claim at open-pr green's carry when a pass back to green ended its claim at a failed attempt (PBI 393)", async () => {

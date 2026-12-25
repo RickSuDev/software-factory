@@ -57,21 +57,31 @@ export function summaryPart(body: string): string | null {
 }
 
 /**
- * #1202: the sections a person added below the factory's own parts, such as a `## Screenshots` section at the end:
- * each `## ` section after the factory's `Refs` line whose heading isn't one the factory writes, in order. The
- * factory writes its parts again above them and keeps them. Empty when there are none, or no `Refs` line to find.
+ * #1202: the line that ends the factory's own parts of a PR's description. GitHub doesn't show an HTML comment, and
+ * whatever a person adds after it, an image with no heading or a `###` section included, is theirs.
+ */
+export const FACTORY_END = "<!-- factory:end -->";
+
+/**
+ * #1202: what a person added below the factory's own parts, which the factory writes again above it and keeps, in
+ * order. That's each `## ` section after the factory's `Refs` line whose heading isn't one the factory writes, up to
+ * the FACTORY_END line, and everything after that line as it is. A description written before the marker has no such
+ * line, so only the `## ` sections count there. Empty when there are none, or no `Refs` line to find.
  */
 export function personSections(body: string): string {
   const lines = body.split(/\r?\n/);
   const at = factoryStart(lines);
   if (at < 0) return "";
+  const end = lines.findLastIndex((l, i) => i > at && l.trim() === FACTORY_END);
   const kept: string[] = [];
   let keep = false;
-  for (const line of lines.slice(at + 1)) {
+  for (const line of lines.slice(at + 1, end < 0 ? undefined : end)) {
     if (/^## /.test(line)) keep = !FACTORY_HEADINGS.test(line.trimEnd());
     if (keep) kept.push(line);
   }
-  return kept.join("\n").trim();
+  const between = kept.join("\n").trim();
+  const after = end < 0 ? "" : lines.slice(end + 1).join("\n").trim();
+  return [between, after].filter(Boolean).join("\n\n");
 }
 
 /**

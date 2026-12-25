@@ -18,7 +18,7 @@ import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoC
 import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
-import { factoryPartsOut, fixedThreadsIn, hasSection, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
+import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { checkLiveEvidenceFindable } from "./live-evidence-check.ts";
 import { describeCheck, parseLiveEvidence } from "../core/live-evidence-reading.ts";
 import { criterionChangeQuestion } from "./criterion-change.ts";
@@ -2993,13 +2993,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       : "";
     const tier = `## Shadow risk tier\n\n**${risk.tier}**. Recorded only, so a person still approves this PR.\n\n${risk.reasons.map((r) => `- ${r}`).join("\n")}`;
     return brief(summary.trim(), `Refs #${ctx.externalId}`, `Reviewed against ${policyLink}.`, review, notes, scenarios,
-      `## Definition of Done\n\nThe factory checked these lines at ${dodSha}.\n\n${lines.join("\n")}`, tier, tail);
+      `## Definition of Done\n\nThe factory checked these lines at ${dodSha}.\n\n${lines.join("\n")}`, tier, FACTORY_END, tail);
   };
 
   // What a description written from `summary` and `risk` is written from, with the rounds and scenarios as they stand.
-  const writtenFrom = (summary: string, risk: { tier: Tier; reasons: string[] }): CarriedPr => ({
+  // #1202: `byPerson` marks a summary that is a person's, so every later write keeps it.
+  const writtenFrom = (summary: string, risk: { tier: Tier; reasons: string[] }, byPerson = false): CarriedPr => ({
     summary, tier: risk.tier, reasons: risk.reasons, selfReviewRounds: reviewRounds,
     scenarios: [...greenResults].map(([name, green]): [string, string | null, string] => [name, redResults.get(name) ?? null, green]),
+    ...(byPerson ? { byPerson: true } : {}),
   });
   // #1202: what the factory last wrote the PR's description from, in this claim or, from the context, an earlier one.
   let lastWritten: CarriedPr | null = ctx.prWrittenFrom ?? null;
@@ -3022,15 +3024,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // records what the description was written from, so the next claim's context hands it back.
   // Every write to an open PR reads its description first, so a person's edit is never written over:
   // - Without `change`, a summary on GitHub that differs from the one the factory last wrote is a person's, and it's
-  //   kept in place of `summary`: only the factory's own parts are written again. A read GitHub still refuses after the
+  //   kept in place of `summary`: only the factory's own parts are written again. The record marks it as a person's, so
+  //   a later write keeps it too, though GitHub's summary then matches the record. A read GitHub still refuses after the
   //   tries leaves the description as it is, with a note on the attempt: a stale round count costs less than a lost edit.
   // - With `change`, `summary` is the PR addresser's new one, written from `change.base`, the summary its brief showed.
   //   A summary on GitHub that differs from that base is a person's edit made since: it throws SummaryEdited and writes
-  //   nothing. A read GitHub refuses throws, naming the read, so the write is never made blind.
+  //   nothing. A read GitHub refuses throws, naming the read, so the write is never made blind. A new summary written
+  //   from a person's summary is marked as a person's too.
   // Sections a person added below the factory's own parts are kept at the end either way. Returns the summary written.
   const writeDescription = async (summary: string, risk: { tier: Tier; reasons: string[] }, change?: { base: string | null }) => {
     const n = opened?.number ?? ctx.prNumber;
     let tail = "";
+    const factorySummary = lastWritten?.summary ?? opened?.summary ?? null;
+    let byPerson = lastWritten?.byPerson === true;
+    if (change && change.base !== null && factorySummary !== null && change.base.trim() !== factorySummary.trim()) byPerson = true;
     if (n !== null) {
       let onHost: string | null;
       try {
@@ -3046,16 +3053,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (onHost !== null) tail = personSections(onHost);
       if (change) {
         if (part !== null && change.base !== null && part !== change.base.trim()) throw new SummaryEdited(part);
+      } else if (part !== null && (byPerson || (factorySummary !== null && part !== factorySummary.trim()))) {
+        summary = part;
+        byPerson = true;
+      } else if (part === null && byPerson && factorySummary !== null) {
+        summary = factorySummary;
       } else {
-        const base = lastWritten?.summary ?? opened?.summary ?? null;
-        if (part !== null && base !== null) summary = keptSummary(base, onHost, summary);
+        byPerson = false;
       }
     }
     const what = n !== null ? `the write of PR #${n}'s description` : `the write of the PR for \`${ctx.branch}\``;
     const pr = await withRetries(what, () => d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(summary, risk, tail) }), {
       transient: transientStatus, sleep, signal: fence.signal,
     });
-    lastWritten = writtenFrom(summary, risk);
+    lastWritten = writtenFrom(summary, risk, byPerson);
     if (current) current.prWrittenFrom = lastWritten;
     // The next brief shows this summary, from `lastWritten`, not the one GitHub held as the claim started.
     hostBody = undefined;
@@ -3278,6 +3289,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const head = await git.head();
     const risk = await shadowTier();
     const pr = await writeDescription(text, risk);
+    // #1202: the Definition of Done judges the summary the PR holds, which may be a person's kept in place of Open PR's.
+    prSummary = pr.summary;
     await rejecting(api.pr({ prNumber: pr.number, prUrl: pr.url }), () => `its report of PR #${pr.number}`, { stageId: "open-pr" });
     opened = { number: pr.number, url: pr.url, summary: pr.summary, risk };
     return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head));
@@ -3370,7 +3383,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const handOverOpened = async () => {
     const pr = opened!;
     const risk = await riskOf(pr);
-    if (pr.summary !== null) pr.summary = (await writeDescription(pr.summary, risk)).summary;
+    if (pr.summary !== null) prSummary = pr.summary = (await writeDescription(pr.summary, risk)).summary;
     await askReviewers();
     await end("passed");
     await handOver();
@@ -3533,15 +3546,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // #1202: a new summary for the PR's description, checked as address checks one. One that fails goes back to the
         // addresser with the failed check, at most PRE_PUSH_RETURNS times; then it's dropped with a note, and the
         // PR reviewer still holds the thread. It's read again after any later call, so the last summary is the one written.
+        // A summary turned down once never counts again, so one turned down for a person's edit is never written over it
+        // when the addresser, finding the person made the change, leaves it as the last summary in the file.
         let newSummary: string | null = null;
+        const turnedDown = new Set<string>();
         const checkSummary = async () => {
           newSummary = null;
           for (let n = 0; ; n++) {
             const given = newSummaryIn(existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : []);
-            if (given === null) return;
+            if (given === null || turnedDown.has(factoryPartsOut(given))) return;
             const summary = factoryPartsOut(given);
             const failed = await summaryChecks(summary);
             if (!failed.length) { newSummary = summary; return; }
+            turnedDown.add(summary);
             if (n >= PRE_PUSH_RETURNS) {
               note(`Round ${prRounds}: the PR addresser's new summary for the PR's description still failed the cell's check after ${n} hand-backs, so the factory left the description as it was: ${failed.join(" ")}`);
               return;
@@ -3617,7 +3634,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #1202: the sections of the PR body the Definition of Done requires, each with its line.
   const requiredSections = () => policies.dod.criteria.filter(aboutBody).map((c) => ({ section: prBodySection(c.text)!, criterion: c.text }));
   // #1202: the summary the PR addresser's brief shows as the PR's now, which a new summary is written from.
-  const briefedSummary = () => (typeof hostBody === "string" ? summaryPart(hostBody) : null) ?? lastWritten?.summary ?? null;
+  // A claim from before the factory recorded what it wrote (migration 038) falls back to the summary its CI wait carried.
+  const briefedSummary = () => (typeof hostBody === "string" ? summaryPart(hostBody) : null) ?? lastWritten?.summary ?? opened?.summary ?? null;
   // #1202: how the PR addresser changes the PR's description, with the summary it starts with now. Address and PR
   // review both brief it.
   const summaryBrief = () => {
@@ -3678,7 +3696,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await takeUpEarlierClaims(n);
     try {
       const written = await writeDescription(summary, risk, { base: briefedSummary() });
+      // #1202: the Definition of Done judges `prSummary` first, so it must name what the PR holds now, not Open PR's text.
       if (opened) opened.summary = written.summary;
+      prSummary = written.summary;
       return [];
     } catch (e) {
       if (endsAttempt(e)) throw e;
@@ -3816,13 +3836,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         let newSummary: string | null = null;
         let summaryThreads: string[] = [];
         let summaryNoted = false;
+        // A summary turned down once never counts again, so one turned down for a person's edit is never written over it
+        // when the addresser, finding the person made the change, leaves it as the last summary in the file.
+        const turnedDown = new Set<string>();
         const checkSummary = async (): Promise<string[]> => {
           newSummary = null;
           summaryThreads = [];
           for (let n = 0; runs && !unfinished; n++) {
             const read = existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : [];
             const given = newSummaryIn(read);
-            if (given === null) break;
+            if (given === null || turnedDown.has(factoryPartsOut(given))) break;
             const summary = factoryPartsOut(given);
             const failed = await summaryChecks(summary);
             if (!failed.length) {
@@ -3830,6 +3853,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
               summaryThreads = summaryThreadsIn(read);
               break;
             }
+            turnedDown.add(summary);
             if (!summaryNoted) note("The PR addresser's new summary for the PR's description failed the cell's check, so the factory left the description as it was and handed the check back.");
             summaryNoted = true;
             if (n >= PRE_PUSH_RETURNS) return failed;

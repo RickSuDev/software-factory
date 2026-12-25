@@ -967,6 +967,115 @@ describe("runCell", () => {
     assert.ok(h.prs.some((p) => p.body.startsWith(`${said}\n\nRefs #482`)), h.prs.map((p) => p.body).join("\n----\n"));
   });
 
+  // The PR reviewer finds `finding` on its first review, and settles each thread its brief names on the next.
+  const ownReview = (prompt: string, finding: string, path: string) => {
+    const threads = [...prompt.matchAll(/"threadId": "([^"]+)"/g)].map((m) => JSON.stringify({ thread: m[1], settled: true, reason: "ok" }));
+    return { text: threads.length ? [...threads, "APPROVED"].join("\n") : `${JSON.stringify({ finding, path, line: 1 })}\nOPEN: 1` };
+  };
+  // A host whose PR description is the last one written, starting from `first`.
+  const liveHost = (h: ReturnType<typeof harness>, first: string) => {
+    const pr = { body: first };
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: pr.body });
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => { pr.body = p.body; return write(p); };
+    return pr;
+  };
+
+  test("a person's kept edit is kept on every later write, Open PR's again in a later claim included (#1202)", async () => {
+    const written = "## Problem\n\nItem 482 asked for it.";
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    const first = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    const pr = liveHost(first, `${edited}\n\nRefs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**Low**.`);
+    assert.equal(await first.run(), "done");
+    const record = first.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).at(-1)!.body.prWrittenFrom;
+    assert.deepEqual([record.summary, record.byPerson], [edited, true]);
+    const again = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: record } });
+    liveHost(again, pr.body);
+    assert.equal(await again.run(), "done");
+    assert.ok(again.prs.length >= 2);
+    for (const { body } of [...first.prs, ...again.prs]) assert.ok(body.startsWith(`${edited}\n\nRefs #482\n`), body);
+  });
+
+  test("a section a person adds after the factory's end marker, with no heading, is kept (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const shot = "![Floor](https://github.com/user-attachments/assets/floor.png)";
+    let onHost = "";
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: onHost });
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => { onHost = `${p.body}\n\n${shot}`; return write(p); };
+    assert.equal(await h.run(), "done");
+    assert.equal(h.prs.length, 2);
+    assert.ok(h.prs[0].body.trimEnd().endsWith("<!-- factory:end -->"), h.prs[0].body);
+    assert.ok(h.prs[1].body.trimEnd().endsWith(`<!-- factory:end -->\n\n${shot}`), h.prs[1].body);
+  });
+
+  test("a summary PR review's addresser writes that renames the live evidence line passes the Definition of Done, without going back to Open PR (#1202)", async () => {
+    const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    let writes = 0;
+    const said = "## Problem\n\nx\n\n## Live evidence\n\nThe worker prints `orders saved in batches`.";
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a, s) => {
+      const judge = a.prompt.startsWith("# Definition of Done");
+      if (a.agent === "factory-pr-reviewer") return ownReview(a.prompt, "Rename the log line.", "app.ts");
+      if (a.agent === "factory-pr-addresser") {
+        writeFileSync(join(a.cwd, "app.ts"), 'console.log("orders saved in batches");\n');
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, `${JSON.stringify({ prSummary: said, threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+        return;
+      }
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) {
+        writes++;
+        return { text: "## Problem\n\nx\n\n## Live evidence\n\nThe worker prints `orders saved at once`." };
+      }
+    } });
+    commitWork(h.dir, "app.ts", 'console.log("orders saved at once");\n');
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+    liveHost(h, "");
+    await h.run();
+    assert.deepEqual(h.started().filter((st) => st === "open-pr"), ["open-pr"], h.started().join(" "));
+    assert.equal(writes, 1);
+    assert.ok(h.prs.at(-1)!.body.startsWith(said), h.prs.at(-1)!.body);
+  });
+
+  test("a summary turned down for a person's edit is never written over it when the addresser writes none again (#1202)", async () => {
+    let calls = 0;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a) => {
+      if (a.agent === "factory-pr-reviewer") return ownReview(a.prompt, "Say the batch size.", "app.txt");
+      if (a.agent === "factory-pr-addresser" && ++calls === 1) {
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, `${JSON.stringify({ prSummary: "## Problem\n\nItem 482 asked for it. Each batch holds 50.", threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+        // A person makes the change on GitHub while the addresser works.
+        pr.body = pr.body.replace("Item 482 asked for it.", "Item 482 asked for it, 50 to a batch, as support said.");
+      }
+    } });
+    const pr = liveHost(h, "");
+    await h.run();
+    assert.equal(calls, 2, "the edit is handed back to the addresser");
+    assert.ok(pr.body.includes("as support said"), pr.body);
+    assert.ok(!h.prs.some((p) => p.body.includes("Each batch holds 50.")), "the turned-down summary is never written");
+  });
+
+  test("a PR review claim with no record of the description checks a new summary against the one its CI wait carried (#1202)", async () => {
+    const written = "## Problem\n\nItem 482 asked for it.";
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    const h = harness({ nextStage: "pr-review", script: (a) => {
+      if (a.agent === "factory-pr-reviewer") return ownReview(a.prompt, "Say the batch size.", "app.txt");
+      if (a.agent === "factory-pr-addresser") {
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        const summary = a.prompt.includes("as support said") ? `${edited} Each batch holds 50.` : `${written} Each batch holds 50.`;
+        writeFileSync(file, `${JSON.stringify({ prSummary: summary, threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+      }
+    } });
+    h.deps.ctx.ciWait = { stageId: "pr-review", sha: git(h.origin, "rev-parse", BRANCH), since: new Date().toISOString(),
+      pr: { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } };
+    const pr = liveHost(h, `${edited}\n\nRefs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**Low**.`);
+    await h.run();
+    assert.ok(!h.prs.some((p) => p.body.startsWith(`${written} Each`)), h.prs.map((p) => p.body).join("\n----\n"));
+    assert.ok(pr.body.startsWith(`${edited} Each batch holds 50.`), pr.body);
+  });
+
   test("open-pr briefs its agent with the PR body's findings an earlier claim's Open PR held while it went back to Green (#1075)", async () => {
     const held = "The PR body's \"Live evidence\" section names no log line.";
     const h = harness({ nextStage: "open-pr", ctx: { heldBodyFindings: [held] } });

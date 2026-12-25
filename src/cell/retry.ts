@@ -103,3 +103,24 @@ function abortable(p: Promise<void>, signal?: AbortSignal): Promise<void> {
 }
 
 export const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * #1167: the line the git credential helper prints on stderr when its token call was refused for GitHub's rate limit
+ * on every try. The helper runs as its own process, so git's stderr is all the cell sees of it: `rateLimitedLine`
+ * writes the refusal there and `rateLimitedFrom` reads it back into a RateLimitedCall.
+ */
+const RATE_LIMITED_LINE = /^factory-rate-limited: call="([^"]*)" tries=(\d+) reset=(\S+)$/m;
+
+export function rateLimitedLine(e: RateLimitedCall): string {
+  return `factory-rate-limited: call="${e.what.replace(/"/g, "'")}" tries=${e.tries} reset=${e.resetAt.toISOString()}`;
+}
+
+/** The RateLimitedCall a failed git command's stderr carries from the credential helper, or null when it carries none. */
+export function rateLimitedFrom(e: unknown): RateLimitedCall | null {
+  const stderr = (e as { stderr?: unknown } | null)?.stderr;
+  if (typeof stderr !== "string") return null;
+  const m = RATE_LIMITED_LINE.exec(stderr);
+  if (!m) return null;
+  const resetAt = new Date(m[3]);
+  return Number.isNaN(resetAt.getTime()) ? null : new RateLimitedCall(m[1], Number(m[2]), resetAt);
+}

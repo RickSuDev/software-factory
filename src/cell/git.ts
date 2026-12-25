@@ -2,7 +2,7 @@
 // configures a credential helper that asks the cell API for a fresh token on demand.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { realSleep, type RetryFence, withRetries } from "./retry.ts";
+import { rateLimitedFrom, realSleep, type RetryFence, withRetries } from "./retry.ts";
 
 const run = promisify(execFile);
 
@@ -108,9 +108,12 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
   const git = async (...args: string[]) => (await exec(args, { cwd: dir })).stdout.trim();
   // A push or fetch talks to GitHub, so a network fault is retried, and it has a time limit (PBI 259). The fence's
   // signal kills the git child and ends the retries.
+  // #1167: when the credential helper's token call was refused for GitHub's rate limit on all its tries, its stderr line
+  // comes back as the RateLimitedCall it was, which isn't tried again: the helper already spent the tries.
   const remote = (fence: RetryFence, ...args: string[]) =>
-    withRetries(`git ${args[0]}`, (signal) => exec(args, { cwd: dir, timeout: REMOTE_TIMEOUT_MS, signal }),
-      { transient: gitNetworkFault, sleep, ...fence });
+    withRetries(`git ${args[0]}`, (signal) => exec(args, { cwd: dir, timeout: REMOTE_TIMEOUT_MS, signal }).catch((e: unknown) => {
+      throw rateLimitedFrom(e) ?? e;
+    }), { transient: gitNetworkFault, sleep, ...fence });
   const unmerged = async () => (await git("diff", "--name-only", "--diff-filter=U")).split("\n").filter(Boolean);
   return {
     async fetchBase(base, fence = {}) {

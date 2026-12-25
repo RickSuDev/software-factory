@@ -5720,4 +5720,18 @@ describe("a call refused for GitHub's rate limit", () => {
     assert.equal(r.workPushed, true);
     assert.ok((r.message as string).startsWith(new RateLimitedCall("POST /github-token", 5, reset).message));
   });
+
+  // The stage's own push gets its token through the credential helper, whose refusal shellGit turns back into a
+  // RateLimitedCall: that push stops the attempt rather than failing it.
+  test("a stage whose push is refused for the rate limit stops its attempt without spending a retry", async () => {
+    const h = harness({ nextStage: "green" });
+    const refusal = new RateLimitedCall("POST /github-token", 5, reset);
+    h.deps.git = { ...h.deps.git, push: async () => { throw refusal; } };
+    assert.equal(await h.run(), "stopped");
+    const r = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").at(-1)!.body;
+    assert.equal(r.status, "stopped");
+    assert.equal(r.rateLimitedUntil, reset.toISOString());
+    assert.equal(r.workPushed, false);
+    assert.ok((r.message as string).startsWith(refusal.message));
+  });
 });

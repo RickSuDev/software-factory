@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
 import { gitNetworkFault, shellGit, type GitExec } from "./git.ts";
-import { NetworkError } from "./retry.ts";
+import { NetworkError, RateLimitedCall, rateLimitedLine } from "./retry.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
@@ -304,6 +304,19 @@ test("a fetch that fails on the network every time ends with NetworkError naming
   await assert.rejects(s.git.fetchBase("main"), (e: unknown) => e instanceof NetworkError && /^git fetch failed on a network or GitHub error after 5 tries/.test(e.message));
   assert.ok(s.slept.reduce((a, b) => a + b, 0) >= 120_000);
 });
+
+// #1167: the credential helper runs as its own process, so its refusal for the rate limit reaches the cell as a line
+// in git's stderr, which comes back as the RateLimitedCall it was and isn't tried again.
+for (const [what, call] of [["push", (g: ReturnType<typeof scripted>["git"]) => g.push()], ["fetch", (g: ReturnType<typeof scripted>["git"]) => g.fetchBase("main")]] as const) {
+  test(`a ${what} whose token the rate limit refused throws the helper's RateLimitedCall, untried again`, async () => {
+    const helper = new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T10:00:00.000Z"));
+    const s = scripted([`RateLimitedCall: ${helper.message}\n${rateLimitedLine(helper)}\nfatal: could not read Username for 'https://github.com': terminal prompts disabled`]);
+    await assert.rejects(call(s.git), (e: unknown) =>
+      e instanceof RateLimitedCall && e.what === "POST /github-token" && e.tries === 5 && e.resetAt.toISOString() === "2026-12-25T10:00:00.000Z");
+    assert.equal(s.runs.filter((a) => a[0] === what).length, 1);
+    assert.equal(s.slept.length, 0);
+  });
+}
 
 test("a push rejected after a network failure isn't tried again", async () => {
   const s = scripted([NETWORK[2], NOT[0]]);

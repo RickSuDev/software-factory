@@ -1609,11 +1609,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const head = await git.head();
     if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(head, pushedTip));
     // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
-    // would anywhere else. Only the push's own failure is a PushFailed.
+    // would anywhere else. Only the push's own failure is a PushFailed. #1167: a token refused for GitHub's rate limit
+    // isn't a failure, so its RateLimitedCall goes through as it is and the attempt stops.
     let checked: unknown;
     const beforeRetry = () => guard().catch((e: unknown) => { checked = e; throw e; });
     await git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
-      throw e === checked || fence.signal.aborted ? e : new PushFailed(e);
+      throw e === checked || fence.signal.aborted || e instanceof RateLimitedCall ? e : new PushFailed(e);
     });
     pushedTip = head;
   };

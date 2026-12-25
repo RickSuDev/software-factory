@@ -4955,6 +4955,14 @@ Feature: Export invoices to CSV
 
     and a run that would otherwise have passed exits 1, so it doesn't pass.
 
+    A process the run started that is still running once the run has killed it and given up waiting fails its step too,
+
+    so a BFF left running fails the run rather than only being mentioned (#1180).
+
+    Each listed process the run leaves alone gets a line in the run's output saying why:
+
+    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
+
     A guard in a session of its own does the same once the pipe from the run's main process closes,
 
     so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.

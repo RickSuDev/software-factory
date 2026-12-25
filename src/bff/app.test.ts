@@ -498,7 +498,9 @@ const leaving = streamTestSettings();
 
 /**
  * A BFF whose limit for an ordinary call ends only when the test calls `expire`, so a stand-in API slow to start its
- * answer on a busy runner doesn't run into it. With `closeAfterMs` (#819's scenarios) it closes its call to the API
+ * answer on a busy runner doesn't run into it. (That limit answers 502. #819's CI failure came after a 200: the test
+ * left the stream unread, and Node's fetch cancels an unread body when its Response is garbage collected, so the test
+ * now reads it as a browser does.) With `closeAfterMs` (#819's scenarios) it closes its call to the API
  * that long after the API's answer starts, standing in for a BFF that gives up on a stream before the browser leaves.
  */
 function withLimit(closeAfterMs?: number) {
@@ -537,15 +539,20 @@ test("an event stream to the API closes when the browser leaves", async () => {
     const leave = new AbortController();
     const r = await bff.request(new URL("/bff/v1/events", ORIGIN).href, { headers: { cookie: cookieHeader(jar) }, signal: leave.signal });
     assert.equal(r.status, 200);
+    // Read the stream, as a browser does. Node's fetch cancels a body nobody has locked or read once its Response is
+    // garbage collected, and the BFF drops the Response it got from fetch, so an unread stream closes at a collection.
+    const reader = r.body!.getReader();
+    void reader.read().catch(() => {});
     expire();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // Short waits, so a runner that stalls uses up one of them and the rest give a close time to reach the API.
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     const s = api.streams[0];
     assert.ok(s, "the stand-in API held no stream for the test");
     assert.equal(s.closedAt, undefined,
       `the stream closed before the browser left: it was closed by ${closer(s.closedBy)}, ${s.closedAt! - s.openedAt} ms after the call came`);
     leftAt = Date.now();
     leave.abort();
-    await r.body?.cancel().catch(() => {});
+    await reader.cancel().catch(() => {});
     for (let i = 0; i < 40 && s.closedAt === undefined; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(s.closedBy, "caller", `once the browser left, the stream was closed by ${closer(s.closedBy)}`);
   } finally {

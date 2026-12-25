@@ -62,7 +62,15 @@ export type AgentArgs = {
    * message, so its cost and tokens are counted. `signal` stays the hard stop.
    */
   interrupt?: AbortSignal;
+  /**
+   * #1247: the clock a call waits on once its agent's turn has ended while a background command it started still runs,
+   * so the cell stops a command still running BACKGROUND_WAIT_MS after the turn ended. setTimeout's when absent.
+   */
+  sleep?: (ms: number) => Promise<void>;
 };
+
+/** #1247: how long a call whose agent's turn has ended waits on a background command before the cell stops it. */
+export const BACKGROUND_WAIT_MS = 30 * 60_000;
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { ALLOWLIST_FILE, clockChecks, elapsedGuard, featureChecks, readAllowlist } from "./elapsed-guard.ts";
+import { ALLOWLIST_FILE, clockChecks, elapsedGuard, evalMs, featureChecks, readAllowlist, shortWaits, sleepAsserts } from "./elapsed-guard.ts";
 
 function repoWith(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "elapsed-guard-"));
@@ -196,8 +196,8 @@ test("a repo without an allowlist has an empty one", () => {
   }
 });
 
-// #783: the guard itself, over this repo. A new scenario or step definition that asserts elapsed time fails here.
-test("this repo's scenarios and step definitions assert no elapsed time beyond the allowlist", () => {
+// #783, #1209: the guard itself, over this repo. A new test whose result depends on how busy the machine is fails here.
+test("no test in this repo depends on how busy the machine is, beyond the allowlist", () => {
   const g = elapsedGuard(process.cwd());
   assert.equal(g.ok, true, g.report);
 });
@@ -206,4 +206,93 @@ test("the allowlist names no file of #728's", () => {
   const a = readAllowlist(process.cwd()) ?? new Map();
   assert.ok(!a.has("features/pbi-728-floor-reads-ci-at-once.feature"));
   assert.ok(!a.has("features/steps/pbi-728.steps.ts"));
+});
+
+// #1209: no test's result depends on how busy the machine is.
+
+test("a check that something took at least a given time is no upper limit, in an assertion or an if that throws", () => {
+  const code = [
+    "assert.ok(Date.now() - t0 >= 500, 'retried too soon');",
+    "assert.ok(500 <= Date.now() - t0);",
+    "if (Date.now() - t0 < 500) throw new Error('too soon');",
+    "assert.ok(Date.now() - t1 < 2_000);",
+    "assert.ok(2_000 > Date.now() - t1);",
+    "if (Date.now() - t1 > 2_000) throw new Error('slow');",
+  ].join("\n");
+  assert.deepEqual(clockChecks(code), [4, 5, 6]);
+});
+
+test("number literal expressions give their milliseconds, and anything else gives none", () => {
+  assert.equal(evalMs("10_000"), 10_000);
+  assert.equal(evalMs(" 5 * 1000 "), 5_000);
+  assert.equal(evalMs("5 * 60_000"), 300_000);
+  assert.equal(evalMs("(2 + 1) * 1000"), 3_000);
+  assert.equal(evalMs("LIMIT_MS"), undefined);
+  assert.equal(evalMs("ms * 2"), undefined);
+  assert.equal(evalMs("(1000"), undefined);
+});
+
+test("a wait that gives up after less than 60 seconds is short, with its line and its time", () => {
+  const code = [
+    "const deadline = Date.now() + 10_000;",
+    "setTimeout(() => reject(new Error('timed out')), 5_000);",
+    "await once(child, 'exit', { signal: AbortSignal.timeout(5 * 1000) });",
+    "await Promise.race([done, new Promise((r) => setTimeout(r, 2_000))]);",
+    "const until = Date.now() + 60_000;",
+    "setTimeout(() => reject(new Error('timed out')), 120_000);",
+    "const later = Date.now() + 5 * 60_000;",
+    "const d = new Date(Date.now() + 5_000);",
+    "setTimeout(() => res.socket?.destroy(), 30);",
+    "const limit = Date.now() + LIMIT_MS;",
+    "await clock.tickAsync(5_000);",
+    "t.mock.timers.tick(5_000);",
+    "// const deadline = Date.now() + 1_000;",
+    "write(`const deadline = Date.now() + 1_000;`);",
+  ].join("\n");
+  assert.deepEqual(shortWaits(code), [{ line: 1, ms: 10_000 }, { line: 2, ms: 5_000 }, { line: 3, ms: 5_000 }, { line: 4, ms: 2_000 }]);
+});
+
+test("a fixed sleep followed by an assertion in its block is named, and a sleep in a polling loop or on a fake clock isn't", () => {
+  assert.deepEqual(sleepAsserts("await sleep(500);\nassert.equal(world.calls, 1);"), [1]);
+  assert.deepEqual(sleepAsserts("await new Promise((r) => setTimeout(r, 200));\nassert.ok(world.done);"), [1]);
+  assert.deepEqual(sleepAsserts("await setTimeout(1_000);\nexpect(world.rows).toHaveLength(3);"), [1]);
+  assert.deepEqual(sleepAsserts("Then('x', async function () {\n  await sleep(2_000);\n  const rows = await read();\n  assert.equal(rows.length, 0);\n});"), [2]);
+  assert.deepEqual(sleepAsserts("await sleep(SETTLE_MS);\nassert.ok(x);"), [1]);
+  assert.deepEqual(sleepAsserts("while (!done && Date.now() < end) await sleep(100);\nassert.ok(done);"), []);
+  assert.deepEqual(sleepAsserts("for (let w = 0; !done && w < 5_000; w += 50) await sleep(50);\nassert.ok(done);"), []);
+  assert.deepEqual(sleepAsserts("while (!done) {\n  await sleep(100);\n}\nassert.ok(done);"), []);
+  assert.deepEqual(sleepAsserts("await clock.tickAsync(5_000);\nassert.equal(world.calls, 1);"), []);
+  assert.deepEqual(sleepAsserts("await sleep(500);\nconsole.log('done');"), []);
+});
+
+test("the guard reads unit tests under src/ and web/src/ for upper limits and short waits, and step definitions for sleeps too", () => {
+  const root = repoWith({
+    "src/worker/a.test.ts": "// a\nassert.ok(Date.now() - started < 2_000);\nconst deadline = Date.now() + 2_000;\nawait sleep(500);\nassert.ok(x);\n",
+    "web/src/b.test.ts": "// b\nassert.ok(Date.now() - started < 300);\n",
+    "src/worker/c.ts": "assert.ok(Date.now() - started < 2_000);\n",
+    "features/steps/d.steps.ts": "// d\nconst deadline = Date.now() + 10_000;\nawait sleep(500);\nassert.ok(x);\n",
+  });
+  try {
+    const g = elapsedGuard(root);
+    assert.equal(g.ok, false);
+    assert.deepEqual(g.findings.map((f) => `${f.file}:${f.line}`), [
+      "features/steps/d.steps.ts:2", "features/steps/d.steps.ts:3", "src/worker/a.test.ts:2", "src/worker/a.test.ts:3", "web/src/b.test.ts:2",
+    ]);
+    for (const f of g.findings.filter((x) => /gives up/.test(x.message))) assert.match(f.message, /60 seconds.*fake clock/);
+    assert.match(g.findings[1].message, /fixed sleep followed by an assertion/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an allowlisted file counts every kind of break together", () => {
+  const steps = "// d\nconst deadline = Date.now() + 10_000;\nconst until = Date.now() + 10_000;\nawait sleep(500);\nassert.ok(x);\n";
+  const root = repoWith({ "features/steps/d.steps.ts": steps, [ALLOWLIST_FILE]: JSON.stringify({ "features/steps/d.steps.ts": { checks: 2, reason: "real processes" } }) });
+  try {
+    const g = elapsedGuard(root);
+    assert.deepEqual(g.findings.map((f) => f.file), ["features/steps/d.steps.ts"]);
+    assert.match(g.findings[0].message, /holds 3 breaks of the rule, on lines 2, 3, 4, where its allowlist lets it hold 2/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

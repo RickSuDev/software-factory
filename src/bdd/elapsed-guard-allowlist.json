@@ -87,16 +87,144 @@
     "checks": 1,
     "reason": "Times the merge check's real child process, for #1073's bound on how long it ran."
   },
+  "features/steps/pbi-134.steps.ts": {
+    "checks": 3,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-154.steps.ts": {
+    "checks": 5,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-157.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-158.steps.ts": {
+    "checks": 1,
+    "reason": "Sleeps for a fixed real time and then asserts what has or hasn't happened. It held the sleep before #1209 added such sleeps to the guard."
+  },
+  "features/steps/pbi-169.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-171.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-223.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-281.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-286.steps.ts": {
+    "checks": 1,
+    "reason": "Sleeps for a fixed real time and then asserts what has or hasn't happened. It held the sleep before #1209 added such sleeps to the guard."
+  },
+  "features/steps/pbi-288.steps.ts": {
+    "checks": 4,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-289.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-290.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
   "features/steps/pbi-334.steps.ts": {
     "checks": 2,
     "reason": "Times the cell API's real socket timeout against a fake GitHub that stalls a real HTTP body."
+  },
+  "features/steps/pbi-376.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-396.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
   "features/steps/pbi-419.steps.ts": {
     "checks": 1,
     "reason": "Checks a time the step set is a few seconds before the real clock's now, which a fake clock can't show."
   },
-  "features/steps/pbi-944.steps.ts": {
+  "features/steps/pbi-468.steps.ts": {
     "checks": 1,
-    "reason": "#944 bounds the real time a fake-clock move takes, to show a move costs time per timer, not per fake second."
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-503.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-519.steps.ts": {
+    "checks": 1,
+    "reason": "Sleeps for a fixed real time and then asserts what has or hasn't happened. It held the sleep before #1209 added such sleeps to the guard."
+  },
+  "features/steps/pbi-582.steps.ts": {
+    "checks": 2,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-6.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-739.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-798.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-829.steps.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "features/steps/pbi-944.steps.ts": {
+    "checks": 2,
+    "reason": "#944 bounds the real time a fake-clock move takes, to show a move costs time per timer, not per fake second. Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "src/adapters/github/timed.test.ts": {
+    "checks": 2,
+    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
+  },
+  "src/agent/left-task-sdk.test.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "src/agent/own-group.test.ts": {
+    "checks": 2,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "src/aspire-packages.test.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
+  },
+  "src/bdd/run.test.ts": {
+    "checks": 1,
+    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
+  },
+  "src/bdd/scenario-processes.test.ts": {
+    "checks": 2,
+    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
+  },
+  "src/cell/engine.test.ts": {
+    "checks": 4,
+    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
+  },
+  "src/cell/live-evidence-check.test.ts": {
+    "checks": 1,
+    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
+  },
+  "src/store/ci-wait.test.ts": {
+    "checks": 1,
+    "reason": "Bounds how long real work took with an upper limit on the real clock. It held the check before #1209 added unit tests to the guard."
+  },
+  "src/worker/main.test.ts": {
+    "checks": 1,
+    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   }
 }

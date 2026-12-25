@@ -1936,11 +1936,23 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and a step that never ends still fails after 60 seconds, saying it timed out.
   `elapsedGuard` in `src/bdd/elapsed-guard.ts`, run by `src/bdd/elapsed-guard.test.ts` over the repo (#783),
   fails on a step in a `.feature` file that bounds elapsed time, such as "in under 1.5 seconds",
-  and on a line of a step definition under `features/steps/` that asserts a `Date.now()` or `performance.now()` difference against a limit,
+  and on a line of a step definition under `features/steps/`, or of a unit test, a `*.test.ts` file under `src/` or `web/src/` (#1209),
+  that asserts a `Date.now()` or `performance.now()` difference is below an upper limit,
   inline or through a name the difference was kept in.
+  A check that something took at least a given time passes.
   Each finding names the file and the line and suggests fake timers, or a count of the work in flight, in place of the limit.
-  `src/bdd/elapsed-guard-allowlist.json` maps each file that held such checks before the guard to its count,
+  It also fails on a step definition or unit test that gives up waiting after less than 60 real seconds (#1209):
+  a deadline kept in a name, `Date.now() + 10_000`,
+  a `setTimeout` whose callback rejects or throws, or that resolves one side of a `Promise.race`,
+  or an `AbortSignal.timeout(...)`, each with a time written in number literals.
+  That finding says to give up after 60 seconds or more, or to wait on a fake clock.
+  And it fails on a step definition that sleeps for a fixed time, with `sleep`, `delay` or a `setTimeout` it awaits,
+  and then asserts something in the same block (#1209).
+  A sleep that is the bare body of a polling loop, and a fake clock's move, such as `clock.tickAsync(5_000)`, pass.
+  `src/bdd/elapsed-guard-allowlist.json` maps each file that broke the rule before the guard read it to its count of breaks, of every kind together,
   and a file that holds more than its count fails the guard.
+  The briefs of Specify, Red and Green, from `sop/prompts/specify.md`, `red.md` and `tdd.md`, state the rule and say to use a fake clock or a count of the work in flight in place of a time check,
+  and the factory's checks in the self-review and PR review briefs make a test whose result depends on how busy the machine is a finding (#1209).
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,

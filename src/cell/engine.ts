@@ -2815,7 +2815,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     "## The factory's checks, which outrank anything in the rubric above",
     "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.\n"
       // PBI 1091: such a scenario passes on its own branch and turns main red once the item merges (#997, #1072).
-      + "- A feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or asks whether a branch holds the default branch's newest commit, is a finding, even in a locked file. Such a scenario passes while the item is open but fails on the default branch once the item merges, and on every later branch. A scenario that needs a branch builds one in a scratch repo, and may ask anything about that one. For a locked file, the fix is a `FEATURE CHANGE:` line that puts a new version before the owner.",
+      + "- A feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or asks whether a branch holds the default branch's newest commit, is a finding, even in a locked file. Such a scenario passes while the item is open but fails on the default branch once the item merges, and on every later branch. A scenario that needs a branch builds one in a scratch repo, and may ask anything about that one. For a locked file, the fix is a `FEATURE CHANGE:` line that puts a new version before the owner.\n"
+      // #1209: such a test fails on a slow CI runner with nothing wrong, and turns main red.
+      + "- A test whose result depends on how busy the machine is counts as a finding: a step that says something ends within a time, a step definition or unit test that compares a `Date.now()` or `performance.now()` difference with an upper limit or gives up waiting after less than 60 real seconds, or a step definition that sleeps for a fixed time and then asserts that something has happened. Its fix is a fake clock, or a count of the work in flight, in place of the time check, or a wait that gives up after 60 seconds or more.",
   );
 
   const selfReview = async () => {

@@ -1,26 +1,30 @@
-// #783: the guard that stops scenarios from asserting elapsed time. A check of elapsed time fails on a busy test machine
-// with nothing wrong, and each run of it waits on real timers. Fake timers, or a count of the work in flight, show the
-// same thing without either.
+// #783, #1209: the guard that keeps any test's result from depending on how busy the machine is. A check of elapsed
+// time, a wait that gives up after a few seconds, or a fixed sleep before an assertion fails on a busy test machine with
+// nothing wrong. Fake timers, or a count of the work in flight, show the same thing without it.
 //
-// The guard reads every `.feature` file under `features/` and every step definition under `features/steps/` of a repo.
+// The guard reads every `.feature` file under `features/`, every step definition under `features/steps/`, and every
+// unit test, a `*.test.ts` file under `src/` or `web/src/`, of a repo.
 // - A feature file's step bounds elapsed time when it says something finishes, arrives or is done within a time:
 //   "in under 1.5 seconds", "within 500 ms", "less than 2 seconds", "at most 30 seconds", "no more than 1 minute". A
 //   time that bounds nothing, such as "began waiting 5 minutes ago" or "the step's time limit is 60 seconds", isn't
 //   one, nor is a time on a fake clock, the step saying "fake clock" or "on its clock". A Scenario Outline's step is
 //   also read with each Examples row put in for its `<placeholders>`, so a limit set through a placeholder counts.
-// - A step definition bounds elapsed time when it compares a difference of two clock readings, `Date.now()` or
-//   `performance.now()`, or a name holding one's reading, less an earlier reading, to a limit: inline, or through a
-//   name or property it kept the difference in, bare or wrapped in a call such as `Math.round(`. A difference it only
-//   logs, or a time it builds from `Date.now()`, isn't one. Each statement is judged whole, so an `assert.ok(` wrapped
-//   onto several lines counts, and the comparison counts when its statement asserts or throws, or it is an `if`'s
-//   condition whose block does, so a loop that polls until a deadline isn't one. The earlier reading may be a
-//   method's, such as `since.getTime()`.
+// - A step definition or unit test bounds elapsed time when it compares a difference of two clock readings,
+//   `Date.now()` or `performance.now()`, or a name holding one's reading, less an earlier reading, with an upper limit:
+//   inline, or through a name or property it kept the difference in, bare or wrapped in a call such as `Math.round(`.
+//   A difference it only logs, a time it builds from `Date.now()`, or a check that something took at least a given
+//   time, isn't one. Each statement is judged whole, so an `assert.ok(` wrapped onto several lines counts, and the
+//   comparison counts when its statement asserts or throws, or it is an `if`'s condition whose block does, so a loop
+//   that polls until a deadline isn't one. The earlier reading may be a method's, such as `since.getTime()`.
+// - A step definition or unit test holds a short wait when it gives up waiting after less than 60 real seconds, as
+//   `timers` reads a wait. A wait on a fake clock is none.
+// - A step definition sleeps before an assertion when it sleeps for a fixed real time and then asserts something in
+//   the same block. A sleep that is the bare body of a polling loop isn't one.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
-// Each such check is a finding naming the file and its line, with the alternative: fake timers, or a count of the work
-// in flight, in place of a time limit.
+// Each such break of the rule is a finding naming the file and its line, with what to use in its place.
 //
-// The allowlist, ALLOWLIST_FILE in the repo, is a JSON object from a file's repo-relative path to the number of such
-// checks it held before the guard and the written reason they read the real clock:
+// The allowlist, ALLOWLIST_FILE in the repo, is a JSON object from a file's repo-relative path to the number of breaks
+// of the rule, of every kind together, it held before the guard read it, and the written reason they read the real clock:
 // `{ "features/pbi-123-x.feature": { "checks": 2, "reason": "..." } }`. An entry without a reason is an error. A file
 // on it may hold up to that many. One that holds more is a finding naming the file, saying how many it holds and how
 // many its allowlist lets it hold. A file not on it may hold none. A repo without the file has an empty allowlist.
@@ -250,12 +254,14 @@ function ifBlockAsserts(text: string, from: number, at: number): boolean {
 }
 
 /**
- * The lines, by number, of a step definition that compare a difference of two clock readings to a limit.
- * A difference is `Date.now()` or `performance.now()`, or a name that holds one's reading, less an earlier reading. It
- * counts inline, or through a name or a property it was kept in, bare or wrapped in a call such as `Math.round(`. Each
- * statement, up to a `;` or `}`, is judged whole, so an `assert.ok(` wrapped onto several lines counts. The comparison
- * counts when its statement asserts or throws, or it is an `if`'s condition whose block does, so a loop that polls
- * until a deadline isn't one.
+ * The lines, by number, of a step definition or unit test that compare a difference of two clock readings with an
+ * upper limit. A difference is `Date.now()` or `performance.now()`, or a name that holds one's reading, less an earlier
+ * reading. It counts inline, or through a name or a property it was kept in, bare or wrapped in a call such as
+ * `Math.round(`. Each statement, up to a `;` or `}`, is judged whole, so an `assert.ok(` wrapped onto several lines
+ * counts. The comparison counts when its statement asserts or throws, or it is an `if`'s condition whose block does,
+ * so a loop that polls until a deadline isn't one. An asserted comparison is an upper limit when it says the duration
+ * is below the limit; an `if`'s condition, which says what fails, is one when it says the duration is above it. A
+ * check that something took at least a given time, `assert.ok(Date.now() - t0 >= 500)`, is no upper limit (#1209).
  */
 export function clockChecks(code: string): number[] {
   const text = blank(code);
@@ -276,19 +282,211 @@ export function clockChecks(code: string): number[] {
   ];
   const duration = kept.length ? `(?:${diff}|${kept.join("|")})` : diff;
   const compared = new RegExp(String.raw`${duration}${TAIL}${CMP}|${CMP}${HEAD}${WRAP}${duration}`, "g");
-  const lineAt = (offset: number) => text.slice(0, offset).split("\n").length;
   const out = new Set<number>();
   let from = 0;
   for (const m of [...text.matchAll(/[;}]/g), { index: text.length }]) {
     const stmt = text.slice(from, m.index);
     compared.lastIndex = 0;
-    const hit = compared.exec(stmt);
-    if (hit && (ASSERTS.test(stmt) || ifBlockAsserts(text, from, from + hit.index))) {
+    for (let hit = compared.exec(stmt); hit; hit = compared.exec(stmt)) {
+      const condition = inIfCondition(text, from, from + hit.index);
+      if (!(condition ? ifBlockAsserts(text, from, from + hit.index) || ASSERTS.test(stmt) : ASSERTS.test(stmt))) continue;
       // The comparison opens the match, or closes it: its line is the check's line.
-      const at = /^[<>]/.test(hit[0]) ? 0 : hit[0].search(/[<>]=?$/);
-      out.add(lineAt(from + hit.index + at));
+      const opensWith = /^[<>]/.test(hit[0]);
+      const at = opensWith ? 0 : hit[0].search(/[<>]=?$/);
+      // Whether the comparison says the duration is below the limit: `d < n`, or `n > d`.
+      const below = (hit[0][at] === "<") !== opensWith;
+      if (below !== condition) out.add(lineAt(text, from + hit.index + at));
     }
     from = (m.index ?? text.length) + 1;
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+const lineAt = (text: string, offset: number) => text.slice(0, offset).split("\n").length;
+
+/** Whether the offset `at` sits inside the condition of an `if (...)` opened in the text from `from`. */
+function inIfCondition(text: string, from: number, at: number): boolean {
+  for (const m of text.slice(from, at).matchAll(/\bif\s*\(/g)) {
+    const shut = closing(text, from + (m.index ?? 0) + m[0].length - 1);
+    if (shut < 0 || shut >= at) return true;
+  }
+  return false;
+}
+
+/** The longest a wait may give up after: a shorter one can give up on a busy machine with nothing wrong (#1209). */
+export const LONGEST_SHORT_WAIT_MS = 60_000;
+
+/** What a finding of a short wait says to use in its place. */
+export const SHORT_WAIT_ALTERNATIVE = "give up after 60 seconds or more, or wait on a fake clock, in place of the short wait";
+
+/** What a finding of a fixed sleep followed by an assertion says to use in its place. */
+export const SLEEP_ALTERNATIVE = "wait until what the assertion checks has happened, giving up after 60 seconds or more, or move a fake clock, in place of the fixed sleep";
+
+/**
+ * The milliseconds an expression of number literals gives, such as `10_000`, `5 * 1000` or `(2 * 60_000)`, or
+ * undefined for any other expression, such as a name.
+ */
+export function evalMs(expr: string): number | undefined {
+  const src = expr.replace(/\s+/g, "");
+  if (!/^[\d_.*+\-/()]+$/.test(src)) return undefined;
+  const tokens = src.match(/\d[\d_]*(?:\.\d+)?|\.\d+|[*+\-/()]/g) ?? [];
+  if (tokens.join("") !== src) return undefined;
+  let k = 0;
+  const atom = (): number => {
+    const t = tokens[k++];
+    if (t === "(") {
+      const v = sum();
+      if (tokens[k++] !== ")") return NaN;
+      return v;
+    }
+    if (t === "-") return -atom();
+    return t === undefined ? NaN : Number(t.replace(/_/g, ""));
+  };
+  const product = (): number => {
+    let v = atom();
+    while (tokens[k] === "*" || tokens[k] === "/") v = tokens[k++] === "*" ? v * atom() : v / atom();
+    return v;
+  };
+  const sum = (): number => {
+    let v = product();
+    while (tokens[k] === "+" || tokens[k] === "-") v = tokens[k++] === "+" ? v + product() : v - product();
+    return v;
+  };
+  const v = sum();
+  return k === tokens.length && Number.isFinite(v) ? v : undefined;
+}
+
+/** The arguments of the call whose `(` is at `open`, split at the top-level commas, with each one's offset. */
+function args(text: string, open: number): { text: string; at: number }[] {
+  const shut = closing(text, open);
+  const end = shut < 0 ? text.length : shut;
+  const out: { text: string; at: number }[] = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let k = open + 1; k < end; k++) {
+    const c = text[k];
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") depth--;
+    else if (c === "," && depth === 0) {
+      out.push({ text: text.slice(start, k), at: start });
+      start = k + 1;
+    }
+  }
+  if (text.slice(start, end).trim() !== "") out.push({ text: text.slice(start, end), at: start });
+  return out;
+}
+
+/**
+ * A timer's callback that gives up: it rejects or throws. One that aborts or destroys something may be the behaviour
+ * a test sets up, such as a fake server that drops its socket, so it isn't read as one.
+ */
+const GIVES_UP = /\breject\b|\bthrow\b/;
+/** A timer's callback that only resolves a promise: a name, or an arrow that calls one with nothing. */
+const RESOLVES = new RegExp(String.raw`^\s*(?:${ID}|\(\s*\)\s*=\s*${ID}\s*\(\s*\))\s*$`);
+
+type Timer = { at: number; ms: number; kind: "gives-up" | "sleep" };
+
+/**
+ * Each real timer in the code with a fixed time: a wait that gives up after it, or a fixed sleep. A wait that gives up
+ * is a deadline kept in a name, `const deadline = Date.now() + 10_000`, a `setTimeout` whose callback rejects or
+ * throws, a `setTimeout` that resolves one side of a `Promise.race`, or an `AbortSignal.timeout(...)`. A fixed sleep is
+ * an awaited `sleep(...)` or `delay(...)`, a one-argument `setTimeout(...)` of `node:timers/promises`, or an awaited
+ * promise that a `setTimeout` resolves, unless it is the bare body of a polling loop. A time not written in number
+ * literals, such as a name, gives no wait that gives up, as its length can't be told. A fake clock's move, such as
+ * `clock.tickAsync(5_000)` or `t.mock.timers.tick(5_000)`, is none of these.
+ */
+function timers(text: string): Timer[] {
+  const out: Timer[] = [];
+  /** The statement around `at`: from the last `;`, `{` or `}` before it to the next `;`. */
+  const statement = (at: number) => {
+    const before = Math.max(text.lastIndexOf(";", at), text.lastIndexOf("{", at), text.lastIndexOf("}", at));
+    const after = text.indexOf(";", at);
+    return text.slice(before + 1, after < 0 ? text.length : after);
+  };
+  for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.])${ID}\s*=\s*${NOW}\s*\+\s*([\d_.\s*+\-/()]+)`, "g"))) {
+    let expr = m[1];
+    // A `)` the expression doesn't open closes a call around it, such as `new Date(Date.now() + 5000)`.
+    while ((expr.match(/\)/g)?.length ?? 0) > (expr.match(/\(/g)?.length ?? 0)) expr = expr.slice(0, expr.lastIndexOf(")"));
+    const ms = evalMs(expr);
+    if (ms !== undefined) out.push({ at: m.index + m[0].search(/(?:performance|Date)\.now/), ms, kind: "gives-up" });
+  }
+  for (const m of text.matchAll(/\bAbortSignal\s*\.\s*timeout\s*\(/g)) {
+    const a = args(text, m.index + m[0].length - 1);
+    const ms = a.length === 1 ? evalMs(a[0].text) : undefined;
+    if (ms !== undefined) out.push({ at: m.index, ms, kind: "gives-up" });
+  }
+  for (const m of text.matchAll(/(?<![\w$.])setTimeout\s*\(/g)) {
+    const a = args(text, m.index + m[0].length - 1);
+    if (a.length === 1) {
+      const ms = evalMs(a[0].text);
+      if (ms !== undefined && /\bawait\b/.test(statement(m.index))) out.push({ at: m.index, ms, kind: "sleep" });
+      continue;
+    }
+    if (a.length < 2) continue;
+    const ms = evalMs(a[1].text);
+    if (ms === undefined) continue;
+    if (GIVES_UP.test(a[0].text)) out.push({ at: m.index, ms, kind: "gives-up" });
+    else if (RESOLVES.test(a[0].text) && /\bPromise\s*\.\s*race\b/.test(statement(m.index))) out.push({ at: m.index, ms, kind: "gives-up" });
+    else if (RESOLVES.test(a[0].text) && /\bawait\b/.test(statement(m.index))) out.push({ at: m.index, ms, kind: "sleep" });
+  }
+  for (const m of text.matchAll(/\bawait\s+(?:sleep|delay)\s*\(/g)) {
+    const a = args(text, m.index + m[0].length - 1);
+    const ms = a.length === 1 ? evalMs(a[0].text) ?? (/^\s*[A-Z][A-Z0-9_]*\s*$/.test(a[0].text) ? Number.NaN : undefined) : undefined;
+    if (ms !== undefined) out.push({ at: m.index, ms, kind: "sleep" });
+  }
+  return out.filter((t) => t.kind !== "sleep" || !loopBody(text, t.at)).sort((x, y) => x.at - y.at);
+}
+
+/**
+ * Whether the statement holding the offset `at` is the bare body of a `while` or `for` loop, `while (...) await
+ * sleep(100);`: a sleep there polls until something holds, and is no fixed sleep.
+ */
+function loopBody(text: string, at: number): boolean {
+  const start = Math.max(text.lastIndexOf(";", at), text.lastIndexOf("{", at), text.lastIndexOf("}", at));
+  // The statement's `await`, before any `new Promise((r) => ` around a timer.
+  const awaited = text.slice(start + 1, at + 1).search(/\bawait\b/);
+  let k = (awaited < 0 ? at : start + 1 + awaited) - 1;
+  while (k >= 0 && /\s/.test(text[k])) k--;
+  if (text[k] !== ")") return false;
+  let depth = 0;
+  for (; k >= 0; k--) {
+    if (text[k] === ")") depth++;
+    else if (text[k] === "(" && --depth === 0) break;
+  }
+  return /\b(?:while|for)\s*$/.test(text.slice(Math.max(0, k - 10), k));
+}
+
+/** A short wait the guard turned down: its line, and how long it waits before it gives up. */
+export type ShortWait = { line: number; ms: number };
+
+/** The waits in a step definition or unit test that give up after less than 60 real seconds, each with its line. */
+export function shortWaits(code: string): ShortWait[] {
+  const text = blank(code);
+  return timers(text).filter((t) => t.kind === "gives-up" && t.ms < LONGEST_SHORT_WAIT_MS).map((t) => ({ line: lineAt(text, t.at), ms: t.ms }));
+}
+
+const ASSERTION = /\bassert\b|\bexpect\s*\(/;
+
+/**
+ * The lines, by number, of a step definition's fixed sleeps followed by an assertion in the same block: the step's
+ * function, or the file's top level. A sleep inside a loop's block, which polls until something holds, is followed by
+ * nothing in its block, so it isn't one.
+ */
+export function sleepAsserts(code: string): number[] {
+  const text = blank(code);
+  const out = new Set<number>();
+  for (const t of timers(text).filter((x) => x.kind === "sleep")) {
+    let depth = 0;
+    let end = text.length;
+    for (let k = t.at; k < text.length; k++) {
+      if (text[k] === "{") depth++;
+      else if (text[k] === "}" && --depth < 0) {
+        end = k;
+        break;
+      }
+    }
+    const after = text.indexOf(";", t.at);
+    if (after >= 0 && after < end && ASSERTION.test(text.slice(after + 1, end))) out.add(lineAt(text, t.at));
   }
   return [...out].sort((a, b) => a - b);
 }
@@ -326,31 +524,49 @@ function walk(dir: string, keep: (name: string) => boolean): string[] {
 
 const rel = (root: string, p: string) => relative(root, p).split(sep).join("/");
 
+/** One break of the rule in a file: its line and what the finding says of it. */
+type Break = { line: number; message: string };
+
+/** The breaks of the rule in a step definition or unit test: upper limits on a clock difference, and short waits. */
+function codeBreaks(code: string): Break[] {
+  return [
+    ...clockChecks(code).map((line) => ({ line, message: `a comparison of a clock difference with an upper limit: ${ALTERNATIVE}` })),
+    ...shortWaits(code).map((w) => ({ line: w.line, message: `a wait that gives up after ${w.ms} ms, less than 60 seconds: ${SHORT_WAIT_ALTERNATIVE}` })),
+  ];
+}
+
 /** Runs the guard over the repo at `root`. */
 export function elapsedGuard(root: string): GuardResult {
   const allow = readAllowlist(root) ?? new Map<string, AllowEntry>();
-  const files: { file: string; lines: number[]; kind: string }[] = [];
+  const files: { file: string; breaks: Break[] }[] = [];
+  const read = (p: string) => readFileSync(p, "utf8");
   for (const p of walk(join(root, "features"), (n) => n.endsWith(".feature")).sort()) {
-    files.push({ file: rel(root, p), lines: featureChecks(readFileSync(p, "utf8")), kind: "a step that bounds elapsed time" });
+    files.push({ file: rel(root, p), breaks: featureChecks(read(p)).map((line) => ({ line, message: `a step that bounds elapsed time: ${ALTERNATIVE}` })) });
   }
   for (const p of walk(join(root, "features", "steps"), (n) => /\.[cm]?[jt]s$/.test(n)).sort()) {
-    files.push({ file: rel(root, p), lines: clockChecks(readFileSync(p, "utf8")), kind: "a comparison of a clock difference to a limit" });
+    const code = read(p);
+    const sleeps = sleepAsserts(code).map((line) => ({ line, message: `a fixed sleep followed by an assertion: ${SLEEP_ALTERNATIVE}` }));
+    files.push({ file: rel(root, p), breaks: [...codeBreaks(code), ...sleeps] });
+  }
+  for (const dir of ["src", join("web", "src")]) {
+    for (const p of walk(join(root, dir), (n) => n.endsWith(".test.ts")).sort()) files.push({ file: rel(root, p), breaks: codeBreaks(read(p)) });
   }
   const findings: ElapsedFinding[] = [];
   for (const f of files) {
-    if (f.lines.length === 0) continue;
+    if (f.breaks.length === 0) continue;
+    const breaks = f.breaks.sort((a, b) => a.line - b.line);
     const may = allow.get(f.file)?.checks;
     if (may === undefined) {
-      for (const line of f.lines) findings.push({ file: f.file, line, message: `${f.kind}: ${ALTERNATIVE}` });
-    } else if (f.lines.length > may) {
+      for (const b of breaks) findings.push({ file: f.file, line: b.line, message: b.message });
+    } else if (breaks.length > may) {
       findings.push({
         file: f.file,
-        message: `holds ${f.lines.length} elapsed-time checks, on lines ${f.lines.join(", ")}, where its allowlist lets it hold ${may}: ${ALTERNATIVE}`,
+        message: `holds ${breaks.length} breaks of the rule, on lines ${breaks.map((b) => b.line).join(", ")}, where its allowlist lets it hold ${may}: ${ALTERNATIVE}`,
       });
     }
   }
   const report = findings.length === 0
-    ? "no scenario or step definition asserts elapsed time beyond the allowlist"
-    : `scenarios and step definitions that assert elapsed time:\n${findings.map((f) => `  ${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`).join("\n")}`;
+    ? "no test's result depends on how busy the machine is, beyond the allowlist"
+    : `tests whose result depends on how busy the machine is:\n${findings.map((f) => `  ${f.file}${f.line ? `:${f.line}` : ""}: ${f.message}`).join("\n")}`;
   return { ok: findings.length === 0, findings, report };
 }

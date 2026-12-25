@@ -4796,15 +4796,27 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
-    No scenario or step definition asserts elapsed time (#783),
+    No test's result depends on how busy the machine is (#783, #1209),
 
     since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
 
     A scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
 
-    A guard among the unit tests reads every feature file and step definition and names each such check by file and line.
+    A guard among the unit tests reads every feature file, step definition and unit test, and names each break of the rule by file and line:
 
-    Files that held such checks before the guard are on its allowlist, each with its count, so none can gain another.
+    a step that bounds how long something takes,
+
+    a step definition or unit test that compares a clock difference with an upper limit,
+
+    a step definition or unit test that gives up waiting after less than 60 real seconds,
+
+    and a step definition that sleeps for a fixed time and then asserts that something has happened.
+
+    A wait that gives up after 60 seconds or more, a wait on a fake clock, and a check that something took at least a given time pass it.
+
+    Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
+
+    The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
     No step starts a server on, or connects to, a port fixed in its code:
 
@@ -5880,7 +5892,9 @@ Feature: Export invoices to CSV
 
         no tag hides a scenario,
 
-        and no scenario asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit (PBI 1091).
+        no scenario asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit (PBI 1091),
+
+        and no test's result depends on how busy the machine is (#1209).
 
         They outrank anything in <code>pr-review.md</code>.</li>
 

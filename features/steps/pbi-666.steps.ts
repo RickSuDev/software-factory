@@ -11,8 +11,8 @@
 // - "The worker will stop after it files the first retro PBI in <repo> and before it records that filing": the fake
 //   issue host files that issue, then throws, and every call the factory makes to it fails until the next sweep, as a
 //   worker that died there would make none. The next sweep runs as a worker started again.
-// - A comment on a retro PBI "describes" an improvement in a stage when its body holds the improvement's text and the
-//   stage's name, and "names the record" when it holds the record's name.
+// - A comment on a retro PBI "describes" an improvement in a stage when its body holds the improvement's text and
+//   "in the <stage> stage", and "names the record" when it holds the record's name.
 // - "The Retro of X records Y as filed as / commented on that retro PBI" reads retroView (PBI 453): the improvement
 //   whose text is Y goes to that retro PBI with that action.
 // - "The issues the factory weighs for P" are the candidates PBI 452's deps.covering was given each time it was asked
@@ -99,7 +99,7 @@ Then("that retro PBI gets no comment", function () {
   countComments(this, 0);
 });
 
-const describes = (body: string, text: string, stage: string) => body.includes(text) && body.includes(stage);
+const describes = (body: string, text: string, stage: string) => body.includes(text) && body.includes(`in the ${stage} stage`);
 
 Then("that comment describes {string} in the Self Review stage", function (text: string) {
   const body = theComment(this);

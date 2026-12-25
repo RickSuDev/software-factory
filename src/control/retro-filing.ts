@@ -22,7 +22,7 @@
 // when the worker stops between the two, is found on the next try instead of filed again. A comment made but not
 // recorded that way is made again. Since #666 the retro PBIs a Retro filed for its earlier improvements are among the
 // issues weighed for a later one, so a later improvement with the same problem comments on that retro PBI, naming its
-// own stage and record, and one Retro never files one problem twice.
+// own stage and record, when the coverage call says that retro PBI covers it.
 //
 // Since PBI 752 the request to write a retro PBI for the factory's repo carries the factory's rules as `main` holds
 // them now: the spec, each section's text as the readiness check reads it (src/gate/rule-changes.ts), and each policy

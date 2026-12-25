@@ -8,8 +8,8 @@
 // A log line is fields split by the unit separator, \x1f: the time the process started, in milliseconds since the
 // epoch, then the name of the practice scenario that left the process running that started it, empty for any other,
 // then the scenario the process came from ($PBI1136_SCENARIO), then "1" when another git process started it
-// ($PBI1136_IN_GIT, which the stand-in sets for the real git it runs), empty otherwise, then each of the process's
-// arguments.
+// ($PBI1136_IN_GIT, which the stand-in sets for the real git it runs), empty otherwise, then the directory it ran in,
+// its physical path, then each of the process's arguments.
 //
 // Each practice scenario sets $PBI1136_SCENARIO to its own name as it begins, so every process its setup and the cell
 // engine start inherits it, and the git processes they start log it. A process a scenario leaves running keeps that
@@ -22,6 +22,12 @@
 // commit or a fetch, isn't counted either: neither the scenario's setup nor the cell engine started it, and whether
 // and when git starts one depends on the git version and the timing, so counting it would make the count differ from
 // run to run and from machine to machine (#1232).
+//
+// A scenario's name can also land on a process that isn't its own: the name is read from the environment when a
+// process starts, so work an earlier scenario left going in the same cucumber worker, which starts git after the next
+// scenario's Before hook has set its name, carries the later scenario's. So a window can also name the directories the
+// scenario's own git runs in, its run's root, and a process that ran anywhere else isn't counted for it, whatever name
+// it carries (#1232).
 
 /** One git process the stand-in started. */
 export type GitStart = {
@@ -35,6 +41,8 @@ export type GitStart = {
   scenario: string | null;
   /** Whether another git process started it, rather than the scenario's setup, the cell engine or a test's process. */
   byGit: boolean;
+  /** The directory it ran in, its physical path; null when the log doesn't say. */
+  cwd: string | null;
 };
 
 /** The span of one scenario's setup and cell engine. */
@@ -45,6 +53,9 @@ export type GitWindow = {
   start: number;
   /** When its setup and the cell engine were done. */
   end: number;
+  /** The directories the scenario's own git processes run in, physical paths; when given, a process counts only if it ran
+   * in one of them or below one. */
+  dirs?: string[];
 };
 
 const SEP = "\x1f";
@@ -55,19 +66,21 @@ export function parseGitLog(text: string): GitStart[] {
     .split("\n")
     .filter(Boolean)
     .map((line) => {
-      const [at, left, scenario, byGit, ...args] = line.split(SEP);
-      return { at: Number(at), args, leftRunningBy: left ? left : null, scenario: scenario ? scenario : null, byGit: byGit === "1" };
+      const [at, left, scenario, byGit, cwd, ...args] = line.split(SEP);
+      return { at: Number(at), args, leftRunningBy: left ? left : null, scenario: scenario ? scenario : null, byGit: byGit === "1", cwd: cwd ? cwd : null };
     });
 }
 
 /**
  * The git processes counted for the scenario of `window`, in the order they started: those that started within the
- * window and that came from that scenario, or from no scenario that's known. One that another scenario's process
- * started isn't counted, and nor is one that another git process started.
+ * window and that came from that scenario, or from no scenario that's known, and, when the window names the scenario's
+ * directories, that ran in one of them. One that another scenario's process started isn't counted, and nor is one that
+ * another git process started.
  */
 export function countedGitProcesses(starts: GitStart[], window: GitWindow): GitStart[] {
   return starts
     .filter((s) => !s.byGit && s.at >= window.start && s.at <= window.end && (s.scenario === null || s.scenario === window.scenario))
+    .filter((s) => !window.dirs || (s.cwd !== null && window.dirs.some((d) => s.cwd === d || s.cwd!.startsWith(d.endsWith("/") ? d : `${d}/`))))
     .sort((a, b) => a.at - b.at);
 }
 

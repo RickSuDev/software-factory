@@ -196,9 +196,12 @@ function equalCounts(world: object, name: string, expected: number): void {
   const detail = runs(world)
     .map((run, i) => {
       const w = gitWindow(world, name, run);
-      const byGit = run.gitStarts.filter((s) => s.byGit && s.scenario === name && s.at >= w.start && s.at <= w.end);
-      const left = byGit.length ? `\nand, not counted, ${byGit.length} that git itself started:\n${list(byGit)}` : "";
-      return `practice run ${i + 1}, ${ns[i]} git processes:\n${list(gitProcesses(world, name, run))}${left}`;
+      const counted = new Set(gitProcesses(world, name, run));
+      // The processes carrying the scenario's name in its window that weren't counted, and why, so a count that differs shows where.
+      const others = run.gitStarts.filter((s) => s.scenario === name && s.at >= w.start && s.at <= w.end && !counted.has(s));
+      const why = (s: GitStart) => (s.byGit ? "git itself started it" : `it ran in ${s.cwd ?? "a directory the log doesn't name"}, outside ${w.dirs?.join(", ")}`);
+      const left = others.length ? `\nand, not counted, ${others.length} more carrying its name:\n${others.map((s) => `${list([s])} (${why(s)})`).join("\n")}` : "";
+      return `practice run ${i + 1}, ${ns[i]} git processes:\n${list([...counted])}${left}`;
     })
     .join("\n");
   assert.ok(ns.every((n) => n === ns[0]), `"${name}" was counted ${ns.join(", ")} git processes in the practice runs\n${detail}`);

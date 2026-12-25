@@ -2,26 +2,45 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkGitProcessLimit, countedGitProcesses, parseGitLog, type GitStart } from "./git-processes.ts";
 
-const line = (at: number, left: string, scenario: string, ...args: string[]) => [String(at), left, scenario, "", ...args].join("\x1f");
-const start = (at: number, scenario: string | null, ...args: string[]): GitStart => ({ at, leftRunningBy: null, scenario, byGit: false, args });
+const line = (at: number, left: string, scenario: string, ...args: string[]) => [String(at), left, scenario, "", "/tmp/r/work", ...args].join("\x1f");
+const start = (at: number, scenario: string | null, ...args: string[]): GitStart => ({ at, leftRunningBy: null, scenario, byGit: false, cwd: "/tmp/r/work", args });
 const window = { scenario: "Green once", start: 100, end: 200 };
 
 test("a log line gives the time, the left-running marker, the scenario the process came from and its arguments", () => {
   const text = `${line(150, "", "Green once", "status", "--short")}\n${line(160, "Leaves git running", "Leaves git running", "--version")}\n`;
   assert.deepEqual(parseGitLog(text), [
-    { at: 150, leftRunningBy: null, scenario: "Green once", byGit: false, args: ["status", "--short"] },
-    { at: 160, leftRunningBy: "Leaves git running", scenario: "Leaves git running", byGit: false, args: ["--version"] },
+    { at: 150, leftRunningBy: null, scenario: "Green once", byGit: false, cwd: "/tmp/r/work", args: ["status", "--short"] },
+    { at: 160, leftRunningBy: "Leaves git running", scenario: "Leaves git running", byGit: false, cwd: "/tmp/r/work", args: ["--version"] },
   ]);
 });
 
 test("a log line marked as started by another git process reads as byGit", () => {
-  const text = [String(150), "", "Green once", "1", "maintenance", "run", "--auto"].join("\x1f");
-  assert.deepEqual(parseGitLog(text), [{ at: 150, leftRunningBy: null, scenario: "Green once", byGit: true, args: ["maintenance", "run", "--auto"] }]);
+  const text = [String(150), "", "Green once", "1", "/tmp/r/work", "maintenance", "run", "--auto"].join("\x1f");
+  assert.deepEqual(parseGitLog(text), [{ at: 150, leftRunningBy: null, scenario: "Green once", byGit: true, cwd: "/tmp/r/work", args: ["maintenance", "run", "--auto"] }]);
 });
 
 test("a git process that another git process started isn't counted, even the scenario's own within the window", () => {
   const starts = [start(120, "Green once", "commit"), { ...start(125, "Green once", "maintenance", "run", "--auto"), byGit: true }, start(140, "Green once", "push")];
   assert.deepEqual(countedGitProcesses(starts, window).map((s) => s.args[0]), ["commit", "push"]);
+});
+
+test("a log line with no directory reads as a null cwd", () => {
+  assert.equal(parseGitLog([String(150), "", "A", "", "", "status"].join("\x1f"))[0].cwd, null);
+});
+
+test("given the scenario's directories, a git process run outside them isn't counted, even one carrying the scenario's name", () => {
+  const starts = [
+    start(120, "Green once", "commit"),
+    { ...start(130, "Green once", "push"), cwd: "/tmp/other/work" },
+    { ...start(135, "Green once", "status"), cwd: "/tmp/rest" },
+    { ...start(140, "Green once", "fetch"), cwd: "/tmp/r" },
+    { ...start(145, null, "diff"), cwd: null },
+  ];
+  assert.deepEqual(countedGitProcesses(starts, { ...window, dirs: ["/tmp/r"] }).map((s) => s.args[0]), ["commit", "fetch"]);
+});
+
+test("without the scenario's directories, a git process is counted wherever it ran", () => {
+  assert.equal(countedGitProcesses([{ ...start(150, "Green once", "status"), cwd: "/elsewhere" }], window).length, 1);
 });
 
 test("an argument with spaces in it stays one argument", () => {

@@ -10174,6 +10174,10 @@ from spec §6 rows 1 to 7:
   since what held the row in CI isn't confirmed.
   A plain `tick` still runs one scheduler tick,
   so a tick for an item that waits on a person ends at once.
+  Each scenario on the shared test database starts from a new database's factory settings (#1248):
+  `src/bdd/factory-settings.ts` snapshots the `wip_policy` row as the shared test database starts,
+  and a Before hook in `features/support/wip-policy-reset.ts` puts it back as each scenario starts,
+  so a scenario that left no free WIP slot can't keep `advance` from claiming the item.
 - Modify:
   `src/scheduler/scheduler.ts`,
   so the Failed comment links the failed run as `https://github.com/<repo>/commit/<merge_sha>/checks`.

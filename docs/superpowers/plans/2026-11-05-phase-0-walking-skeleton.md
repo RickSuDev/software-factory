@@ -1792,6 +1792,9 @@ A task that touches one of them follows this section and does not restate it.
       When the last try is still such a refusal it throws `RateLimitedCall`, naming the call, the tries and the reset, instead of `NetworkError`.
       The engine ends the open attempt `stopped` with `rateLimitedUntil`, the reset, and the cell API moves the item to Queued through `rate_limited`, setting the run's next stage to the attempt's own.
       A `stopped` report charges no retry.
+      Before that report the engine pushes the attempt's work so far through `pushWorkInProgress`, as a stop does, and the report's `workPushed` says whether the push went through, since `git push` takes its token from the cell API too.
+      The cell API records it as `pushed` on the `rate_limited` event, and `resumable` in `src/control/cell-api.ts` resumes the attempt on the next claim only when the push went through; an `unpushed` attempt starts the stage afresh.
+      A CI read inside the attempt (`orNull`, `rerunRunning`) and a re-run of failed checks pass a `RateLimitedCall` on instead of taking it as a read that failed or a re-run refused, so a refusal there stops the attempt the same way and never leaves a red CI standing.
       `fileOne` in `src/control/retro-filing.ts` counts no try when every improvement that failed was refused with `RateLimited`, and sets `filing_due_at` to the latest reset.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.

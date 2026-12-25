@@ -22,7 +22,6 @@
 // @ac-4 runs `npm run bdd -- --tags "not @local"` in a scratch copy of the repo, as PBI 390's owner runs do. The @local
 // scenarios are left out because this scenario is one, and it would run itself.
 import { After, Given, Then, When } from "@cucumber/cucumber";
-import { startNestedRun } from "../../src/bdd/nested-runs.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +31,7 @@ import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { ctx as pbi284, heartbeatAMomentAgo } from "./pbi-284.steps.ts";
 import { ctx as pbi390, runInScratch, type Run } from "./pbi-390.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun } from "../../src/bdd/nested-run.ts";
 import { isPbi468, practiceResult, runTwoPractices } from "./pbi-468.steps.ts";
 import { isPbi1136, practiceResult as practiceResult1136, runTwoPractices as runTwoPractices1136 } from "./pbi-1136.steps.ts";
 
@@ -338,38 +337,15 @@ async function runInner(world: object, pbi284Name?: string): Promise<Inner> {
     c.pbi284 = pbi284Name;
   }
   const records = join(dir, "records.ndjson");
-  const reportFile = join(dir, "report.ndjson");
   const env = cleanEnv();
   env.PBI419_RECORDS = records;
   if (c.floor !== undefined) env.PBI419_FLOOR = String(c.floor);
-  const bin = join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const args = [
-    bin,
-    "--import", "features/support/**/*.ts",
-    "--import", "features/steps/**/*.ts",
-    "--import", steps,
-    "--format", `message:${reportFile}`,
-    "--format", "progress",
-    "--parallel", "1",
-    "--force-exit",
-    ...features,
-  ];
-  // The inner run loads the whole suite, so it takes one of the suite's few nested-run slots
-  // (features/support/nested-runs.ts), and its own timeout starts once it has one.
-  // A nested suite run, so it runs in a child process with the harness's heap cap (#661).
-  const out = await inNestedSlot(async () => {
-    const nested = startNestedRun({ command: process.execPath, args, cwd: repo, env });
-    const timer = setTimeout(() => nested.kill("SIGKILL"), INNER_TIMEOUT_MS);
-    try {
-      const { code, out } = await nested.ended;
-      return { status: code, out };
-    } finally {
-      clearTimeout(timer);
-    }
-  });
+  // The shared helper (#681) runs them in one worker, loading the step files PBI 284's scenario needs, and takes one of
+  // the suite's nested-run slots (features/support/nested-runs.ts); the run's own time limit starts once it has one.
+  const out = await nestedRun({ cwd: repo, paths: features, imports: [steps], env, timeoutMs: INNER_TIMEOUT_MS });
   const lines = existsSync(records) ? readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   for (const l of lines) if (l.event === "pid") c.pids.push(l.pid);
-  const report = existsSync(reportFile) ? readFileSync(reportFile, "utf8") : "";
+  const report = out.report;
   const inner: Inner = {
     ...out,
     report,

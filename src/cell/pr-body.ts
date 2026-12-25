@@ -22,16 +22,56 @@ export function hasSection(body: string, section: string): boolean {
 /** #1202: the line the factory's own parts of a PR's description start with. */
 const REFS_LINE = /^Refs #\d+[ \t]*$/m;
 
+/** #1202: a `Refs` line as a person may leave it, naming one item or more: `Refs #482`, `Refs #482, #490`. */
+const ANY_REFS = /^Refs #\d+(?:[ \t]*,?[ \t]*(?:and[ \t]+)?#\d+)*[ \t]*$/;
+
+/** #1202: the line prBody always writes right under its `Refs` line. */
+const REVIEWED = /^Reviewed against .*$/;
+
 /** #1202: the headings of the sections the factory writes itself, below the `Refs` line. */
 const FACTORY_HEADINGS = /^## (Scenarios|Scenario notes for the person who merges|Definition of Done|Shadow risk tier)[ \t]*$/m;
 
 /**
- * #1202: the summary part of a PR's description: what comes before its first `Refs #<n>` line, trimmed. Null when it
- * has no such line, as when a person deleted it, since the summary can't then be told from the factory's own parts.
+ * #1202: the line of `lines` the factory's own parts start at. It's the `Refs` line right above the last `Reviewed
+ * against` line, which prBody writes next, so a `Refs` line inside the summary doesn't count. A person may have made
+ * that line name more items, or deleted it, and then the `Reviewed against` line is where they start. Without a
+ * `Reviewed against` line it's the last `Refs` line. -1 when there's none of these.
+ */
+function factoryStart(lines: string[]): number {
+  const reviewed = lines.findLastIndex((l) => REVIEWED.test(l.trim()));
+  if (reviewed < 0) return lines.findLastIndex((l) => ANY_REFS.test(l.trim()));
+  let above = reviewed - 1;
+  while (above >= 0 && lines[above]!.trim() === "") above--;
+  return above >= 0 && ANY_REFS.test(lines[above]!.trim()) ? above : reviewed;
+}
+
+/**
+ * #1202: the summary part of a PR's description: what comes before the factory's own parts (see factoryStart),
+ * trimmed. Null when it has neither a `Refs` line nor a `Reviewed against` line, since the summary can't then be told
+ * from the factory's own parts.
  */
 export function summaryPart(body: string): string | null {
-  const at = body.search(REFS_LINE);
-  return at < 0 ? null : body.slice(0, at).trim();
+  const lines = body.split(/\r?\n/);
+  const at = factoryStart(lines);
+  return at < 0 ? null : lines.slice(0, at).join("\n").trim();
+}
+
+/**
+ * #1202: the sections a person added below the factory's own parts, such as a `## Screenshots` section at the end:
+ * each `## ` section after the factory's `Refs` line whose heading isn't one the factory writes, in order. The
+ * factory writes its parts again above them and keeps them. Empty when there are none, or no `Refs` line to find.
+ */
+export function personSections(body: string): string {
+  const lines = body.split(/\r?\n/);
+  const at = factoryStart(lines);
+  if (at < 0) return "";
+  const kept: string[] = [];
+  let keep = false;
+  for (const line of lines.slice(at + 1)) {
+    if (/^## /.test(line)) keep = !FACTORY_HEADINGS.test(line.trimEnd());
+    if (keep) kept.push(line);
+  }
+  return kept.join("\n").trim();
 }
 
 /**
@@ -84,11 +124,11 @@ export function newSummaryFindings(summary: string, required: { section: string;
  * #1202: the summary a PR's description is written again with. A person may have edited the summary on GitHub since
  * the factory wrote `written`, and their edit is kept: the summary part of `onHost`, the description GitHub holds,
  * when it differs from `written`. Without a description to read, or one whose summary can't be told apart, it's
- * `written`.
+ * `written`. `fresh` is the summary the factory means to write now, used when the person changed nothing.
  */
-export function keptSummary(written: string, onHost: string | null | undefined): string {
+export function keptSummary(written: string, onHost: string | null | undefined, fresh = written): string {
   const part = typeof onHost === "string" ? summaryPart(onHost) : null;
-  return part && part !== written.trim() ? part : written;
+  return part && part !== written.trim() ? part : fresh;
 }
 
 const ALONE = "Reply with the PR body alone, with nothing before or after it: no note to the reader and no fenced block around it.";

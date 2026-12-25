@@ -921,6 +921,52 @@ describe("runCell", () => {
     assert.ok(last.includes("**Low**"), last);
   });
 
+  test("open-pr writing the description of a PR that's already open keeps a person's edit to the summary (#1202)", async () => {
+    const written = "## Problem\n\nItem 482 asked for it.";
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null,
+      body: `${edited}\n\nRefs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**Low**.\n\n## Screenshots\n\n![Floor](floor.png)` });
+    assert.equal(await h.run(), "done");
+    for (const { body } of h.prs) {
+      assert.ok(body.startsWith(`${edited}\n\nRefs #482\n`), body);
+      assert.ok(body.trimEnd().endsWith("## Screenshots\n\n![Floor](floor.png)"), body);
+    }
+  });
+
+  test("a read of the PR GitHub refuses on every try leaves its description as it was, with a note (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    let reads = 0;
+    h.deps.repoHost.prState = async () => { reads++; throw Object.assign(new Error("502 Bad Gateway"), { status: 502 }); };
+    assert.equal(await h.run(), "done");
+    assert.equal(h.prs.length, 1, "only open-pr's write, before the PR was open, went out");
+    assert.ok(reads > 1, "the read is tried again");
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "passed")!.body;
+    assert.match(passed.message ?? "", /couldn't read PR #7's description, so it left the description as it was.*502/);
+  });
+
+  test("a new summary PR review's addresser writes goes on the PR before the next round (#1202)", async () => {
+    let reviews = 0;
+    const said = "## Problem\n\nItem 482 asked for it. Each batch holds 50 orders.";
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a) => {
+      if (a.agent === "factory-pr-reviewer") return { text: ++reviews === 1 ? '{"finding":"Say the batch size.","path":"app.txt","line":1}\nOPEN: 1' : "APPROVED" };
+      if (a.agent === "factory-pr-addresser") {
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, `${JSON.stringify({ prSummary: said, threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+      }
+    } });
+    let onHost = "";
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: onHost });
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => { onHost = p.body; return write(p); };
+    await h.run();
+    const addresser = h.agentCalls.find((a) => a.agent === "factory-pr-addresser");
+    assert.ok(addresser?.prompt.includes("## The PR's description"), "PR review's addresser is briefed on the description");
+    assert.ok(addresser!.prompt.includes("Item 482 asked for it."), "with the summary the PR holds now");
+    assert.ok(h.prs.some((p) => p.body.startsWith(`${said}\n\nRefs #482`)), h.prs.map((p) => p.body).join("\n----\n"));
+  });
+
   test("open-pr briefs its agent with the PR body's findings an earlier claim's Open PR held while it went back to Green (#1075)", async () => {
     const held = "The PR body's \"Live evidence\" section names no log line.";
     const h = harness({ nextStage: "open-pr", ctx: { heldBodyFindings: [held] } });

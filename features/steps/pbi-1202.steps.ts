@@ -14,6 +14,9 @@
 // - "The run resumes at pr-review": a claim at pr-review taking up the CI wait an earlier claim ended on at the PR's
 //   head, with what that claim wrote the description from carried on the wait (PBI 515), so a passing review writes
 //   the description again and hands the PR over.
+// - The branch. Just before the cell runs, a commit holding the code that prints `orders saved in batches`, the
+//   Background's log line, goes on the run's branch and on GitHub's copy of it, so Open PR's "Live evidence" check
+//   finds it. That commit is the PR's head, "c0ffee1".
 // - The PR addresser. It writes its new summary to the reply file its brief names, as a line `{"prSummary":"...","threadIds":["PT-1"]}`
 //   (NEW_SUMMARY_KEY), a `{"threadId":"PT-1","fixed":true}` line for octo's thread, and the reply a step gives it, and
 //   makes no commit. "First ... then, given the failed check, ..." answers its first call with one summary and every
@@ -30,7 +33,8 @@
 import { BeforeStep, Given, Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { ADDRESS_DONE } from "../../src/cell/address-end.ts";
 import { NEW_SUMMARY_KEY, SUMMARY_THREADS_KEY } from "../../src/cell/pr-body.ts";
 import { setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
@@ -45,7 +49,8 @@ const THREAD = "PT-1";
 const PERSON = "octo";
 const SECTION = "Live evidence";
 const PROBLEM = "Orders over 100 items time out.";
-const EVIDENCE = "The worker prints `orders saved in batches`.";
+const LOG_LINE = "orders saved in batches";
+const EVIDENCE = `The worker prints \`${LOG_LINE}\`.`;
 
 type Log = { kind: "write" | "reply" | "resolve"; stage: string; attempt: number; threadId?: string; ok?: boolean };
 type AddresserRun = { stage: string; attempt: number; prompt: string };
@@ -152,6 +157,18 @@ function install(world: object) {
   const run = cell(world);
   assert.ok(m.summary !== null, "no step said what summary the factory last wrote");
   assert.ok(m.resumesAt !== null, "no step said where the run resumes");
+
+  // The branch holds the code that prints the Background's log line, so the cell's "Live evidence" check (#1139) finds
+  // it. It's on GitHub's copy of the branch too, and the run starts from it, so the PR's head is still that commit.
+  const work = run.dir;
+  mkdirSync(join(work, "src"), { recursive: true });
+  writeFileSync(join(work, "src", "orders.ts"), `console.log("${LOG_LINE}");\n`);
+  git(work, "add", "src/orders.ts");
+  git(work, "commit", "-q", "-m", "orders are saved in batches");
+  git(work, "push", "-q", "origin", BRANCH);
+  const was = run.startHead;
+  run.startHead = git(work, "rev-parse", "HEAD");
+  for (const [label, sha] of m.labels) if (sha === was) m.labels.set(label, run.startHead);
 
   // The description on GitHub: the factory's, or a person's edit of it.
   let refs = `Refs #${ITEM}`;

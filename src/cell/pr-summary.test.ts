@@ -1,7 +1,7 @@
 // #1202: the PR addresser's new summary for a PR's description, and a person's edit to the summary kept.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { factoryPartsOut, fixedThreadsIn, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
+import { factoryPartsOut, fixedThreadsIn, keptSummary, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, SUMMARY_THREADS_KEY, summaryPart, summaryThreadsIn } from "./pr-body.ts";
 
 const SUMMARY = "## Problem\n\nOrders time out.\n\n## Live evidence\n\nThe worker prints `orders saved`.";
 const PARTS = "Refs #482\n\nSelf-review took 1 round.\n\n## Shadow risk tier\n\n**Medium**. Recorded only.";
@@ -16,6 +16,39 @@ describe("summaryPart", () => {
   test("is null for a description with no Refs line", () => {
     assert.equal(summaryPart(SUMMARY), null);
     assert.equal(summaryPart("## Problem\n\nSee Refs #482 in the text."), null);
+  });
+});
+
+describe("summaryPart, against the line prBody writes under its Refs line", () => {
+  const OWN = "Refs #482\n\nReviewed against the factory's default `pr-review.md`.\n\nSelf-review took 1 round.";
+
+  test("isn't cut short by a Refs line of the summary's own", () => {
+    const summary = "## Problem\n\nOrders time out.\n\nRefs #482\n\n## Live evidence\n\nThe worker prints `orders saved`.";
+    assert.equal(summaryPart(`${summary}\n\n${OWN}`), summary);
+  });
+
+  test("splits at a Refs line a person made name more items", () => {
+    assert.equal(summaryPart(`${SUMMARY}\n\n${OWN.replace("Refs #482", "Refs #482, #490")}`), SUMMARY);
+  });
+
+  test("splits at the Reviewed against line when a person deleted the Refs line", () => {
+    assert.equal(summaryPart(`${SUMMARY}\n\n${OWN.replace("Refs #482\n\n", "")}`), SUMMARY);
+  });
+});
+
+describe("personSections", () => {
+  const OWN = "Refs #482\n\nReviewed against x.\n\n## Scenarios\n\n| a |\n\n## Definition of Done\n\n- [x] d\n\n## Shadow risk tier\n\n**Low**.";
+
+  test("are the sections a person added below the factory's own parts, in order", () => {
+    const shots = "## Screenshots\n\n![Floor](floor.png)";
+    const notes = "## Rollout\n\nBehind a flag.";
+    assert.equal(personSections(`${SUMMARY}\n\n${OWN}\n\n${shots}`), shots);
+    assert.equal(personSections(`${SUMMARY}\n\n${OWN.replace("## Definition", `${notes}\n\n## Definition`)}\n\n${shots}`), `${notes}\n\n${shots}`);
+  });
+
+  test("are empty with none, or with no Refs line to find", () => {
+    assert.equal(personSections(`${SUMMARY}\n\n${OWN}`), "");
+    assert.equal(personSections(SUMMARY), "");
   });
 });
 
@@ -112,5 +145,9 @@ describe("keptSummary", () => {
     assert.equal(keptSummary(SUMMARY, null), SUMMARY);
     assert.equal(keptSummary(SUMMARY, "## Problem\n\nall new, no refs"), SUMMARY);
     assert.equal(keptSummary(SUMMARY, `\n\n${PARTS}`), SUMMARY);
+  });
+
+  test("is the fresh summary, when given, if the person changed nothing", () => {
+    assert.equal(keptSummary(SUMMARY, `${SUMMARY}\n\n${PARTS}`, "## Problem\n\nfresh"), "## Problem\n\nfresh");
   });
 });

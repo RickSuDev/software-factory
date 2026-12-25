@@ -1,4 +1,4 @@
-@pbi-280
+@pbi-280 @pbi-1210
 Feature: Live Floor: the event stream with reconnect, a stale scheduler heartbeat, and the count of outbox rows set aside
   Step 8c of the control plane redesign (2026-11-07 design, §05, §07 and §12 step 8) makes the SPA's Floor live, as
   today's Floor on 7400 is. Step 8b moved Floor into the SPA, but Floor there still reads the factory only once.
@@ -67,7 +67,7 @@ Feature: Live Floor: the event stream with reconnect, a stale scheduler heartbea
       Given I am a viewer with Floor open in the SPA
       And the factory, asked for the floor again, reports "#43 Export CSV" under "Production Line"
       When the factory ends the event stream, as it does after five minutes
-      Then the SPA opens the event stream at "/bff/v1/events" again within 10 seconds
+      Then the SPA asks for the event stream at "/bff/v1/events" again within 10 seconds on its clock, and the new stream opens once the BFF answers
       And once the new stream is open, the SPA reads the floor from the factory again
       And Floor shows "#43 Export CSV" under "Production Line"
 
@@ -85,7 +85,7 @@ Feature: Live Floor: the event stream with reconnect, a stale scheduler heartbea
     Scenario: A stream that drops is opened again
       Given I am a viewer with Floor open in the SPA
       When the event stream drops without the factory ending it, as when the BFF restarts
-      Then the SPA opens the event stream at "/bff/v1/events" again within 10 seconds
+      Then the SPA asks for the event stream at "/bff/v1/events" again within 10 seconds on its clock, and the new stream opens once the BFF answers
 
     @ac-1
     Scenario: While the BFF can't open a stream, Floor keeps trying without hammering it

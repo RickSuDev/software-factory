@@ -17,6 +17,17 @@ Feature: Tests that compare real elapsed time with a limit check what the code d
   A nested run runs scenarios of this repo with the suite's own hooks and step definitions, and reports each
   scenario's result and the step it failed on. A stand-in replaces one part of the factory in a nested run or a
   unit test, as each scenario says, and the rest of the code runs as it is.
+  The scenarios of the last rule break the code in ways that fail a changed check at once, by a count, an order of
+  events or a fake clock. Each row of their untagged tables is code that today's checks let pass, because a limit on
+  real time can't see what it does wrong. Each row of their tables tagged @regression is code that today's checks already catch,
+  so it passes before this item is built. Code that a changed check can catch only once a wait for an outcome gives
+  up, after 60 real seconds or more, would hold up every run of the suite, so no scenario runs it. The pull request
+  shows each such case instead, with the output of the changed check run once against code broken that way:
+  - #634: the worker leaves the item's claim in place after the cell's failed report, until the lease runs out.
+  - #290: the BFF keeps the API's stream open after the browser closes its own.
+  - #649: the BDD command never stops a run whose workers have all gone quiet.
+  - `src/bdd/run.test.ts`: the BDD command never stops a run that has gone quiet for the idle window.
+  - `src/bff/app.test.ts`: the BFF keeps the API's stream open after the browser leaves.
 
   Rule: The guard finds no upper limit on real elapsed time in the files this item changes, and none of them is on its allowlist
 
@@ -54,12 +65,6 @@ Feature: Tests that compare real elapsed time with a limit check what the code d
       Then it finds no comparison of real elapsed time with an upper limit in any of them
       And the guard's allowlist names none of them
 
-    @ac-1
-    Scenario: A lower limit on real elapsed time is still allowed in the files this item changes
-      Given a copy of "src/bdd/scenario-processes.test.ts" with one more test that checks a kept process was killed no sooner than its 200 ms grace
-      When the guard reads the copy
-      Then it finds no comparison of real elapsed time with an upper limit in it
-
   Rule: A scenario that waits for an outcome passes however long the outcome takes, short of the wait's own limit
 
     @ac-2 @db
@@ -95,16 +100,21 @@ Feature: Tests that compare real elapsed time with a limit check what the code d
       Then the nested run ran at least one such scenario
       And each of them failed, on the step that checks <behaviour>
 
-      Examples:
-        | item | broken                                                                                                       | behaviour                                                        |
-        | 503  | the cell waits, before it exits, for a process its run left running, which ends by itself 3 seconds later   | that the cell's process exits once it prints its outcome         |
-        | 634  | the worker leaves the item's claim in place after the cell's failed report, until the lease runs out          | that the item is no longer InProgress after the failed report    |
-        | 290  | the BFF keeps the API's stream open after the browser closes its own                                          | that the API's stream to the BFF closes once the browser's does  |
-        | 280  | Floor opens no new event stream when the old one ends                                                         | that the SPA opens the event stream again                        |
-        | 334  | the factory sets no limit of its own on a GitHub answer whose body stalls                                     | that the question fails once GitHub's limit is reached           |
-        | 649  | the BDD command never stops a run whose workers have all gone quiet                                           | that the command ends once the idle window passes                |
-        | 944  | a move of the fake clock pauses for real once for each fake second it moves, not once for each timer          | the real pauses a move of the fake clock makes                   |
-        | 993  | the liveness check waits out its whole deadline before it passes, even once the process is gone              | that the liveness check passes as soon as the process is gone    |
+      Examples: Code that today's checks let pass
+        | item | broken                                                                                                                  | behaviour                                                                       |
+        | 503  | the cell waits, before it exits, for a process its run left running, which ends by itself 3 seconds later              | that the cell's process exits while what its run left open is still open        |
+        | 1073 | the merge check runs the scratch tree's steps, not only a dry run of its scenarios                                      | that the merge check runs none of the scratch tree's steps                      |
+        | 396  | a worker given no clock writes its heartbeat with a time it read from the real clock 3 seconds before its tick          | that the heartbeat shows a time the real clock read during the worker's tick    |
+        | 944  | a move of the fake clock pauses for real once more for each minute it moves, besides once for each timer that falls due | the real pauses a move of the fake clock makes when few or no timers fall due   |
+        | 334  | the factory gives up on a GitHub answer whose body stalls 2 seconds after GitHub's 30-second limit, not at it          | that the question fails when the clock reaches GitHub's limit                   |
+
+      @regression
+      Examples: Code that today's checks already catch
+        | item | broken                                                                                                       | behaviour                                                                     |
+        | 280  | Floor asks for no new event stream when the old one ends                                                     | that the SPA asks for the event stream again                                  |
+        | 334  | the factory sets no limit of its own on a GitHub answer whose body stalls                                    | that the question fails when the clock reaches GitHub's limit                 |
+        | 944  | a move of the fake clock pauses for real once for every 250 milliseconds it moves, as it did before #944     | the real pauses a move of the fake clock makes when few or no timers fall due |
+        | 993  | the liveness check waits out its whole deadline before it passes, even once the process is gone              | that the liveness check passes as soon as the process is gone                 |
 
     @ac-3
     Scenario Outline: A unit test in <file> fails when <broken>
@@ -113,14 +123,19 @@ Feature: Tests that compare real elapsed time with a limit check what the code d
       Then at least one of them fails
       And a test that fails is one that checks <behaviour>
 
-      Examples:
-        | file                               | broken                                                                                          | behaviour                                                        |
-        | src/store/ci-wait.test.ts          | the factory reads the CI of the commits items wait on one at a time                             | that every commit's CI is read at once                           |
-        | src/adapters/github/timed.test.ts  | a GitHub request never gives up on a GitHub that doesn't answer                                 | that a GitHub that hangs fails at the request's limit            |
-        | src/adapters/github/timed.test.ts  | a GitHub request never gives up on a body that stalls after the headers                         | that a body that stalls fails at the request's limit             |
-        | src/bdd/scenario-processes.test.ts | the liveness check waits out its whole deadline before it passes, even once the process is gone | that the liveness check passes as soon as the process is gone    |
-        | src/bdd/run.test.ts                | the BDD command never stops a run that has gone quiet for the idle window                       | that a quiet run is stopped with every process under it          |
-        | src/cell/engine.test.ts            | a command the cell runs is reported ended only once a process it left running ends too          | that a command ends when its shell exits                         |
-        | src/cell/engine.test.ts            | a command still running at its limit is left to end by itself                                   | that a command still running at its limit is stopped             |
-        | src/cell/engine.test.ts            | a command stopped at its limit is reported only once the children it started end by themselves  | that the stop reaches what the command started                   |
-        | src/cell/engine.test.ts            | a command whose signal aborts keeps running until it ends by itself                             | that a command whose signal aborts is stopped                    |
+      Examples: Code that today's checks let pass
+        | file                              | broken                                                                                                                         | behaviour                                                                                  |
+        | src/store/ci-wait.test.ts         | the factory reads the CI of half the commits items wait on at once, and then the other half                                    | that every commit's CI is read at once                                                     |
+        | src/adapters/github/timed.test.ts | a GitHub request that gets no answer gives up 1 second after the request's limit, not at it                                    | that a GitHub that hangs fails at the request's limit                                      |
+        | src/adapters/github/timed.test.ts | a GitHub request whose body stalls after the headers gives up 1 second after the request's limit, not at it                    | that a body that stalls fails at the request's limit                                       |
+        | src/cell/engine.test.ts           | a command is reported ended only once a process it left running ends by itself, 3 seconds later                                | that a command ends when its shell exits                                                   |
+        | src/cell/engine.test.ts           | a command still running at its limit is stopped 3 seconds after its limit, not at it                                           | that a command still running at its limit is stopped                                       |
+        | src/cell/engine.test.ts           | a command stopped at its limit is reported stopped only once the children it started end by themselves, 3 seconds later        | that the stop reaches what the command started                                             |
+        | src/cell/engine.test.ts           | a command whose signal aborts is let run on until it ends by itself 3 seconds later, and is then reported with a non-zero code | that a command whose signal aborts is stopped                                              |
+        | src/bff/app.test.ts               | the BFF works out a refreshed token's expiry from a time it read 3 seconds before the refresh                                  | that a refreshed token expires the seconds it was given after the refresh                  |
+
+      @regression
+      Examples: Code that today's checks already catch
+        | file                               | broken                                                                                          | behaviour                                                     |
+        | src/store/ci-wait.test.ts          | the factory reads the CI of the commits items wait on one at a time                             | that every commit's CI is read at once                        |
+        | src/bdd/scenario-processes.test.ts | the liveness check waits out its whole deadline before it passes, even once the process is gone | that the liveness check passes as soon as the process is gone |

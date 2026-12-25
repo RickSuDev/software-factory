@@ -1171,7 +1171,9 @@ stateDiagram-v2
 
     While CI on the PR runs at PR review (PBI 735),
 
-    or at address or Green (#921),
+    at address or Green (#921),
+
+    or at Open PR once its PR is open,
 
     while the item is InReview and its PR waits on a reviewer (PBI 897),
 
@@ -1233,7 +1235,7 @@ stateDiagram-v2
 
     then to those waiting only on CI,
 
-    at PR review, address or Green alike (PBI 899),
+    at Open PR, PR review, address or Green alike (PBI 899),
 
     then to those waiting on a person,
 
@@ -3471,6 +3473,12 @@ stateDiagram-v2
 
       and the failing check only holds the merge.
 
+      The bug item of a break on main that still stands is the exception, as in the cell (PBI 564):
+
+      the base's failures are the ones it exists to fix,
+
+      so the failure sends it back to address.
+
       A base whose CI can't be read leaves the failure the item's.
 
       A cancelled check on the head isn't a failure,
@@ -4523,9 +4531,11 @@ Feature: Export invoices to CSV
 
     A fix for a flaky scenario shows 20 passing runs in a row,
 
-    and a scenario that waits for something keeps the same deadline,
+    and a scenario that waits for something keeps a deadline,
 
     so it still fails when the behaviour doesn't happen (PBI 376).
+
+    The deadline may grow, up to the step's own limit, when a busy machine needs longer.
 
     A run can leave notes for its report in lines that start <code>bdd:repeat note: </code>.
 
@@ -4869,6 +4879,22 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
+    No test's result depends on how busy the machine is.
+
+    A test never checks that something took less than a given real time:
+
+    it counts what the code did, checks the order it happened in, or moves a fake clock.
+
+    A wait for something real, such as a process, a server or a row in the database,
+
+    ends as soon as it happens and gives up after 60 seconds or more.
+
+    A test never sleeps for a fixed time and then expects something to have happened.
+
+    A check that something took at least a given time is allowed, since a busy machine only makes it longer.
+
+    A guard test in <code>npm test</code> fails on a new test that breaks this.
+
     A step or test that waits for something real, such as a worker taking the lock or a row reaching the database,
 
     waits through the suite's one shared wait helper, <code>waitFor</code> in <code>src/testing/wait.ts</code> (#1211).
@@ -4881,15 +4907,25 @@ Feature: Export invoices to CSV
 
     so a scenario that checks one still fails when the behaviour comes too late in fake time.
 
-    No scenario or step definition asserts elapsed time (#783),
+    A check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers (#783, #1209),
 
-    since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
+    so a scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
 
-    A scenario shows that work runs at the same time by counting the work in flight, or runs under fake timers.
+    The guard reads every feature file, step definition and unit test, and names each break of the rule by file and line:
 
-    A guard among the unit tests reads every feature file and step definition and names each such check by file and line.
+    a step that bounds how long something takes,
 
-    Files that held such checks before the guard are on its allowlist, each with its count, so none can gain another.
+    a step definition or unit test that compares a clock difference with an upper limit,
+
+    a step definition or unit test that gives up waiting after less than 60 real seconds,
+
+    and a step definition that sleeps for a fixed time and then asserts that something has happened.
+
+    A wait on a fake clock passes it.
+
+    Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
+
+    The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
     No step starts a server on, or connects to, a port fixed in its code:
 
@@ -4990,6 +5026,10 @@ Feature: Export invoices to CSV
 
     and the failure names each one by its process id, its port and the scenario that started it.
 
+    It also gives the run's exit code, or the signal that ended it, and the last lines the run printed,
+
+    so the failure tells why the BFFs were left (#1180).
+
     They don't ask whether each port such a BFF listened on is free:
 
     once a BFF has exited, its port is the machine's again,
@@ -5035,6 +5075,24 @@ Feature: Export invoices to CSV
     and the test database records each server there before it starts it and takes the record out when it is stopped.
 
     Once cucumber-js exits, the run stops each server still recorded.
+
+    The run cleans up in steps: it stops its test databases, then every other process it started, its BFFs among them.
+
+    Each step runs whether or not the one before it failed,
+
+    so a failure to stop the test databases still leaves no BFF running (#1180).
+
+    A step that fails is named in the run's output with why it failed,
+
+    and a run that would otherwise have passed exits 1, so it doesn't pass.
+
+    A process the run started that is still running once the run has killed it and given up waiting fails its step too,
+
+    so a BFF left running fails the run rather than only being mentioned (#1180).
+
+    Each listed process the run leaves alone gets a line in the run's output saying why:
+
+    its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
     A guard in a session of its own does the same once the pipe from the run's main process closes,
 
@@ -6043,7 +6101,9 @@ Feature: Export invoices to CSV
 
         no tag hides a scenario,
 
-        and no scenario asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit (PBI 1091).
+        no scenario asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit (PBI 1091),
+
+        and no test's result depends on how busy the machine is (#1209).
 
         They outrank anything in <code>pr-review.md</code>.</li>
 
@@ -7306,6 +7366,10 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     and the readiness check's reason names <code>ci_pending_minutes</code>.
 
     This repo sets 90, since its full suite in CI can run past an hour (PBI 853).
+
+    The steps of its CI that run the tests have time limits that together stay 30 minutes below that,
+
+    so tests that hang end as a failed check, and the factory asks only when GitHub takes longer than that to set up and report (#1282).
 
     <span class="tag call">My call</span></li>
 
@@ -10136,7 +10200,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal GitHub gives the cell is reported to the cell API, which keeps it as a hold and saves it, so the worker's board poll and CI reads, and the scheduler's claims, wait it out too.
     The cell is untrusted, so a hold a cell reports lasts at most an hour from its report, whatever reset or <code>retry-after</code> it names.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
-    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
+    It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.
+    Every GitHub API client the factory builds comes from the tracker's module (#1168), so a new client can't skip the tracker without the change showing there.
+    Only the installation and board clients the tracker paces, and a cell's client given the cell API, keep to its holds.
+    The module's unpaced class, with the time limit and ETags alone, is what an App mints its JWT on, and what a board token or a cell's token sends through when its caller gives no tracker; requests on it keep to no hold.
+    A unit test reads the modules under <code>src/</code> and fails, naming that file, when one makes its own client, sends a request to GitHub's API itself, or uses the unpaced class at all, even as the class an App is built on.
+    A short list in the test names each module excepted, with its reason.</li>
 
     <li><b>Lost database connection.</b>
 

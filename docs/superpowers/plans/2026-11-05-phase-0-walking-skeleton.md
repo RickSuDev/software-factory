@@ -385,7 +385,7 @@ A task that touches one of them follows this section and does not restate it.
    the `ready` ones first
    (Queued, or SignOff or NeedsInput with an answer: work to do now),
    then the PR items waiting on CI (`waiting`: Queued with its claim ended on CI still running, PBI 515),
-   at pr-review (`lending`, PBI 735), address or green alike (PBI 899),
+   at open-pr, pr-review (`lending`, PBI 735), address or green alike (PBI 899),
    with the InReview ones, their PR waiting on a reviewer (`lending` too, PBI 897),
    so one waiting on CI at address or green never takes a slot ahead of a PR item whose CI has finished,
    then those waiting on a person (FeatureChangeRequest, an unanswered question),
@@ -396,6 +396,7 @@ A task that touches one of them follows this section and does not restate it.
    #921: so is one kept for a PR item waiting on CI at address or green,
    for one in NeedsInput with its question unanswered,
    and for one in FeatureChangeRequest.
+   #1258: so is one kept for a PR item waiting on CI at open-pr, its PR already open.
    `lendsSlot` in `src/scheduler/slots.ts` holds the rule.
    A lender whose slot a borrower holds takes no part in later ticks' sharing while it still waits,
    so its slot is lent once.
@@ -917,6 +918,9 @@ A task that touches one of them follows this section and does not restate it.
     as Task 17's merge describes (PBI 181).
     So does a failure whose every failed check names failing tests that the default branch's head fails too:
     the base is at fault, as the cell finds it (PBI 215, PBI 292).
+    The bug item of a standing break is the exception (PBI 618):
+    the poller and a `checks_completed` delivery pass `fixesBreak` when `fixesStandingBreak` finds an uncleared `main_break` whose `bug_item_id` is the item,
+    and `headCiFailure` then counts a failure main's head shares, since the bug item's PR is meant to make those tests pass.
     Before that, `headCiFailure` re-runs the head's failed checks once through `rerunChecksOnSha`,
     recording the re-run in `ci_rerun` by run and sha, as `POST rerun-checks` does (PBI 233),
     so a commit's checks are re-run once whichever asks.
@@ -1762,7 +1766,7 @@ A task that touches one of them follows this section and does not restate it.
       through `githubFailed` in `src/adapters/github/errors.ts`.
       A GitHub 4xx and the cell API's own faults still answer 500.
     - **The GitHub time limit.**
-      Every Octokit client the factory builds for GitHub is `TimedOctokit` from `src/adapters/github/timed.ts`,
+      Every Octokit client the factory builds for GitHub comes from `src/adapters/github/rate-limit.ts` (#1168) and sends through `timedFetch` from `src/adapters/github/timed.ts`,
       whose `fetch` aborts a request after `GITHUB_REQUEST_TIMEOUT_MS`,
       30 seconds.
       The limit covers the body as well as the headers (PBI 334).
@@ -1828,7 +1832,7 @@ A task that touches one of them follows this section and does not restate it.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
     - **Cells pace their GitHub calls through the one tracker (#1166).**
-      `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/cell-pacing.ts`.
+      `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/rate-limit.ts`.
       Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, refreshed from the hold store before the route's transaction as for every route.
       It keeps the later of that hold and one of its own, from the refusals it was given and the holds the cell API answered, so a cell API that can't be asked leaves it to the last hold it knew of.
       Under a hold a read waits out a minute or less and throws `RateLimitedCall` for longer, sending nothing, so the attempt stops as #1167 says; a write, any request but a GET or a GraphQL query, sleeps the hold out, at most `HELD_WRITE_LEASE_CHECK_MS` (a minute) at a time, and asks again before it goes.
@@ -1838,6 +1842,18 @@ A task that touches one of them follows this section and does not restate it.
       The route reads the answer with `rateLimitReportOf`, keeping only `retry-after` and the `x-ratelimit-` headers, finds its hold with `holdOf`, cuts it to `RATE_LIMIT_HOLD_MAX_MS` after the report, keeps it on the cell API's tracker (`keep`) and saves it with `saveHold` from `src/store/rate-holds.ts` on the route's own transaction client, so it never waits on a second pool client while it holds one.
       The worker's tracker reads it from the hold store, and its board poll and the scheduler wait it out.
       The worker prints the line in `src/worker/start-lines/1166.ts` as it starts.
+    - **Every GitHub API client comes from the tracker's module (#1168).**
+      `src/adapters/github/rate-limit.ts`, the module that holds `GitHubRateLimits`, is the one module that builds a GitHub API client: `githubOctokit`, `cellOctokit`, `TimedOctokit` and `timedOctokit`.
+      Only `githubOctokit` and `cellOctokit` keep to the tracker's holds.
+      `TimedOctokit` and `timedOctokit` keep to none, and no other module may use them, not even as an App's `Octokit` option, since every installation client that App hands out would keep to no hold.
+      An App that signs only as itself, with its JWT, comes from `jwtApp(appId, privateKey)` in the module, which refuses to hand out an installation's client; an installation's client comes from its paced App (`pacedApps` in `src/sources.ts`).
+      The unpaced fallbacks live in the module too: `boardOctokit(login, limits?)` gives the board token's class, `TimedOctokit` when no tracker is given, and `cellClient(getToken, pacing?)` gives a cell's client, on `TimedOctokit` when no pacing is given.
+      The unit test `src/adapters/github/own-clients.test.ts` runs `ownClients` from `src/adapters/github/own-clients.ts` over the `src/` folder it sits in, and fails naming, as `src/<path>`, each other module that makes its own client.
+      A module makes its own client when it takes a value from `@octokit/core`, `@octokit/rest`, `@octokit/graphql`, `@octokit/request` or `octokit` by an import, a re-export, a dynamic `import()` or a `require()`, or takes anything from `@octokit/app` but a named `App` import, or builds an `@octokit/app` App whose `Octokit` option is not a paced name it imports from the tracker's module, or that has no `Octokit` option, or uses `TimedOctokit` or `timedOctokit` at all, or re-exports one.
+      It makes its own client too when it uses `boardOctokit` or `cellClient` other than in a call that passes the tracker or pacing as the second argument, and not as `undefined`, or re-exports one.
+      It sends a request to GitHub's API itself when its code, comments removed, holds `api.github.com` or runs the `gh` CLI; git's clone, fetch and push go to `github.com` and stay clear of this.
+      The test's short `EXCEPTIONS` list names each module that may anyway, with its reason: the egress allow list in `src/scheduler/launcher.ts` and the check itself, which name the host and send nothing.
+      Test files aren't read, since a unit test builds clients against stand-ins of its own.
     - **Asking again with the ETag (#1106).**
       `TimedOctokit` wraps `timedFetch` in `etagFetch` from `src/adapters/github/etag.ts`,
       over one `GITHUB_ETAG_CACHE` per process.
@@ -1982,11 +1998,30 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   or a polling loop or timed race that doesn't go through the helper.
   `elapsedGuard` in `src/bdd/elapsed-guard.ts`, run by `src/bdd/elapsed-guard.test.ts` over the repo (#783),
   fails on a step in a `.feature` file that bounds elapsed time, such as "in under 1.5 seconds",
-  and on a line of a step definition under `features/steps/` that asserts a `Date.now()` or `performance.now()` difference against a limit,
+  and on a line of a step definition under `features/steps/`, or of a unit test, a `*.test.ts` file under `src/` or `web/src/` (#1209),
+  that asserts a `Date.now()` or `performance.now()` difference is below an upper limit,
   inline or through a name the difference was kept in.
+  A check that something took at least a given time passes.
   Each finding names the file and the line and suggests fake timers, or a count of the work in flight, in place of the limit.
-  `src/bdd/elapsed-guard-allowlist.json` maps each file that held such checks before the guard to its count,
+  It also fails on a step definition or unit test that gives up waiting after less than 60 real seconds (#1209):
+  a deadline kept in a name, `Date.now() + 10_000`, or in a polling loop's condition,
+  a `setTimeout` whose callback rejects or throws,
+  an `AbortSignal.timeout(...)`, or a `timeout` or `timeoutMs` option, each with a time written in number literals.
+  It takes in each wait that #1211's `checkSource` in `src/testing/wait-check.ts` reads as giving up early, read with its `guard` option:
+  a race against a sleep or a timer, in its own block or not, or against a function of the file's own that sleeps,
+  a short limit given to a wait helper that is awaited, a deadline kept in a named constant,
+  and a loop that counts its sleeps and stops early, `for (let i = 0; i < 50 && !done; i++) await sleep(100)`, whose sleeps come to under 60 seconds.
+  A date built from `Date.now()`, and a time compared with `Date.now() + slack`, are no waits.
+  That finding says to give up after 60 seconds or more, or to wait on a fake clock.
+  And it fails on a step definition that sleeps for a fixed time and then asserts something in the same block (#1209):
+  with `sleep`, `delay`, a name the file imports `node:timers/promises`'s `setTimeout` under,
+  or a `setTimeout` that resolves an awaited promise, through a name or an arrow, in the promise's statement or its block.
+  A sleep that is the body of a polling loop, bare or in its block, though the loop then asserts it is inside its deadline,
+  a timer in a `Promise.race`, and a fake clock's move, such as `clock.tickAsync(5_000)`, pass.
+  `src/bdd/elapsed-guard-allowlist.json` maps each file that broke the rule before the guard read it to its count of breaks, of every kind together, and the written reason it reads the real clock,
   and a file that holds more than its count fails the guard.
+  The briefs of Specify, Red and Green, from `sop/prompts/specify.md`, `red.md` and `tdd.md`, state the rule and say to use a fake clock or a count of the work in flight in place of a time check,
+  and the factory's checks in the self-review and PR review briefs make a test whose result depends on how busy the machine is a finding (#1209).
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -2262,8 +2297,12 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   With `FACTORY_PG_BIN` set it asks Docker for nothing,
   and with `FACTORY_DB_TESTS=skip`, which skips the DB tests on a machine with the `docker` command but no daemon, it asks Docker for nothing too.
   Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
-  and join them as the run's `bdd-report` when a machine failed,
+  and join them as the run's `bdd-report` when a machine failed and every machine's report has its end of run,
   so the factory can later judge a commit's scenarios from CI's run.
+  Give the step that runs `npm test` a limit of 15 minutes and the one that runs `npm run bdd` 45 (#1282).
+  Put them on the steps, since GitHub ends a job past its own limit as cancelled and not as failed
+  (`docs/superpowers/spikes/2026-12-26-ci-time-limits.md`),
+  and keep them together at least 30 minutes below `ci_pending_minutes`, which `src/config/ci-time-limits.test.ts` checks.
   Add `reports/` to `.gitignore`.
   Once `ci.yml` is on `main`,
   add its job to `main`'s required status checks beside `lint`.
@@ -3808,9 +3847,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
   `src/adapters/github/timed.test.ts`,
   `src/watcher/webhook.ts`,
   `src/watcher/webhook.test.ts`.
-  Callers build the App with `new App({ appId, privateKey, Octokit: TimedOctokit })` from `@octokit/app`,
-  passing it `TimedOctokit` from `src/adapters/github/timed.ts`,
-  so every client the App makes has GitHub's 30-second limit.
+  Callers build each installation's App with `pacedApps` from `src/sources.ts`, on `githubOctokit` from `src/adapters/github/rate-limit.ts` (#1168),
+  and the App that signs only as itself with `jwtApp` from the same module,
+  so every client an App makes has GitHub's 30-second limit.
+  Callers never pass an App `TimedOctokit` itself, since its clients keep to no hold:
+  the one App on it is `jwtApp`'s, built on a subclass of `TimedOctokit` that refuses to hand out an installation's client.
 
 **Interfaces:**
 - Consumes:
@@ -6880,10 +6921,22 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and takes it off when the process exits.
   Once cucumber-js has ended, after SIGINT, SIGTERM or a killed process too,
   `endRunProcesses` kills every process still listed, waits until each is gone, and removes the directory.
+  `main` runs its cleanup steps through `runCleanup` in `src/bdd/cleanup.ts`:
+  stopping the test databases, letting the Postgres guard go, stopping the processes the run started, and removing the watchdog's files.
+  Each runs whatever became of those before it, so a failure to stop the test databases still leaves no BFF running (#1180).
+  A step that fails is named on stderr, as "npm run bdd: stopping the test databases failed as the run ended:" and the reason,
+  and `exitAfterCleanup` makes a run that would have passed exit 1.
+  The step "stopping the processes the run started" throws when `endRunProcesses` gives back any process still running after it gave up waiting,
+  so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
+  `endRunProcesses` takes a `log` option, and `main` passes one that writes to stderr:
+  each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
+  when its start time can't be read, it isn't running, its start time has changed, or killing it fails.
+  `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
   PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
   which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
+  Given how the run ended, its message also holds the run's exit code, or the signal that ended it, and its last 20 lines of output that aren't blank (#1180).
   A port a BFF freed that another process took afterwards doesn't fail it,
   since a server another scenario starts beside the run may land there (PBI 829).
   `src/bdd/run-end-check.test.ts` covers it.
@@ -7812,6 +7865,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and CI finishing recalls nothing of it.
     - #921: `lendsSlot` has its own tests in `src/scheduler/slots.test.ts`:
       a Queued PR item lends its slot while CI runs at pr-review, address or green,
+      or at open-pr (#1258),
       and so does one InReview, in NeedsInput with its question unanswered, or in FeatureChangeRequest.
     - An InReview PR item lends its slot once,
       and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
@@ -7820,7 +7874,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and the slot goes back once only (PBI 897).
       A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
-    and the scenarios of PBI 735, PBI 897 and #921 cover the rest.
+    and the scenarios of PBI 735, PBI 897, #921 and #1258 cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,

@@ -45,3 +45,20 @@ test("a function of the file's own that polls its predicate, or waits by name, i
 test("code inside strings, templates and comments isn't read", () => {
   assert.deepEqual(kinds("const script = `while (!done) await sleep(100); Date.now() + 10`;\n// await until('x', ok, 10)\n/* Promise.race([p, sleep(1)]) */"), []);
 });
+
+test("#1209's guard reading: a date or a compared reading is no deadline, an unawaited helper call waits for nothing, and a race on a sleeping function or a counted loop gives up early", () => {
+  const guard = (body: string) => checkSource(HEAD + body, { guard: true }).filter((f) => f.kind === "gives-up-early").map((f) => `${f.line - 3}:${f.ms}`);
+  assert.deepEqual(guard(`const at = new Date(Date.now() + 1000);`), []);
+  assert.deepEqual(guard(`assert.ok(t <= Date.now() + 2_000);`), []);
+  assert.deepEqual(guard(`assert.ok(waitBefore(2) > 0);`), []);
+  assert.deepEqual(guard(`const late = () => sleep(5_000);\nawait Promise.race([p, late()]);`), ["2:5000"]);
+  assert.deepEqual(guard(`for (let i = 0; i < 50 && !done; i++) await sleep(100);`), ["1:5000"]);
+  assert.deepEqual(guard(`for (let w = 0; !done && w < 5_000; w += 50) await sleep(50);`), ["1:5000"]);
+  assert.deepEqual(guard(`await waitFor(() => done, 90_000, 50);`), []);
+  assert.deepEqual(guard(`await waitFor("the row", () => done, { limitMs: 90_000, pollMs: 50 });`), []);
+  assert.deepEqual(guard(`await waitForCalls(2);`), []);
+  assert.deepEqual(guard(`await Promise.race([answer, clock.sleep(5_000)]);`), []);
+  assert.deepEqual(guard(`await waitFor(() => done, 10_000, 50);`), ["1:10000"]);
+  // Without the guard reading, #1211's check reads these as it did.
+  assert.deepEqual(kinds(`const at = new Date(Date.now() + 1000);`), ["gives-up-early@1"]);
+});

@@ -25,7 +25,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
 import { githubFailed } from "../../src/adapters/github/errors.ts";
 import { githubRepoHost, type AppLike } from "../../src/adapters/github/repo-host.ts";
-import { TimedOctokit } from "../../src/adapters/github/timed.ts";
+import { TimedOctokit } from "../../src/adapters/github/rate-limit.ts";
 import type { DiffRange } from "../../src/adapters/types.ts";
 import { ctx as p16ctx } from "./pbi-16.steps.ts";
 import { ctx as p222ctx } from "./pbi-222.steps.ts";

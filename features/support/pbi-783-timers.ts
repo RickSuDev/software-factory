@@ -3,6 +3,10 @@
 // sets while a step runs is appended to it, one JSON line each, with the scenario and the step. A timer counts when
 // the nearest caller past Node's internals and the suite's support code is a file under features/steps/. Other runs
 // leave the clock alone.
+//
+// A nested run with PBI783_READS set wraps the same timers, and keeps every timer or sleep a file under features/steps/
+// arms, in a step or not, in `armed`. #728's fake repo host takes a `timerMark()` when it releases a read of CI and
+// reads `armedSince(mark)` just before it answers, so the read records the timers armed in between and their delays.
 import { AfterStep, BeforeStep } from "@cucumber/cucumber";
 import { appendFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -10,6 +14,21 @@ import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const RECORD = process.env.PBI783_TIMERS;
+const READS = process.env.PBI783_READS;
+
+/** A timer or sleep a step definition armed, under PBI783_READS. */
+export type Armed = { kind: string; ms: number; caller: string };
+const armed: Armed[] = [];
+
+/** A mark in the timers armed so far, for `armedSince`. */
+export function timerMark(): number {
+  return armed.length;
+}
+
+/** The timers step definitions armed since `mark`. Empty unless PBI783_READS wrapped the timers. */
+export function armedSince(mark: number): Armed[] {
+  return armed.slice(mark);
+}
 const STEPS = join(process.cwd(), "features", "steps") + sep;
 const SUPPORT = join(process.cwd(), "features", "support") + sep;
 
@@ -32,11 +51,11 @@ function caller(): string | undefined {
 
 function wrap<F extends (...args: any[]) => unknown>(kind: string, original: F): F {
   const wrapped = function (this: unknown, ...args: unknown[]) {
-    if (current) {
-      const file = caller();
-      if (file?.startsWith(STEPS)) {
-        appendFileSync(RECORD!, `${JSON.stringify({ ...current, kind, ms: Number(args[kind === "sleep" ? 0 : 1] ?? 0), caller: file.slice(process.cwd().length + 1) })}\n`);
-      }
+    const file = caller();
+    if (file?.startsWith(STEPS)) {
+      const entry = { kind, ms: Number(args[kind === "sleep" ? 0 : 1] ?? 0), caller: file.slice(process.cwd().length + 1) };
+      if (READS) armed.push(entry);
+      if (RECORD && current) appendFileSync(RECORD, `${JSON.stringify({ ...current, ...entry })}\n`);
     }
     return original.apply(this, args);
   };
@@ -47,7 +66,7 @@ function wrap<F extends (...args: any[]) => unknown>(kind: string, original: F):
   return wrapped as unknown as F;
 }
 
-if (RECORD) {
+if (RECORD || READS) {
   const require = createRequire(import.meta.url);
   const timers = require("node:timers") as typeof import("node:timers");
   const promises = require("node:timers/promises") as typeof import("node:timers/promises");
@@ -59,7 +78,9 @@ if (RECORD) {
   timers.setInterval = si;
   promises.setTimeout = wrap("sleep", promises.setTimeout);
   syncBuiltinESMExports();
+}
 
+if (RECORD) {
   BeforeStep(function ({ pickle, pickleStep }) {
     current = { scenario: pickle.name, step: pickleStep.text };
   });

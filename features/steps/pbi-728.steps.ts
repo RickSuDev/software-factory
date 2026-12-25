@@ -26,7 +26,9 @@
 //   through PBI 89's `runTick`, releases each read as it arrives, as "works out" does. Without the gate a read of CI
 //   answers at once, for the other features that reuse these steps. A nested run with PBI783_SERIAL set makes the reads of CI one at a time, each waiting
 //   for the one before to be answered, as a Floor that reads one item at a time would ask them. One with PBI783_READS
-//   set appends each read of CI the host answers to that file, one JSON line each.
+//   set appends each read of CI the host answers to that file, one JSON line each. Its `timer` and `delayMs` are the
+//   timers features/steps/ code armed between the read's release, or its arrival without the gate, and its answer, as
+//   features/support/pbi-783-timers.ts records them, so a wrapper that waits on a timer before answering is caught.
 import { appendFileSync } from "node:fs";
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
@@ -38,6 +40,7 @@ import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p175 } from "./pbi-175.steps.ts";
 import { ctx as p265, itemOf, newItem } from "./pbi-265.steps.ts";
 import { rowFor } from "./pbi-430.steps.ts";
+import { armedSince, timerMark } from "../support/pbi-783-timers.ts";
 import { BEFORE } from "./pbi-515-db.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
@@ -98,10 +101,10 @@ function recordRead(entry: { method: string; repo: string | null; sha: string | 
   if (file) appendFileSync(file, `${JSON.stringify(entry)}\n`);
 }
 
-/** #783: a read of CI held in `g` until a step releases it. */
-function heldRead(g: Gate, method: string, repo: string | null, sha: string | null): Promise<void> {
-  return new Promise<void>((release) => {
-    g.held.push({ method, repo, sha, release });
+/** #783: a read of CI held in `g` until a step releases it. Resolves to the timer mark taken at its release. */
+function heldRead(g: Gate, method: string, repo: string | null, sha: string | null): Promise<number> {
+  return new Promise<number>((resolve) => {
+    g.held.push({ method, repo, sha, release: () => resolve(timerMark()) });
     const now = g.held.filter((x) => x.method === method).length;
     g.peak.set(method, Math.max(g.peak.get(method) ?? 0, now));
   });
@@ -152,15 +155,20 @@ export function host(world: object) {
       const sha = typeof args[1] === "string" ? args[1] : null;
       m.calls.push({ method: key, repo, sha });
       if (!CI_READS.has(key)) return fn.apply(h, args);
+      // Records the read with the timers step code armed since `mark`, just before it is answered.
+      const answer = (mark: number, released: boolean) => {
+        const armed = armedSince(mark);
+        recordRead({ method: key, repo, sha, released, timer: armed.length > 0, delayMs: armed.reduce((sum, t) => sum + t.ms, 0) });
+      };
       const read = async () => {
         const g = m.gate;
         if (g) {
-          await heldRead(g, key, repo, sha);
-          recordRead({ method: key, repo, sha, released: true, timer: false, delayMs: 0 });
+          const mark = await heldRead(g, key, repo, sha);
+          answer(mark, true);
           if (g.fails.has(`${key} ${repo}@${sha}`)) throw new Error(`the fake repo host fails ${key} on ${repo}@${sha}`);
           return fn.apply(h, args);
         }
-        recordRead({ method: key, repo, sha, released: false, timer: false, delayMs: 0 });
+        answer(timerMark(), false);
         return fn.apply(h, args);
       };
       if (!process.env.PBI783_SERIAL) return read();

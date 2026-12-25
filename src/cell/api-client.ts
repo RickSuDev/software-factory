@@ -116,6 +116,12 @@ export type StageReport = {
    */
   ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
   /**
+   * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
+   * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
+   * charging the attempt, and the item goes back to Queued at the same stage.
+   */
+  rateLimitedUntil?: string;
+  /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
    * when the gate ran in CI, the attempt's message names the check and its URL for Floor.

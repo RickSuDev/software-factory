@@ -152,7 +152,15 @@ function setTime(world: object, when: Date): void {
   if ((world as { pbi515db?: unknown }).pbi515db) p515(world).clock = when;
 }
 
-Given(re(`the time is (\\d\\d:\\d\\d)`), function (hhmm: string) {
+/**
+ * #1167 says "the time is 14:20" too, on clocks of its own. Each entry answers whether the scenario is its own and sets
+ * that scenario's clock; a scenario none of them claims is this feature's.
+ */
+export const timeOfDay: { owns: (world: object) => boolean; set: (world: object, hhmm: string) => void | Promise<void> }[] = [];
+
+Given(re(`the time is (\\d\\d:\\d\\d)`), async function (hhmm: string) {
+  const other = timeOfDay.find((t) => t.owns(this));
+  if (other) return other.set(this, hhmm);
   setTime(this, at(hhmm));
 });
 

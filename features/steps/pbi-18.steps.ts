@@ -421,8 +421,10 @@ Then("the item's scenarios are posted on item {int} for sign-off", function (_it
  * PBI 423: the state the cell's claim left the item in. The cell API ends a claim, sending the item back to Queued at
  * the stage the run records, on an attempt reported `stopped` with `supersededBy`, or (PBI 515) with `ciPending`, the
  * commit whose CI was still running when the stage ended its claim, and on a release or a `stopped`
- * report while a restart or a drain is set, which the lease's last answer before it names as `restarting`. Otherwise
- * the claim stays, and the last transition moves the item on from InProgress.
+ * report while a restart or a drain is set, which the lease's last answer before it names as `restarting`, or (#1167)
+ * on an attempt reported `stopped` with `rateLimitedUntil`, the reset time GitHub's rate limit named when the stage's
+ * call was still refused for it after all of the cell's tries. Otherwise the claim stays, and the last transition moves
+ * the item on from InProgress.
  */
 export function endState(c: Ctx): string {
   assert.equal(c.error, null, `the cell failed: ${String(c.error)}`);
@@ -433,7 +435,8 @@ export function endState(c: Ctx): string {
     if (x.route === "/transition") return true;
     const restarting = leases > 0 && answers[leases - 1]?.restarting === true;
     if (x.route === "/release") return restarting;
-    return x.route === "/stage" && x.body.status === "stopped" && (typeof x.body.supersededBy === "string" || !!x.body.ciPending || restarting);
+    return x.route === "/stage" && x.body.status === "stopped"
+      && (typeof x.body.supersededBy === "string" || !!x.body.ciPending || !!x.body.rateLimitedUntil || restarting);
   });
   const last = ends.at(-1);
   assert.ok(last, "the cell sent no transition");
@@ -459,6 +462,8 @@ export function resumesFrom(world: object): string {
     // PBI 515: a claim that ended while CI on its stage's commit still ran goes back to Queued at that very stage, even
     // pr-review, which no passed stage moves the run on to.
     if (x.route === "/stage" && x.body.status === "stopped" && x.body.ciPending) at = String(x.body.stageId);
+    // #1167: so does one stopped because GitHub's rate limit still refused its call after all of the cell's tries.
+    if (x.route === "/stage" && x.body.status === "stopped" && x.body.rateLimitedUntil) at = String(x.body.stageId);
   }
   return at;
 }

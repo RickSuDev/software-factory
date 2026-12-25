@@ -873,7 +873,7 @@ stateDiagram-v2
   NeedsInput --> Queued: the factory answers its pending-CI question once CI on the commit it names passes or fails (#964)
   NeedsInput --> Abandoned: no answer in 5 days
   SignOff --> Abandoned: no answer in 5 days
-  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
+  InProgress --> Queued: lease expired, an attempt stalled with tries left, a usage limit, GitHub's rate limit, a later push cancelled the CI run a stage waits on, or CI is still running on a commit a stage pushed
   Accepted --> Failed: DoD fails after merge, bug PBI filed
   Failed --> Queued: human re-queues an item whose PR didn't merge
   Failed --> Accepted: re-check finds the merge no longer broke main, or a human re-queues an item whose PR merged
@@ -9758,6 +9758,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A refusal for the rate limit is a reason to wait, not a failure (#1167).
     A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
     Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
+    The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
+    A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.

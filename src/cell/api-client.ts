@@ -122,6 +122,11 @@ export type StageReport = {
    */
   rateLimitedUntil?: string;
   /**
+   * #1167: with `rateLimitedUntil`, whether the attempt's work so far was pushed before the report. When it wasn't, the
+   * next claim doesn't resume the attempt, since its work isn't on the branch. Absent counts as pushed.
+   */
+  workPushed?: boolean;
+  /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
    * when the gate ran in CI, the attempt's message names the check and its URL for Floor.

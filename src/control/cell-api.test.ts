@@ -665,6 +665,30 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(e.rows.map((r) => [r.payload.stageId, r.payload.attempt, r.payload.until, r.payload.to]), [["pr-review", 1, until, "Queued"]]);
   });
 
+  for (const workPushed of [true, false]) {
+    test(`the next claim ${workPushed ? "resumes" : "doesn't resume"} an attempt GitHub's rate limit stopped when its work ${workPushed ? "was" : "wasn't"} pushed (#1167)`, async () => {
+      const cell = await claimed("open-pr");
+      const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+      assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+      assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed, message: "GET /checks was refused" })).status, 200);
+      const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+        "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'rate_limited'", [cell.itemId]);
+      assert.deepEqual(e.rows.map((r) => r.payload.pushed), [workPushed]);
+      const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+      assert.ok(next);
+      const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+      assert.equal(ctx.nextStage, "pr-review");
+      assert.deepEqual(ctx.resume, workPushed ? { stageId: "pr-review", attempt: 1 } : null);
+    });
+  }
+
+  test("a stopped report whose workPushed isn't true or false is turned down (#1167)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "started" })).status, 200);
+    assert.equal((await post("/stage", { stageId: "pr-review", attempt: 1, status: "stopped", rateLimitedUntil: "2026-11-06T10:30:00.000Z", workPushed: "no" })).status, 400);
+  });
+
   test("a stopped report whose rateLimitedUntil isn't a time is turned down (#1167)", async () => {
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);

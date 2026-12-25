@@ -1530,6 +1530,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
     /** #1167: the reset GitHub's rate limit named, when a call was still refused for it after all of the cell's tries. */
     rateLimitedUntil?: string;
+    /** #1167: whether the work so far reached the branch before that stopped report, so the next claim may resume it. */
+    rateLimitedPushed?: boolean;
     /** PBI 550: a passed green attempt's verdict on each line of its gate, and where it ran. */
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
@@ -1683,7 +1685,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending } : {}),
-      ...(status === "stopped" && c.rateLimitedUntil ? { rateLimitedUntil: c.rateLimitedUntil } : {}),
+      ...(status === "stopped" && c.rateLimitedUntil ? { rateLimitedUntil: c.rateLimitedUntil, workPushed: c.rateLimitedPushed !== false } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
@@ -2238,8 +2240,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // The CI failure the next Green pass is sent back to fix, and the one the pass in flight fixes, for its reports.
   let toFix: CiFailure | null = null;
   let fixing: CiFailure | null = null;
+  // #1167: a call refused for GitHub's rate limit isn't a read that failed: it ends the claim to wait for the reset.
   const orNull = <T>(p: Promise<T>) => p.catch((e: unknown) => {
-    if (e instanceof LeaseLost) throw e;
+    if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
     console.error("reading CI's checks failed, so the CI failure names none:", e);
     return null;
   });
@@ -2286,7 +2289,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const rerunRunning = async (sha: string, asked: CarriedRerun) => {
     // A `/ci-checks` that can't be read is taken as it reads, so it comes back undefined, apart from null.
     const now = await api.ciChecks!(sha).catch((e: unknown) => {
-      if (e instanceof LeaseLost) throw e;
+      if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
       console.error("reading CI's checks failed, so the re-run is taken as CI reads:", e);
       return undefined;
     });
@@ -2359,7 +2362,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         for (const r of answer.refused) ciNotes(refusedNotes(sha, [r.check], new Error(r.reason)), sha);
       }
     } catch (e) {
-      if (e instanceof LeaseLost) throw e;
+      // #1167: a re-run refused for GitHub's rate limit is asked for again after the reset, so the red CI doesn't stand.
+      if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
       console.error(`re-running ${failed.join(", ")} on ${sha} failed, so the red CI stands:`, e);
       ciNotes(refusedNotes(sha, failed, e), sha);
       return ci;
@@ -3968,15 +3972,25 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       return "stopped";
     }
     // #1167: a call GitHub's rate limit still refused after all of the cell's tries is a reason to wait, not a failure.
-    // The attempt's stopped report names the call and the reset, ends the claim without charging the attempt, and the
-    // item goes back to Queued at the same stage. With no attempt open, the release ends the claim the same way.
+    // The attempt's work so far is kept on the branch, as a stop's is, and its stopped report names the call and the
+    // reset, ends the claim without charging the attempt, and the item goes back to Queued at the same stage. The
+    // message goes first, so the notes before it can't push the call and the reset past what the cell API keeps.
+    // `git push` gets its token from the cell API too, so the push may be refused as well: the report says whether it
+    // went through, and the next claim resumes on the branch only when it did. A lease that's lost pushes nothing.
+    // With no attempt open, the release hands the claim back only on a restart or a drain, so the item otherwise waits
+    // for its lease to run out; the log says why.
     if (e instanceof RateLimitedCall) {
       if (!current) {
+        console.error(`ending the claim with no attempt open: ${e.message}`);
         await release();
         return "stopped";
       }
+      const { leased, pushed } = await pushWorkInProgress("work in progress, GitHub's rate limit");
+      if (!leased) return "stopped";
       current.message = e.message;
+      current.messageFirst = true;
       current.rateLimitedUntil = e.resetAt.toISOString();
+      current.rateLimitedPushed = pushed;
       await end("stopped");
       return "stopped";
     }

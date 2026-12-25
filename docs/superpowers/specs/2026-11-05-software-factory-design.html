@@ -2342,6 +2342,12 @@ stateDiagram-v2
 
       and the scenarios are posted on the PBI.
 
+      Each scenario holds on the default branch after the item merges and on any later branch,
+
+      so none asks about the item's own branch, diff or PR, or whether a branch holds the default branch's newest commit.
+
+      For a criterion that can only be read that way, the stage asks for the criterion to change (PBI 1091).
+
       A short plan names the unit tests expected under each scenario.</td>
       
       <td>Retry once,
@@ -4295,6 +4301,8 @@ Feature: Export invoices to CSV
     Each holds only while the item is open,
 
     so such a scenario turns main red once the item merges, as in #997 and #1072.
+
+    A scenario that needs a branch builds one in a scratch repo, and may ask anything about that one.
 
     When only one of them can show a criterion,
 

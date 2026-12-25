@@ -2631,7 +2631,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     "## The factory's checks, which outrank anything in the rubric above",
     "- Every step definition asserts something.\n- No scenario is pending or skipped.\n- No tag hides a scenario from the run.\n"
       // PBI 1091: such a scenario passes on its own branch and turns main red once the item merges (#997, #1072).
-      + "- A feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or asks whether a branch holds the default branch's newest commit, is a finding, even in a locked file. Such a scenario passes while the item is open but fails on the default branch once the item merges, and on every later branch. For a locked file, the fix is a `FEATURE CHANGE:` line that puts a new version before the owner.",
+      + "- A feature file whose scenario asks about the item's own branch, its merge base, its diff or its PR, or asks whether a branch holds the default branch's newest commit, is a finding, even in a locked file. Such a scenario passes while the item is open but fails on the default branch once the item merges, and on every later branch. A scenario that needs a branch builds one in a scratch repo, and may ask anything about that one. For a locked file, the fix is a `FEATURE CHANGE:` line that puts a new version before the owner.",
   );
 
   const selfReview = async () => {
@@ -2639,7 +2639,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const rubric = rubricOf(true);
     // PBI 152: the reviewer may not hold a finding open for a scenario change, since no fix may make one.
     const locked = lockedNote() && brief(lockedNote(),
-      "No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: hold that one open even in a locked file, since its fix is a `FEATURE CHANGE:` line.",
+      "No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: hold that one open even in a locked file, since its fix is a `FEATURE CHANGE:` line.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
     await begin("self-review");
@@ -3126,7 +3126,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       let r = await say("pr-review", brief(await promptOf("pr-review"),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         await prSuiteNote(head),
-        lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
+        lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
         pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);
       // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new

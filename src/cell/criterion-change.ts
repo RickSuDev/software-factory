@@ -13,7 +13,7 @@ export const CRITERION_CHANGE_LINE =
  */
 export function criterionChangeQuestion(reply: string, criteria: string[]): string | null {
   const reasons = new Map<number, string>();
-  for (const m of reply.matchAll(/^\s*CRITERION CHANGE:\s*@ac-(\d+)\s*:\s*(.*)$/gm)) {
+  for (const m of reply.matchAll(/^[ \t]*CRITERION CHANGE:[ \t]*@ac-(\d+)[ \t]*:[ \t]*(.*)$/gm)) {
     const n = Number(m[1]);
     if (n >= 1 && n <= criteria.length && !reasons.has(n)) reasons.set(n, m[2]!.trim());
   }
@@ -23,6 +23,6 @@ export function criterionChangeQuestion(reply: string, criteria: string[]): stri
   return [
     "Specify wrote no scenarios for sign-off. A scenario stays in the suite for good, so it must pass on the default branch after the item merges and on later branches. Only the item's own branch, diff, PR or merge base can show the criteria below, so a scenario for one would turn main red once the item merges.",
     lines.join("\n"),
-    "Please reword each so that the behaviour it asks for still holds after the merge, then answer here.",
+    "Please edit each one in the item's acceptance criteria, so that the behaviour it asks for still holds after the merge. The factory then starts a new run by itself. An answer here changes no criterion, so Specify would ask again.",
   ].join("\n\n");
 }

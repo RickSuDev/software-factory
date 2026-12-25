@@ -2981,9 +2981,13 @@ describe("runCell", () => {
     const self = h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!;
     const pr = h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!;
     assert.match(self.prompt, /## The locked feature files/);
-    assert.match(self.prompt, /No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: hold that one open even in a locked file/);
+    assert.match(self.prompt, /No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: hold that one open even in a locked file/);
     assert.match(pr.prompt, /## The locked feature files/);
-    assert.match(pr.prompt, /No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR: post that one even in a locked file/);
+    assert.match(pr.prompt, /No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file/);
+    // No line in either brief states the ban on scenario changes without the exception.
+    for (const p of [self.prompt, pr.prompt]) {
+      for (const l of p.split("\n").filter((l) => /may ask for a change to a scenario/.test(l))) assert.match(l, /except a finding under the factory's check/, l);
+    }
   });
 
   test("a scenario note from the approving self-review round reaches the PR body for the person who merges", async () => {

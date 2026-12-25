@@ -28,4 +28,17 @@ describe("criterionChangeQuestion", () => {
     const q = criterionChangeQuestion("CRITERION CHANGE: @ac-2: a\n  CRITERION CHANGE: @ac-2: b", CRITERIA)!;
     assert.equal(q.split("\n").filter((l) => l.includes("@ac-2")).length, 1);
   });
+
+  test("a line with no reason doesn't swallow the next criterion's line", () => {
+    const q = criterionChangeQuestion("CRITERION CHANGE: @ac-2:\nCRITERION CHANGE: @ac-3: only its PR can\ndone", CRITERIA)!;
+    const lines = q.split("\n");
+    assert.ok(lines.some((l) => l === '- Change @ac-2, "No file under `.github/workflows` changes in this item"'), q);
+    assert.ok(lines.some((l) => l.includes("@ac-3") && l.includes("only its PR can")), q);
+  });
+
+  test("asks for the criteria to be edited on the item, since an answer changes none", () => {
+    const q = criterionChangeQuestion("CRITERION CHANGE: @ac-2: only its diff can", CRITERIA)!;
+    assert.match(q, /edit each one in the item's acceptance criteria/);
+    assert.doesNotMatch(q, /then answer here/);
+  });
 });

@@ -84,6 +84,12 @@ export async function throughSpecify(c: Ctx) {
   await c.f.poll();
   await c.f.advance(c.current);
 }
+/** #1207: takes the signed-off item to its pull request, and fails, naming the item's state, when none is open. */
+async function throughPr(c: Ctx) {
+  await c.f.advance(c.current);
+  const open = c.f.host.prs.some((p) => p.open && p.branch.startsWith(`factory/pbi-${c.current}-`));
+  assert.ok(open, `item ${c.current} has no open pull request; it is ${await c.f.state(c.current)}`);
+}
 async function merge(c: Ctx) {
   c.mergeSha = await c.f.merge(c.current);
   await c.f.tick();
@@ -107,7 +113,7 @@ When("the product owner comments {string} on the item", long, async function (bo
 When("the factory takes the item through Red, Green and its pull request", long, async function () {
   const c = ctx(this);
   try {
-    await c.f.advance(c.current);
+    await throughPr(c);
   } catch (error) {
     c.failure = { error, seen: false };
   }
@@ -132,7 +138,7 @@ Given("the item {string} went from Eligible to Done, and its scenarios are on ma
   await addItem(c, title, 2);
   await throughSpecify(c);
   await c.f.approveInRunDetail(c.current);
-  await c.f.advance(c.current);
+  await throughPr(c);
   await merge(c);
   assert.equal(await c.f.state(c.current), "Done", `states so far: ${(await c.f.states(c.current)).join(" > ")}`);
 });
@@ -142,7 +148,7 @@ When("the factory takes {string} through readiness, Specify, sign-off, Red, Gree
   c.current = ext(c, title);
   await throughSpecify(c);
   await c.f.approveInRunDetail(c.current);
-  await c.f.advance(c.current);
+  await throughPr(c);
   await merge(c);
 });
 

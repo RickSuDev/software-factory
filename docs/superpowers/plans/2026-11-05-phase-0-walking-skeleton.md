@@ -10129,10 +10129,16 @@ from spec §6 rows 1 to 7:
   A tick skips an item whose row another connection holds locked,
   so `advance` keeps ticking until a tick claims the item,
   for up to `claimTimeoutMs`,
-  30 seconds by default.
+  60 seconds by default.
   When that time runs out,
   it fails with a message that names the item,
   its title and its state.
+  The first tick that claims nothing logs,
+  and the failure message lists,
+  the other sessions with a transaction open,
+  from `pg_stat_activity`,
+  marking those holding a lock on `item`,
+  since what held the row in CI isn't confirmed.
   A plain `tick` still runs one scheduler tick,
   so a tick for an item that waits on a person ends at once.
 - Modify:

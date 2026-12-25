@@ -36,7 +36,7 @@ const WEBHOOK_SECRET = "webhook-secret";
 export const REPO = "acme/app";
 export const OWNER_LOGIN = "owner";
 /** #1207: how long a step that takes an item further waits for a tick to claim it, by default. */
-export const CLAIM_TIMEOUT_MS = 30_000;
+export const CLAIM_TIMEOUT_MS = 60_000;
 /** #1207: the pause between the ticks of a step that waits for its item's claim. */
 const CLAIM_RETRY_MS = 25;
 const sop = loadSop(readFileSync(join(import.meta.dirname, "..", "sop", "default.yml"), "utf8"));
@@ -262,6 +262,22 @@ export async function startFactory(pool: pg.Pool) {
     return r.status;
   };
 
+  /**
+   * #1207: the other sessions on this database with a transaction open, one line each, marking those that hold a lock
+   * on the item table, so a tick that claims nothing shows what may hold the item's row.
+   */
+  const openTransactions = async () => {
+    const r = await pool.query<{ pid: number; app: string; state: string; xact_start: Date; holds_item: boolean; query: string }>(
+      `select a.pid, a.application_name as app, a.state, a.xact_start,
+              exists (select 1 from pg_locks l where l.pid = a.pid and l.relation = 'item'::regclass and l.granted) as holds_item,
+              left(a.query, 200) as query
+         from pg_stat_activity a
+        where a.datname = current_database() and a.pid <> pg_backend_pid() and a.xact_start is not null
+        order by a.xact_start`);
+    if (!r.rows.length) return "  (none)";
+    return r.rows.map((x) => `  pid ${x.pid}${x.holds_item ? " [holds a lock on item]" : ""} app=${JSON.stringify(x.app)} ${x.state} since ${x.xact_start.toISOString()}: ${x.query.replace(/\s+/g, " ")}`).join("\n");
+  };
+
   const f = {
     pool, board, host, sourceId, ownerId, blobs, scenarios, errors, ci,
     /** A labelled item on the board, in the repo, with these criteria. Returns its external id. */
@@ -299,16 +315,22 @@ export async function startFactory(pool: pg.Pool) {
      */
     async advance(ext: string) {
       const deadline = Date.now() + f.claimTimeoutMs;
+      let logged = false;
       for (;;) {
         const n = f.ticks.length;
         await f.tick();
         // The fake factory runs one item at a time, so any start in the tick is this item's claim.
         if (f.ticks.slice(n).some((t) => t.started.length > 0)) return;
+        // #1207: the cause of the claimless ticks in CI isn't confirmed, so the first one logs who might hold the row.
+        if (!logged) {
+          logged = true;
+          console.error(`#1207: a tick claimed nothing for item ${ext}; sessions with a transaction open:\n${await openTransactions()}`);
+        }
         if (Date.now() >= deadline) break;
         await new Promise((r) => setTimeout(r, CLAIM_RETRY_MS));
       }
       const row = (await pool.query<{ title: string; state: string }>("select title, state from item where id = $1", [await itemId(ext)])).rows[0];
-      throw new Error(`no scheduler tick claimed item ${ext} ("${row?.title ?? "unknown"}") within ${f.claimTimeoutMs} ms; it is still ${row?.state ?? "missing"}`);
+      throw new Error(`no scheduler tick claimed item ${ext} ("${row?.title ?? "unknown"}") within ${f.claimTimeoutMs} ms; it is still ${row?.state ?? "missing"}. Sessions with a transaction open:\n${await openTransactions()}`);
     },
     async approveInRunDetail(ext: string) {
       const id = (await itemId(ext))!;

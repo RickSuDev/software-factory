@@ -26,15 +26,19 @@ describe("walking skeleton", dbTest, () => {
     await f?.stop();
   });
 
-  /** Readiness, Specify, sign-off, Red to the PR, and a merge, with `review` set when a reviewer asks for changes. */
+  /**
+   * Readiness, Specify, sign-off, Red to the PR, and a merge, with `review` set when a reviewer asks for changes. #1207:
+   * each stage that claims the item goes through advance(), which ticks until a tick claims it. The tick after the merge
+   * claims nothing, since it reads CI on the merge commit, so it stays one tick.
+   */
   async function fullPath(ext: string, signOff: () => Promise<unknown>, review: boolean) {
     await f!.poll();
-    await f!.tick();
+    await f!.advance(ext);
     await signOff();
-    await f!.tick();
+    await f!.advance(ext);
     if (review) {
       await f!.requestChanges(ext);
-      await f!.tick();
+      await f!.advance(ext);
     }
     await f!.merge(ext);
     await f!.tick();
@@ -88,7 +92,7 @@ describe("walking skeleton", dbTest, () => {
   async function signedOff(title: string) {
     const ext = await f!.addItem(title, ["Exports every row"]);
     await f!.poll();
-    await f!.tick();
+    await f!.advance(ext);
     await f!.approveInRunDetail(ext);
     const id = (await db.pool.query<{ id: string }>("select id from item where external_id = $1", [ext])).rows[0].id;
     return { ext, id };

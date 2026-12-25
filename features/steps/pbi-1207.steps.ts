@@ -4,7 +4,7 @@
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type pg from "pg";
-import { ctx, ext, failure, type Ctx } from "./pbi-21.steps.ts";
+import { ctx, ext, failure, throughSpecify, type Ctx } from "./pbi-21.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
 
 type Lock = { client: pg.PoolClient | null };
@@ -65,9 +65,7 @@ async function holdFor(world: object, title: string, ticks: number) {
 }
 
 Given("the factory has taken the item through readiness and Specify", long, async function () {
-  const c = ctx(this);
-  await c.f.poll();
-  await c.f.tick();
+  await throughSpecify(ctx(this));
 });
 
 Given("the product owner has approved the scenarios in Run detail", long, async function () {

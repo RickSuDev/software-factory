@@ -76,10 +76,13 @@ Given("a labelled item {string} with one acceptance criterion", long, async func
   await addItem(ctx(this), title, 1);
 });
 
-// Readiness is one poll, and each later stage is one scheduler tick, which waits for the cell it started.
+// Readiness is one poll, and each later stage is one scheduler tick, which waits for the cell it started. #1207: a
+// stage that claims the item goes through `advance`, which keeps ticking until a tick claims it, since a claim skips a
+// row another connection holds locked. The tick after a merge claims nothing: it reads CI on the merge commit, and
+// that waits for a locked row instead of skipping it, so one tick is enough.
 export async function throughSpecify(c: Ctx) {
   await c.f.poll();
-  await c.f.tick();
+  await c.f.advance(c.current);
 }
 async function merge(c: Ctx) {
   c.mergeSha = await c.f.merge(c.current);
@@ -116,7 +119,8 @@ When("a trusted reviewer requests changes on the pull request", long, async func
 });
 
 When("the factory addresses the requested changes", long, async function () {
-  await ctx(this).f.tick();
+  const c = ctx(this);
+  await c.f.advance(c.current);
 });
 
 When("a person merges the pull request", long, async function () {
@@ -128,7 +132,7 @@ Given("the item {string} went from Eligible to Done, and its scenarios are on ma
   await addItem(c, title, 2);
   await throughSpecify(c);
   await c.f.approveInRunDetail(c.current);
-  await c.f.tick();
+  await c.f.advance(c.current);
   await merge(c);
   assert.equal(await c.f.state(c.current), "Done", `states so far: ${(await c.f.states(c.current)).join(" > ")}`);
 });
@@ -138,7 +142,7 @@ When("the factory takes {string} through readiness, Specify, sign-off, Red, Gree
   c.current = ext(c, title);
   await throughSpecify(c);
   await c.f.approveInRunDetail(c.current);
-  await c.f.tick();
+  await c.f.advance(c.current);
   await merge(c);
 });
 

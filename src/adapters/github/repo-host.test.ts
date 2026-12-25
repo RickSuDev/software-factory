@@ -786,6 +786,18 @@ describe("githubRepoHost", () => {
     assert.equal(await host.checkLog("o/r", "abc", "nope"), null);
   });
 
+  test("checkLog gives each NUL in a job's log as U+FFFD, from a string or from bytes, so Postgres can store it (#1249)", async () => {
+    const log = "✖ stores a\u0000b (1.2ms)\n\u0000";
+    const want = "✖ stores a\uFFFDb (1.2ms)\n\uFFFD";
+    for (const body of [log, new TextEncoder().encode(log).buffer]) {
+      const { host } = stubGitHub({
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 31, name: "test" }] }),
+        "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => body,
+      });
+      assert.equal(await host.checkLog("o/r", "abc", "test"), want);
+    }
+  });
+
   test("checkLog throws a 403, an App without Actions: read, instead of reading it as no log (PBI 255)", async () => {
     const { host } = stubGitHub({
       "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 31, name: "test" }] }),

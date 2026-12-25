@@ -13,7 +13,7 @@
 // close sees it, so a check that was running then leaves nothing behind.
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
-import type { ChangeCause, RepoHost } from "../adapters/types.ts";
+import { type ChangeCause, type RepoHost, withoutNul } from "../adapters/types.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { withTx } from "../store/db.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
@@ -150,12 +150,6 @@ export function mergeCheckFinding(f: MergeCheckFailure): string {
     + `the branch passes alone but breaks "${f.base}" once merged with it. The claim merged "${f.base}" into the branch; make the check pass there. `
     + `The check's output:\n\n${f.output.trim()}`;
 }
-
-/**
- * #1249: `text` with each NUL character (U+0000) as U+FFFD, the replacement character. Postgres stores no NUL in text
- * or jsonb, so a check's log that holds one would make its send-back fail at every poll.
- */
-export const withoutNul = (text: string): string => text.replaceAll("\u0000", "\uFFFD");
 
 /** The base every factory PR targets, as the cell API's `BASE` names it. */
 export const MERGE_BASE = "main";

@@ -4,7 +4,8 @@ import { fakeRepoHost } from "../adapters/fake.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { fakeClock } from "../clock.ts";
 import type { RerunLedger } from "./ci-head.ts";
-import { mergeCheck, mergeCheckBranch, mergeCheckChangeDetail, mergeCheckFinding, withoutNul, type MergeCheckInput } from "./merge-check.ts";
+import { mergeCheck, mergeCheckBranch, mergeCheckChangeDetail, mergeCheckFinding, type MergeCheckInput } from "./merge-check.ts";
+import { withoutNul } from "../adapters/types.ts";
 
 const REPO = "acme/widgets";
 const input: MergeCheckInput = { repo: REPO, prNumber: 57, headSha: "c0ffee1", base: { name: "main", sha: "b4se002" }, check: "merge-check" };

@@ -225,6 +225,18 @@ export class GitHubRateLimits {
     if (hold) this.store!.save(hold).catch((e) => console.error(`rate limit: sharing ${installation}'s hold failed:`, e));
   }
 
+  /**
+   * #1166: keeps `hold`, one GitHub announced to another process that reported it (a cell, through the cell API), as a
+   * refusal of this tracker's own, until its time. It doesn't go to the hold store: the caller saves it there.
+   */
+  keep(hold: RateLimitHold): void {
+    if (hold.until <= this.now()) return;
+    const b = this.budget(hold.installation);
+    if (b.retryUntil && b.retryUntil >= hold.until) return;
+    b.retryUntil = hold.until;
+    b.shared = { remaining: hold.remaining, limit: hold.limit };
+  }
+
   /** The hold background reads on `installation` keep to now, or null when they may go. Logs a new hold once. */
   backgroundHold(installation: string): RateLimitHold | null {
     const b = this.budgets.get(installation);
@@ -284,6 +296,16 @@ export class GitHubRateLimits {
   }
 }
 
+/**
+ * #1166: the hold GitHub's `answer` on `installation` announces as of `now`, as a tracker that knew nothing before would
+ * keep it, or null when the answer refuses nothing.
+ */
+export function holdOf(installation: string, answer: RateLimitAnswer, now: Date): RateLimitHold | null {
+  const scratch = new GitHubRateLimits({ now: () => now, log: () => {} });
+  scratch.record(installation, answer);
+  return scratch.limitReached(installation);
+}
+
 /** True for the App's own requests, made with its JWT, which aren't the installation's budget. */
 function appRequest(input: Parameters<typeof fetch>[0]): boolean {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -295,7 +317,7 @@ function appRequest(input: Parameters<typeof fetch>[0]): boolean {
 }
 
 /** The message of a refusal's body: REST's `message`, or for GraphQL the messages of its `errors` array alone. */
-function refusalMessage(data: unknown): string | undefined {
+export function refusalMessage(data: unknown): string | undefined {
   if (typeof data !== "object" || data === null) return undefined;
   const d = data as { message?: unknown; errors?: unknown };
   if (typeof d.message === "string") return d.message;

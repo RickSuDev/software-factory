@@ -373,15 +373,15 @@ Then(re(`the page shows priority (\\d+), from item "([^"]+)"`), function (p: str
   showsPriority(lastPage(this), "the page", Number(p), ref(this, from));
 });
 
-Then(re(`item "([^"]+)"'s page shows priority (\\d+)`), async function (name: string, p: string) {
+Then(re(`item "([^"]+)"'s page shows priority (\\d+)`), long, async function (name: string, p: string) {
   showsPriority(await pageOf(this, name), `item "${name}"'s page`, Number(p), null);
 });
 
-Then(re(`item "([^"]+)"'s page shows priority (\\d+), its own`), async function (name: string, p: string) {
+Then(re(`item "([^"]+)"'s page shows priority (\\d+), its own`), long, async function (name: string, p: string) {
   showsPriority(await pageOf(this, name), `item "${name}"'s page`, Number(p), "own");
 });
 
-Then(re(`item "([^"]+)"'s page shows priority (\\d+), from item "([^"]+)"`), async function (name: string, p: string, from: string) {
+Then(re(`item "([^"]+)"'s page shows priority (\\d+), from item "([^"]+)"`), long, async function (name: string, p: string, from: string) {
   const t = await pageOf(this, name);
   showsPriority(t, `item "${name}"'s page`, Number(p), ref(this, from));
 });
@@ -407,11 +407,11 @@ Then(re(`the page doesn't name item "([^"]+)"`), function (name: string) {
   assert.ok(!new RegExp(`${escape(r)}(?!\\d)`).test(lastPage(this)), `the page names item "${name}" (${r})`);
 });
 
-Then(re(`item "([^"]+)"'s page shows it as final-stage`), async function (name: string) {
+Then(re(`item "([^"]+)"'s page shows it as final-stage`), long, async function (name: string) {
   assert.ok(finalStageIn(await pageOf(this, name)), `item "${name}"'s page doesn't show it as final-stage`);
 });
 
-Then(re(`item "([^"]+)"'s page doesn't show it as final-stage`), async function (name: string) {
+Then(re(`item "([^"]+)"'s page doesn't show it as final-stage`), long, async function (name: string) {
   assert.ok(!finalStageIn(await pageOf(this, name)), `item "${name}"'s page shows it as final-stage`);
 });
 

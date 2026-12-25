@@ -3559,7 +3559,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `runAgent` tells `onWaiting` every `WAIT_BEAT_MS`, a minute, of its `sleep` clock while a tool call is open,
     and while its agent's turn has ended with a background command still running, and once as that wait starts.
     `ask` passes an `onWaiting` that reports when a report is due,
-    and `stageMeter` spaces its reports by the cell's `now`, which `runCell` passes as `d.now`.
+    and `stageMeter` spaces the reports `onWaiting` makes by the cell's `now`, which `runCell` passes as `d.now`.
+    Every other report keeps `Date.now()` spacing,
+    so a CI wait on a test's fast clock doesn't send a report, which repeats the stage's `started` report, on each poll.
     The transcript uploads keep PBI 209's 15-second spacing.
     `settled()` waits for a report in flight,
     so it lands before the attempt's closing report.

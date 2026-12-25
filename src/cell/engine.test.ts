@@ -582,6 +582,17 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     meter.close();
   });
 
+  test("only onWaiting is spaced by the cell's clock: a CI wait's steps are still spaced by real time (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    const agent = async () => ({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("address", 1);
+    for (let i = 1; i <= 60; i++) { now = i * PROGRESS_REPORT_MS; await meter.working(async () => {}); await turn(); }
+    assert.ok(reported.length <= 1, `a 60-minute CI wait on the cell's clock reported ${reported.length} times`);
+    meter.close();
+  });
+
   test("toolCalls reads the tool calls a line opens and the ones it answers (PBI 739)", () => {
     assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }, { type: "tool_use", id: "t", name: "Bash", input: {} }, { type: "tool_use", id: "u", name: "Read", input: {} }] } })), { opened: ["t", "u"], answered: [] });
     assert.deepEqual(toolCalls(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } })), { opened: [], answered: [] });

@@ -935,7 +935,8 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  *
  * #1247: the call tells `onWaiting` on its own clock while it waits on a tool call, or on a background command once its
  * agent's turn has ended, and each time is reported as progress when one is due, so an agent that ended its turn to wait
- * for a build isn't failed as stalled. `now`, the cell's clock, spaces the reports.
+ * for a build isn't failed as stalled. `now`, the cell's clock, spaces those reports; every other report is spaced by
+ * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
  */
 export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
   now: () => number = () => Date.now()): {
@@ -957,13 +958,26 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
   let openedAt = 0;
-  const due = () => now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
-  const report = (stage: MeteredStage) => {
-    if (!progress || reporting || (reportedAt !== null && now() - reportedAt < PROGRESS_REPORT_MS)) return;
-    reportedAt = now();
-    reporting = progress({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
+  // #1247: when the open attempt's last report for a call's onWaiting went, and when it opened, by `now`, the cell's clock.
+  // Only onWaiting is spaced by the cell's clock: a step or message spaced by it would report on every poll of a CI wait
+  // whose clock runs fast.
+  let waitedAt: number | null = null;
+  let openedAtCell = 0;
+  const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
+  const send = (stage: MeteredStage) => {
+    reportedAt = Date.now();
+    reporting = progress!({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
       console.error(`progress report for ${stage.stageId}-${stage.attempt} failed:`, e);
     }).finally(() => { reporting = null; });
+  };
+  const report = (stage: MeteredStage) => {
+    if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
+    send(stage);
+  };
+  const waited = (stage: MeteredStage) => {
+    if (!progress || reporting || now() - (waitedAt ?? openedAtCell) < PROGRESS_REPORT_MS) return;
+    waitedAt = now();
+    send(stage);
   };
 
   const tick = (stage: MeteredStage, calls: Set<string[]>) => {
@@ -988,7 +1002,9 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       running = calls;
       fresh = false;
       reportedAt = null;
-      openedAt = now();
+      openedAt = Date.now();
+      waitedAt = null;
+      openedAtCell = now();
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
@@ -1025,7 +1041,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
         }
         a.onMessage?.(l);
       }, onWaiting: () => {
-        if (open === stage && due()) report(stage);
+        if (open === stage) waited(stage);
         a.onWaiting?.();
       } }).finally(() => {
         clearInterval(t);

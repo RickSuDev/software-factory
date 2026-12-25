@@ -28,6 +28,9 @@ Feature: Tests that compare real elapsed time with a limit check what the code d
   - #649: the BDD command never stops a run whose workers have all gone quiet.
   - `src/bdd/run.test.ts`: the BDD command never stops a run that has gone quiet for the idle window.
   - `src/bff/app.test.ts`: the BFF keeps the API's stream open after the browser leaves.
+  The build rewords the time-bounded steps of ten older feature files, those of #1073's names-ambiguous-steps, #280,
+  #290, #334, #396, #503, #634, #649, #944 and #993, as commit 0799edf on the branch `factory/pbi-1210-r1` has them, and
+  leaves them without this item's tag.
 
   Rule: The guard finds no upper limit on real elapsed time in the files this item changes, and none of them is on its allowlist
 

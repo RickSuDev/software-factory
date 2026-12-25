@@ -63,6 +63,17 @@ test("#1165: a scope is held while its installation or the owner's board token i
   assert.equal(scopeHold({ limits, installation: "acme", board: boardKey("octo") }), null);
 });
 
+test("#1165: a scope with several owners' board tokens is held while any one of them is", () => {
+  const { limits } = tracker(at("14:10"));
+  const scope = { limits, installation: "acme", boards: [boardKey("octo"), boardKey("hubot")] };
+  limits.record("acme", budget(5000, 4800, at("14:30")));
+  limits.record(boardKey("octo"), budget(5000, 4800, at("14:30")));
+  assert.equal(scopeHold(scope), null);
+  limits.record(boardKey("hubot"), budget(5000, 300, at("14:50")));
+  assert.equal(scopeHold(scope)?.until.toISOString(), at("14:50").toISOString());
+  assert.equal(scopeHold({ limits, installation: "acme", boards: [] }), null);
+});
+
 test("#1165: a hold's line says the scheduler claims nothing, and names the owner's board token as one", () => {
   const { limits, t } = tracker(at("14:10"));
   limits.record(boardKey("octo"), budget(5000, 400, at("14:30")));

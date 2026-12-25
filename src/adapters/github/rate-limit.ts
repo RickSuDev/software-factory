@@ -43,20 +43,21 @@ export type RateLimitHold = {
 /**
  * The tracker and the installation a reader's GitHub calls go to, which the poll, the scheduler and the cell API take.
  * `board` is the key of the owner's board token, when the board's calls go on it rather than the installation's.
+ * `boards` are more such keys, for a reader that works for several boards: the scheduler's tick takes every source's.
  */
-export type RateLimitScope = { limits: GitHubRateLimits; installation: string; board?: string };
+export type RateLimitScope = { limits: GitHubRateLimits; installation: string; board?: string; boards?: readonly string[] };
 
 /** The tracker's key for the owner's board token of `login`, whose budget is the owner's, not an installation's. */
 const BOARD_PREFIX = "board:";
 export const boardKey = (login: string) => `${BOARD_PREFIX}${login}`;
 
 /**
- * #1165: the hold on a scope's installation or on its owner's board token, the one that ends later, or null when
- * neither is held. The scheduler claims no item while one stands, since a new cell spends both budgets.
+ * #1165: the hold on a scope's installation or on any of its owners' board tokens, the one that ends latest, or null
+ * when none is held. The scheduler claims no item while one stands, since a new cell spends both budgets.
  */
 export function scopeHold(scope: RateLimitScope): RateLimitHold | null {
   let hold: RateLimitHold | null = null;
-  for (const key of [scope.installation, scope.board]) {
+  for (const key of [scope.installation, scope.board, ...(scope.boards ?? [])]) {
     const h = key === undefined ? null : scope.limits.backgroundHold(key);
     if (h && (!hold || h.until > hold.until)) hold = h;
   }

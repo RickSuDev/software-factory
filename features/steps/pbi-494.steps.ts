@@ -146,7 +146,7 @@ Then(re(`Run detail shows item "([^"]+)" is final-stage because item "([^"]+)" d
   assert.ok(because.test(t), `item "${name}"'s Run detail doesn't show it's final-stage because item "${dependent}" depends on it: ${t.slice(0, 400)}`);
 });
 
-Then(re(`item "([^"]+)"'s Run detail doesn't show it as final-stage`), async function (name: string) {
+Then(re(`item "([^"]+)"'s Run detail doesn't show it as final-stage`), long, async function (name: string) {
   const t = text(await openItem(this, name, p89(this).login!));
   assert.ok(!finalStageIn(t), `item "${name}"'s Run detail shows it as final-stage: ${t.slice(0, 400)}`);
 });

@@ -91,6 +91,17 @@ function ctx(world: object): Ctx {
   return w.pbi798;
 }
 
+/** The cell started for the scenario of `world` and the last command run in it, for #661's @local steps. */
+export function cellRun(world: object): { id: string | undefined; ran: Ctx["ran"] } {
+  const c = ctx(world);
+  return { id: c.cell, ran: c.ran };
+}
+
+/** Removes every cell started for the scenario of `world`, as this file's After does for its own scenarios. */
+export function removeCells(world: object): void {
+  for (const id of ctx(world).containers) docker(["rm", "-f", id]);
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---- @ac-3: the faults and the standby's asks ----
@@ -344,7 +355,11 @@ function readIn(id: string, file: string): string | null {
   return r.status === 0 ? r.out : null;
 }
 
-async function startCell(world: object): Promise<string> {
+/**
+ * Starts a cell as the factory's dockerLauncher does. `memory`, such as "4g" for #661's cells, replaces the memory and
+ * swap caps the launcher chooses.
+ */
+export async function startCell(world: object, opts: { memory?: string } = {}): Promise<string> {
   const c = ctx(world);
   if (!built) {
     const b = docker(["build", "-f", "cell/Dockerfile", "-t", IMAGE, "."], BUILD.timeout);
@@ -354,7 +369,7 @@ async function startCell(world: object): Promise<string> {
   const run: Run = async (file, args) => {
     if (args[0] !== "run") return execFileAsync(file, args);
     const at = args.lastIndexOf(IMAGE);
-    const opts: string[] = [];
+    const kept: string[] = [];
     const given = args.slice(0, at);
     for (let i = 0; i < given.length; i++) {
       if (given[i] === "--rm") continue;
@@ -362,9 +377,14 @@ async function startCell(world: object): Promise<string> {
       if (given[i].startsWith("--network=")) continue;
       // The egress proxy's variables point at the cells' network, which this cell isn't on.
       if (given[i] === "-e" && /^(HTTPS?_PROXY|https?_proxy|NO_PROXY|no_proxy|NODE_USE_ENV_PROXY)=/.test(given[i + 1] ?? "")) { i++; continue; }
-      opts.push(given[i]);
+      // The model gateway's address and the run's stand-in token point at a control service nothing runs here. With the
+      // token set, src/agent/run.live.test.ts makes a real Claude call that waits 2 minutes and fails, so a run of
+      // `npm test` in this cell could never pass. Without it that test skips itself, as it does in CI.
+      if (given[i] === "-e" && /^(ANTHROPIC_BASE_URL|CLAUDE_CODE_OAUTH_TOKEN)=/.test(given[i + 1] ?? "")) { i++; continue; }
+      if (opts.memory && (given[i] === "--memory" || given[i] === "--memory-swap")) { kept.push(given[i], opts.memory); i++; continue; }
+      kept.push(given[i]);
     }
-    const r = await execFileAsync(file, [...opts, "-v", `${repo}:/checkout:ro`, "--entrypoint", "sh", IMAGE, "-c", PREPARE]);
+    const r = await execFileAsync(file, [...kept, "-v", `${repo}:/checkout:ro`, "--entrypoint", "sh", IMAGE, "-c", PREPARE]);
     c.containers.push(r.stdout.trim());
     return r;
   };

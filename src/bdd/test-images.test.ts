@@ -64,6 +64,20 @@ test("each wait is longer than the one before", () => {
   assert.ok(waitBefore(2) > 0);
 });
 
+test("main asks Docker for nothing when FACTORY_DB_TESTS=skip", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "test-images-"));
+  try {
+    const docker = join(dir, "docker");
+    writeFileSync(docker, `#!/bin/sh\necho "$@" >> ${join(dir, "asked")}\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n`);
+    chmodSync(docker, 0o755);
+    const code = await main({ PATH: `${dir}:${process.env.PATH}`, FACTORY_DB_TESTS: "skip" }, () => undefined);
+    assert.equal(code, 0);
+    assert.throws(() => readFileSync(join(dir, "asked")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("main asks Docker for nothing when FACTORY_PG_BIN is set", async () => {
   const dir = mkdtempSync(join(tmpdir(), "test-images-"));
   try {

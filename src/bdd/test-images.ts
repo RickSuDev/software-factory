@@ -121,6 +121,10 @@ export async function main(env: NodeJS.ProcessEnv, log: (line: string) => void =
     log("test images: FACTORY_PG_BIN is set, so the suite starts Postgres from it and needs no Docker image");
     return 0;
   }
+  if (env.FACTORY_DB_TESTS === "skip") {
+    log("test images: FACTORY_DB_TESTS=skip, so the DB tests are skipped and need no Docker image");
+    return 0;
+  }
   try {
     await fetchTestImages({ docker: dockerCli(env), sleep: sleeper(env), log });
     return 0;

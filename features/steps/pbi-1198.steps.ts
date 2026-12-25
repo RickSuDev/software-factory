@@ -16,15 +16,22 @@ import { cleanUp as cleanUp223, ctx as p223, ownerTokenTheApiAccepts, twoCellApi
 import { cleanUp as cleanUp224, openedDetail, openRunDetail, runWithSnapshots } from "./pbi-224.steps.ts";
 import { cleanUp as cleanUp468, ctx as p468, startOwnBff } from "./pbi-468.steps.ts";
 import { cleanUp as cleanUp829, finishedRun, oneBffStillListening, runBffPorts } from "./pbi-829.steps.ts";
-import { onTheStepPasses } from "./the-step-outcome.steps.ts";
+import { onTheStepFails, onTheStepPasses } from "./the-step-outcome.steps.ts";
 
 const AUDIENCE = "factory-api";
 
-// `the step passes` is #1155's and #1190's too, so its one definition is in the-step-outcome.steps.ts. A scenario
-// here is one whose plan has another program take a port, and its step is the server start under test.
+// `the step passes` and `the step fails` are other items' too, so their one definition each is in
+// the-step-outcome.steps.ts. A scenario here is one whose plan has another program take a port, and its step is the
+// server start under test.
 onTheStepPasses((world) => {
   if (!clashPlanned(world)) return false;
   clashStepPassed(world);
+  return true;
+});
+onTheStepFails((world) => {
+  if (!clashPlanned(world)) return false;
+  assert.ok(portClash(world).stepRan || p284(world).started, "the step under test didn't run");
+  assert.ok(stepFailure(world) !== undefined, "the step passed");
   return true;
 });
 
@@ -167,12 +174,6 @@ Then("the API started", function () {
   assert.ok(c.started, "the API wasn't started");
   assert.equal(c.startError, undefined, `the API didn't start: ${message(c.startError)}`);
   assert.ok(c.api, "the API didn't start");
-});
-
-Then("the step fails", function () {
-  const c = portClash(this);
-  assert.ok(c.stepRan || p284(this).started, "the step under test didn't run");
-  assert.ok(stepFailure(this) !== undefined, "the step passed");
 });
 
 Then("the step picked {int} ports in all", function (n: number) {

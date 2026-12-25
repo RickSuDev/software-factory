@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  budgetFrom, enforcesBudget, grewTooMuch, growthVerdict, othersGrowth, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
+  budgetFrom, enforcesBudget, memoryLimitBytes, nestedSlotsFor, grewTooMuch, growthVerdict, othersGrowth, MEMORY_BUDGET_BYTES, MEMORY_BUDGET_ENV, memoryRecord, NESTED_GROWTH_THRESHOLD_MIB, NESTED_HEAP_CAP_MIB,
   NESTED_RUN_SCENARIOS, overBudget, peakScenarios, processTree, pssOf, rssOf, runMemoryDir, RUN_MEMORY, sample, size, underBudget, type Sample,
   type ScenarioLine,
 } from "./memory.ts";
@@ -177,4 +177,21 @@ test("the other worker threads' growth counts each thread's growth, not its shri
   const after = new Map([[1, 300 * MIB], [2, 200 * MIB], [3, 50 * MIB]]);
   assert.equal(othersGrowth(before, after), 250 * MIB);
   assert.equal(othersGrowth(new Map(), new Map()), 0);
+});
+
+test("a machine limited to 4 GiB runs one nested suite run at a time, and one with 6 GiB or more runs 2", () => {
+  assert.equal(nestedSlotsFor(4 * GIB), 1);
+  assert.equal(nestedSlotsFor(6 * GIB - 1), 1);
+  assert.equal(nestedSlotsFor(6 * GIB), 2);
+  assert.equal(nestedSlotsFor(16 * GIB), 2);
+});
+
+test("the memory limit is the cgroup's when it sets one, and the machine's when it says max or can't be read", () => {
+  const files = (m: Record<string, string>) => (p: string) => {
+    if (p in m) return m[p];
+    throw new Error("ENOENT");
+  };
+  assert.equal(memoryLimitBytes(files({ "/sys/fs/cgroup/memory.max": "4294967296\n" })), Math.min(4 * GIB, memoryLimitBytes(files({}))));
+  assert.equal(memoryLimitBytes(files({ "/sys/fs/cgroup/memory/memory.limit_in_bytes": "1073741824" })), Math.min(GIB, memoryLimitBytes(files({}))));
+  assert.equal(memoryLimitBytes(files({ "/sys/fs/cgroup/memory.max": "max\n" })), memoryLimitBytes(files({})));
 });

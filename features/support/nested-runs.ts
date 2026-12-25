@@ -17,9 +17,14 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryLimitBytes, nestedSlotsFor } from "../../src/bdd/memory.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 
-export const NESTED_SLOTS = 2;
+/**
+ * 2 on a machine with 6 GiB or more, 1 below that, as in a cell limited to 4 GiB, where two nested runs of the suite
+ * at once took the full suite past its budget and the kernel killed the test process (#661, nestedSlotsFor).
+ */
+export const NESTED_SLOTS = nestedSlotsFor(memoryLimitBytes());
 const SLOTS = join(tmpdir(), `bdd-nested-slots-${processIdentity()}`);
 
 /** Runs `run` once one of the NESTED_SLOTS slots is free, holding it until `run` settles. */

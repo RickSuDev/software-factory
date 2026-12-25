@@ -19,6 +19,7 @@
 // scenarios running at the peak, each scenario's growth and nested runs, and any process killed for running out of
 // memory.
 import { readdirSync, readFileSync } from "node:fs";
+import { totalmem } from "node:os";
 
 const MIB = 1024 ** 2;
 
@@ -55,6 +56,37 @@ export const NESTED_GROWTH_THRESHOLD_MIB: number = 384;
  * whatever cap the test process itself was started with.
  */
 export const NESTED_HEAP_CAP_MIB = 1536;
+
+/**
+ * How many nested copies of the suite may run at once on a machine whose memory limit is `limitBytes`: 1 below 6 GiB,
+ * 2 from there up (features/support/nested-runs.ts's NESTED_SLOTS). The owner's run of the full suite in a cell limited
+ * to 2 CPUs and 4 GiB was killed for memory with 2: two of #990's scenarios each ran a nested suite at once, about
+ * 1 GiB each, beside a test process of about 1.6 GiB, and the peak reached 3786.5 MiB. With one at a time the test
+ * process's own peak, about 2 GiB, and one nested run fit under the budget. The factory's cells get 6 GiB
+ * (src/scheduler/launcher.ts) and CI's runners more, so they keep 2.
+ */
+export function nestedSlotsFor(limitBytes: number): number {
+  return limitBytes < 6 * 1024 * MIB ? 1 : 2;
+}
+
+/**
+ * The memory this process may use: the lower of the machine's memory and its cgroup's limit, as a container started
+ * with `--memory 4g` sees it in /sys/fs/cgroup/memory.max (cgroup v2) or memory.limit_in_bytes (cgroup v1).
+ */
+export function memoryLimitBytes(read: (path: string) => string = (p) => readFileSync(p, "utf8")): number {
+  let limit = totalmem();
+  for (const path of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
+    let text: string;
+    try {
+      text = read(path).trim();
+    } catch {
+      continue;
+    }
+    const n = Number(text);
+    if (/^\d+$/.test(text) && n > 0) limit = Math.min(limit, n);
+  }
+  return limit;
+}
 
 /**
  * The names of the suite's scenarios that start a nested suite or factory run, each through src/bdd/nested-runs.ts: a

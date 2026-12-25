@@ -831,15 +831,31 @@ When("the test harness is read", function () {
 // ---- Thens: results ----
 
 Then("every one of those scenarios reports a result", function () {
-  const c = ctx(this);
-  assert.ok(c.selected && c.selected.length > 0, "the harness lists no scenario that starts a nested run, so the practice run ran none");
-  const run = lastRun(this);
+  assertSelectedReported(this, "the harness lists no scenario that starts a nested run, so the practice run ran none");
+});
+
+/**
+ * A practice run on the suite's scenarios `names`, as #661's @ac-1 runs them, which the memory record's Thens here read
+ * (#1285). With no name there is nothing to run, so nothing runs and assertSelectedReported fails on the empty list.
+ */
+export async function practiceRunOfSuiteScenarios(world: object, names: readonly string[]): Promise<void> {
+  const c = ctx(world);
+  c.selected = [...names];
+  if (names.length === 0) return;
+  await suiteRun(world, [...names]);
+}
+
+/** Asserts each scenario the last practice run was asked to run reported a result, `none` the message when it was asked to run none. */
+export function assertSelectedReported(world: object, none: string): void {
+  const c = ctx(world);
+  assert.ok(c.selected && c.selected.length > 0, none);
+  const run = lastRun(world);
   const reported = outcomes(run.report);
   const missing = c.selected.filter((n) => !reported.get(n)?.finished && !taggedLocal(n));
   assert.deepEqual(missing, [], `these scenarios reported no result:\n${tail(run.out)}`);
   const unfinished = reportedNames(run.report).filter((n) => !reported.get(n)?.finished);
   assert.deepEqual(unfinished, [], `these scenarios the run selected never finished:\n${tail(run.out)}`);
-});
+}
 
 Then("the scenario reports passed", function () {
   assertReports(this, target(this), "PASSED");

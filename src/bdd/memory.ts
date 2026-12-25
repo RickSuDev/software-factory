@@ -161,6 +161,12 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
   "The scenario passes on each of 3 runs in a row beside the rest of the suite, as CI runs it",
 ];
 
+/**
+ * The sample list (#1285): the names of at most four of NESTED_RUN_SCENARIOS that CI's practice run of nested-run
+ * scenarios runs together. Not chosen yet.
+ */
+export const NESTED_RUN_SAMPLE: readonly string[] = [];
+
 /** Where `npm run bdd` writes the run's memory record, from the directory it runs in. */
 export const MEMORY_RECORD = "reports/bdd-memory.json";
 

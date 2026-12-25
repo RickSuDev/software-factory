@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
-import { checkLiveEvidenceFindable, templateEmits } from "./live-evidence-check.ts";
+import { readStartLines } from "../worker/start-lines.ts";
+import { checkLiveEvidenceFindable, LIVE_EVIDENCE_FINDABLE_LINE, templateEmits } from "./live-evidence-check.ts";
 
 /** A git checkout holding `files`, committed. */
 function repo(files: Record<string, string>): string {
@@ -63,6 +64,23 @@ describe("checkLiveEvidenceFindable (#1139)", () => {
     assert.equal(r.problem, null);
   });
 
+  test("a log line whose string escapes a quote passes", async () => {
+    const dir = repo({ "a.ts": "console.log(\"worker: the \\\"Live evidence\\\" check ran\");\n" });
+    const r = await checkLiveEvidenceFindable({ dir, body: body('`worker: the "Live evidence" check ran`') });
+    assert.deepEqual(r.printedBy, ["a.ts"]);
+    assert.equal(r.problem, null);
+  });
+
+  test("every line the worker prints as it starts passes on this repo's own checkout", async () => {
+    const root = join(import.meta.dirname, "..", "..");
+    const lines = (await readStartLines()).flatMap((l) => ("line" in l ? [l.line] : []));
+    assert.ok(lines.includes(LIVE_EVIDENCE_FINDABLE_LINE));
+    for (const line of lines) {
+      const r = await checkLiveEvidenceFindable({ dir: root, body: body(`\`${line}\``) });
+      assert.equal(r.problem, null, line);
+    }
+  });
+
   test("a placeholder in what a route's answer holds is a problem naming it", async () => {
     const r = await checkLiveEvidenceFindable({ dir: repo({ "a.ts": "" }), body: body("`GET /v1/floor` answers with a body that holds `startNowFrom: [{ id: <A's id> }]`.") });
     assert.equal(r.evidence?.kind, "route");
@@ -96,5 +114,24 @@ describe("templateEmits (#1139)", () => {
 
   test("a template of values alone prints no line the check can tell", () => {
     assert.equal(templateEmits("${a} ${b} ${c}", "one two three"), false);
+  });
+
+  test("a value of more than one word", () => {
+    assert.equal(templateEmits(
+      "setup cache: the worker keeps a package cache for ${named}, and refills it when a lockfile changes on main",
+      "setup cache: the worker keeps a package cache for RickSuDev/software-factory (~/.npm), and refills it when a lockfile changes on main",
+    ), true);
+  });
+
+  test("a value whose code holds braces", () => {
+    assert.equal(templateEmits("worker: ran ${xs.map((x) => { return x; }).length} checks as it started", "worker: ran 3 checks as it started"), true);
+  });
+
+  test("a long template with many values answers quickly", () => {
+    const template = Array.from({ length: 300 }, (_, i) => `part ${i} of the prompt says \${v${i}} and more`).join(" ");
+    const t0 = performance.now();
+    assert.equal(templateEmits(template, "nothing here matches it at all"), false);
+    assert.equal(templateEmits(template, "part 7 of the prompt says 42 and more part 8"), true);
+    assert.ok(performance.now() - t0 < 1000);
   });
 });

@@ -1,6 +1,6 @@
 // #1139: Open PR reads the PR body's "Live evidence" section as the factory will read it after the PR merges, with
 // parseLiveEvidence, and checks that the factory can find what it reads. A log line passes when it has at least three
-// words and a file on the branch prints it, as written or from a template string. A route, or what its answer holds,
+// words and a file on the branch prints it, as written, with its escapes undone, or from a template string whose values take any text. A route, or what its answer holds,
 // fails when it holds a placeholder such as `<A's id>`.
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
@@ -78,7 +78,7 @@ async function printing(dir: string, line: string): Promise<string[]> {
     } catch {
       continue;
     }
-    if (text.includes(line) || templates(text).some((t) => templateEmits(t, line))) found.push(f);
+    if (text.includes(line) || unescape(text).includes(line) || templates(text).some((t) => templateEmits(t, line))) found.push(f);
   }
   return found;
 }
@@ -88,25 +88,84 @@ function templates(text: string): string[] {
   return [...text.matchAll(/`((?:[^`\\]|\\[\s\S])*)`/g)].map((m) => m[1]!).filter((t) => t.includes("${"));
 }
 
-const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const unescape = (s: string) => s.replace(/\\([\s\S])/g, (_, c: string) => (c === "n" ? "\n" : c === "t" ? "\t" : c));
 
 /**
+ * The fixed text of the template string `template`, as written between backticks, split where each `${...}` value
+ * stands. A value ends at the `}` that closes its `${`, counting braces and skipping quoted strings in its code.
+ */
+export function fixedParts(template: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let i = 0;
+  while (i < template.length) {
+    const c = template[i]!;
+    if (c === "\\") {
+      cur += template.slice(i, i + 2);
+      i += 2;
+    } else if (c === "$" && template[i + 1] === "{") {
+      parts.push(cur);
+      cur = "";
+      let depth = 1;
+      i += 2;
+      while (i < template.length && depth > 0) {
+        const d = template[i]!;
+        if (d === "'" || d === "\"") {
+          i++;
+          while (i < template.length && template[i] !== d) i += template[i] === "\\" ? 2 : 1;
+        } else if (d === "{") depth++;
+        else if (d === "}") depth--;
+        i++;
+      }
+    } else {
+      cur += c;
+      i++;
+    }
+  }
+  parts.push(cur);
+  return parts.map(unescape);
+}
+
+/** The words in `s`: runs without spaces that hold a letter. */
+const words = (s: string) => s.split(/\s+/).filter((w) => /\p{L}/u.test(w)).length;
+
+/**
  * Whether the template string `template`, as written between backticks, prints a line holding `line`. Each value takes
- * one word or none, and `line` may start inside the fixed text before a value and end inside the fixed text after one.
- * The fixed text `line` takes must hold a word, so a template of values alone prints no line the check can tell.
+ * any text, and `line` may start inside the fixed text before a value and end inside the fixed text after one. The
+ * fixed text `line` takes must hold at least LOG_LINE_MIN_WORDS words, so a template of values alone, or a line whose
+ * fixed words differ, prints no line the check can tell. It matches with plain string search, so a long template
+ * costs time in proportion to its length.
  */
 export function templateEmits(template: string, line: string): boolean {
-  const fixed = template.split(/\$\{[^}]*\}/).map(unescape);
-  if (fixed.length < 2) return fixed[0]!.includes(line);
-  const suffixes = (s: string) => [...s].map((_, i) => s.slice(i)).concat("");
-  const prefixes = (s: string) => [...s].map((_, i) => s.slice(0, s.length - i)).concat("");
-  const alt = (xs: string[]) => `(${xs.map(escape).join("|")})`;
+  const fixed = fixedParts(template);
+  if (fixed.some((f) => f.includes(line))) return true;
+  if (fixed.length < 2) return false;
+  // How much of `line` each fixed part can start it with (a suffix of the part) or end it with (a prefix of the part).
+  const starts = (f: string) => {
+    const out: number[] = [];
+    for (let n = Math.min(f.length, line.length); n >= 0; n--) if (f.endsWith(line.slice(0, n))) out.push(n);
+    return out;
+  };
+  const ends = (f: string) => {
+    const out: number[] = [];
+    for (let n = Math.min(f.length, line.length); n >= 0; n--) if (f.startsWith(line.slice(line.length - n))) out.push(n);
+    return out;
+  };
+  const endsOf = fixed.map(ends);
   for (let i = 0; i < fixed.length - 1; i++) {
-    for (let j = i + 1; j < fixed.length; j++) {
-      const holes = ["(\\S*)", ...fixed.slice(i + 1, j).map((m) => `${escape(m)}(\\S*)`)].join("");
-      const m = new RegExp(`^${alt(suffixes(fixed[i]!))}${holes}${alt(prefixes(fixed[j]!))}$`, "u").exec(line);
-      if (m && /\p{L}{2,}/u.test(m[1]! + fixed.slice(i + 1, j).join("") + m.at(-1)!)) return true;
+    for (const s of starts(fixed[i]!)) {
+      // Fixed parts between part i and part j are found leftmost, after the start, each after a value.
+      let pos = s;
+      let taken = words(line.slice(0, s));
+      for (let j = i + 1; j < fixed.length; j++) {
+        for (const e of endsOf[j]!) {
+          if (pos <= line.length - e && taken + words(line.slice(line.length - e)) >= LOG_LINE_MIN_WORDS) return true;
+        }
+        const at = line.indexOf(fixed[j]!, pos);
+        if (at < 0) break;
+        pos = at + fixed[j]!.length;
+        taken += words(fixed[j]!);
+      }
     }
   }
   return false;

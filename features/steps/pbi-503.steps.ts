@@ -47,6 +47,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { loadSop } from "../../src/config/sop.ts";
 import { CELL_NETWORK, dockerLauncher } from "../../src/scheduler/launcher.ts";
+import { tryWaitFor } from "../../src/testing/wait.ts";
 
 const repo = process.cwd();
 const FIXTURES = join(repo, "features", "fixtures", "pbi-503");
@@ -116,7 +117,6 @@ function ctx(world: object): Ctx {
   return w.pbi503;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function git(cwd: string, ...args: string[]): string {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -426,21 +426,16 @@ When("a cell takes item {string}", slow, async function (_item: string) {
 
 /** The cell's outcome line, once it prints one, or null when it exits or OUTCOME_MS passes first. */
 async function outcome(c: Ctx): Promise<Line | null> {
-  const end = Date.now() + OUTCOME_MS;
-  for (;;) {
-    const line = c.out.find((l) => OUTCOMES.has(l.text));
-    if (line) return line;
-    if (c.exitAt !== undefined || Date.now() > end) return null;
-    await sleep(100);
-  }
+  const line = () => c.out.find((l) => OUTCOMES.has(l.text));
+  await tryWaitFor("the cell prints its outcome, or exits", () => !!line() || c.exitAt !== undefined, { limitMs: OUTCOME_MS });
+  return line() ?? null;
 }
 
 /** Whether the cell's process has exited, waiting for it until it does or OUTCOME_MS passes. */
-async function exited(c: Ctx): Promise<boolean> {
-  const end = Date.now() + OUTCOME_MS;
-  while (c.exitAt === undefined && Date.now() <= end) await sleep(50);
-  return c.exitAt !== undefined;
-}
+const exited = (c: Ctx) => tryWaitFor("the cell's process exits", () => c.exitAt !== undefined, { limitMs: OUTCOME_MS });
+
+/** Whether Docker has stopped listing `container`, waiting for it until it does or OUTCOME_MS passes. */
+const unlisted = (container: string) => tryWaitFor("Docker no longer lists the cell's container", () => !listed(container), { limitMs: OUTCOME_MS });
 
 /** What the run left that noted it ended by itself, by file name. */
 const endedBy = (c: Ctx) => (c.ended && existsSync(c.ended) ? readdirSync(c.ended).filter((f) => f.startsWith("ended-")) : []);
@@ -600,9 +595,7 @@ Then("after the cell prints {string}, Docker no longer lists the cell's containe
   const c = ctx(this);
   const o = c.out.find((l) => l.text === want);
   assert.ok(o && c.container, `the cell never printed "${want}"`);
-  const end = Date.now() + OUTCOME_MS;
-  while (listed(c.container) && Date.now() <= end) await sleep(250);
-  assert.ok(!listed(c.container), `Docker still lists the cell's container ${OUTCOME_MS / 1000}s after it printed "${want}"`);
+  assert.ok(await unlisted(c.container), `Docker still lists the cell's container ${OUTCOME_MS / 1000}s after it printed "${want}"`);
   assert.deepEqual(endedBy(c), [], `what the cell's run left ended by itself before Docker removed the cell's container`);
 });
 
@@ -622,9 +615,7 @@ Then("the cell's container exits with a status other than {int}", slow, async fu
 Then("Docker no longer lists the cell's container", slow, async function () {
   const c = ctx(this);
   assert.ok(c.container, "no cell container was started");
-  const end = Date.now() + OUTCOME_MS;
-  while (listed(c.container) && Date.now() <= end) await sleep(250);
-  assert.ok(!listed(c.container), "Docker still lists the cell's container");
+  assert.ok(await unlisted(c.container), "Docker still lists the cell's container");
 });
 
 // ---- cleanup ----

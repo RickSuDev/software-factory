@@ -14,9 +14,11 @@
 // worker, so their steps for launched cells, stopping the first worker and ending a lock connection hold here too.
 //
 // Each worker starts under features/support/real-timers.ts's trackTimers, so the timers it sets on the process's real
-// clock are kept under its name. "The worker settles" waits, with no timed wait, until the worker's pool has no client
+// clock are kept under its name. "The worker settles" waits, with no pause between its checks, until the worker's pool has no client
 // out, none of its connections waits on a reply, and its counts stay the same across many turns of the event loop.
 // "The fake clock moves N on" moves the clock with advance() and then lets the worker settle.
+// Each wait for something real goes through the shared wait helper, src/testing/wait.ts, which gives up only after at
+// least 60 real seconds (#1211). A wait bounded in the workers' own fake time keeps that bound.
 //
 // Each heartbeat write runs a trigger that logs the tick's time, and the real time the write began and ended, to
 // pbi396_heartbeat_log. Every tick writes the heartbeat as it ends (PBI 158), so the log holds each tick's time in
@@ -31,11 +33,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nestedRun } from "../../src/bdd/nested-run.ts";
+import { NestedRunUnfinished, nestedRunToEnd, suiteRunMs, type NestedRun } from "../../src/bdd/nested-run.ts";
 import { DEFAULT_WORKERS, SERIAL_LAST } from "../../src/bdd/run.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { realTimers, trackTimers } from "../support/real-timers.ts";
+import { tryWaitFor, waitFor, waitForSettled } from "../../src/testing/wait.ts";
 import { moved } from "../support/worker-clocks.ts";
 import { load, long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
@@ -61,7 +64,8 @@ export type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boa
 /** `stepTimes` holds each of the scenario's steps, by its text, with its status and how long it took (PBI 944). */
 export type StepTime = { text: string; status: string; ms: number };
 export type Case = { name: string; uri: string; statuses: string[]; stepMs: number; pickleId: string; steps: string[]; stepTimes: StepTime[] };
-export type Suite = { code: number | null; out: string; cases: Case[]; pickles: number; timers?: string[] };
+/** `finished` is whether the run's report holds a `testRunFinished` (#695). */
+export type Suite = { code: number | null; out: string; cases: Case[]; pickles: number; timers?: string[]; finished: boolean };
 
 type Ctx = {
   workers: W[];
@@ -79,19 +83,6 @@ export function ctx(world: object): Ctx {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const turn = () => new Promise((resolve) => setImmediate(resolve));
-
-async function within(ms: number, ok: () => boolean | Promise<boolean>): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (!(await ok())) {
-    if (Date.now() >= end) return false;
-    await sleep(25);
-  }
-  return true;
-}
-
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms = OUTCOME_MS): Promise<void> {
-  assert.ok(await within(ms, ok), `timed out waiting until ${what}`);
-}
 
 const iso = (ms: number | undefined) => (ms === undefined ? "none" : new Date(ms).toISOString());
 
@@ -311,20 +302,16 @@ export function started(world: object, w: W): void {
 }
 
 /**
- * Waits, with no timed wait, until the worker's work has finished: no client of its pool is out or awaited, no
- * connection of its waits on a reply, and nothing it counts has moved for many turns of the event loop. Fails with what
- * was still busy when the worker hasn't settled after OUTCOME_MS.
+ * Waits, with no timed wait between its checks, until the worker's work has finished: no client of its pool is out or
+ * awaited, no connection of its waits on a reply, and nothing it counts has moved for many turns of the event loop. It
+ * waits through the shared wait helper, checking once each turn of the event loop, and fails with what was still busy
+ * when the worker hasn't settled within the helper's 60 real seconds (#1211).
  */
 export async function settle(w: W): Promise<void> {
-  const end = Date.now() + OUTCOME_MS;
   let calm = 0;
   let last = "";
   let still: string[] = [];
-  while (calm < 50) {
-    if (Date.now() >= end) {
-      assert.fail(`${w.name} never settled; still busy: ${still.join("; ") || "nothing it counts stood still"}`);
-    }
-    await turn();
+  const calmed = () => {
     const snap = JSON.stringify([[...(w.running?.runs ?? [])], w.polls, w.launched.length, w.log.lines.length, queries(w), w.exit !== undefined]);
     still = [];
     const out = w.pool.totalCount - w.pool.idleCount;
@@ -334,6 +321,12 @@ export async function settle(w: W): Promise<void> {
     if (snap !== last) still.push(`its counts still moving: ${snap}`);
     calm = !still.length ? calm + 1 : 0;
     last = snap;
+    return calm >= 50;
+  };
+  try {
+    await waitFor(`${w.name} settles`, calmed, { between: turn });
+  } catch {
+    assert.fail(`${w.name} never settled; still busy: ${still.join("; ") || "nothing it counts stood still"}`);
   }
 }
 
@@ -353,15 +346,26 @@ async function fakeClock(at: string): Promise<FakeClock | undefined> {
   return mod?.fakeClock(new Date(at));
 }
 
-/** Waits for the first run of `job`, moving the worker's fake clock on a second at a time while it hasn't run. */
+/**
+ * Waits for the first run of `job`: once the worker has settled, it moves the worker's fake clock on a second at a time,
+ * up to a minute, while the job hasn't run, and then waits on the real clock alone.
+ */
 async function firstRun(w: W, job: Job): Promise<void> {
   if (!w.running) return;
-  if (await within(2_000, () => count(w, job) >= 1)) return;
-  for (let i = 0; i < 60 && count(w, job) < 1; i++) {
-    await w.clock?.advance(1_000);
-    await settle(w);
-  }
-  await until(`${SINGLE} runs its ${job}`, () => count(w, job) >= 1);
+  let settled = false;
+  let moves = 0;
+  await waitFor(`${SINGLE} runs its ${job}`, () => count(w, job) >= 1, {
+    between: async () => {
+      if (!settled) {
+        settled = true;
+        await settle(w);
+      } else if (w.clock && moves < 60) {
+        moves++;
+        await w.clock.advance(1_000);
+        await settle(w);
+      } else await sleep(25);
+    },
+  });
 }
 
 /** Starts the single worker on `clock` and waits for its first tick. */
@@ -370,7 +374,7 @@ async function startTicked(world: object, clock: FakeClock | undefined, interval
   const from = Date.now();
   const w = await start(world, { name: SINGLE, clock, intervals });
   if (w.running) {
-    await until(`${SINGLE} ticks`, () => count(w, "scheduler tick") >= 1);
+    await waitFor(`${SINGLE} ticks`, () => count(w, "scheduler tick") >= 1);
     w.tickRead ??= { from, to: Date.now() };
   }
   return w;
@@ -410,17 +414,20 @@ Before({ tags: "(@pbi-396 or @pbi-944) and @db", ...long }, async function () {
   await heartbeatTrigger(0);
 });
 
-const bounded = (p: Promise<unknown> | undefined) => Promise.race([Promise.resolve(p).catch(() => undefined), sleep(10_000)]);
+/** Waits for `p` to settle, through the shared wait helper, and goes on once its limit passes, as a stop that hangs mustn't hold up the rest. */
+async function bounded(what: string, p: Promise<unknown> | undefined): Promise<void> {
+  await waitForSettled(what, p).catch(() => undefined);
+}
 
 After({ tags: "(@pbi-396 or @pbi-944) and @db", ...long }, async function () {
   const c = ctx(this);
   const c157 = w157(this);
   const all = [...new Set<Worker157>([...c157.workers, ...c.workers])];
-  for (const w of all) await bounded(w.running?.stop());
+  for (const w of all) await bounded(`${w.name} stops`, w.running?.stop());
   w156(this).worker = undefined;
   for (const w of all) {
     await w.proxy.close();
-    await bounded(w.pool.end());
+    await bounded(`${w.name}'s pool ends`, w.pool.end());
   }
   if (await testDb()) await need().pool.query("drop trigger if exists pbi396_log on worker_heartbeat");
 });
@@ -462,7 +469,7 @@ Given("a worker on a fake clock, with a {int}-second tick and its default outbox
 
 Given("a second worker on a fake clock, with its default intervals, has started beside it and is standing by", long, async function () {
   const w = await start(this, { name: "second", clock: await fakeClock(DEFAULT_START) });
-  if (w.running) await until("the second worker says it is standing by", () => standingBy(w));
+  if (w.running) await waitFor("the second worker says it is standing by", () => standingBy(w));
 });
 
 // ---- When ----
@@ -474,7 +481,7 @@ When("a worker given no clock and no intervals starts and ticks once", long, asy
 
 When("a second worker given no clock and no intervals starts beside it", long, async function () {
   const w = await start(this, { name: "second" });
-  if (w.running) await within(OUTCOME_MS, () => standingBy(w));
+  if (w.running) await tryWaitFor("the second worker says it is standing by", () => standingBy(w));
 });
 
 When("the worker settles with the fake clock standing still", long, async function () {
@@ -570,7 +577,7 @@ async function tookLock(world: object): Promise<void> {
   const w = second(world);
   started(world, w);
   const at = clockAt(w);
-  const ok = await within(OUTCOME_MS, () => w.log.lines.some((l) => TOOK.test(l)));
+  const ok = await tryWaitFor("the second worker's log says it took the lock", () => w.log.lines.some((l) => TOOK.test(l)), { limitMs: OUTCOME_MS });
   assert.ok(ok, `the second worker's log doesn't say it took the lock: ${JSON.stringify(w.log.lines)}`);
   stoodStill(w, "the second worker", at);
 }
@@ -585,7 +592,7 @@ async function exitsStill(world: object, w: W, label: string, message: RegExp): 
   const c157 = w157(world);
   if (c157.noLock) assert.fail(c157.noLock);
   const at = clockAt(w);
-  assert.ok(await within(OUTCOME_MS, () => w.exit !== undefined), `${label} kept running after its lock connection closed`);
+  assert.ok(await tryWaitFor(`${label} exits`, () => w.exit !== undefined, { limitMs: OUTCOME_MS }), `${label} kept running after its lock connection closed`);
   assert.match(String((w.exit!.error as Error | undefined)?.message), message);
   stoodStill(w, label, at);
 }
@@ -657,7 +664,7 @@ Then("the second worker has asked the real clock for a lock retry timer of {int}
 Then("the second worker's log records that another worker holds the lock and it tries again every {int} seconds", long, async function (s: number) {
   const w = second(this);
   started(this, w);
-  const ok = await within(OUTCOME_MS, () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && new RegExp(`tries again every ${s} seconds`, "i").test(l)));
+  const ok = await tryWaitFor(`the second worker's log says it tries again every ${s} seconds`, () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && new RegExp(`tries again every ${s} seconds`, "i").test(l)));
   assert.ok(ok, `the second worker's log says nothing of trying again every ${s} seconds: ${JSON.stringify(w.log.lines)}`);
 });
 
@@ -680,22 +687,32 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /**
  * Runs `files` as `npm run bdd` does, in its default worker count with @serial scenarios last, through the shared
  * helper (#681), which loads the step files they need and takes one of the suite's nested-run slots, and reads the
- * run's report.
+ * run's report. It fails, naming the run, when its coordinator outlives its workers, or when the run is still going
+ * at suiteRunMs (#695). `env` is added to this
+ * process's environment for the run.
  */
-export async function runSuite(world: object, files: string[], extra: string[], recordTimers: boolean): Promise<void> {
+export async function runSuite(world: object, files: string[], extra: string[], recordTimers: boolean, env: NodeJS.ProcessEnv = {}): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "pbi396-suite-"));
   const timers = join(dir, "timers.ndjson");
   const parallel = extra.some((a) => a === "--parallel" || a.startsWith("--parallel=")) ? [] : ["--parallel", String(DEFAULT_WORKERS)];
-  const env = { ...process.env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
-  const r = await nestedRun({ cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env, timeoutMs: 60 * 60_000 });
+  const runEnv = { ...process.env, ...env, ...(recordTimers ? { PBI396_REAL_TIMERS: timers } : {}) };
+  // A run that fails still has its report read and kept, so a scenario can read what it reported before it failed.
+  let failure: { error: unknown } | undefined;
+  const options = { cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env: runEnv, timeoutMs: suiteRunMs() };
+  // Worker threads that block never exit, so only the run's own time limit ends it; nestedRunToEnd then fails naming it.
+  const r: NestedRun = await nestedRunToEnd(options).catch((error: unknown) => {
+    failure = { error };
+    return error instanceof NestedRunUnfinished ? error.result : { status: null, signal: null, stopped: false, out: "", report: "", stepFiles: [] };
+  });
   const { status: code, out } = r;
-  const suite: Suite = { code, out, cases: [], pickles: 0 };
+  const suite: Suite = { code, out, cases: [], pickles: 0, finished: false };
   if (r.report) {
     const pickles = new Map<string, { name: string; uri: string; steps: Set<string>; texts: string[]; byId: Map<string, string> }>();
     const cases = new Map<string, { pickleId: string; stepIds: Set<string>; pickleStep: Map<string, string> }>();
     const started = new Map<string, Case & { stepIds: Set<string>; pickleStep: Map<string, string>; byId: Map<string, string> }>();
     for (const line of r.report.split("\n").filter(Boolean)) {
       const m = JSON.parse(line);
+      if (m.testRunFinished) suite.finished = true;
       if (m.pickle) pickles.set(m.pickle.id, { name: m.pickle.name, uri: m.pickle.uri, steps: new Set(m.pickle.steps.map((s: { id: string }) => s.id)), texts: m.pickle.steps.map((s: { text: string }) => s.text), byId: new Map(m.pickle.steps.map((s: { id: string; text: string }) => [s.id, s.text])) });
       if (m.testCase) {
         cases.set(m.testCase.id, {
@@ -733,6 +750,7 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   if (recordTimers) suite.timers = existsSync(timers) ? readFileSync(timers, "utf8").split("\n").filter(Boolean) : [];
   rmSync(dir, { recursive: true, force: true });
   ctx(world).suite = suite;
+  if (failure) throw failure.error;
 }
 
 const failed = (k: Case) => k.statuses.some((s) => s !== "PASSED");
@@ -771,6 +789,9 @@ When("the owner runs every scenario of PBI {int}", SUITE, async function (pbi: n
 });
 
 Then("the scenario passes", function () {
+  // #1194's scenarios word their Then alike, and leave how to judge their own nested run on the world.
+  const other = (this as { theScenarioPasses?: () => void }).theScenarioPasses;
+  if (other) return other();
   const s = suiteOf(this);
   // A Scenario Outline runs once for each of its examples, all under the scenario's one name (PBI 283).
   assert.ok(s.cases.length > 0, `no scenario ran: ${tail(s)}`);

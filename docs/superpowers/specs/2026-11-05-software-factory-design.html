@@ -975,7 +975,7 @@ stateDiagram-v2
 
     or that report sent again when its agent writes, at once for the first message and then at most once a minute.
 
-    A step the engine runs itself inside the attempt, a gate or bdd command, a Definition of Done command or a wait for CI,
+    A step the engine runs itself inside the attempt, a gate or bdd command, a Definition of Done command, a wait for CI or a GitHub call the cell makes (#1166),
 
     sends that report again once a minute while it runs, since only the command limit bounds it.
 
@@ -3880,7 +3880,11 @@ stateDiagram-v2
 
       the PR's head and the base's tip.
 
-      The poller deletes the temporary branch once the check failed for good,
+      Each NUL character in the check's output is stored as U+FFFD, the replacement character, since Postgres stores no NUL (#1249).
+
+      The poller deletes the temporary branch once it stored that send-back on a check that failed for good,
+
+      so a send-back the store refuses on one poll is stored by a later poll from the same failed check, with no new merge of the pair,
 
       or once GitHub merged the PR on its pass, so a merge GitHub refuses keeps the pass for the next poll.
 
@@ -4540,6 +4544,24 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Each scenario on the shared test database starts from a new database's settings.</b>
+
+    The scenarios of one cucumber worker share one test database, and the factory settings live in its one <code>wip_policy</code> row:
+
+    the WIP limits and the current WIP, the WIP mode, the review capacity, the usage pause and the effort.
+
+    The shared test database snapshots that row as it starts, just after its migrations,
+
+    and a Before hook in <code>features/support</code>, which every run loads, puts it back as each scenario starts,
+
+    whatever the scenario before changed and whether it passed or failed.
+
+    A scenario's own Background and Givens then set what it needs on top (#1248).
+
+    Before this, a scenario that left no free WIP slot kept the walking skeleton after it from ever claiming its item.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>A coverage baseline for the suite.</b>
 
     <code>npm run coverage</code> runs the scenarios as <code>npm run bdd</code> runs them, arguments after <code>--</code> included,
@@ -4796,6 +4818,18 @@ Feature: Export invoices to CSV
 
     A step that sets its own limit keeps it.
 
+    A step or test that waits for something real, such as a worker taking the lock or a row reaching the database,
+
+    waits through the suite's one shared wait helper, <code>waitFor</code> in <code>src/testing/wait.ts</code> (#1211).
+
+    It gives up only after at least 60 real seconds, refuses a limit under that,
+
+    and when it gives up, its message names what it was waiting for.
+
+    A limit counted in a worker's own fake time stays in force,
+
+    so a scenario that checks one still fails when the behaviour comes too late in fake time.
+
     No scenario or step definition asserts elapsed time (#783),
 
     since a check such as "in under 1.5 seconds" fails on a busy test machine with nothing wrong and waits on real timers.
@@ -5012,6 +5046,24 @@ Feature: Export invoices to CSV
     so a later run that got that id found both slots taken for good,
 
     and each of its workers waited at its first nested run until the cell's command timeout.
+
+    A nested cucumber run a scenario starts has a coordinator time limit (#695):
+
+    once its workers have all exited, its coordinator has 60 seconds to end,
+
+    or the step kills it with every process under it and fails, naming the nested run's feature files and tags.
+
+    The test servers the nested run's scenarios left running are stopped once its coordinator has ended.
+
+    Without it, a coordinator that never ended would hold its step until the nested run's own time limit,
+
+    with nothing to say which nested run it waited on.
+
+    PBI 396's step also gives its nested run a time limit under both its own step limit and the idle window of `npm run bdd`'s watchdog,
+
+    and fails naming the nested run when that limit kills it, since worker threads that block never exit and so never start the coordinator time limit.
+
+    Why a coordinator outlived its workers in a cell isn't known yet: a worker is a thread of the coordinator, so the kernel can't kill one alone.
 
     The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
 
@@ -7025,6 +7077,11 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     The factory starts every cell with <code>--rm</code>, so Docker then removes its container, and a finished cell stops using CPU.
 
     A cell that fails still exits non-zero (PBI 503).
+
+    A stage's agent session keeps its input open after its first result, until no background task it started is left,
+    so a turn that a background task's notification starts runs its tool calls through the cell, as the first turn's do,
+    and none is cancelled as if a user declined it unless the cell itself refused or interrupted it (#842).
+    The worker prints a line saying so once as it starts, as the change's live evidence.
 
     When a test run a stage's agent started ends, the agent gets its exit status and its last lines of output, and the stage goes on from there.
 
@@ -9944,6 +10001,15 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before.
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
+    A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).
+    A cell can't reach the database, so it learns of a hold, and reports one, only through the cell API: before each request it asks the cell API for the hold its installation keeps to, whichever part of the factory GitHub announced it to.
+    While one stands the cell sends GitHub nothing for the installation: a read waits out a hold of a minute or less and, for a longer one, stops the stage attempt as a refused call does, and a write waits the hold out and goes once only if the run still holds its claim when it ends.
+    A write's work is done already, so it waits however long the hold lasts, but a minute at a time: after each minute it renews the run's lease through the cell API, as the engine does every minute.
+    The wait counts as the attempt's progress, as a wait for CI does, so the stall check never fails an attempt whose write is held.
+    A lease that moved on to another cell ends the wait with nothing sent, as a lost lease does at any guard, and so does a stop the lease answer brings, so a cell fenced off or stopped while it waited never sends its write, and its claim ends then, not when the hold does.
+    The cell asks the cell API for its GitHub token only once the wait is over, since the cell API refuses <code>POST /github-token</code> while a hold stands.
+    A refusal GitHub gives the cell is reported to the cell API, which keeps it as a hold and saves it, so the worker's board poll and CI reads, and the scheduler's claims, wait it out too.
+    The cell is untrusted, so a hold a cell reports lasts at most an hour from its report, whatever reset or <code>retry-after</code> it names.
     A request the tracker holds back waits before its 30-second limit starts, so the held time never counts as GitHub failing.
     It waits out a hold of a minute or less; a longer one sends nothing and fails the call as rate-limited, as does a refusal GitHub answers, so no caller mistakes it for GitHub turning the request down: a rate-limited re-run of failed checks is asked again on the next poll, and a CI read counts as CI still running.</li>
 

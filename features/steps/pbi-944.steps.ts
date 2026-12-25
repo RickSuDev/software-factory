@@ -17,10 +17,13 @@
 //
 // The ac-3 takeover scenario's last check is PBI 435's, which reads the second worker from PBI 435's record, so the step
 // that moves the second worker's clock until it launches a cell hands it PBI 396's second worker.
+// Each wait for something real goes through the shared wait helper, src/testing/wait.ts, which gives up only after at
+// least 60 real seconds (#1211). A wait bounded in the workers' own fake time keeps that bound.
 import { Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fakeClock, type FakeClock } from "../../src/clock.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 import { addClock, clocksOf, clockStats, moved, pass, passWithin } from "../support/worker-clocks.ts";
 import { long } from "./pbi-8.steps.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
@@ -117,11 +120,7 @@ async function holding(world: object, intervals: Intervals = {}): Promise<W> {
   addClock(world, clock);
   started(world, w);
   // The first tick runs as the worker starts, not on a timer, so this waits on the real clock with the fake one still.
-  const end = Date.now() + 60_000;
-  while (!(count(w, "scheduler tick") >= 1 && (await lockSessions(w.app)).length > 0)) {
-    assert.ok(Date.now() < end, "the worker never ticked holding the worker lock");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
+  await waitFor("the worker ticks holding the worker lock", async () => count(w, "scheduler tick") >= 1 && (await lockSessions(w.app)).length > 0);
   await settle(w);
   return w;
 }
@@ -157,10 +156,10 @@ When(/^the second worker's fake clock moves at most (\d+) seconds on until the s
   // PBI 435's "the second worker has launched a cell for item" reads the second worker from its own record.
   p435(this).second ??= w;
   const from = moved(this);
-  await passWithin(this, 60_000, async () => {
+  await passWithin(this, async () => {
     await rehome(this);
     return w.launched.includes(p17(this).items[name]);
-  }, Number(s) * 1_000);
+  }, { fakeMs: Number(s) * 1_000 }, `the second worker launches a cell for item ${name}`);
   ctx(this).movedUntil = moved(this) - from;
   await learnItems(this);
 });

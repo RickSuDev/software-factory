@@ -94,10 +94,16 @@ jobs:
         run: npx tsc -p tsconfig.apphost.json --noEmit && npx eslint apphost.mts
         working-directory: aspire-apphost
       # The unit tests aren't split. One shard runs them.
+      # The two test steps have time limits, so a run that hangs fails, and the factory re-runs it and then sends the item
+      # back to Green. The limits go on the steps: GitHub ends a job past its own limit as cancelled, which the factory
+      # reads as neither failed nor passed (#1282). Together they stay below ci_pending_minutes in .factory/config.yml,
+      # or the factory asks its owner first. src/config/ci-time-limits.test.ts checks both.
       - if: steps.scope.outputs.docs_only != 'true' && matrix.shard == 1
         run: npm test
+        timeout-minutes: 15
       - if: steps.scope.outputs.docs_only != 'true'
         run: npm run bdd -- --tags "not @local" --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        timeout-minutes: 60
       # The scenario report (src/bdd/run.ts writes it), kept when the scenarios fail too, so the factory can judge a
       # commit's scenarios from this run in place of running the suite again in a cell. Not on a cancelled run, whose
       # report a killed suite left half written. A failed upload leaves the check green: the factory runs the suite
@@ -135,8 +141,9 @@ jobs:
           done
           sleep 120
           exit 1
-      # One report for the whole suite of a failed run, as before the split. A shard with no report leaves the run with
-      # none, since a part would read as scenarios that never ran. A run that passed keeps only its shards' reports.
+      # One report for the whole suite of a failed run, as before the split. A shard with no report, or one cut short
+      # before its testRunFinished, leaves the run with none, since a part would read as scenarios that never ran. A run
+      # that passed keeps only its shards' reports.
       - if: needs.tests.result == 'failure'
         continue-on-error: true
         uses: actions/download-artifact@v8
@@ -146,7 +153,7 @@ jobs:
       - id: report
         run: |
           mkdir -p shards reports
-          if [ "$(find shards -name bdd.ndjson | wc -l)" = "${{ needs.tests.outputs.machines }}" ]; then
+          if [ "$(grep -rl --include=bdd.ndjson '"testRunFinished"' shards | wc -l)" = "${{ needs.tests.outputs.machines }}" ]; then
             cat shards/*/bdd.ndjson > reports/bdd.ndjson
             echo "whole=true" >> "$GITHUB_OUTPUT"
           fi

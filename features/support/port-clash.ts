@@ -9,7 +9,8 @@
 // at most, and the step's message then says the port was in use. Any other failure fails at once with its own reason.
 // No retry loop of its own: an in-process server moves through ScenarioPorts.listen (src/bdd/ports.ts), and a child
 // process through startOnPort (src/bdd/start-on-port.ts), which reads a process's output only once all of it has
-// arrived (PBI 511).
+// arrived (PBI 511). A planned failure for another reason is the server's start failing, so those two decide whether
+// to try another port.
 //
 // The scenario's plan, kept on its world, says which picks the other program takes and on which try a server fails
 // for another reason. Each pick is recorded, so a scenario can count them. The other program is an HTTP server of the
@@ -126,8 +127,13 @@ async function picked(world: object, server: string, instance: string, port: num
   const plan = c.plans.get(server);
   if (plan && attempt <= plan.take && plan.failOnTry !== attempt) port = await takePort(world, port);
   c.picks.push({ server, instance, port, attempt });
-  if (plan?.failOnTry === attempt) throw new Error(`${server} couldn't start on port ${port}: ${c.reason}`);
   return port;
+}
+
+/** The planned failure for `server`'s try `attempt` on `port`, when the plan has it fail for another reason there. */
+function plannedFailure(world: object, server: string, attempt: number, port: number): string | undefined {
+  const c = portClash(world);
+  return c.plans.get(server)?.failOnTry === attempt ? `${server} couldn't start on port ${port}: ${c.reason}` : undefined;
 }
 
 /** The port for try `attempt` (1 for the first): `first` when the step picked it already, as apiPort does, else freePort's. */
@@ -154,8 +160,11 @@ export async function startOnFreePort<T>(
     attempt++;
     return picked(world, server, instance, await pickFor(attempt, opts.first), attempt);
   });
-  const value = await ports.listen(0, (p) => {
+  const value = await ports.listen(0, async (p) => {
     port = p;
+    // The planned failure is the server's start failing, so ScenarioPorts.listen decides whether to try again.
+    const failure = plannedFailure(world, server, attempt, p);
+    if (failure !== undefined) throw new Error(failure);
     return start(p);
   });
   recordStarted(world, server, port);
@@ -167,7 +176,8 @@ export async function startOnFreePort<T>(
  * it counts the server up once the process says "listening on port <port>", is still running and the port answers,
  * and moves to another free port when the process exits on EADDRINUSE, 5 ports at most. It reads the output of a
  * process that exited only after its "close" event, since the exit can arrive before the output that says why
- * (PBI 511). It waits LEAST_LIMIT_MS on each try, as the steps' waits for something real do (#1211).
+ * (PBI 511). It waits LEAST_LIMIT_MS on each try, and as long for a process's output after it exits, as the steps'
+ * waits for something real do (#1211).
  */
 export async function startChildOnFreePort(
   world: object,
@@ -185,6 +195,11 @@ export async function startChildOnFreePort(
       return picked(world, server, instance, await pickFor(attempt, undefined), attempt);
     },
     start: (port) => {
+      // The planned failure is a process that exited for another reason, so startOnPort decides whether to try again.
+      const failure = plannedFailure(world, server, attempt, port);
+      if (failure !== undefined) {
+        return { child: undefined as unknown as ChildProcess, output: () => failure, exited: () => true, outputComplete: () => true, listeningOn: () => undefined };
+      }
       const child = spawn(port);
       let out = "";
       let exited = false;
@@ -213,6 +228,7 @@ export async function startChildOnFreePort(
     },
     answers,
     wait: LEAST_LIMIT_MS,
+    drain: LEAST_LIMIT_MS,
   });
   recordStarted(world, server, port);
   return { value: started.child, port };

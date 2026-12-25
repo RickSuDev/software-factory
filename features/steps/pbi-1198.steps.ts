@@ -134,6 +134,7 @@ Given(TAKE, function (which: string, _step: string, server: string) {
 
 Given("another program will take the first port picked for each practice scenario's BFF, after the pick and before that BFF listens on it", function () {
   const c = portClash(this);
+  assert.equal(c.plans.get("a practice scenario's BFF")?.take, undefined, "the scenario already planned which practice BFF ports the other program takes");
   c.plans.set("a practice scenario's BFF", { ...c.plans.get("a practice scenario's BFF"), take: 1 });
 });
 
@@ -155,6 +156,7 @@ When(new RegExp(`^the step (PBI \\d+'s ".*") starts ${SERVER}$`), long, async fu
 
 When("the run's BFFs start, and one of them is still running and listening on its port after the run ended", { timeout: 120_000 }, async function () {
   await asStep(this, () => oneBffStillListening(this));
+  assert.ok(portClash(this).picks.some((p) => p.server === "a practice scenario's BFF"), "no port was picked for a practice scenario's BFF");
 });
 
 When(/^"([^"]*)" calls (GET|POST) (\/\S*) with (?:her|his|their) token$/, long, async function (name: string, method: string, path: string) {

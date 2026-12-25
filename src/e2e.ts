@@ -37,6 +37,8 @@ export const REPO = "acme/app";
 export const OWNER_LOGIN = "owner";
 /** #1207: how long a step that takes an item further waits for a tick to claim it, by default. */
 export const CLAIM_TIMEOUT_MS = 30_000;
+/** #1207: the pause between the ticks of a step that waits for its item's claim. */
+const CLAIM_RETRY_MS = 25;
 const sop = loadSop(readFileSync(join(import.meta.dirname, "..", "sop", "default.yml"), "utf8"));
 const fwd = (p: string) => p.replace(/\\/g, "/");
 
@@ -295,8 +297,18 @@ export async function startFactory(pool: pg.Pool) {
      * #1207: takes the item `ext` one stage further. Ticks until a tick claims it, for up to `claimTimeoutMs`, then
      * waits for its cell. Throws, naming the item and its state, if no tick claimed it in that time.
      */
-    async advance(_ext: string) {
-      await f.tick(); // stub: #1207's Green stage gives this its behaviour
+    async advance(ext: string) {
+      const deadline = Date.now() + f.claimTimeoutMs;
+      for (;;) {
+        const n = f.ticks.length;
+        await f.tick();
+        // The fake factory runs one item at a time, so any start in the tick is this item's claim.
+        if (f.ticks.slice(n).some((t) => t.started.length > 0)) return;
+        if (Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, CLAIM_RETRY_MS));
+      }
+      const row = (await pool.query<{ title: string; state: string }>("select title, state from item where id = $1", [await itemId(ext)])).rows[0];
+      throw new Error(`no scheduler tick claimed item ${ext} ("${row?.title ?? "unknown"}") within ${f.claimTimeoutMs} ms; it is still ${row?.state ?? "missing"}`);
     },
     async approveInRunDetail(ext: string) {
       const id = (await itemId(ext))!;

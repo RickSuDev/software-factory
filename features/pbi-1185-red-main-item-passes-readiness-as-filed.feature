@@ -142,7 +142,7 @@ Feature: A red main's item passes readiness as the factory files it, so the fact
       Then the bug item has no readiness comment asking a person to change it
       And the bug item is the next item the factory claims
 
-    @ac-4
+    @ac-4 @regression
     Scenario: An item a person filed with the same body as a red main's item is still read by the judge
       Given a person files an item whose body is word for word the body of a bug item the factory filed for a red main
       And a judge that fails every line
@@ -152,7 +152,7 @@ Feature: A red main's item passes readiness as the factory files it, so the fact
 
   Rule: Once a person edits a red main's item, the judge reads it like any other item
 
-    @ac-5
+    @ac-5 @regression
     Scenario: A bug item whose body a person edited is read by the judge
       Given CI failed the check "test" on commit "m3rg001", with the URL "https://github.com/acme/widgets/runs/901"
       And the log of the check "test" on commit "m3rg001" names the failing test "parses the config"
@@ -163,7 +163,7 @@ Feature: A red main's item passes readiness as the factory files it, so the fact
       Then the judge was asked about the bug item
       And the bug item is ready
 
-    @ac-5
+    @ac-5 @regression
     Scenario: An edited bug item the judge fails is not ready, as any other item would be
       Given CI failed the check "test" on commit "m3rg001", with the URL "https://github.com/acme/widgets/runs/901"
       And the log of the check "test" on commit "m3rg001" names the failing test "parses the config"

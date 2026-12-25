@@ -1148,6 +1148,50 @@ A task that touches one of them follows this section and does not restate it.
       This repo's is `npm ci`.
       Without it,
       a cell that resumes past green runs its first gate command with nothing installed.
+    - **Package cache (PBI 1076).**
+      A repo that sets `commands.setup_cache` starts each cell from a local copy of its package cache.
+      `setupCacheKeeper` in `src/worker/setup-cache.ts` keeps one filled cache per such repo,
+      and the worker polls it on the board poll's interval as "polling main for package caches".
+      Each poll reads each repo's config on `main` through `repoHostCacheSource`.
+      A repo whose config can't be read is logged and keeps its last entry, so the other repos go on.
+      It fills an empty cache from `main`'s head,
+      and refills one when the repo host's compare of the cache's commit and `main`'s head lists a lockfile (`LOCKFILES`) in any folder.
+      A poll starts each fill without waiting for it,
+      and starts no second fill for a repo while one runs.
+      `dockerCacheFill` in `src/scheduler/launcher.ts` runs a fill as `docker run --rm` from the cell image,
+      on `factory-cells` under `CELL_CAPS` with the egress variables,
+      labelled `factory.cache-fill` rather than `factory.cell`.
+      The container clones the repo at the commit, under a 15-minute limit, with a token from `readToken` that can only read contents.
+      The token reaches `docker` through its environment rather than its arguments,
+      and the clone reads it through a credential helper given with `git -c`, so it never lands in `.git/config`.
+      The script unsets `GH_TOKEN`, then runs `commands.setup` under the larger of the repo's `command_timeout_minutes` and 120 minutes,
+      and copies `$HOME/<setup_cache>` onto the fresh volume `cacheVolume(repo, sha)`,
+      mounted writable at `/factory-cache`.
+      The fill's mount sets the `factory.cache-filled` label (`CACHE_FILLED_LABEL`) on the volume as Docker creates it.
+      The keeper records the new volume in its store only once the fill exits 0,
+      and removes the volume it replaced once no running cell mounts it.
+      Each poll lists the volumes with that label (`filledVolumes`).
+      A recorded volume that's gone from the host or has no label counts as an empty cache,
+      since Docker makes a missing volume empty, with no label, for a cell that mounts it.
+      It's filled again, under a new name when `main` is still at the recorded commit, so the fill never lands on that empty volume.
+      A list that fails is logged, and the recorded volumes are taken as they are.
+      A failed fill keeps the old volume, is logged with the last lines the container printed,
+      and is tried again at the next poll.
+      The store is the `setup_cache` table (`pgCacheStore`), so a restart keeps each repo's filled cache,
+      and a poll removes no volume the table still names.
+      A poll lists the cache volumes before it reads the store, so a fill that finishes meanwhile keeps its volume.
+      The worker prints `setupCacheLine` as it starts (`src/worker/start-lines/1076.ts`),
+      naming the folder the checkout's own config caches, or saying no repo sets one.
+      The scheduler asks `cacheVolumeFor(repo)` as it starts a claimed cell,
+      and `dockerLauncher.start` mounts a volume it answers read-only at `/factory-cache` and sets `FACTORY_SETUP_CACHE` to that path.
+      A lookup that fails starts the cell without a cache.
+      In the cell, `startFromCache` in `src/cell/setup-cache.ts` runs just before `commands.setup`.
+      It copies the volume into the folder under the cell user's home and logs the copy,
+      or logs that the cache is empty or that the copy failed and why,
+      and never throws,
+      so `commands.setup` runs either way.
+      `cell/Dockerfile` makes `/factory-cache` owned by `factory`,
+      so a fresh volume is too, and a fill can write to it.
     - **CI checks (PBI 229).**
       A `dod.md` criterion may also hold `` `ci: <check name>` ``,
       which `parseCriteria` reads into `Criterion.ci`,
@@ -1871,6 +1915,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   or in a feature tagged `@serial`,
   starts only when no other runs,
   and none starts while it runs.
+  `features/support/step-limit.ts` sets cucumber-js's default step limit to `DEFAULT_STEP_LIMIT_MS` in `src/bdd/step-limit.ts`, 60 seconds (#1190),
+  in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
+  A step that sets its own limit keeps it,
+  and a step that never ends still fails after 60 seconds, saying it timed out.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -3734,7 +3782,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       A completed run whose conclusion is `cancelled` neither failed nor passed,
       in every read of a commit's checks.
       `checksOnSha` answers `failure` when a run failed,
-      then `pending` while one still runs,
+      then `pending` while one still runs
+      or while a check suite on the commit that holds a run hasn't completed (#1175),
       then `cancelled` when one was cancelled,
       and `success` only when every run passed,
       was skipped or ended neutral.
@@ -3745,6 +3794,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       `pollMergedCi` takes a merge commit that reads `cancelled` as one whose only unpassed runs were cancelled,
       so it waits on main uncharged,
       as `compareWithParent`'s `cancelled` does.
+    - **An unfinished check suite (#1175).**
+      Once every listed run has completed,
+      `checksOnSha` reads `GET .../commits/{sha}/check-suites`.
+      A suite whose status isn't `completed` and that holds a run,
+      by its `latest_check_runs_count` or a listed run's `check_suite.id`,
+      makes the commit `pending`,
+      since GitHub Actions lists a workflow's later jobs only once its first job ends.
+      A suite holding no run,
+      such as one an installed app opens and never runs,
+      doesn't count.
+      So the scheduler doesn't claim an item waiting on that CI,
+      and Green's gate ends its attempt through `ci_pending` instead of running the suite in the cell.
     - **`failedChecksOnSha` (PBI 232).**
       A failed check is a check run that completed with a conclusion other than `success`,
       `neutral`,
@@ -4578,7 +4639,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
 **Interfaces:**
 - Produces:
   - `parseRepoConfig(yamlText: string | null): RepoConfig`,
-    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint: string; setup?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
+    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint: string; setup?: string; setupCache?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
     Defaults:
     `sensitivePaths: []`,
     `reviewers: []` and `webTools: []`,
@@ -4586,6 +4647,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A missing `bdd` or `commands` key throws `ConfigError` naming the key.
     `commands.setup` may be left out,
     and an empty one throws `ConfigError` naming `commands.setup`.
+    `commands.setupCache` is the YAML key `commands.setup_cache`, and may be left out (PBI 1076).
+    A present one must name a folder under the cell user's home, such as `.npm`,
+    relative and with no `..`,
+    or it throws `ConfigError` naming `commands.setup_cache`.
     `failedRecheckHours` is the YAML key `failed_recheck_hours`,
     8 (`DEFAULT_FAILED_RECHECK_HOURS`) when it's missing or isn't a number above zero.
     It never throws,
@@ -6571,6 +6636,16 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   A port a BFF freed that another process took afterwards doesn't fail it,
   since a server another scenario starts beside the run may land there (PBI 829).
   `src/bdd/run-end-check.test.ts` covers it.
+  PBI 1136 has each cucumber worker build PBI 18's starting repo once.
+  `setUp` in `features/steps/pbi-18.steps.ts` builds it the first time a scenario asks for one, signed-off or fresh,
+  in a `pbi18-start-` temp directory the worker removes when it exits.
+  Each scenario gets a copy made with `cpSync`, origin, seed, checkout and fixtures,
+  with the checkout's and the seed's remote rewritten to the copy's own origin, so the copy starts no git process.
+  `recordStartingRepoBuild` in `features/support/starting-repo.ts` writes each build to `PBI1136_RECORDS` when that's set.
+  `headFromFiles` in `src/cell/git.ts` reads HEAD from `.git/HEAD` and the branch's loose ref or `packed-refs`,
+  and returns null for a `.git` file, an unborn branch, a symbolic ref or a reftable, so `shellGit` asks `git rev-parse HEAD` then.
+  `shellGit`'s `head` and `commitAll` use it, and `onTopOf` and `historyFrom` return at once when HEAD is already the tip they're given.
+  `src/cell/git.test.ts` covers it.
   PBI 156's, PBI 157's and PBI 396's in-process workers halt by closing their proxy and ending their pool,
   and PBI 157's worker process is killed.
   PBI 156's steps give their worker a pool of its own through PBI 157's proxy,
@@ -7205,6 +7280,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `src/scheduler/live-evidence.ts`'s `checkLiveEvidence` runs after `pollMergedCi` on each tick the worker gives a `RunningFactory`.
     `src/worker/running-factory.ts` builds one for the worker process: the factory's repo (`FACTORY_REPO` or the checkout's remote), its checkout's HEAD read at start, the lines it wrote to stdout and stderr since, and `viewerApi` from `src/api/main.ts` for routes.
     The lines come from `src/worker/process-output.ts`, which `src/worker/main.ts` imports first, so a line a module prints as it loads counts, and the worker's start is the process's (`performance.timeOrigin`).
+    `src/worker/tee-lines.ts`'s `teeLines` keeps the first `OUTPUT_FIRST` (2,000) lines written into the list stdout and stderr share, and the newest `OUTPUT_MAX` (20,000) after them, dropping only lines between the two, so the list reads oldest first with no line twice (#1128).
+    The worker prints `OUTPUT_KEPT_LINE` once as it starts (`src/worker/start-lines/1128.ts`), as #1128's live evidence.
     `viewerApi` is the API's own app built in the worker's process: GET only, every `/v1` request a viewer's, and no `/v1/blobs/*` or `/v1/events`.
     `pollMergedCi` holds only items of the factory's repo; an item of any other repo is Done when CI passes on main.
     `parseLiveEvidence` reads the section up to the factory's trailer (a `Refs #N` line followed by "Reviewed against"), so a section naming nothing before it names no evidence (#1012).
@@ -7749,8 +7826,16 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Pr-review runs while the run stays at open-pr or address,
   so the engine keeps a claim's carry from pr-review's attempt past those stages,
   and pr-review's addresser gets its findings in its brief (PBI 365).
-  An address with no trusted review comment runs no agent,
-  so when it carries findings from the last attempt its passed attempt's message lists them as unread.
+  An address with no trusted review comment runs no agent only when it carries no findings.
+  One that carries findings,
+  a turned-down request's note or a failed Definition of Done line among them,
+  runs `factory-pr-addresser` on them,
+  so no carried finding goes unread.
+  A failed Definition of Done line stays in the addresser's brief, with the judge's answers, until a newer check replaces it,
+  so an attempt that fails for another reason doesn't drop it.
+  With no comment to answer, such an address
+  posts nothing on the PR,
+  and passes only when the Definition of Done check at its head passes every line that failed (#980).
   No stage asks the owner about a changed locked file,
   since no answer would change it.
   Each brief of specify,
@@ -8047,6 +8132,10 @@ from spec §6 rows 1 to 7:
     which returns the item to InReview.
     Until then the item stays InProgress.
     A person who resolved their thread after the poller sent the item back gets the PR back this way (PBI 258).
+    An attempt that carries a failed Definition of Done line from the last attempt runs `factory-pr-addresser` on it all the same,
+    `isDodFinding` telling that line's finding from any other carried one,
+    and fails with the finding while the Definition of Done check at its head still fails the line,
+    so a line nobody worked on never reaches PR review (#980).
     A run there for a merge conflict,
     with no review text,
     resolves it as usual (issue #28,
@@ -10148,7 +10237,8 @@ from spec §6 rows 1 to 7:
 - The sweep claims each due Retro by moving `filing_due_at` past the filing, as the Retro sweep does.
   `fileRetro` handles one item's Retros at once, and files nothing an earlier handling did.
 - `repoFor` sends a `process` improvement to the factory's repo and a `code` one to the item's.
-  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less those this Retro filed for its other improvements and the issue of the item the Retro is on.
+  The candidates (`candidatesIn`) are the repo's issues carrying `retro`, open and closed, and (PBI 547) every open issue whatever its labels, from `RetroTracker.openIssues`, each once, less the issue of the item the Retro is on.
+  Since #666 a retro PBI this Retro filed for an earlier improvement stays a candidate, so a later improvement with the same problem gets `retroComment` on it, naming its own stage and record, and nothing is filed; the marker still finds an improvement's own filed but unrecorded PBI first.
   `agentCovering` asks about every candidate in one call, and an ordinary open issue gets 200 characters of body in the prompt, a `retro` one 800.
   A closed issue without `retro` is never a candidate.
   An open one that `covering` names, `retro` or ordinary, gets `retroComment`, and nothing is filed, so a repo that only gets a comment gets no `retro` label.

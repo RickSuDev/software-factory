@@ -279,6 +279,8 @@ export class RerunRefused extends Error {
 
 export interface RepoHost {
   cellToken(repo: string): Promise<{ token: string; expiresAt: string }>;
+  /** PBI 1076: a token for one repo that can only read its contents, for a cache fill's clone, which never pushes. */
+  readToken?(repo: string): Promise<{ token: string; expiresAt: string }>;
   /**
    * Each permission the factory needs on the repo that its App's installation hasn't been granted, by GitHub's name,
    * such as "issues: write" (PBI 264). Empty when every one is granted. Only the owner can grant one.
@@ -338,6 +340,11 @@ export interface RepoHost {
    */
   commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>;
   defaultBranchSha(repo: string): Promise<string>;
+  /**
+   * PBI 1076: the paths of the files that differ between commits `from` and `to`, in any folder. `complete` is false
+   * when the host lists only part of a large diff, so a path may be missing from `paths`.
+   */
+  changedPaths?(repo: string, from: string, to: string): Promise<{ paths: string[]; complete: boolean }>;
   /** Every comment in the PR's unresolved review threads, then the review summaries that still stand. */
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>;
   /**

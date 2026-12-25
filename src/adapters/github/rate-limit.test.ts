@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { githubFailed } from "./errors.ts";
-import { boardKey, GitHubRateLimits, githubOctokit, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
+import { boardKey, GitHubRateLimits, githubOctokit, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, SHARED_REFRESH_MS, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
 
 const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
 const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
@@ -260,6 +260,28 @@ test("a refusal's hold goes to the store, and another process's tracker keeps to
   assert.equal(worker.limitReached("acme")?.until.toISOString(), at("14:01").toISOString());
   t.now = at("14:01", 1);
   assert.equal(worker.backgroundHold("acme"), null);
+});
+
+test("share reads the store every SHARED_REFRESH_MS until its stop runs, and a read that fails after that prints nothing (#1184)", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const printed = t.mock.method(console, "error", () => {});
+  const reads: ((e: Error) => void)[] = [];
+  const store: HoldStore = { save: async () => {}, load: () => new Promise((_, reject) => void reads.push(reject)) };
+  const now = { now: at("14:00") };
+  const stop = new GitHubRateLimits({ now: () => now.now, log: () => {}, store }).share();
+  const settled = () => new Promise((r) => setImmediate(r));
+  assert.equal(reads.length, 1);
+  reads[0](new Error("the database is away"));
+  await settled();
+  assert.equal(printed.mock.callCount(), 1, "a running process says that a read failed");
+  t.mock.timers.tick(SHARED_REFRESH_MS);
+  assert.equal(reads.length, 2);
+  stop();
+  reads[1](new Error("the database has closed"));
+  await settled();
+  assert.equal(printed.mock.callCount(), 1, "the read under way at the stop failed and said so");
+  t.mock.timers.tick(10 * SHARED_REFRESH_MS);
+  assert.equal(reads.length, 2, "it read the store again after its stop");
 });
 
 test("a low budget isn't shared, since each process learns the count from its own answers", async () => {

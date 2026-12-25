@@ -512,6 +512,15 @@ describe("the worker lock", dbTest, () => {
     assert.ok(ended, "the cell events stream is still open after the worker stopped");
   });
 
+  // PBI 1076: the worker polls the package cache keeper on its poll interval while it holds the lock.
+  test("a worker polls its package cache keeper while it holds the lock", async () => {
+    const one = deps("setup-cache");
+    let polls = 0;
+    const w = await startWorker({ ...one.d, setupCache: { poll: async () => void polls++, volumeFor: async () => null } });
+    await until("the keeper is polled", () => polls > 0 && (w.runs.get("polling main for package caches") ?? 0) > 0);
+    await w.stop();
+  });
+
   // PBI 582: a claim runs on the lock connection, so it holds a row lock only while the lock session lives.
   describe("a claim on the lock connection", () => {
     const table = "lock_claim_probe";
@@ -617,6 +626,40 @@ describe("the worker lock", dbTest, () => {
       await assert.rejects(l.claim(async () => void (ran = true)), /lock connection/);
       assert.equal(ran, false);
       await l.close();
+    });
+  });
+
+  // #1184: a worker that left these reads running printed their errors into other scenarios in CI, and turned main red.
+  describe("reading the shared rate-limit holds", () => {
+    /** Stands in for the tracker, counting the times the worker starts and stops its reads. */
+    function shared() {
+      const n = { started: 0, stopped: 0 };
+      const rateLimits = { share: () => (n.started++, () => void n.stopped++) } as unknown as NonNullable<WorkerDeps["rateLimits"]>;
+      return { n, rateLimits };
+    }
+
+    test("goes on while the worker runs and ends when it stops", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-stop").d, rateLimits });
+      await until("the worker ticks", () => ticks(w) > 0);
+      assert.deepEqual(n, { started: 1, stopped: 0 });
+      await w.stop();
+      assert.equal(n.stopped, 1);
+    });
+
+    test("ends when the worker's start fails", async () => {
+      const { n, rateLimits } = shared();
+      await assert.rejects(startWorker({ ...deps("share-fail").d, rateLimits, egress: async () => { throw new Error("no docker"); } }), /egress proxy/);
+      assert.deepEqual(n, { started: 1, stopped: 1 });
+    });
+
+    test("ends when the worker loses its lock", async () => {
+      const { n, rateLimits } = shared();
+      const w = await start({ ...deps("share-lost").d, rateLimits });
+      await until("the worker ticks", () => ticks(w) > 0);
+      await db.pool.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [await lockPids("share-lost")]);
+      await assert.rejects(w.done, /lost the worker lock/);
+      assert.equal(n.stopped, 1);
     });
   });
 

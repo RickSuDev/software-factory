@@ -36,6 +36,21 @@ describe("githubRepoHost", () => {
     assert.ok(!("statuses" in p.permissions) && !("checks" in p.permissions));
   });
 
+  test("readToken asks for read on contents of one repo and nothing else (PBI 1076)", async () => {
+    const { calls, host } = stubGitHub({ "POST /app/installations/{installation_id}/access_tokens": () => ({ token: "ghs_r", expires_at: "2026-11-06T10:00:00Z" }) });
+    assert.deepEqual(await host.readToken!("ricksu978/software-factory"), { token: "ghs_r", expiresAt: "2026-11-06T10:00:00Z" });
+    assert.deepEqual(calls[0].params.repositories, ["software-factory"]);
+    assert.deepEqual(calls[0].params.permissions, { contents: "read" });
+  });
+
+  test("changedPaths lists every path a compare of two commits names, in any folder (PBI 1076)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/compare/{basehead}": () => ({ files: [{ filename: "web/package-lock.json" }, { filename: "b.md", previous_filename: "a.md" }] }),
+    });
+    assert.deepEqual(await host.changedPaths!("acme/app", "a1", "b2"), { paths: ["web/package-lock.json", "b.md", "a.md"], complete: true });
+    assert.equal(calls[0].params.basehead, "a1...b2");
+  });
+
   test("missingPermissions names each permission the installation holds below what the factory needs (PBI 264)", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/installation": () => ({ permissions: { contents: "admin", pull_requests: "read", metadata: "read" } }),
@@ -460,8 +475,34 @@ describe("githubRepoHost", () => {
       const { host } = stubGitHub({
         "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
         "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: statuses }),
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: [] }),
       });
       assert.equal(await host.checksOnSha("o/r", "abc"), want);
+    }
+  });
+
+  test("checksOnSha reads pending while an unfinished check suite holds a check run, even with every listed run passed (#1175)", async () => {
+    const run = (conclusion: string, suite: number) => ({ status: "completed", conclusion, check_suite: { id: suite } });
+    const suite = (id: number, status: string, count: number) => ({ id, status, latest_check_runs_count: count });
+    const cases: [object[], object[], string][] = [
+      // The workflow's first job passed and its test jobs aren't listed yet.
+      [[run("success", 1)], [suite(1, "in_progress", 1)], "pending"],
+      [[run("success", 1), run("skipped", 1), run("neutral", 1)], [suite(1, "queued", 3)], "pending"],
+      [[run("success", 1), run("success", 2)], [suite(1, "completed", 1), suite(2, "in_progress", 1)], "pending"],
+      // A suite holding a listed run is unfinished even when GitHub's count lags.
+      [[run("success", 1)], [suite(1, "in_progress", 0)], "pending"],
+      // An unfinished suite that holds no check run doesn't hold CI back.
+      [[run("success", 1)], [suite(1, "completed", 1), suite(2, "queued", 0), suite(3, "in_progress", 0)], "success"],
+      // A failed run reads as failure whatever the suites say.
+      [[run("failure", 1), run("success", 2)], [suite(1, "completed", 1), suite(2, "in_progress", 1)], "failure"],
+      [[run("success", 1)], [suite(1, "completed", 1)], "success"],
+    ];
+    for (const [runs, suites, want] of cases) {
+      const { host } = stubGitHub({
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: runs }),
+        "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: suites }),
+      });
+      assert.equal(await host.checksOnSha("o/r", "abc"), want, JSON.stringify({ runs, suites }));
     }
   });
 

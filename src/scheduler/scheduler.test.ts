@@ -1448,6 +1448,29 @@ describe("scheduler", dbTest, () => {
     assert.equal(calls, 1);
   });
 
+  test("a cell starts with its repo's filled package cache, and without one when the repo has none or the lookup fails (PBI 1076)", async () => {
+    await db.pool.query("update wip_policy set current_wip = 3");
+    const opts: unknown[] = [];
+    launcher.start = async (_env, o) => {
+      opts.push(o);
+      return `cell-${opts.length}`;
+    };
+    const asked: string[] = [];
+    let answer: () => Promise<string | null> = async () => "factory-cache-acme-app-aaa111";
+    const withCache = () => tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret",
+      controlUrl: "http://control:7400", sopVersion: "default@1", cacheVolumeFor: (r) => { asked.push(r); return answer(); } });
+    await item("1", "Queued", "backlog_rank = 1");
+    await withCache();
+    answer = async () => null;
+    await item("2", "Queued", "backlog_rank = 2");
+    await withCache();
+    answer = async () => { throw new Error("store down"); };
+    await item("3", "Queued", "backlog_rank = 3");
+    await withCache();
+    assert.deepEqual(asked, [REPO, REPO, REPO]);
+    assert.deepEqual(opts, [{ cacheVolume: "factory-cache-acme-app-aaa111" }, undefined, undefined]);
+  });
+
   test("a start that fails ends the tick's starts, so the item it sent back isn't claimed again the same tick", async () => {
     await db.pool.query("update wip_policy set current_wip = 3");
     await item("1", "Queued");

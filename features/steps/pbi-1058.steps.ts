@@ -120,7 +120,10 @@ Given("the check {string} failed on commit {string}", function (check: string, s
 });
 
 Given("the log of the check {string} on commit {string} names the failing test {string}", function (check: string, sha: string, test: string) {
-  host(this).logs.set(`${REPO}@${sha}:${check}`, specLog(["loads the policy"], [test]));
+  // #1185's scenarios run on PBI 255's harness, whose fake repo host is the poller's, with no control plane.
+  const h = p89(this).host ?? pollCtx(this).host;
+  assert.ok(h, "the fake repo host isn't set up");
+  h.logs.set(`${REPO}@${sha}:${check}`, specLog(["loads the policy"], [test]));
 });
 
 When("CI passes every check on a re-run of commit {string}", function (sha: string) {

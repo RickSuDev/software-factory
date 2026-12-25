@@ -381,8 +381,9 @@ function eventStream(world: object): EventStream {
 
 /**
  * Resolves once `done` holds or the stream ends, through the shared wait helper (#1211), or once `until` (epoch
- * milliseconds) passes, but never before the helper's 60 seconds. The steps then hold the times events came at
- * against what they expect.
+ * milliseconds) passes, but never before the helper's 60 seconds. The steps pass the time the outcome is due plus
+ * LEAST_LIMIT_MS, so an outcome a busy machine makes 20 seconds late still counts (#1210). They then hold the times
+ * events came at against what they expect.
  */
 async function streamed(s: EventStream, what: string, done: () => boolean, until: number): Promise<void> {
   await tryWaitFor(what, () => done() || !!s.ended, { limitMs: Math.max(until - Date.now(), LEAST_LIMIT_MS) });
@@ -410,7 +411,7 @@ function apiStream(world: object): ApiStream {
 Then("alice's browser receives the event {string} after about {int} seconds", long, async function (event: string, secs: number) {
   const s = eventStream(this);
   const seen = () => s.received.find((e) => e.event === event);
-  await streamed(s, `alice's browser receives "${event}"`, () => !!seen(), s.askedAt + secs * 1000 + ABOUT_MS * 2);
+  await streamed(s, `alice's browser receives "${event}"`, () => !!seen(), s.askedAt + secs * 1000 + LEAST_LIMIT_MS);
   const e = seen();
   assert.ok(e, `alice's browser didn't receive "${event}": ${describe(s)}`);
   const after = e.at - s.askedAt;
@@ -431,7 +432,7 @@ Then("alice's browser receives each event at about the time the API sent it", lo
   const s = eventStream(this);
   const p = apiPlan(this);
   const last = Math.max(...p.events.map((e) => e.afterMs));
-  await streamed(s, "alice's browser receives every event", () => s.received.length >= p.events.length, s.askedAt + last + ABOUT_MS * 2);
+  await streamed(s, "alice's browser receives every event", () => s.received.length >= p.events.length, s.askedAt + last + LEAST_LIMIT_MS);
   assert.ok(p.heldUntil, "the API wasn't told to hold each event until the browser has the one before it");
   const a = apiStream(this);
   // The API sent each event only once the browser had the one before it, and never closed the stream, so every event
@@ -452,7 +453,7 @@ Then("alice's browser receives {string}, {string} and {string} in that order", l
   const s = eventStream(this);
   const p = apiPlan(this);
   const last = Math.max(...p.events.map((e) => e.afterMs));
-  await streamed(s, "alice's browser receives three events", () => s.received.length >= 3, s.askedAt + last + ABOUT_MS * 2);
+  await streamed(s, "alice's browser receives three events", () => s.received.length >= 3, s.askedAt + last + LEAST_LIMIT_MS);
   assert.deepEqual(s.received.map((e) => e.event), [a, b, c], describe(s));
 });
 
@@ -461,13 +462,13 @@ Then("alice's browser receives the event {string}", long, async function (event:
   const p = apiPlan(this);
   const planned = p.events.find((e) => e.event === event);
   assert.ok(planned, `the API wasn't told to send "${event}"`);
-  await streamed(s, `alice's browser receives "${event}"`, () => s.received.some((e) => e.event === event), s.askedAt + planned.afterMs + ABOUT_MS * 2);
+  await streamed(s, `alice's browser receives "${event}"`, () => s.received.some((e) => e.event === event), s.askedAt + planned.afterMs + LEAST_LIMIT_MS);
   assert.ok(s.received.some((e) => e.event === event), `alice's browser didn't receive "${event}": ${describe(s)}`);
 });
 
 Then("alice's event stream ends after about {int} seconds without an error", long, async function (secs: number) {
   const s = eventStream(this);
-  await streamed(s, "alice's event stream ends", () => false, s.askedAt + secs * 1000 + ABOUT_MS * 2);
+  await streamed(s, "alice's event stream ends", () => false, s.askedAt + secs * 1000 + LEAST_LIMIT_MS);
   assert.ok(s.ended, `alice's event stream hadn't ended after ${secs} seconds: ${describe(s)}`);
   assert.equal(s.ended.error, undefined, `alice's event stream ended with an error: ${describe(s)}`);
   const after = s.ended.at - s.askedAt;

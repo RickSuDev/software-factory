@@ -467,7 +467,7 @@ After({ tags: "@pbi-157 or @pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))" }, async
 // "first-keeps-working": the first worker's lock client swallows its own error and end, and answers queries once dead,
 // and its pool answers for the lock session that it still holds the lock. Since #661 #157's workers run in a worker host
 // process of their own, so the fault is set there: features/fixtures/pbi-376-first-keeps-working.ts holds it, and the
-// Before below hands #157's steps what the host is to set, through the world's pbi157HostFault.
+// Before below hands #157's steps what the host is to set, through the world's pbi157HostFaults.
 // PBI 571's "lets the news through" fault undoes one of its three parts for the run: newsThrough() below.
 /**
  * The way PBI 571's "lets the news through" fault passes the lost lock on to the first worker in this run, if any:
@@ -498,7 +498,8 @@ Before({ tags: "@pbi-157" }, function () {
   const through = newsThrough();
   if (through) newsWays.set(this, through);
   keptWorking.add(this);
-  (this as { pbi157HostFault?: unknown }).pbi157HostFault = { name: "first-keeps-working", firstWorker: "first", through };
+  const w = this as { pbi157HostFaults?: unknown[] };
+  (w.pbi157HostFaults ??= []).push({ name: "first-keeps-working", firstWorker: "first", through });
 });
 
 // Let through by pg_locks, the news reaches the first worker only at its next lock check or tick, which its fake clock

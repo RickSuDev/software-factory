@@ -4973,6 +4973,16 @@ Feature: Export invoices to CSV
 
     which a child process can't share.
 
+    The test faults that #157's own scenarios run under are set in the worker host, where its workers run:
+
+    #376's first-keeps-working and #435's late lock-loss notice, both at once when a run sets both,
+
+    and #396's real-timer record, which the host loads before any factory code.
+
+    A run with the late notice fails when the notice never reached the first worker's lock client,
+
+    or when that client heard of the loss sooner than the delay set.
+
     A nested run killed by a signal, as the out-of-memory killer kills a process, or one that runs out of heap,
 
     fails only its own scenario.

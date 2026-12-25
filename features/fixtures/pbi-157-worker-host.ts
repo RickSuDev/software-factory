@@ -13,17 +13,25 @@
 //   { t: "start", id, worker, app, url, tickMs, pollMs, clockAt, plain, methods, sourceId }
 //   { t: "advance", id, worker, ms }, { t: "stop", id, worker }, { t: "exit" }, { t: "answer", id, ok, value | error }
 //   { t: "fault", fault: { name: "first-keeps-working", firstWorker, through } }: #376's fault, set in this process
+//   { t: "fault", fault: { name: "late-notice", firstWorker, lateMs } }: #435's late lock-loss notice, set in this process
+//   { t: "lost", id, at }: the lock loss happened at `at` on the real clock, which the late notice counts from
+//   { t: "late-record", id }: what the late notice saw, for the test process's check that it took hold, or null
+// The host holds every fault it's sent at once, #571's runs in CI's conditions setting both, and undoes them last first.
 // The replies to "start" and "advance" carry the worker's clock news: its time, when its next timer falls due, and the
 // timers that fired, so the test process moves the scenario's clocks on in chunks that end where a timer falls due.
 // Messages to it:
 //   { t: "reply", id, ok, value | error }, { t: "call", id, worker, target, method, args }
 //   { t: "runs", worker, runs }, { t: "log", worker, level, line }, { t: "done", worker, error }
+// First, before anything from src/: #396's real-timer spy wraps this process's timers, so the timers #157's workers set
+// here are recorded to PBI396_REAL_TIMERS, as they were when the workers ran in the test process.
+import "../support/real-timers.ts";
 import { format } from "node:util";
 import type pg from "pg";
 import { fakeClock, type FakeClock } from "../../src/clock.ts";
 import { createPool } from "../../src/store/db.ts";
 import { startWorker, type Worker } from "../../src/worker/main.ts";
 import { keepFirstWorking } from "./pbi-376-first-keeps-working.ts";
+import { delayNotice, type LateNotice } from "./pbi-435-late-notice.ts";
 
 type Msg = Record<string, unknown> & { t: string };
 type Firing = { due: number; at: number };
@@ -32,7 +40,11 @@ type Hosted = { clock: FakeClock; pool: pg.Pool; app: string; worker?: Worker; s
 const hosted = new Map<string, Hosted>();
 const asked = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
 let nextAsk = 0;
-let undoFault: (() => Promise<void>) | undefined;
+/** The undo of each fault set, in the order they were set. */
+const undos: (() => Promise<void> | void)[] = [];
+let late: LateNotice | undefined;
+/** When the lock loss happened, on the real clock, as the test process said. */
+let lostAt: number | undefined;
 
 const send = (m: Msg) => process.send?.(m);
 
@@ -121,10 +133,21 @@ async function handle(m: Msg): Promise<unknown> {
       if (h) tellRuns(m.worker as string);
       return null;
     case "fault": {
-      const f = m.fault as { name: string; firstWorker: string; through?: "error" | "end" | "pg_locks" };
-      if (f.name === "first-keeps-working") undoFault = keepFirstWorking(() => hosted.get(f.firstWorker)?.app, f.through);
+      const f = m.fault as { name: string; firstWorker: string; through?: "error" | "end" | "pg_locks"; lateMs?: number };
+      const firstApp = () => hosted.get(f.firstWorker)?.app;
+      if (f.name === "first-keeps-working") undos.push(keepFirstWorking(firstApp, f.through));
+      else if (f.name === "late-notice") {
+        if (late) throw new Error("the worker host already holds a late notice");
+        late = delayNotice(firstApp, () => f.lateMs, () => lostAt);
+        undos.push(late.undo);
+      } else throw new Error(`the worker host has no fault ${f.name}`);
       return null;
     }
+    case "lost":
+      lostAt = m.at as number;
+      return null;
+    case "late-record":
+      return late?.record ?? null;
     default:
       throw new Error(`the worker host has no message ${m.t}`);
   }
@@ -135,7 +158,7 @@ async function exit(): Promise<void> {
     await Promise.race([h.worker?.stop().catch(() => {}), new Promise((r) => setTimeout(r, 5_000))]);
     await Promise.race([h.pool.end().catch(() => {}), new Promise((r) => setTimeout(r, 2_000))]);
   }));
-  await undoFault?.();
+  for (const undo of undos.splice(0).reverse()) await undo();
   process.exit(0);
 }
 

@@ -284,9 +284,28 @@ function host(world: object): Host {
     },
   };
   c.host = h;
-  const f = (world as { pbi157HostFault?: HostMsg }).pbi157HostFault;
-  if (f) void h.request({ t: "fault", fault: f }).catch(() => {});
+  // The faults other features' hooks set for the scenario, which the host sets in its own process: #376's
+  // first-keeps-working first, then #435's late notice around it, as their hooks set them in the test process before.
+  const faults = (world as { pbi157HostFaults?: HostMsg[] }).pbi157HostFaults ?? [];
+  const rank = (f: HostMsg) => (f.name === "first-keeps-working" ? 0 : 1);
+  for (const f of [...faults].sort((a, b) => rank(a) - rank(b))) void h.request({ t: "fault", fault: f }).catch(() => {});
   return h;
+}
+
+/** Asks the scenario's worker host, if it has one, and gives back its answer, or undefined with no host. */
+export async function askHost(world: object, m: HostMsg): Promise<unknown> {
+  return ctx(world).host?.request(m);
+}
+
+/**
+ * Notes the first worker's loss, of its lock or of itself, now: for the checks bounded in time since it, and for the
+ * worker host, whose late notice (#435) counts from it. The host hears before the step ends the lock session.
+ */
+async function lost(world: object): Promise<void> {
+  const c = ctx(world);
+  c.stoppedAt = Date.now();
+  c.stoppedMoved = moved(world);
+  await c.host?.request({ t: "lost", at: c.stoppedAt });
 }
 
 /** The host's news of a worker's clock, in its replies to "start" and "advance" (features/fixtures/pbi-157-worker-host.ts). */
@@ -887,14 +906,12 @@ Given("the second worker has never polled the board", function () {
 });
 
 Given("the first worker has stopped and the second worker has taken over", long, async function () {
-  const c = ctx(this);
   const first = worker(this, "first");
   const second = worker(this, "second");
   if (!first.running || !second.running) return;
   await first.running.stop();
   first.stopped = true;
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
   // A standby counts no tick until it takes the lock, so a tick after the stop means it has taken over.
   const n = ticks(second);
   await passUntil(this, "the second worker ticks after the first one stopped", () => ticks(second) > n);
@@ -991,24 +1008,20 @@ When("both workers have run for {int} seconds", long, async function (s: number)
 });
 
 When("the first worker stops", long, async function () {
-  const c = ctx(this);
   const first = worker(this, "first");
   await first.running?.stop();
   first.stopped = true;
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
 });
 
 When("the first worker dies without stopping cleanly, so Postgres ends its sessions", long, async function () {
-  const c = ctx(this);
   const first = worker(this, "first");
   // A dead process opens no connection, so the proxy refuses its pool from here on.
   first.proxy.refuse();
   first.stopped = true;
   const pids = (await pool().query<{ pid: number }>("select pid from pg_stat_activity where application_name = $1", [first.app])).rows.map((r) => r.pid);
   await terminate(pids);
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
 });
 
 /** Ends the worker's lock session as an administrator would. A worker that holds no lock is noted for the Then. */
@@ -1060,9 +1073,7 @@ When("the worker's lock connection is closed by a lost network connection", long
 });
 
 When("the first worker's lock connection is ended by Postgres", long, async function () {
-  const c = ctx(this);
-  c.stoppedAt = Date.now();
-  c.stoppedMoved = moved(this);
+  await lost(this);
   await endLock(this, worker(this, "first").app, "first worker");
 });
 

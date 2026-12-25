@@ -788,12 +788,15 @@ Then("no scenario was skipped or left undefined", function () {
   assert.deepEqual(bad.map((k) => `${k.name}: ${JSON.stringify(k.statuses)}`), []);
 });
 
+// Since #661 #157's own scenarios run their workers in #157's worker host, a child process of the test's. The host loads
+// features/support/real-timers.ts before anything from src/ and inherits PBI396_REAL_TIMERS, so its workers' real
+// timers land in the same record, and this check covers them as it covers the workers in the test process.
 Then("every worker their steps started in the test's own process was started on a fake clock", function () {
   const s = suiteOf(this);
   const lines = (s.timers ?? []).map((l) => JSON.parse(l) as { installed?: number; kind?: string; ms?: number; caller?: string });
   assert.ok(lines.some((l) => l.installed), "the run's processes never installed the real timer spy");
   const real = lines.filter((l) => l.kind).map((l) => `${l.kind}(${l.ms} ms) from ${l.caller}`);
-  assert.deepEqual([...new Set(real)], [], "the factory's code set timers on the real clock in the test's own process");
+  assert.deepEqual([...new Set(real)], [], "the factory's code set timers on the real clock in the test's own process or #157's worker host");
 });
 
 Then("the feature file of PBI {int} is the same as on main before this item", function (pbi: number) {

@@ -85,8 +85,8 @@ Feature: The readiness gate holds an item's rules section only to the places a r
 
     @ac-2
     Scenario: Once the owner approves the §6 change, the item goes on to Queued
-      Given the readiness judge passes every line and finds the item changes "sop/default.yml" and spec section "§6"
-      And item "824" is waiting for the owner's approval of its change to spec section "§6"
+      Given item "824" is waiting for the owner's approval of its change to spec section "§6"
+      And the readiness judge passes every line and finds the item changes "sop/default.yml" and spec section "§6"
       When the owner approves the rule change on item "824"'s item page
       And the poller runs once
       Then the readiness check recorded line 2 as passed for item "824"

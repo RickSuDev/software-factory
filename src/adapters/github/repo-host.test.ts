@@ -884,11 +884,15 @@ describe("githubRepoHost merges (PBI 181)", () => {
     });
   });
 
-  test("mergeView reads no commits, and prCommitMessages reads each commit's message, oldest first (#1132)", async () => {
+  test("mergeView reads no commits, and prCommitMessages reads each commit's message but a merge commit's, oldest first (#1132)", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ mergeable_state: "clean", head: { sha: "h1" }, body: "", title: "t" }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
-      "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": () => [{ commit: { message: "Add order scenarios" } }, { commit: { message: "Make it pass [skip ci]" } }],
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": () => [
+        { commit: { message: "Add order scenarios" }, parents: [{}] },
+        { commit: { message: "Merge origin/main at 6b7dad1" }, parents: [{}, {}] },
+        { commit: { message: "Make it pass [skip ci]" }, parents: [{}] },
+      ],
     });
     await host.mergeView("o/r", 3);
     assert.ok(!calls.some((c) => c.route.endsWith("/commits")), "mergeView asked GitHub for the PR's commits");

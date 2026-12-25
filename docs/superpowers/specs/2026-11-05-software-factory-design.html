@@ -3730,11 +3730,9 @@ stateDiagram-v2
 
       with a squash merge at the head it read,
 
-      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker (#1132).
+      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker,
 
-      Then it sends the squash commit's subject and body as GitHub would write them, the title and each commit's message, with no marker,
-
-      so CI still runs on main's commit.
+      when it sends the message GitHub would write with the marker taken out, so CI still runs on main's commit (#1132),
 
       once GitHub reports the PR as <code>clean</code>,
 

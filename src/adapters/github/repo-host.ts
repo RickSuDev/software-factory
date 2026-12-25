@@ -659,8 +659,9 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     // main. Read only just before a merge, so a poll pays no extra request. ponytail: one page of 100 commits, as the
     // reviews; a PR with more misses the newest.
     async prCommitMessages(repo, prNumber) {
-      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string } }[];
-      return data.map((c) => c.commit.message);
+      const data = (await (await client()).request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...split(repo), pull_number: prNumber, per_page: 100 })).data as { commit: { message: string }; parents?: unknown[] }[];
+      // GitHub's squash message leaves out merge commits, such as a cell's merge of the base.
+      return data.filter((c) => (c.parents?.length ?? 0) < 2).map((c) => c.commit.message);
     },
 
     // GitHub answers a merge it refuses with 405 (not mergeable), 409 (the head moved) or 422, and its message says why.

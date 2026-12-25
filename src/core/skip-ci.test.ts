@@ -31,7 +31,21 @@ describe("skip-CI markers (#1132)", () => {
     assert.equal(squashMessage("Add orders", 57, ["Add order scenarios", "Make it pass"]), null);
     assert.deepEqual(squashMessage("Add orders", 57, ["Add order scenarios", "Make it pass [skip ci]"]),
       { commitTitle: "Add orders (#57)", commitMessage: "* Add order scenarios\n\n* Make it pass skip ci" });
-    assert.deepEqual(squashMessage("Say what [skip ci] does", 57, ["Add order scenarios"]),
-      { commitTitle: "Say what skip ci does (#57)", commitMessage: "* Add order scenarios" });
+    assert.deepEqual(squashMessage("Say what [skip ci] does", 57, ["Add order scenarios", "Make it pass"]),
+      { commitTitle: "Say what skip ci does (#57)", commitMessage: "* Add order scenarios\n\n* Make it pass" });
+  });
+
+  test("a PR with one commit gets that commit's subject and number as the title, and the rest as the body", () => {
+    assert.deepEqual(squashMessage("Add orders", 57, ["Make it pass [skip ci]\n\nThe body.\n\nRefs #482\n"]),
+      { commitTitle: "Make it pass skip ci (#57)", commitMessage: "The body.\n\nRefs #482" });
+    assert.deepEqual(squashMessage("A PR title [skip ci]", 7, ["Only commit"]), { commitTitle: "Only commit (#7)", commitMessage: "" });
+  });
+
+  test("a marker in more than one pair of brackets leaves no marker", () => {
+    for (const m of ["Quote the wiki link [[skip ci]]", "Say [[[NO CI]]]", "Say [ [skip ci] ]", "Both [[skip ci]] and [[ci skip]]"]) {
+      const out = dropSkipMarkers(m);
+      assert.ok(!holdsSkipMarker(out), `still holds a marker: ${out}`);
+    }
+    assert.equal(dropSkipMarkers("Quote the wiki link [[skip ci]]"), "Quote the wiki link skip ci");
   });
 });

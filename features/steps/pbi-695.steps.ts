@@ -490,14 +490,13 @@ function docker(args: string[], timeout = 120_000): { status: number | null; out
 const PREPARE = `set -u; mkdir -p /tmp/repo && cd /checkout && tar --exclude=./node_modules --exclude=./reports -cf - . | tar -C /tmp/repo -xf - \
 && cd /tmp/repo && npm ci > /tmp/install.log 2>&1 && touch /tmp/ready || exit 1; exec sleep infinity`;
 
-Given("the factory runs in the owner's Docker", function () {
-  const info = docker(["info", "--format", "{{.ServerVersion}}"]);
-  assert.equal(info.status, 0, `Docker isn't running: ${info.out}`);
-  const image = docker(["image", "inspect", IMAGE]);
-  assert.equal(image.status, 0, `there's no image ${IMAGE}: ${image.out}`);
-});
+// "the factory runs in the owner's Docker" is pbi-548's step, which checks Docker, the image, the cell network and
+// the egress proxy. Defining it here too made this scenario ambiguous.
 
-When("a fresh cell, under the cell's caps, runs `npm run bdd -- --tags {string}` on this item's branch", CELL, async function (tags: string) {
+// The step mounts the checkout it runs from and never checks out a branch. The locked file still says "on this
+// item's branch"; the FEATURE CHANGE put to the owner says "on a copy of the checkout it runs from". Both texts run
+// the same step, so the scenario stays defined whichever wording the owner keeps. Drop the old text once it's gone.
+async function runInFreshCell(this: object, tags: string): Promise<void> {
   const c = ctx(this);
   const timeoutMs = parseRepoConfig(existsSync(".factory/config.yml") ? readFileSync(".factory/config.yml", "utf8") : null).commandTimeoutMinutes! * 60_000;
   const caps = ["--cpus", String(CELL_CAPS.cpus), "--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
@@ -513,7 +512,10 @@ When("a fresh cell, under the cell's caps, runs `npm run bdd -- --tags {string}`
   const ms = Date.now() - began;
   const read = (file: string) => docker(["exec", c.cell!, "cat", file]).out;
   c.cellRun = { status: r.status, ms, timeoutMs, out: `${r.stdout ?? ""}${r.stderr ?? ""}`, log: read(log), report: read("/tmp/repo/reports/bdd.ndjson"), ps: docker(["exec", c.cell, "ps", "-eo", "pid,args"]).out };
-});
+}
+
+When("a fresh cell, under the cell's caps, runs `npm run bdd -- --tags {string}` on a copy of the checkout it runs from", CELL, runInFreshCell);
+When("a fresh cell, under the cell's caps, runs `npm run bdd -- --tags {string}` on this item's branch", CELL, runInFreshCell);
 
 function cellRun(world: object): NonNullable<Ctx["cellRun"]> {
   const r = ctx(world).cellRun;

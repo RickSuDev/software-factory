@@ -52,25 +52,32 @@ export class NoDocker extends Error {}
 
 type Ran = { code: number; stderr: string } | { missing: true };
 
-function docker(args: string[], env: NodeJS.ProcessEnv): Promise<Ran> {
+/**
+ * How long one `docker` call may run before it's stopped and counted as a failed try, so a download that stalls is
+ * tried again instead of hanging CI. Ten minutes leaves room for a slow connection.
+ */
+export const CALL_TIMEOUT_MS = 10 * 60_000;
+
+function docker(args: string[], env: NodeJS.ProcessEnv, timeout: number): Promise<Ran> {
   return new Promise((resolve) => {
-    execFile("docker", args, { env, maxBuffer: 64 * 1024 * 1024 }, (err, _stdout, stderr) => {
+    execFile("docker", args, { env, maxBuffer: 64 * 1024 * 1024, timeout }, (err, _stdout, stderr) => {
       if (err && (err as NodeJS.ErrnoException).code === "ENOENT") resolve({ missing: true });
+      else if (err?.killed) resolve({ code: 1, stderr: `docker ${args.join(" ")} was stopped after ${timeout / 1000} s with no answer` });
       else resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stderr: String(stderr) });
     });
   });
 }
 
 /** Docker through the `docker` command on PATH. */
-export function dockerCli(env: NodeJS.ProcessEnv): Docker {
+export function dockerCli(env: NodeJS.ProcessEnv, timeout: number = CALL_TIMEOUT_MS): Docker {
   return {
     async has(image) {
-      const r = await docker(["image", "inspect", image], env);
+      const r = await docker(["image", "inspect", image], env, timeout);
       if ("missing" in r) throw new NoDocker("no `docker` command on PATH");
       return r.code === 0;
     },
     async pull(image) {
-      const r = await docker(["pull", image], env);
+      const r = await docker(["pull", image], env, timeout);
       if ("missing" in r) throw new NoDocker("no `docker` command on PATH");
       if (r.code !== 0) throw new Error(r.stderr.trim() || `docker pull ${image} exited ${r.code}`);
     },

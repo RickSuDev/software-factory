@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CLOCK_ENV, dockerCli, fetchTestImages, main, TRIES, waitBefore, type Docker } from "./test-images.ts";
+import { CLOCK_ENV, dockerCli, fetchTestImages, main, TEST_IMAGES, TRIES, waitBefore, type Docker } from "./test-images.ts";
 
 /** A Docker that has `images` and answers the nth download of an image with `answers[n - 1]`, true for the image. */
 function fakeDocker(images: string[], answers: (true | string)[]) {
@@ -23,6 +24,9 @@ function fakeDocker(images: string[], answers: (true | string)[]) {
   };
   return { docker, calls };
 }
+
+/** The tests that write a stand-in `docker` need a shebang script and a `:`-joined PATH. */
+const posixOnly = { skip: process.platform === "win32" ? "the stand-in docker is a shebang script" : false };
 
 function recorder() {
   const waits: number[] = [];
@@ -64,7 +68,7 @@ test("each wait is longer than the one before", () => {
   assert.ok(waitBefore(2) > 0);
 });
 
-test("main asks Docker for nothing when FACTORY_DB_TESTS=skip", async () => {
+test("main asks Docker for nothing when FACTORY_DB_TESTS=skip", posixOnly, async () => {
   const dir = mkdtempSync(join(tmpdir(), "test-images-"));
   try {
     const docker = join(dir, "docker");
@@ -78,7 +82,7 @@ test("main asks Docker for nothing when FACTORY_DB_TESTS=skip", async () => {
   }
 });
 
-test("main asks Docker for nothing when FACTORY_PG_BIN is set", async () => {
+test("main asks Docker for nothing when FACTORY_PG_BIN is set", posixOnly, async () => {
   const dir = mkdtempSync(join(tmpdir(), "test-images-"));
   try {
     const docker = join(dir, "docker");
@@ -104,7 +108,7 @@ test("main fetches nothing, and lets the tests start, on a machine with no docke
   }
 });
 
-test("main writes each wait to the clock file, and exits 1 naming the image and Docker's error", async () => {
+test("main writes each wait to the clock file, and exits 1 naming the image and Docker's error", posixOnly, async () => {
   const dir = mkdtempSync(join(tmpdir(), "test-images-"));
   try {
     const docker = join(dir, "docker");
@@ -123,7 +127,7 @@ test("main writes each wait to the clock file, and exits 1 naming the image and 
   }
 });
 
-test("dockerCli reads a non-zero `docker image inspect` as an image the machine lacks", async () => {
+test("dockerCli reads a non-zero `docker image inspect` as an image the machine lacks", posixOnly, async () => {
   const dir = mkdtempSync(join(tmpdir(), "test-images-"));
   try {
     const docker = join(dir, "docker");
@@ -135,4 +139,22 @@ test("dockerCli reads a non-zero `docker image inspect` as an image the machine 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("dockerCli counts a pull that stalls past its time limit as a failed download", posixOnly, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "test-images-"));
+  try {
+    const docker = join(dir, "docker");
+    writeFileSync(docker, `#!/bin/sh\n[ "$1" = pull ] && exec sleep 3600\nexit 1\n`);
+    chmodSync(docker, 0o755);
+    const cli = dockerCli({ PATH: `${dir}:${process.env.PATH}` }, 300);
+    await assert.rejects(cli.pull("postgres:17"), /docker pull postgres:17 was stopped after 0.3 s with no answer/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("TEST_IMAGES names the reaper the installed Testcontainers starts", () => {
+  const { getReaperImage } = createRequire(import.meta.url)("testcontainers/build/reaper/reaper.js") as { getReaperImage(): string };
+  assert.ok(TEST_IMAGES.includes(getReaperImage()), `Testcontainers starts ${getReaperImage()}`);
 });

@@ -21,7 +21,7 @@ export function canAssign(pickle: Tagged, running: readonly Tagged[]): boolean {
   return !running.some(isSerial);
 }
 
-/** `pickles` in their order, with the @serial ones moved to the end, still in their order. */
+/** `pickles` with the @serial ones moved to the end, every scenario otherwise keeping its order. */
 export function serialLast<T extends { pickle: Tagged }>(pickles: readonly T[]): T[] {
   return [...pickles.filter((p) => !isSerial(p.pickle)), ...pickles.filter((p) => isSerial(p.pickle))];
 }

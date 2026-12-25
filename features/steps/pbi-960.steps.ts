@@ -54,6 +54,7 @@ import { long, need, testDb } from "./pbi-8.steps.ts";
 import { onTimeSet } from "./pbi-132.steps.ts";
 import { pbi964 } from "./pbi-964.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
+import { pbi1065 } from "./pbi-1065.steps.ts";
 
 const REPO = "acme/widgets";
 const REPO_URL = `https://github.com/${REPO}`;
@@ -404,6 +405,8 @@ Then("that comment gives the time {string}", function (at: string) {
 });
 
 Then("that comment names the commit {string}", function (sha: string) {
+  // #1065's comment is one the factory made on a flaky issue, and its commit is a label.
+  if (pbi1065.active(this)) return pbi1065.thatCommentNamesCommit(this, sha);
   assert.ok(theComment(this).includes(sha), `the comment doesn't name the commit ${sha}:\n${theComment(this)}`);
 });
 

@@ -6,11 +6,12 @@
     "node": ">=26.13.0"
   },
   "scripts": {
-    "test": "node --test \"src/**/*.test.ts\" \"web/src/**/*.test.ts\"",
+    "test": "node scripts/fetch-test-images.ts && node --test \"src/**/*.test.ts\" \"web/src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit && tsc -p web/tsconfig.json",
     "build": "node scripts/build-spa.ts",
-    "bdd": "node scripts/bdd.ts",
+    "bdd": "node scripts/fetch-test-images.ts && node scripts/bdd.ts",
     "bdd:repeat": "node scripts/bdd-repeat.ts",
+    "merge-check": "node scripts/merge-check.ts",
     "coverage": "node scripts/coverage.ts",
     "coverage:compare": "node scripts/coverage-compare.ts",
     "start:cell": "node src/cell/main.ts",

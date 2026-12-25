@@ -8,6 +8,9 @@ import { LeaseLost, type CellApi } from "./api-client.ts";
  */
 export { PENDING_CI_CAP_MS };
 
+/** #1150: the worker prints this as it starts, the live evidence that a CI read GitHub keeps failing counts as CI still running. */
+export const FAILED_CI_READ_LINE = "worker: a read of CI that GitHub keeps failing past the cell's tries counts as CI still running, so the attempt ends stopped through ci_pending and spends no retry (#1150)";
+
 /**
  * Called each time CI answers pending on `sha`, `waitedMs` after the cell began waiting on that commit. Returns null
  * while the cell should go on waiting, and once CI has been pending for `capMs`, the repo's `ci_pending_minutes`
@@ -18,9 +21,19 @@ export { PENDING_CI_CAP_MS };
  * a NeedsInput every time, but the question says the factory couldn't read which checks are pending rather than that
  * none is, and the error goes to the cell's log (not the question, which is posted on the item). Only LeaseLost goes
  * through, since a fenced cell must end its run.
+ * #1150: `failedRead`, when given, is the last answer of a read of CI on `sha` that failed after all its tries, which the
+ * question gives in place of the pending checks.
  */
-export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: number, capMs = PENDING_CI_CAP_MS): Promise<string | null> {
+export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: number, capMs = PENDING_CI_CAP_MS, failedRead?: string): Promise<string | null> {
   if (waitedMs < capMs) return null;
+  const minutes = Math.round(capMs / 60_000);
+  // #1150: the last read of CI failed after all its tries, so GitHub is failing behind the cell API, and reading which
+  // checks are pending would fail the same way. The question says the read failed and gives its last answer instead.
+  if (failedRead !== undefined) {
+    return `CI on ${sha} stayed pending for ${minutes} minutes, as far as the factory could tell, so the cell stopped waiting. `
+      + `The last read of CI on ${sha} failed: ${failedRead}. `
+      + "Look at whether GitHub is answering and at why the check hasn't reported, then rerun it or answer how the run should go on.";
+  }
   let pending: string[] | undefined;
   try {
     pending = await api.pendingChecks?.(sha);
@@ -28,7 +41,6 @@ export async function pendingCiQuestion(api: CellApi, sha: string, waitedMs: num
     if (e instanceof LeaseLost) throw e;
     console.error(`pendingChecks(${sha}) failed after CI stayed pending past the cap:`, e);
   }
-  const minutes = Math.round(capMs / 60_000);
   const which = pending === undefined ? "The factory couldn't read which checks are pending"
     : pending.length === 0 ? "No check named itself as pending"
     : `${pending.length === 1 ? "This check is" : "These checks are"} still pending: ${pending.map((n) => `"${n}"`).join(", ")}`;

@@ -119,8 +119,8 @@ Before({ tags: "@pbi-395 or @pbi-414 or (@pbi-604 and @ac-2)", ...long }, async 
   await d.pool.query('truncate item, event, backlog_source, repo, "user", override cascade');
 });
 
-// PBI 439's feature runs on these steps too.
-After({ tags: "@pbi-395 or @pbi-414 or @pbi-439 or (@pbi-604 and @ac-2)", ...long }, async function () {
+// PBI 439's and PBI 880's features run on these steps too.
+After({ tags: "@pbi-395 or @pbi-414 or @pbi-439 or @pbi-880 or (@pbi-604 and @ac-2)", ...long }, async function () {
   // PBI 131's After only closes its own scenarios' server, and this feature builds its own API.
   await (this as { pbi395?: Ctx }).pbi395?.api?.close();
 });

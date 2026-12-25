@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { boardKey, GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { runToken } from "../control/cell-api.ts";
 import { withTx } from "../store/db.ts";
 import { claimNext } from "../store/items.ts";
@@ -123,6 +124,40 @@ describe("the cell API service", dbTest, () => {
       const r = await fetch(`${base}${path}`, { method: path === "/" ? "GET" : "POST", redirect: "manual" });
       await r.text();
       assert.equal(r.status, 404, path);
+    }
+  });
+});
+
+describe("the cell API and the owner's board token's rate limit (#826)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => { db = await startTestDb(); });
+  after(() => db.stop());
+
+  test("a cell's context read during the board token's short hold gets 503 naming the reset, and nothing is slept out", async () => {
+    const slept: number[] = [];
+    const limits = new GitHubRateLimits({ log: () => {}, sleep: async (ms) => { slept.push(ms); } });
+    const board = fakeBacklog();
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'board-hold') returning id")).rows[0].id;
+    await board.seed({ externalId: "482" });
+    await db.pool.query("insert into item (source_id, external_id, title, state) values ($1, '482', 't', 'Queued')", [source]);
+    const run = (await withTx(db.pool, (c) => claimNext(c, "cell-a", new Date())))!;
+    await db.pool.query("insert into repo (host_adapter, url) values ('github', 'https://github.com/octo/board-hold')");
+    await db.pool.query("update run set repo_id = (select id from repo where url = 'https://github.com/octo/board-hold'), sop_version = 'default@1', config_sha = 'c1' where id = $1", [run.runId]);
+    const served = await serveCellApi({
+      pool: db.pool, sources: [{ id: source, adapter: board.adapter, installation: "826", board: boardKey("octo") }], repoHost: fakeRepoHost(), secret,
+      claudeToken: "t", modelUpstream: "http://127.0.0.1:1", uploadUrl: async (p) => p, rateLimits: { limits, installation: "826" },
+    }, 0);
+    try {
+      limits.record(boardKey("octo"), { status: 429, headers: { "retry-after": "45" } });
+      const base = `http://127.0.0.1:${(served.server.address() as AddressInfo).port}`;
+      const res = await fetch(`${base}/internal/cells/${run.runId}/context`, { headers: { authorization: `Bearer ${runToken(secret, run.runId, run.generation)}` } });
+      assert.equal(res.status, 503);
+      const body = await res.json() as { error: string; resetAt: string };
+      assert.match(body.error, /rate limit/);
+      assert.ok(body.resetAt);
+      assert.deepEqual(slept, []);
+    } finally {
+      await served.stop();
     }
   });
 });

@@ -4,7 +4,7 @@ Feature: Migrate writes each repo's trusted bot, so the factory knows its own Ap
   through the repo's trusted bot. Until now nothing wrote it. A source entry in the sources file can
   now name the App's bot login, and each migrate run writes that login to the entry's repo. An entry
   that names no bot login leaves the repo's trusted bot as it was. This repo's own sources file names
-  "ricksu978-software-factory[bot]", the bot login of the App the platform spike set up.
+  "rick-s-software-factory[bot]", the bot login of the App the platform spike set up.
   Scenarios tagged @db need Postgres, which each test starts for itself, so cells and CI both run them.
 
   Rule: A source entry that names a bot login sets its repo's trusted bot
@@ -68,9 +68,9 @@ Feature: Migrate writes each repo's trusted bot, so the factory knows its own Ap
     @ac-3
     Scenario: This repo's sources file names the App's bot login
       When this repo's sources file is read
-      Then its entry for "RickSuDev/software-factory" names the bot login "ricksu978-software-factory[bot]"
+      Then its entry for "RickSuDev/software-factory" names the bot login "rick-s-software-factory[bot]"
 
     @ac-3
     Scenario: Migrate against this repo's sources file gives this repo the App as its trusted bot
       When migrate runs against this repo's sources file
-      Then the repo "RickSuDev/software-factory" has the trusted bot "ricksu978-software-factory[bot]"
+      Then the repo "RickSuDev/software-factory" has the trusted bot "rick-s-software-factory[bot]"

@@ -3,7 +3,7 @@
 - repo: RickSuDev/software-factory
   installationId: 197188089
   # The GitHub App's bot login. Migrate writes it to repo.trusted_bot, so the factory knows its own comments and closes.
-  trustedBot: ricksu978-software-factory[bot]
+  trustedBot: rick-s-software-factory[bot]
   owner: { type: user, login: ricksu978 }
   projectNumber: 4
   fieldMap:

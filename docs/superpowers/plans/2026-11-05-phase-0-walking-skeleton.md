@@ -2661,7 +2661,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   so a fresh database knows its board without a manual insert.
   An entry may also name `trustedBot`,
   the App's bot login,
-  such as `ricksu978-software-factory[bot]`.
+  such as `rick-s-software-factory[bot]`.
   Each run writes it to the repo's `trusted_bot`,
   so a changed login replaces the old one.
   An entry without it leaves `trusted_bot` as it was (PBI 95).
@@ -10196,7 +10196,7 @@ end to end.
   repo `RickSuDev/software-factory`,
   the installation id from Task 2 Step 5,
   owner `{ type: user, login: ricksu978 }`,
-  `trustedBot` set to the App's bot login `ricksu978-software-factory[bot]`,
+  `trustedBot` set to the App's bot login `rick-s-software-factory[bot]`,
   the personal Project's number,
   and a `fieldMap` whose `statusFor` uses that board's Status option names.
   Start `aspire run` from the repo root and open the sign-in link from the control resource's console.

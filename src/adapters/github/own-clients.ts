@@ -4,7 +4,14 @@
 // App on a client class of its own choosing, rather than one from the tracker's module.
 //
 // A module outside the tracker's module makes its own client when it:
-// - imports a value from one of Octokit's client packages (CLIENT_PACKAGES); a type-only import makes nothing;
+// - takes a value from one of Octokit's client packages (CLIENT_PACKAGES) by an import, a re-export, a dynamic
+//   `import()` or a `require()`; a type-only import or export makes nothing;
+// - takes anything from @octokit/app but its `App` by name: a namespace or default import, a re-export or a dynamic
+//   import of it hands out an App that this check can't follow;
+// - sends a request to GitHub's API itself: its code, with comments removed, holds `api.github.com` or runs the `gh`
+//   CLI. Git's clone, fetch and push go to `github.com`, so they stay clear of this. ownClients takes a list of
+//   exceptions, each module by its `src/<path>` with the reason it may, as the egress allow list that only names
+//   the host;
 // - builds an @octokit/app App whose `Octokit` option isn't a name it imports from the tracker's module, or that has no
 //   `Octokit` option at all, since the App then makes Octokit's own default client.
 // - uses one of the tracker's module's unpaced clients (UNPACED), which keep to no hold, at all, the `Octokit` option of
@@ -88,6 +95,38 @@ function imports(code: string): Import[] {
   return out;
 }
 
+/** `code` with its type-only imports and exports blanked: `import type`, `export type`, and braces of `type` names only. */
+function withoutTypeOnly(code: string): string {
+  const blank = (s: string) => s.replace(/[^\n]/g, " ");
+  return code.replace(/\b(import|export)\s+(type\s+)?([^;"'`]*?)\s*from\s+["'][^"']+["']/g, (s, _kw: string, type: string | undefined, clause: string) => {
+    if (type) return blank(s);
+    const braces = /^\{([^}]*)\}$/.exec(clause.trim());
+    if (braces && braces[1].split(",").map((p) => p.trim()).filter(Boolean).every((p) => p.startsWith("type "))) return blank(s);
+    return s;
+  });
+}
+
+/** Whether the code takes a value from Octokit's client packages, or anything but a named `App` from @octokit/app. */
+function takesClientPackage(code: string): boolean {
+  const values = withoutTypeOnly(code);
+  for (const m of values.matchAll(/\bfrom\s+["']([^"']+)["']|\b(?:import|require)\s*\(\s*["'`]([^"'`]+)["'`]/g)) {
+    const spec = m[1] ?? m[2];
+    if (CLIENT_PACKAGES.has(spec)) return true;
+    if (spec !== APP_PACKAGE) continue;
+    // Only `import { App } from "@octokit/app"`, perhaps renamed or beside type names, is followed.
+    const named = m[1] !== undefined ? /\bimport\s*\{([^}]*)\}\s*$/.exec(values.slice(0, m.index)) : null;
+    if (!named) return true;
+    const parts = named[1].split(",").map((p) => p.trim()).filter((p) => p && !p.startsWith("type "));
+    if (!parts.every((p) => p.split(/\s+as\s+/)[0].trim() === "App")) return true;
+  }
+  return false;
+}
+
+/** Whether the code sends to GitHub's API itself: names its host, or runs the `gh` CLI. */
+function sendsItself(code: string): boolean {
+  return /\bapi\.github\.com\b/.test(code) || /["'`]gh(?:\s[^"'`]*)?["'`]/.test(code);
+}
+
 /** The text between the parenthesis at `open` and the one that closes it. */
 function argsAt(code: string, open: number): string {
   let depth = 0;
@@ -122,8 +161,8 @@ function splitArgs(args: string): string[] {
 /** Whether the module at `file`, whose text is `text`, makes its own GitHub API client. `tracker` is the tracker's module. */
 function makesOwnClient(file: string, text: string, tracker: string): boolean {
   const code = withoutComments(text);
+  if (takesClientPackage(code) || sendsItself(code)) return true;
   const found = imports(code);
-  if (found.some((i) => CLIENT_PACKAGES.has(i.from) && !i.typeOnly)) return true;
   const isTracker = (from: string) => from.startsWith(".") && resolve(dirname(file), from) === tracker;
   const fromTracker = new Set<string>();
   const unpaced = new Set<string>();
@@ -164,13 +203,18 @@ function makesOwnClient(file: string, text: string, tracker: string): boolean {
   return false;
 }
 
-/** The modules under `srcDir` that make their own GitHub API client, each as `src/<path>`, sorted. */
-export function ownClients(srcDir: string): string[] {
+/**
+ * The modules under `srcDir` that make their own GitHub API client, each as `src/<path>`, sorted. `except` maps each
+ * module that may anyway, by its `src/<path>`, to the reason it may; such a module isn't named.
+ */
+export function ownClients(srcDir: string, except: Readonly<Record<string, string>> = {}): string[] {
   const tracker = resolve(srcDir, TRACKER_MODULE);
   const out: string[] = [];
   for (const file of modules(srcDir)) {
     if (resolve(file) === tracker) continue;
-    if (makesOwnClient(resolve(file), readFileSync(file, "utf8"), tracker)) out.push(`src/${relative(srcDir, file).split(sep).join("/")}`);
+    const name = `src/${relative(srcDir, file).split(sep).join("/")}`;
+    if (Object.hasOwn(except, name)) continue;
+    if (makesOwnClient(resolve(file), readFileSync(file, "utf8"), tracker)) out.push(name);
   }
   return out.sort();
 }

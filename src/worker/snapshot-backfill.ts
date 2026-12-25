@@ -76,9 +76,14 @@ export async function main(env: NodeJS.ProcessEnv, log: Pick<Console, "log"> = c
   };
   const [dbUri, appId, appKey] = ["FACTORY_DB_URI", "GITHUB_APP_ID", "GITHUB_APP_KEY"].map(need);
   const pool = createPool(dbUri);
+  let stopSharing = () => {};
   try {
     // #1168: the backfill's GitHub calls keep to the same rate-limit holds as the worker's, through the paced Apps.
+    // The request hook never reads the hold store, so the backfill reads the other processes' holds before its first
+    // request, then in the background while it runs, as the API does.
     const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    await limits.refresh();
+    stopSharing = limits.share();
     const appFor = pacedApps(limits, appId, appKey);
     const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
     const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(appFor(installationId), installationId);
@@ -88,6 +93,7 @@ export async function main(env: NodeJS.ProcessEnv, log: Pick<Console, "log"> = c
     for (const u of report.unfilled) log.log(`  run ${u.runId}: ${u.reason}`);
     return report;
   } finally {
+    stopSharing();
     await pool.end();
   }
 }

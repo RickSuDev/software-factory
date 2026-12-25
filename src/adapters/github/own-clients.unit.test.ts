@@ -142,3 +142,57 @@ test("a module that re-exports an unpaced class is named", () => {
   });
   assert.deepEqual(found, ["src/a.ts", "src/b.ts"]);
 });
+
+test("a module that sends to GitHub's API itself, by fetch or the gh CLI, is named (#1168 review)", () => {
+  const found = check({
+    "watcher/probe/raw-fetch.ts": "export const issue = (n: number) =>\n  fetch(`https://api.github.com/repos/acme/widgets/issues/${n}`);\n",
+    "watcher/probe/gh-cli.ts": `import { execFile } from "node:child_process";\nexport const issue = () => execFile("gh", ["api", "repos/acme/widgets/issues/1"], () => {});\n`,
+    "watcher/probe/gh-shell.ts": `import { execSync } from "node:child_process";\nexport const issue = () => execSync("gh api repos/acme/widgets/issues/1");\n`,
+    "watcher/probe/git.ts": `export const url = "https://github.com/acme/widgets.git";\n// fetch("https://api.github.com/x") in a comment sends nothing\n`,
+  });
+  assert.deepEqual(found, ["src/watcher/probe/gh-cli.ts", "src/watcher/probe/gh-shell.ts", "src/watcher/probe/raw-fetch.ts"]);
+});
+
+test("a module on the exception list isn't named", () => {
+  const files = { "scheduler/launcher.ts": `export const allow = ["tls:api.github.com:443"];\n` };
+  const root = src(files);
+  try {
+    assert.deepEqual(ownClients(root), ["src/scheduler/launcher.ts"]);
+    assert.deepEqual(ownClients(root, { "src/scheduler/launcher.ts": "names the host only" }), []);
+  } finally {
+    rmSync(dirname(root), { recursive: true, force: true });
+  }
+});
+
+test("a dynamic import, a re-export, a require or a namespace import of an Octokit package is named (#1168 review)", () => {
+  const found = check({
+    "watcher/probe/dynamic.ts": `const { Octokit } = await import("@octokit/core");\nexport const client = new Octokit({ auth: process.env.GITHUB_TOKEN });\n`,
+    "watcher/probe/reexport.ts": `export { Octokit } from "@octokit/core";\n`,
+    "watcher/probe/star.ts": `export * from "@octokit/rest";\n`,
+    "watcher/probe/required.ts": `const { Octokit } = require("octokit");\n`,
+    "watcher/probe/namespace-app.ts": `import * as octo from "@octokit/app";\nexport const app = new octo.App({ appId: 1, privateKey: "" });\n`,
+    "watcher/probe/default-app.ts": `import octo from "@octokit/app";\nexport const app = new octo.App({ appId: 1, privateKey: "" });\n`,
+    "watcher/probe/dynamic-app.ts": `const { App } = await import("@octokit/app");\n`,
+    "watcher/probe/reexport-app.ts": `export { App } from "@octokit/app";\n`,
+  });
+  assert.deepEqual(found, [
+    "src/watcher/probe/default-app.ts",
+    "src/watcher/probe/dynamic-app.ts",
+    "src/watcher/probe/dynamic.ts",
+    "src/watcher/probe/namespace-app.ts",
+    "src/watcher/probe/reexport-app.ts",
+    "src/watcher/probe/reexport.ts",
+    "src/watcher/probe/required.ts",
+    "src/watcher/probe/star.ts",
+  ]);
+});
+
+test("type-only imports and exports of Octokit packages, and a named App on the paced class, aren't named", () => {
+  const found = check({
+    "a.ts": `import { type Octokit } from "@octokit/core";\nexport type K = Octokit;\n`,
+    "b.ts": `export type { Octokit } from "@octokit/core";\n`,
+    "c.ts": `import type { App } from "@octokit/app";\nexport type A = App;\n`,
+    "d.ts": `import { App as GitHubApp, type Octokit } from "@octokit/app";\nimport { githubOctokit } from "./adapters/github/rate-limit.ts";\nexport const a = new GitHubApp({ appId: 1, privateKey: "", Octokit: githubOctokit({ installation: "1" }) });\n`,
+  });
+  assert.deepEqual(found, []);
+});

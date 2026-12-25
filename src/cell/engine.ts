@@ -117,7 +117,7 @@ export type CellContext = {
    */
   fixesBreak?: boolean;
   /**
-   * #1102: the question Green or the PR addresser asked, the owner's answer and when they answered, for the brief of the
+   * #1102: the question a stage after Specify asked, the owner's answer and when they answered, for the brief of the
    * first agent this claim runs. The control plane hands it on until an attempt briefed with it passes, and of two
    * unused answers only the newer (src/core/answered-question.ts). Absent or null when there is none.
    */
@@ -1522,7 +1522,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** #1102: when the owner answered, when this attempt's agent was briefed with the question and the answer. */
     answeredAt?: string;
   } | null = null;
-  // #1102: the question and the owner's answer the claim's next agent is briefed with, Green's or the PR addresser's.
+  // #1102: the question and the owner's answer the claim's next agent that can change the branch is briefed with:
+  // Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
   // Each attempt whose agent runs gets them until one passes, so a failed attempt's retry gets them again, and no agent
   // after that one is briefed with them.
   let answered: AnsweredQuestion | null = ctx.answered ?? null;
@@ -2980,7 +2981,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     };
     for (let tried = from.spent + 1, last: string[] = [...new Set([...from.findings, ...bodyNow])]; ; tried++) {
       holdBody(bodyNow);
-      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
+      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       const clean = summaryOf(reply);
       let failed: string[];
@@ -3647,7 +3648,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (conflict.length) {
       await begin("merge");
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, await commitNote()));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow(), lockedNote(), await commitNote()));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerForBrief, answeredBrief, answeredNote, type RunAttempt, type RunQuestion } from "./answered-question.ts";
+import { answerForBrief, answeredBrief, answeredNote, waitAnsweredAt, type RunAttempt, type RunQuestion } from "./answered-question.ts";
 
 const q = (body: string, answer: string | null, answeredAt: string | null, kind = "needs_input"): RunQuestion =>
   ({ kind, body, askedAt: "2026-12-20T09:00:00Z", answer, answeredAt });
@@ -75,4 +75,12 @@ test("a briefed attempt stopped on pending CI keeps the answer while its stage h
 test("a briefed attempt stopped for another reason keeps the answer when a later attempt passes unbriefed", () => {
   const qs = [q("Which?", "This one.", "2026-12-20T10:15:00Z")];
   assert.equal(answerForBrief(qs, [a("stopped", "2026-12-20T10:15:00Z", "green", 1), a("passed", null, "green", 2)])?.answer, "This one.");
+});
+
+test("a CI wait names the answer of the attempt that pushed, past attempts that only took the wait up", () => {
+  const pending = (attempt: number, answeredAt: string | null = null): RunAttempt => ({ stageId: "green", attempt, status: "stopped", answeredAt, ciPending: true });
+  assert.equal(waitAnsweredAt([pending(1, "2026-12-20T10:15:00Z"), pending(2), pending(3)], "green"), "2026-12-20T10:15:00.000Z");
+  assert.equal(waitAnsweredAt([pending(1), pending(2)], "green"), undefined, "the pushing attempt carried no answer");
+  assert.equal(waitAnsweredAt([pending(1, "2026-12-20T10:15:00Z"), a("failed", null, "green", 2), pending(3)], "green"), undefined, "an attempt that ran in between ends the step back");
+  assert.equal(waitAnsweredAt([pending(1, "2026-12-20T10:15:00Z")], "address"), undefined, "another stage's attempts don't count");
 });

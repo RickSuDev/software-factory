@@ -1204,6 +1204,15 @@ describe("cell API", dbTest, () => {
     assert.equal((await context()).ciWait, undefined);
   });
 
+  // #1102: the person who answers a question; the poller's own answers leave answered_by null.
+  const person = async () => (await db.pool.query(
+    `insert into "user" (issuer, subject, github_login, role, product_owner) values ('test', 'rick', 'rick', 'owner', true)
+     on conflict do nothing returning id`)).rows[0]?.id
+    ?? (await db.pool.query(`select id from "user" where issuer = 'test' and subject = 'rick'`)).rows[0].id;
+  const answer = async (itemId: string) => db.pool.query(
+    "insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values ($1, 'needs_input', 'Which?', 'This one.', 'answer', $2, '2099-01-01T12:30:00Z')",
+    [itemId, await person()]);
+
   // #1102: the question and the owner's answer reach each claim's context until an attempt briefed with them passes.
   test("the newest answered question rides in the context's answered until an attempt that carried its answer passes (#1102)", async () => {
     const cell = await claimed("green");
@@ -1211,10 +1220,10 @@ describe("cell API", dbTest, () => {
     const answered = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.answered;
     assert.equal(await answered(), undefined);
     await db.pool.query(
-      `insert into question (item_id, kind, body, answer, decision, answered_at) values
-         ($1, 'needs_input', 'Older?', 'No.', 'answer', '2099-01-01T10:15:00Z'),
-         ($1, 'needs_input', 'Newer?', 'Yes.', 'answer', '2099-01-01T12:30:00Z')`,
-      [cell.itemId],
+      `insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values
+         ($1, 'needs_input', 'Older?', 'No.', 'answer', $2, '2099-01-01T10:15:00Z'),
+         ($1, 'needs_input', 'Newer?', 'Yes.', 'answer', $2, '2099-01-01T12:30:00Z')`,
+      [cell.itemId, await person()],
     );
     const want = { question: "Newer?", answer: "Yes.", at: "2099-01-01T12:30:00.000Z" };
     assert.deepEqual(await answered(), want);
@@ -1232,10 +1241,7 @@ describe("cell API", dbTest, () => {
   test("a briefed attempt that stopped on running CI uses the answer once the claim that takes over its wait passes (#1102)", async () => {
     const cell = await claimed("green");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
-    await db.pool.query(
-      "insert into question (item_id, kind, body, answer, decision, answered_at) values ($1, 'needs_input', 'Which?', 'This one.', 'answer', '2099-01-01T12:30:00Z')",
-      [cell.itemId],
-    );
+    await answer(cell.itemId);
     const want = { question: "Which?", answer: "This one.", at: "2099-01-01T12:30:00.000Z" };
     const report = { model: "claude-opus-5-5", effort: "medium" };
     assert.equal((await post("/stage", { ...report, stageId: "green", attempt: 1, status: "started" })).status, 200);
@@ -1250,6 +1256,42 @@ describe("cell API", dbTest, () => {
     assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" })).status, 200);
     assert.equal((await send2("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "passed" })).status, 200);
     assert.equal((await send2("GET", "/context")).body.answered, undefined, "the pass that took over the briefed attempt's wait used the answer");
+  });
+
+  test("two CI-only claims after a briefed attempt: the second wait still names the answer (#1102)", async () => {
+    const cell = await claimed("green");
+    await answer(cell.itemId);
+    const report = { model: "claude-opus-5-5", effort: "medium" };
+    const wait = { sha: "f1x0001", since: "2026-11-06T09:55:00.000Z" };
+    const as = (n: { runId: string; generation: number }) => (method: string, route: string, body?: unknown) => send(n.runId, runToken(secret, n.runId, n.generation), method, route, body);
+    let go = as(cell);
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 1, status: "stopped", answeredAt: "2099-01-01T12:30:00Z", ciPending: wait, message: "CI is still running" });
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-b", at)))!);
+    assert.equal((await go("GET", "/context")).body.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "claim 2");
+    // Claim 2 runs no agent, so its engine reports no answeredAt.
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "started" });
+    await go("POST", "/stage", { ...report, stageId: "green", attempt: 2, status: "stopped", ciPending: wait, message: "CI is still running" });
+    go = as((await withTx(db.pool, (c) => claimNext(c, "cell-c", at)))!);
+    assert.equal((await go("GET", "/context")).body.ciWait.answeredAt, "2099-01-01T12:30:00.000Z", "claim 3");
+  });
+
+  test("the poller's own answer doesn't replace the owner's unused one (#1102)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query(
+      `insert into question (item_id, kind, body, answer, decision, answered_by, answered_at) values
+         ($1, 'needs_input', 'Round half up or half to even?', 'Half to even.', 'answer', $2, '2099-01-01T10:15:00Z'),
+         ($1, 'needs_input', 'CI is still pending on f1x0001', 'CI failed on f1x0001.', 'answer', null, '2099-01-01T12:30:00Z')`, [cell.itemId, await person()]);
+    const ctx = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(ctx.answered?.answer, "Half to even.");
+  });
+
+  test("an answer to a question asked before sign-off isn't handed to Green (#1102)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_by, asked_at, answered_at) values ($1, 'needs_input', 'Understand asks: which report?', 'The PDF one.', 'answer', $2, '2099-01-01T08:00:00Z', '2099-01-01T08:30:00Z')", [cell.itemId, await person()]);
+    await db.pool.query("update run set signed_off_at = '2099-01-01T09:00:00Z' where id = $1", [cell.runId]);
+    const ctx = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(ctx.answered, undefined);
   });
 
   test("a claim at address after the pending-CI question was answered keeps the reviews-seen mark and gets address's threads back (#941, #808)", async () => {

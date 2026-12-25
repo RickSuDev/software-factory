@@ -3099,12 +3099,14 @@ stateDiagram-v2
 
       A claim after an answer to a question that blamed the base still merges the base (PBI 754).
 
-      The first agent that runs after a person answers a Needs-input question, Green's or the PR addresser's, gets the question and the answer in its brief (#1102).
+      When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
 
-      The answer counts as used once an attempt whose agent was briefed with it passes.
-      Until then each claim hands it on: a claim that only waits on CI runs no agent and leaves it, a push that cancels CI on the waited commit doesn't drop it, and a failed attempt's retry gets it again.
+      The answer holds until an attempt whose agent was briefed with it passes, so a claim that only waited on CI, or an attempt that failed or was stopped, doesn't use it up.
+      A push that cancels CI on the waited commit doesn't drop it either.
 
-      Of two unused answers only the newer goes in the brief, and an attempt whose brief carried an answer says so in its recorded message, with the time of the answer.
+      A newer answer replaces it. It unlocks no signed-off scenario.
+
+      An attempt whose brief carried an answer says so in its recorded message, with the time of the answer.
 
       The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
 

@@ -27,7 +27,7 @@ import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
-import { answerForBrief } from "../core/answered-question.ts";
+import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
@@ -775,6 +775,14 @@ const routes: Record<string, Route> = {
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
       x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
+    // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
+    const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean }>(
+      `select s.stage_id, s.attempt, s.status, s.answered_at,
+         exists (select from event e where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+                   and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as ci_pending
+       from stage_run s where s.run_id = $1`,
+      [run.run_id, run.item_id],
+    )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null, ciPending: a.ci_pending }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
     const ciWait = l?.status === "stopped" && l.ci_wait
@@ -783,8 +791,9 @@ const routes: Record<string, Route> = {
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
         ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}),
         // #1102: the answer the attempt that pushed the waited commit was briefed with, so the claim that takes the
-        // wait up and passes counts it used, as answerForBrief does.
-        ...(l.answered_at ? { answeredAt: l.answered_at.toISOString() } : {}) } : await answeredWait(c, run);
+        // wait up and passes counts it used, as answerForBrief does. A claim that only waited on CI and stopped with it
+        // still running briefed no agent, so the wait steps back over such attempts to the one that pushed.
+        ...((() => { const at = waitAnsweredAt(runAttempts, run.next_stage!); return at ? { answeredAt: at } : {}; })()) } : await answeredWait(c, run);
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
@@ -814,23 +823,18 @@ const routes: Record<string, Route> = {
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
-    // #1102: the question Green or the PR addresser stopped at and the owner's answer, for the brief of the claim's first
-    // agent, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
+    // #1102: a question a stage after Specify asked, since the run's sign-off, and a person's answer to it (the poller's
+    // own answers leave answered_by null), for the brief of the claim's next agent that can change the branch, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
     // unused answers, only the newer.
     const answered = answerForBrief(
       (await c.query<{ kind: string; body: string; asked_at: Date; answer: string; answered_at: Date }>(
         `select kind, body, asked_at, answer, answered_at from question
-         where item_id = $1 and asked_at >= $2 and answer is not null and answered_at is not null`,
-        [run.item_id, run.started_at],
+         where item_id = $1 and answer is not null and answered_at is not null and answered_by is not null
+           and asked_at >= coalesce((select signed_off_at from run where id = $3), $2)`,
+        [run.item_id, run.started_at, run.run_id],
       )).rows.map((q) => ({ kind: q.kind, body: q.body, askedAt: q.asked_at.toISOString(), answer: q.answer, answeredAt: q.answered_at.toISOString() })),
       // Every attempt, since the one that takes over a briefed attempt's CI wait and passes carries no answeredAt.
-      (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean }>(
-        `select s.stage_id, s.attempt, s.status, s.answered_at,
-           exists (select from event e where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
-                     and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at) as ci_pending
-         from stage_run s where s.run_id = $1`,
-        [run.run_id, run.item_id],
-      )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null, ciPending: a.ci_pending })),
+      runAttempts,
     );
     // #1073: a merge check that failed twice sent the item back to Queued at green. Green's first attempt in the next
     // claim is briefed with the failure, until a Green attempt has started since.

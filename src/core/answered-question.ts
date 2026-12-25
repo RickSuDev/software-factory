@@ -1,4 +1,4 @@
-// #1102: the answered question a claim's agent is briefed with. When Green or the PR addresser can't go on, the item
+// #1102: the answered question a claim's agent is briefed with. When a stage after Specify can't go on, the item
 // moves to Needs input with a question, and the owner answers it on the item. The first agent that runs after the
 // answer gets the question and the answer in its brief, through the context's `answered`. The answer counts as used
 // once an attempt whose agent was briefed with it passes: that attempt's report names the answer's time as
@@ -56,10 +56,24 @@ export function answerForBrief(questions: RunQuestion[], attempts: RunAttempt[])
   return { question: newest.body, answer: newest.answer!, at: newest.answeredAt! };
 }
 
+/**
+ * The answer's time a CI wait at `stageId` names: that of the attempt whose push it waits on. The wait's last attempt
+ * may be one that only took the wait up and stopped with CI still running, which briefed no agent, so this steps back
+ * over such attempts to the first one with an answer. Undefined when the attempt that pushed carried none.
+ */
+export function waitAnsweredAt(attempts: RunAttempt[], stageId: string): string | undefined {
+  const mine = attempts.filter((a) => a.stageId === stageId).sort((a, b) => b.attempt - a.attempt);
+  for (const a of mine) {
+    if (a.status !== "stopped" || !a.ciPending) return undefined;
+    if (a.answeredAt) return new Date(a.answeredAt).toISOString();
+  }
+  return undefined;
+}
+
 /** The section of an agent's brief that carries the question and the owner's answer. */
 export function answeredBrief(a: AnsweredQuestion): string {
   return [
-    "## The owner answered a question",
+    "## The Product Owner answered your question",
     `Earlier in this run the factory stopped at this question, and the owner answered it at ${a.at}. Take the answer into account in what you do now: it may change what you did before the question.`,
     "The question:",
     fenced(a.question),

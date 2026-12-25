@@ -174,7 +174,9 @@ When(re("the step `(.+)` runs under the test runner's time limits"), own, async 
 });
 
 Given(re(`item "([^"]+)" is on the board`), function (name: string) {
-  ctx(this).item = { name, id: randomUUID(), title: `The slow page of item ${name}` };
+  const c = ctx(this);
+  assert.equal(c.item, undefined, `item "${c.item?.name}" is already on this scenario's board`);
+  c.item = { name, id: randomUUID(), title: `The slow page of item ${name}` };
 });
 
 Given(re(`the API takes (\\d+) seconds to answer item "([^"]+)"'s page`), function (s: string, name: string) {
@@ -495,14 +497,22 @@ Given(re(`the step files under "([^"]+)"`), function (dir: string) {
   ctx(this).root = dir;
 });
 
+/** Asserts the step files under `dir` hold step definitions to read, so an empty scan can't pass for a clean one. */
+function assertStepFilesRead(dir: string): void {
+  const defs = stepFiles(ROOT, dir).flatMap((f) => stepDefinitions(ROOT, f));
+  assert.ok(defs.length > 0, `no step definitions were read under ${dir}`);
+}
+
 When("each step that calls `fetchPage` or `openItem` is read", function () {
   const c = ctx(this);
+  assertStepFilesRead(c.root!);
   c.steps = pageSteps(ROOT, c.root!, false);
   c.throughHelper = false;
 });
 
 When("each step that opens a page through a helper that calls `fetchPage` or `openItem` is read", function () {
   const c = ctx(this);
+  assertStepFilesRead(c.root!);
   c.steps = pageSteps(ROOT, c.root!, true);
   c.throughHelper = true;
 });

@@ -5631,10 +5631,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     then never reaches the cell's `PreToolUse` hook,
     and Claude Code cancels each of its tool calls with "The user doesn't want to take this action right now",
     as if a user declined it.
-    The input stays open until a result comes with no background task of the session left (`sessionDone`),
-    a task counted from its `task_started` with `is_backgrounded`, or the `task_updated` that backgrounds it,
-    to its `task_notification` or end, and `background_tasks_changed` replacing the set when it comes;
-    or until the session's messages end.
+    The input stays open until the CLI reports `idle` after a result, with no background task of the session left (`sessionDone`).
+    It waits for `idle` because a task that ends just before a result still has a turn queued,
+    and the CLI reports no `idle` while one is.
+    `agentOptions` sets `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` for a cell, since the SDK passes `idle` on only with it set.
+    A task is counted from its `task_started` with `is_backgrounded`, or the `task_updated` that backgrounds it,
+    to its `task_notification` or end, and `background_tasks_changed` replaces the set when it comes.
+    The input also closes when the session's messages end.
     An interrupted call's input stays open past its result
     until `untilInterruptedTurnEnds` has stopped the background tasks its agent left running (#1173),
     and closes when the stream ends.

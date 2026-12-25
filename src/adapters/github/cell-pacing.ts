@@ -16,6 +16,7 @@ import { etagCache, etagFetch } from "./etag.ts";
 import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
 import { GitHubRateLimits, MAX_HOLD_MS, refusal, refusalMessage } from "./rate-limit.ts";
 import { RateLimitedCall, Stop } from "../../cell/retry.ts";
+import { LeaseLost } from "../../cell/api-client.ts";
 
 /**
  * How a cell keeps its own GitHub calls to the factory's one rate-limit tracker, through the cell API alone. Before a
@@ -74,8 +75,14 @@ export function cellOctokit(pacing: CellPacing): typeof Octokit {
     try {
       const h = await pacing.api.rateLimitHold();
       const t = h ? new Date(h.until) : null;
-      if (t && !Number.isNaN(t.getTime()) && (!until || t > until)) until = t;
+      if (t && !Number.isNaN(t.getTime()) && (!until || t > until)) {
+        until = t;
+        // Kept on the cell's own tracker, so a later ask that fails still keeps to the hold the cell was told of.
+        own.keep({ installation: OWN, until: t, remaining: h!.remaining, limit: h!.limit });
+      }
     } catch (e) {
+      // A cell told its lease is lost sends nothing more: another cell may own the item.
+      if (e instanceof LeaseLost) throw e;
       log(`rate limit: the cell API couldn't say whether GitHub's rate limit holds, so the cell keeps to its own: ${e instanceof Error ? e.message : String(e)}`);
     }
     return until && until > now() ? until : null;

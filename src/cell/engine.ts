@@ -1517,6 +1517,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api, async (s) => {
     if (startedReport && current && current.stageId === s.stageId && current.attempt === s.attempt) await api.stage(startedReport);
   });
+  // #1166: a GitHub call the cell makes may wait out a rate-limit hold, a write however long it lasts, so each one is the
+  // attempt's progress while it runs, as a wait for CI is: the stall check never fails an attempt whose write is held.
+  // Each method is looked up when it's called, so one the deps add or replace later is still metered.
+  const hostOf = d.repoHost;
+  d = {
+    ...d,
+    repoHost: new Proxy(hostOf, {
+      get(target, key, receiver) {
+        const v = Reflect.get(target, key, receiver);
+        return typeof v === "function" ? (...args: unknown[]) => meter.working(() => Promise.resolve(v.apply(target, args))) : v;
+      },
+    }),
+  };
   // The stage attempt in flight: its report and its message. The meter holds what its agent calls cost.
   let current: {
     stageId: Recorded; attempt: number; report: string | null; message?: string; scenarioNotes?: string[];

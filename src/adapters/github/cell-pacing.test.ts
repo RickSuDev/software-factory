@@ -117,3 +117,38 @@ test("#1166: a cell API that can't be asked leaves the cell to its own holds", a
   assert.equal((await host.prState("acme/widgets", 57, [])).open, true);
   assert.equal(t.sent.length, 2);
 });
+
+test("#1166: a write told of a hold until 14:30 keeps to it when the next ask fails", async () => {
+  const held = { until: at("14:30").toISOString(), remaining: 0, limit: 5000 };
+  const asks: (() => typeof held | null)[] = [() => null, () => held, () => { throw new Error("GET /rate-limit failed after 5 tries: 503"); }];
+  let now = at("14:20");
+  const sent: string[] = [];
+  const host = cellRepoHost(async () => "ghs_test", {
+    now: () => now, log: () => {}, sleep: async (ms) => { now = new Date(now.getTime() + ms); },
+    api: { lease: async () => ({ stop: false }), reportRateLimit: async () => {}, rateLimitHold: async () => (asks.length > 1 ? asks.shift()! : asks[0])() },
+    fetch: (async (u: string, i: RequestInit) => {
+      sent.push(`${i.method} ${new URL(u).pathname} at ${now.toISOString().slice(11, 16)}`);
+      return new Response(i.method === "GET" ? "[]" : '{"number":7}', { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  await host.openOrUpdatePr({ repo: "acme/widgets", branch: "b", base: "main", title: "t", body: "b" });
+  assert.deepEqual(sent, ["GET /repos/acme/widgets/pulls at 14:20", "POST /repos/acme/widgets/pulls at 14:30"]);
+});
+
+test("#1166: a cell told by GET /rate-limit that its lease is lost sends no write", async () => {
+  let asks = 0;
+  const sent: string[] = [];
+  const host = cellRepoHost(async () => "ghs_test", {
+    log: () => {},
+    api: {
+      lease: async () => ({ stop: false }), reportRateLimit: async () => {},
+      rateLimitHold: async () => { if (++asks > 1) throw new LeaseLost("GET /rate-limit: this run's lease generation has moved on"); return null; },
+    },
+    fetch: (async (u: string, i: RequestInit) => {
+      sent.push(`${i.method} ${new URL(u).pathname}`);
+      return new Response(i.method === "GET" ? "[]" : '{"number":7}', { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch,
+  });
+  await assert.rejects(host.openOrUpdatePr({ repo: "acme/widgets", branch: "b", base: "main", title: "t", body: "b" }), LeaseLost);
+  assert.deepEqual(sent, ["GET /repos/acme/widgets/pulls"]);
+});

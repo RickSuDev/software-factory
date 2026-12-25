@@ -73,6 +73,9 @@ function onBranch(world: object, name: string, text: string): void {
   writeFileSync(join(c.dir, "src", name), text);
   commitWork(c.dir, `add ${name}`, `src/${name}`);
   git(c.dir, "push", "-q", "origin", "HEAD");
+  // The file is on the branch: committed at its head, as written, and pushed.
+  assert.equal(git(c.dir, "show", `HEAD:src/${name}`), text.trim(), `src/${name} isn't committed at the branch's head`);
+  assert.equal(git(c.dir, "rev-parse", "HEAD"), git(c.dir, "rev-parse", "@{push}"), "the branch's head isn't pushed");
 }
 
 /** Every file in the branch's checkout holding `text`, by git grep. */
@@ -93,12 +96,14 @@ Given("a file on the branch calls `main\\(\\)`, so the text {string} is in the b
 Given("a file on the branch prints the line {string}", function (line: string) {
   const n = ++mine(this).files;
   onBranch(this, `prints-${n}.ts`, `console.log(${JSON.stringify(line)});\n`);
+  assert.ok(holding(cell(this), line).includes(`src/prints-${n}.ts`), `no file on the branch prints "${line}"`);
 });
 
 Given("a file on the branch prints the template string {string}", function (template: string) {
   const n = ++mine(this).files;
   const name = /\$\{(\w+)\}/.exec(template)?.[1] ?? "value";
   onBranch(this, `prints-${n}.ts`, `export function say(${name}: number): void {\n  console.log(\`${template}\`);\n}\n`);
+  assert.ok(holding(cell(this), `\`${template}\``).includes(`src/prints-${n}.ts`), `no file on the branch prints the template string "${template}"`);
 });
 
 Given("no file on the branch prints the line {string}", function (line: string) {

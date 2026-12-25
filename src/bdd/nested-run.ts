@@ -108,18 +108,6 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     file: "features/steps/pbi-798.steps.ts",
     reason: "A @local step that runs `npm run bdd` and `npm run bdd:repeat` over the suite or some of its scenarios inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
   },
-  {
-    file: "features/steps/pbi-876.steps.ts",
-    reason: "Its nested run goes through the helper; it names scripts/bdd.ts only in the list of files whose history it reads for a retry setting, which starts nothing.",
-  },
-  {
-    file: "features/steps/pbi-958.steps.ts",
-    reason: "It starts no run: it writes a stand-in `npx` that turns `npx cucumber-js` into PBI 550's fake `npm run bdd`.",
-  },
-  {
-    file: "features/steps/pbi-961.steps.ts",
-    reason: "It starts no run: it reads the cucumber-js arguments out of a command that would run the suite, such as `npm run bdd`.",
-  },
 ];
 
 /** The arguments cucumber-js's bin gets for a nested run that loads `stepFiles`, writing its report to `report`. */

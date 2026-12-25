@@ -432,7 +432,10 @@ Then("its output names the step {string} as undefined", function (step: string) 
 
 /** The ways the feature names: cucumber-js's bin, `npx cucumber-js`, `npm run bdd` and `npm run bdd:repeat`. */
 const NAMED_WAYS: { way: string; re: RegExp }[] = [
-  { way: "cucumber-js's bin", re: /(["'`])(?:npx\s+)?(?:[\w.@/-]*\/)?cucumber-js(?:\.js)?\1/ },
+  // A string that is the command itself: `npx cucumber-js` or a path to the bin. A bare "cucumber-js" counts only as the
+  // program a call starts or the argument npx gets, since elsewhere it's a value compared against, which starts nothing.
+  { way: "cucumber-js's bin", re: /(["'`])(?:npx\s+(?:[\w.@/-]*\/)?|[\w.@/-]*\/)cucumber-js(?:\.js)?\1/ },
+  { way: "cucumber-js's bin", re: /(?:\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*|["'`]npx["'`]\s*,\s*\[?\s*)(["'`])cucumber-js\1/ },
   { way: "cucumber-js's bin", re: /["'`]npx\s+cucumber-js\s/ },
   { way: "cucumber-js's bin", re: /node_modules\/\.bin\/cucumber-js|@cucumber\/cucumber\/bin/ },
   { way: "cucumber-js's bin", re: /["'`]@cucumber["'`]\s*,\s*["'`]cucumber["'`]\s*,\s*["'`]bin["'`]/ },
@@ -448,7 +451,11 @@ const NAMED_WAYS: { way: string; re: RegExp }[] = [
 /** Other ways to start cucumber-js: its API, the scripts behind npm run bdd, or the run behind them. */
 const OTHER_WAYS: { way: string; re: RegExp }[] = [
   { way: "cucumber-js's API", re: /["']@cucumber\/cucumber\/api["']/ },
-  { way: "the scripts behind npm run bdd", re: /["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`]/ },
+  // The scripts' path only where something runs it: the first argument of a call that starts a process, an argument after
+  // `node` or `tsx` and their flags, or a shell string that runs it. A list of paths whose history is read starts nothing.
+  { way: "the scripts behind npm run bdd", re: /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`\s]/ },
+  { way: "the scripts behind npm run bdd", re: /["'`](?:node|tsx|npx\s+tsx)["'`]\s*,\s*\[?\s*(?:["'`]-[^"'`]*["'`]\s*,\s*)*["'`](?:\.\/)?scripts\/bdd(?:-repeat)?\.ts["'`]/ },
+  { way: "the scripts behind npm run bdd", re: /\b(?:node|tsx)\s+(?:-\S+\s+)*(?:\.\/)?scripts\/bdd(?:-repeat)?\.ts(?=[\s"'`;&|]|$)/m },
   { way: "src/bdd/run.ts's main", re: /import\s*\{[^}]*\bmain\b[^}]*\}\s*from\s*["'][^"']*src\/bdd\/run\.ts["']/ },
 ];
 

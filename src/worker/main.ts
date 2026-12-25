@@ -13,6 +13,8 @@ import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidenc
 import { processFactory } from "./running-factory.ts";
 import { App } from "@octokit/app";
 import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
@@ -25,7 +27,10 @@ import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
 import { viewerApi } from "../api/main.ts";
-import { dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
+import { CACHE_FILLED_LABEL, CACHE_VOLUME_PREFIX, dockerCacheFill, dockerLauncher, ensureEgress, watchCell, type Launcher } from "../scheduler/launcher.ts";
+import { repoHostCacheSource, setupCacheKeeper, type SetupCacheKeeper } from "./setup-cache.ts";
+import { pgCacheStore } from "../store/setup-cache.ts";
+import { repoName } from "../store/runs.ts";
 import { tick, TICK_MS, type CiMemo, type FilesMemo, type RecheckHoursMemo, type TickDeps } from "../scheduler/scheduler.ts";
 import { createPool, withTxOn } from "../store/db.ts";
 import { recordHeartbeat } from "../store/heartbeat.ts";
@@ -43,6 +48,8 @@ import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tra
 import { takeoverWatch } from "./takeover.ts";
 import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
+const execFileAsync = promisify(execFile);
+
 type Egress = (cfg: { image: string; controlUrl: string; blob: string }) => Promise<void>;
 
 export type WorkerDeps = {
@@ -53,6 +60,7 @@ export type WorkerDeps = {
   /**
    * #826: the rate-limit tracker the App's requests feed, and the installation `repoHost` goes to. Each board's poll is
    * held back by its source's installation, and the scheduler's CI reads by `installation`. Unset, nothing holds them.
+   * #1165: the scheduler claims nothing while `installation` or any source's owner's board token is held.
    */
   rateLimits?: GitHubRateLimits;
   installation?: string;
@@ -116,6 +124,11 @@ export type WorkerDeps = {
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
   retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
+  /**
+   * PBI 1076: keeps each repo's package cache filled. With it, the worker polls it on each board poll's interval, and
+   * each cell of a repo with a filled cache starts with it mounted read-only. Without it, no cell has a cache mount.
+   */
+  setupCache?: SetupCacheKeeper;
 };
 
 export type Worker = {
@@ -376,12 +389,15 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
   let check: unknown;
   let pending = Promise.resolve();
   let lock: Awaited<ReturnType<typeof lockConnection>> | undefined;
+  let stopSharing: (() => void) | undefined;
 
   // A prepared restart holds back the tick, which runs here, so a worker restarted on its own clears it too (PBI 140).
   // A standby clears it as well: the restart was meant to end once the worker process came back.
   await clearRestartOnStart(d.pool);
   // A takeover under way finishes first, so the timers it sets are cleared after it.
   const halt = async () => {
+    // First, so a worker that stopped, lost its lock or failed to start reads the shared holds no more (#1184).
+    stopSharing?.();
     clock.clearTimeout(retry);
     await pending;
     clock.clearTimeout(retry);
@@ -447,11 +463,11 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     if (pid !== undefined && state === "standby") watch.held(pid);
   };
   const launcher: Launcher = {
-    async start(env) {
+    async start(env, opts) {
       // A tick that claimed just as the worker failed starts no cell its exit could cut short (PBI 377). The tick's
       // failed start hands the item back, as any failed start does.
       if (failed) throw new Error("the worker has failed, as one that lost its lock does, so it starts no cell");
-      const launch = d.launcher.start(env);
+      const launch = opts ? d.launcher.start(env, opts) : d.launcher.start(env);
       launching.add(launch);
       void launch.then(() => launching.delete(launch), () => launching.delete(launch));
       const name = await launch;
@@ -520,6 +536,8 @@ export async function startWorker(d: WorkerDeps): Promise<Worker> {
     }, d.lockRetryMs ?? LOCK_RETRY_MS);
   };
 
+  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
+  stopSharing = d.rateLimits?.share();
   try {
     if (await held.tryLock()) {
       state = "holding";
@@ -573,6 +591,9 @@ function jobs(
     passing = p.catch(() => {});
     return p;
   };
+  // #1165: a new cell spends the board token of the owner of each user's board as well as the installation's budget, so
+  // a hold on any source's board token stops the tick claiming, as a hold on the installation does.
+  const boardTokens = [...new Set(d.sources.flatMap((s) => (s.board ? [s.board] : [])))];
   const schedulerPass = async () => {
     if (!(await holding())) return;
     const now = d.now ? d.now() : clock.now();
@@ -581,7 +602,8 @@ function jobs(
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
-        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation } } : {}),
+        ...(d.setupCache ? { cacheVolumeFor: (repo: string) => d.setupCache!.volumeFor(repo) } : {}),
+        ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation, boards: boardTokens } } : {}),
       });
     } finally {
       // Every tick records the heartbeat, one with nothing to do, one under the kill switch and one that failed too,
@@ -693,6 +715,11 @@ function jobs(
       await watching;
     });
   }
+  // PBI 1076: each poll starts the package cache fills the repos need and returns without waiting for them.
+  if (d.setupCache) {
+    const keeper = d.setupCache;
+    loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for package caches", () => keeper.poll(), runs, log));
+  }
   if (d.cellImage) {
     const cellImage = { ...d.cellImage, pool: d.pool, log };
     loops.push(timedLoop(clock, d.pollMs ?? POLL_INTERVAL_MS, "polling main for the cell image", () => pollCellImage(cellImage), runs, log));
@@ -732,8 +759,6 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
   const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
-  // The poll and the tick refresh before they read; this keeps the worker's other GitHub calls current between them.
-  rateLimits.share();
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
@@ -757,6 +782,18 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
       },
     }
     : undefined;
+  // PBI 1076: each repo's package cache is filled in a container of its own from the cell image, cloning with a token
+  // that can only read the repo, and a volume a refill replaced is removed once no running cell mounts it. The filled
+  // caches are recorded in the database, so a restart keeps them.
+  const setupCache = installationId === null ? undefined : setupCacheKeeper({
+    ...repoHostCacheSource({ repoNames: async () => (await pool.query<{ url: string }>("select url from repo")).rows.map((r) => repoName(r.url)), repoHost }),
+    store: pgCacheStore(pool),
+    fill: dockerCacheFill({ image, ...(repoHost.readToken ? { token: async (repo: string) => (await repoHost.readToken!(repo)).token } : {}) }),
+    remove: async (volume) => void (await execFileAsync("docker", ["volume", "rm", volume])),
+    listVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `name=${CACHE_VOLUME_PREFIX}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
+    filledVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `label=${CACHE_FILLED_LABEL}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
+    log: (line) => console.log(line),
+  });
   return startWorker({
     pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
@@ -768,6 +805,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
     ...(retroFiling ? { retroFiling } : {}),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
+    ...(setupCache ? { setupCache } : {}),
     // PBI 519: the worker logs each item whose cell hit its memory cap or its process cap.
     cellEvents: (signal) => dockerCellEvents(signal),
     // The worker runs from the operator's checkout, which `main` is fetched into. Its working tree is never touched.

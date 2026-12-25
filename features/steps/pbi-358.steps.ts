@@ -101,6 +101,8 @@ export function ctx(world: object): Ctx {
 
 const pool = () => need().pool;
 const re = (s: string) => new RegExp(`^${s}$`);
+/** PBI 1091's own handling of the steps it shares with this file, in a @pbi-1091 scenario, which runs no control plane. */
+const p1091 = (world: object) => (world as { pbi1091?: { runStage(stage: string): Promise<void>; signOffWaits(n: string, sha: string): void; unlocked(n: string, by: string | undefined, reason: string): void; claimAndRun(n: string, stage: string): Promise<void>; prReviewRuns(n: string): Promise<void> } }).pbi1091;
 
 /** PBI 369's items, looked up in PBI 265's, so PBI 369's and PBI 440's steps find the numbered items set up here. */
 class Numbered extends Map<number, Held> {
@@ -390,6 +392,8 @@ async function unlocked(world: object, n: string, by: string | undefined, reason
 }
 
 Given(re(`item ([0-9]+) was unlocked from InReview(?: by "([^"]+)")? with the reason "([^"]*)"`), long, async function (n: string, by: string | undefined, reason: string) {
+  const p = p1091(this);
+  if (p) return p.unlocked(n, by, reason);
   await unlocked(this, n, by, reason);
 });
 
@@ -575,6 +579,8 @@ Then(re(`the question "([^"]+)" still has the answer "([^"]*)"`), long, async fu
 // ---- sign-off ----
 
 Given(re(`item ([0-9]+) waits for sign-off on scenarios at "([^"]+)"`), long, async function (n: string, sha: string) {
+  const p = p1091(this);
+  if (p) return p.signOffWaits(n, sha);
   if (ctx(this).stepType === "Outcome") {
     assert.equal(await stateOf(this, n), "SignOff", `item ${n}'s state`);
     const open = (await pool().query("select 1 from question where item_id = $1 and kind = 'sign_off' and answer is null and closed_at is null", [idOf(this, n)])).rowCount;
@@ -654,7 +660,12 @@ function cellsFor(world: object, n: string): Record<string, string>[] {
   return ctx(world).started.filter((e) => e.ITEM_ID === id);
 }
 
-Then(re(`a cell runs the "([^"]+)" stage for item ([0-9]+)`), function (stage: string, n: string) {
+Then(re(`a cell runs the "([^"]+)" stage for item ([0-9]+)`), long, async function (stage: string, n: string) {
+  const p = p1091(this);
+  if (p) {
+    assert.equal(stage, "pr-review", `no @pbi-1091 cell runs the "${stage}" stage this way`);
+    return p.prReviewRuns(n);
+  }
   const cells = cellsFor(this, n);
   assert.ok(cells.at(-1)?.RESUME_FROM === stage,
     `no cell runs the "${stage}" stage for item ${n}: the cells started run ${JSON.stringify(cells.map((e) => e.RESUME_FROM))}`);

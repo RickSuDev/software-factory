@@ -32,6 +32,7 @@ import { Before, Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import type { GateRun } from "../../src/cell/engine.ts";
+import { headFromFiles } from "../../src/cell/git.ts";
 import { endState, runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as pr128, newPass, review, stageReports, that, type Ctx as PrCtx } from "./pbi-128.steps.ts";
 import { hooked, type Restate } from "./pbi-190.steps.ts";
@@ -180,9 +181,9 @@ async function run(world: object, how: "one claim" | "after a hand-back"): Promi
   c.wrapAgent = (base) => {
     const inner = wrap(base);
     return async (a) => {
-      const before = git(a.cwd, "rev-parse", "HEAD");
+      const before = headFromFiles(a.cwd) ?? git(a.cwd, "rev-parse", "HEAD");
       const r = await inner(a);
-      const after = git(a.cwd, "rev-parse", "HEAD");
+      const after = headFromFiles(a.cwd) ?? git(a.cwd, "rev-parse", "HEAD");
       if (a.agent === "factory-pr-addresser" && after !== before) {
         const label = m.fixLabels[m.fixesMade++];
         if (label) {

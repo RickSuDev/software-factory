@@ -166,8 +166,6 @@ type Host = {
 };
 
 const HOST = "features/fixtures/pbi-157-worker-host.ts";
-/** How long the host gets to stop its workers and exit before it's killed. */
-const HOST_EXIT_MS = 15_000;
 
 /** The methods of `o`, its own and its prototypes', which the host's stand-in for it has. */
 function methodsOf(o: object): string[] {
@@ -277,7 +275,13 @@ function host(world: object): Host {
     async close() {
       if (gone) return;
       send({ t: "exit" });
-      const exited = await Promise.race([run.ended.then(() => true, () => true), sleep(HOST_EXIT_MS).then(() => false)]);
+      let ended = false;
+      void run.ended.then(
+        () => void (ended = true),
+        () => void (ended = true),
+      );
+      // The host gets the least limit to stop its workers and exit before it's killed.
+      const exited = await tryWaitFor("the worker host exits after it's told to", () => ended);
       if (!exited) {
         run.kill("SIGKILL");
         await run.ended.catch(() => undefined);
@@ -362,7 +366,6 @@ function remoteClock(world: object, h: Host, name: string): FakeClock {
 /** A pool here for a worker whose own pool is in the host: ending it does nothing, since the host ends the real one. */
 const hostedPool = { end: async () => {} } as unknown as pg.Pool;
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ---- The database: each worker's own pool, through a proxy ----
 

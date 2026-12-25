@@ -2252,6 +2252,13 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `npm test` and `npm run bdd -- --tags "not @local"` (Task 4).
   Docker must be available on the runner for Testcontainers,
   so use `ubuntu-latest`.
+  `npm test` and `npm run bdd` each run `scripts/fetch-test-images.ts` first (#1197),
+  which downloads the suite's Docker images, `postgres:17` and Testcontainers' reaper, that the machine lacks,
+  trying a failed download again after 5, 10 and 20 seconds, 4 tries in all,
+  counting one still running after 10 minutes as failed,
+  and stops the run before any test with the image and Docker's last error when every try fails.
+  With `FACTORY_PG_BIN` set it asks Docker for nothing,
+  and with `FACTORY_DB_TESTS=skip`, which skips the DB tests on a machine with the `docker` command but no daemon, it asks Docker for nothing too.
   Keep each machine's `reports/bdd.ndjson` as the artifact `bdd-report-<machine>`, whether the scenarios passed or failed,
   and join them as the run's `bdd-report` when a machine failed,
   so the factory can later judge a commit's scenarios from CI's run.

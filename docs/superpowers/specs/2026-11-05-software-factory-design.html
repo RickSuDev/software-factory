@@ -4788,6 +4788,30 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Fetching the suite's Docker images first.</b>
+
+    <code>npm test</code> and <code>npm run bdd</code> first run <code>scripts/fetch-test-images.ts</code> (#1197),
+
+    which downloads every Docker image the suite uses, <code>postgres:17</code> and Testcontainers' reaper, before the first test starts,
+
+    so one bad answer from Docker Hub can't fail a single test and turn main red.
+
+    An image the machine already has isn't downloaded again.
+
+    A failed download is tried again after 5, then 10, then 20 seconds, 4 tries in all.
+
+    One still running after 10 minutes is stopped and counts as failed.
+
+    When the 4th fails too, the run stops before any test, with a message that names the image and Docker's last error.
+
+    With <code>FACTORY_PG_BIN</code> set, as in a cell, the suite needs no image, so Docker is asked for nothing.
+
+    With <code>FACTORY_DB_TESTS=skip</code>, as on a machine with the <code>docker</code> command but no daemon, the DB tests are skipped and need no image, so Docker is asked for nothing there either,
+
+    and on a machine with no <code>docker</code> command the fetch says so and lets the tests start.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Running the suite in parallel.</b>
 
     <code>npm run bdd</code> runs the scenarios in cucumber-js's own parallel workers (PBI 390),

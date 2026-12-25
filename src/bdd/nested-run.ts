@@ -221,6 +221,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
   },
   {
+    file: "features/steps/pbi-1197.steps.ts",
+    reason: "It checks that `npm test` and `npm run bdd` fetch the suite's Docker images before their first test, so it starts `npm run bdd` itself, in a scratch copy with a stand-in `docker`.",
+  },
+  {
     file: "features/steps/pbi-1190.steps.ts",
     reason: "It passes Node an `--import` of its own, a fixture that speeds up timers, before cucumber-js's bin, which the helper has no option for; and it loads only a fixture step file, nothing from features/steps.",
   },

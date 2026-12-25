@@ -60,6 +60,7 @@ import { pbi754 } from "./pbi-754.steps.ts";
 import { pbi1065 } from "./pbi-1065.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
+import { pbi1102 } from "./pbi-1102.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -351,6 +352,7 @@ Given("the check {string} is still running on {string} when Green's gate reads C
 });
 
 Given("Green pushed {string} and ended its claim while CI on it was still running", LONG, async function (label: string) {
+  if (pbi1102.active(this)) return pbi1102.greenPushedAndEnded(this, label);
   const m = mine(this);
   const p = m389(this);
   p.greenLabel ??= label;
@@ -425,7 +427,8 @@ Given("Green's second gate run passes", function () {
 
 When("the next claim's cell runs from green", LONG, async function () {
   // #941: an item answered on a question that blamed the base is PBI 754's claim, and one answered on the pending-CI
-  // question is #941's.
+  // question is #941's. #1102's run claims of its own.
+  if (pbi1102.active(this)) return pbi1102.nextClaim(this, "green");
   if (pbi754.active(this)) return pbi754.claimAgain(this, "green");
   if (pbi941.active(this)) return pbi941.nextClaim(this, "green");
   const m = mine(this);

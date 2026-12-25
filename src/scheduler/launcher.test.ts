@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ContainerAppsAPIClient } from "@azure/arm-appcontainers";
-import { containerAppsLauncher, dockerLauncher, ensureEgress, fakeLauncher, mergeLogs, watchCell, type CellExit, type Follow, type JobsClient, type Run } from "./launcher.ts";
+import { cacheVolume, containerAppsLauncher, dockerCacheFill, dockerLauncher, ensureEgress, fakeLauncher, mergeLogs, watchCell, type CacheFillJob, type CellExit, type Follow, type JobsClient, type Run } from "./launcher.ts";
 
 const token = "a".repeat(64);
 const runId = "00000000-0000-4000-8000-000000000001";
@@ -76,6 +76,79 @@ describe("dockerLauncher", () => {
     assert.equal(await launcher.hasExited!("gone"), true);
     await assert.rejects(launcher.hasExited!("broken"), /Command failed/);
     assert.deepEqual(calls[0], ["docker", "inspect", "-f", "{{.State.Running}}", "live"]);
+  });
+});
+
+describe("a repo's package cache (PBI 1076)", () => {
+  const job: CacheFillJob = { repo: "acme/app", sha: "bbb222", setup: "npm ci", folder: ".npm-cache", volume: "factory-cache-acme-app-bbb222" };
+
+  test("a cell started with a cache volume mounts it read-only and is told where; one without has no mount", async () => {
+    const { calls, run } = stub(() => "abc\n");
+    const launcher = dockerLauncher({ image: "i", run });
+    await launcher.start(cell, { cacheVolume: "factory-cache-acme-app-aaa111" });
+    await launcher.start(cell);
+    const [withCache, without] = calls;
+    const at = withCache!.indexOf("--mount");
+    assert.equal(withCache![at + 1], "type=volume,src=factory-cache-acme-app-aaa111,dst=/factory-cache,readonly");
+    assert.ok(withCache!.includes("FACTORY_SETUP_CACHE=/factory-cache"));
+    assert.ok(!without!.includes("--mount") && !without!.some((a) => a.startsWith("FACTORY_SETUP_CACHE")));
+  });
+
+  test("names a volume after the repo and the commit, with only the characters Docker allows", () => {
+    assert.equal(cacheVolume("acme/app", "aaa111"), "factory-cache-acme-app-aaa111");
+    assert.equal(cacheVolume("acme/my app+x", "abc"), "factory-cache-acme-my-app-x-abc");
+  });
+
+  test("a fill runs setup in its own container under a cell's caps and network, mounting the volume for writing", async () => {
+    const calls: { args: string[]; env?: Record<string, string> }[] = [];
+    await dockerCacheFill({ image: "factory-cell", run: async (_f, args, env) => { calls.push({ args, env }); return { stdout: "" }; } })(job);
+    const args = calls[0]!.args;
+    assert.deepEqual(args.slice(0, 15), ["run", "--rm", "--network", "factory-cells", "--label", "factory.cache-fill=1",
+      "--cpus", "2", "--memory", "6g", "--memory-swap", "6g", "--pids-limit", "4096", "--mount"]);
+    assert.equal(args[15], "type=volume,src=factory-cache-acme-app-bbb222,dst=/factory-cache,volume-label=factory.cache-filled=1");
+    for (const v of ["FILL_REPO=acme/app", "FILL_SHA=bbb222", "FILL_SETUP=npm ci", "FILL_FOLDER=.npm-cache", `HTTPS_PROXY=${proxy}`]) assert.ok(args.includes(v), v);
+    assert.ok(!args.includes("factory.cell=1"), "a fill isn't a cell");
+    assert.deepEqual(args.slice(-5, -2), ["--entrypoint", "sh", "factory-cell"]);
+  });
+
+  test("a fill's token reaches docker through its environment, never its arguments", async () => {
+    const calls: { args: string[]; env?: Record<string, string> }[] = [];
+    await dockerCacheFill({ image: "i", token: async () => "ghs_TOKEN", run: async (_f, args, env) => { calls.push({ args, env }); return { stdout: "" }; } })(job);
+    assert.ok(calls[0]!.args.every((a) => !a.includes("ghs_TOKEN")));
+    assert.ok(calls[0]!.args.includes("GH_TOKEN"));
+    assert.deepEqual(calls[0]!.env, { GH_TOKEN: "ghs_TOKEN" });
+  });
+
+  test("a fill gives setup the larger of the job's limit and 120 minutes, and its clone a limit of its own", async () => {
+    const seconds = async (j: typeof job) => {
+      let args: string[] = [];
+      await dockerCacheFill({ image: "i", run: async (_f, a) => { args = a; return { stdout: "" }; } })(j);
+      return { env: args.find((a) => a.startsWith("FILL_SECONDS=")), script: args.at(-1)! };
+    };
+    assert.equal((await seconds({ ...job, minutes: 15 })).env, "FILL_SECONDS=7200");
+    assert.equal((await seconds({ ...job, minutes: 180 })).env, "FILL_SECONDS=10800");
+    const { env, script } = await seconds(job);
+    assert.equal(env, "FILL_SECONDS=7200");
+    assert.match(script, /timeout "\$FILL_SECONDS" sh -c "\$FILL_SETUP"/);
+    assert.match(script, /^timeout \d+ git .* clone /m);
+  });
+
+  test("a fill's setup gets no token, and the token never lands in the clone's .git/config", async () => {
+    let script = "";
+    await dockerCacheFill({ image: "i", token: async () => "ghs_TOKEN", run: async (_f, a) => { script = a.at(-1)!; return { stdout: "" }; } })(job);
+    const lines = script.split("\n");
+    const clone = lines.findIndex((l) => l.includes(" clone "));
+    assert.ok(!lines[clone]!.includes("@github.com"), "the clone URL carries no credentials");
+    assert.match(lines[clone]!, /credential\.helper=/);
+    assert.ok(lines.indexOf("unset GH_TOKEN") > clone && lines.indexOf("unset GH_TOKEN") < lines.findIndex((l) => l.includes("$FILL_SETUP")));
+    assert.match(script, /"\$HOME\/\$FILL_FOLDER"/, "the cache folder is under the home folder");
+  });
+
+  test("a failed fill rejects with the last lines its container printed, the token hidden", async () => {
+    const fill = dockerCacheFill({ image: "i", token: async () => "ghs_TOKEN", run: async () => {
+      throw Object.assign(new Error("Command failed: docker run ... ghs_TOKEN"), { stderr: "fatal: https://ghs_TOKEN@github.com\nnpm error getaddrinfo ENOTFOUND registry.npmjs.org\n" });
+    } });
+    await assert.rejects(fill(job), (e: Error) => e.message.includes("ENOTFOUND registry.npmjs.org") && !e.message.includes("ghs_TOKEN") && !e.message.includes("docker run"));
   });
 });
 

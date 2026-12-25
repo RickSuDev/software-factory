@@ -43,7 +43,8 @@ function caller(): { file: string; stack: string } | undefined {
   return undefined;
 }
 
-const own = (file: string) => file.startsWith(SRC) && !/\.test\.ts$/.test(file);
+// The shared wait helper under src/testing/ (#1211) is the tests' own code, not the factory's.
+const own = (file: string) => file.startsWith(SRC) && !/\.test\.ts$/.test(file) && !file.startsWith(join(SRC, "testing") + sep);
 
 if (RECORD) appendFileSync(RECORD, `${JSON.stringify({ installed: process.pid })}\n`);
 

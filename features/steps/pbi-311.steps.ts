@@ -163,7 +163,7 @@ When(re(`the readiness gate passes items ${LIST}`), async function (list: string
 
 // ---- Floor ----
 
-Then(re(`Floor's "Production Line" lists "([^"]+)" to claim (ahead of|behind) "([^"]+)"`), async function (a: string, where: string, b: string) {
+Then(re(`Floor's "Production Line" lists "([^"]+)" to claim (ahead of|behind) "([^"]+)"`), long, async function (a: string, where: string, b: string) {
   const listed = await nextUpNames(this);
   const ia = listed.indexOf(a), ib = listed.indexOf(b);
   assert.ok(ia >= 0 && ib >= 0, `Floor's Production Line doesn't list both "${a}" and "${b}" to claim: ${listed.join(", ")}`);

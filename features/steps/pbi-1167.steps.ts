@@ -50,6 +50,7 @@ import { fileRetro } from "../../src/control/retro-filing.ts";
 import { withTx } from "../../src/store/db.ts";
 import { transitionItem } from "../../src/store/items.ts";
 import { CONSUMER } from "../../src/store/outbox.ts";
+import { assertStopped, isPbi1150 } from "./pbi-1150.steps.ts";
 import { setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { board as p156board } from "./pbi-156.steps.ts";
 import { freshDb } from "./pbi-17.steps.ts";
@@ -247,6 +248,8 @@ function lastEnded(world: object, stage: string): Record<string, any> {
 const describe = (b: Record<string, any>) => `attempt ${b.attempt} ended ${b.status}: ${b.message ?? ""}`;
 
 Then("the pr-review attempt is recorded as stopped", function () {
+  // #1150's scenarios read the attempt that asked for checks on their commit.
+  if (isPbi1150(this)) return assertStopped(this, "pr-review");
   const b = lastEnded(this, "pr-review");
   assert.equal(b.status, "stopped", `the pr-review ${describe(b)}`);
 });

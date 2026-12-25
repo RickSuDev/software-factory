@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type pg from "pg";
+import { sharedTestDbSettings } from "../../src/bdd/factory-settings.ts";
 
 // One Postgres serves the whole feature, and each scenario gets its own item, so seven scenarios cost one
 // container start. Rows are set up with plain SQL; only the behaviour under test goes through src/store.
@@ -31,6 +32,8 @@ export async function testDb(): Promise<TestDb | null> {
   if (db !== undefined) return db;
   const mod = await load<{ startTestDb: () => Promise<TestDb> }>("src/store/test-db.ts");
   db = mod ? await mod.startTestDb() : null;
+  // Each scenario after this one starts from the settings it holds now, just after its migrations (#1248).
+  if (db) await sharedTestDbSettings.started(db.pool);
   return db;
 }
 

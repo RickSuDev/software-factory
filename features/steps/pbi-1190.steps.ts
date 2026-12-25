@@ -14,7 +14,6 @@
 // worker whose mkdir succeeds runs it and writes the result there, and the others read it once it's written. The run
 // loads the support files alone, a light load, so it doesn't take one of the suite's nested-run slots.
 import { Given, supportCodeLibraryBuilder, Then, When } from "@cucumber/cucumber";
-import { clashPlanned, clashStepPassed } from "../support/port-clash.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +21,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 import { cleanEnv, run } from "./pbi-390.steps.ts";
+import { onTheStepPasses } from "./the-step-outcome.steps.ts";
 
 const repo = process.cwd();
 const FIXTURES = join(repo, "features", "fixtures", "pbi-1190");
@@ -240,11 +240,13 @@ When("the results of the stand-in step with no limit of its own that never ends 
 
 // ---- @ac-2 ----
 
-Then("the step passes", function () {
-  // PBI 1198's scenarios word their outcome alike, for the server start step under their test.
-  if (clashPlanned(this)) return clashStepPassed(this);
-  const s = step(this, "slow");
+// `the step passes` is #1155's too, so its one definition is in the-step-outcome.steps.ts. This scenario is the one
+// that read a stand-in step's result.
+onTheStepPasses((world) => {
+  if ((world as { pbi1190?: Ctx }).pbi1190?.read === undefined) return false;
+  const s = step(world, "slow");
   assert.equal(s.status, "PASSED", `the stand-in step that takes 8 seconds didn't pass: ${describe(s)}`);
+  return true;
 });
 
 Then("the run doesn't say that the step timed out", function () {

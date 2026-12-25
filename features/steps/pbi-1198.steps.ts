@@ -9,15 +9,24 @@
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
-import { asStep, clashStepPassed, portClash, releaseTaken, stepFailure } from "../support/port-clash.ts";
+import { asStep, clashPlanned, clashStepPassed, portClash, releaseTaken, stepFailure } from "../support/port-clash.ts";
 import { long } from "./pbi-8.steps.ts";
 import { bearer, body, call, ctx as p284, fresh, reply, startIssuer, startTheApi, stopAll, validToken, webhook, WEBHOOK_SECRET } from "./pbi-284.steps.ts";
 import { cleanUp as cleanUp223, ctx as p223, ownerTokenTheApiAccepts, twoCellApis } from "./pbi-223.steps.ts";
 import { cleanUp as cleanUp224, openedDetail, openRunDetail, runWithSnapshots } from "./pbi-224.steps.ts";
 import { cleanUp as cleanUp468, ctx as p468, startOwnBff } from "./pbi-468.steps.ts";
 import { cleanUp as cleanUp829, finishedRun, oneBffStillListening, runBffPorts } from "./pbi-829.steps.ts";
+import { onTheStepPasses } from "./the-step-outcome.steps.ts";
 
 const AUDIENCE = "factory-api";
+
+// `the step passes` is #1155's and #1190's too, so its one definition is in the-step-outcome.steps.ts. A scenario
+// here is one whose plan has another program take a port, and its step is the server start under test.
+onTheStepPasses((world) => {
+  if (!clashPlanned(world)) return false;
+  clashStepPassed(world);
+  return true;
+});
 
 /** The servers the scenarios name, as the plan and startOnFreePort know them. */
 const SERVERS = [

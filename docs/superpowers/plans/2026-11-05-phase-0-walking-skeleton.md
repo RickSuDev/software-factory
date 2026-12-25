@@ -115,11 +115,11 @@ as revised on this plan's branch with the 14 flow-review fixes.
   `triage: claude-haiku-5-5`.
 - Phase 0 dogfoods:
   the target repo is this repo,
-  `ricksu978/software-factory`,
-  owned by a personal account,
-  and the backlog is a Project on that same account.
+  `RickSuDev/software-factory`,
+  owned by the RickSuDev organisation on GitHub Team,
+  and the backlog is a Project on the personal account `ricksu978`.
   The GitHub App,
-  installed on the account,
+  installed on the organisation,
   does all repo work.
   The board is reached with the owner's `gh` CLI OAuth token,
   because GitHub documents Project access by GitHub Apps only for organizations.
@@ -711,6 +711,19 @@ A task that touches one of them follows this section and does not restate it.
    it reads CI on the waited commit, a failure goes back to green with that commit's failed checks,
    and with `mergeable: true` it merges no base and pushes nothing first (#809).
    An answer to a question that blamed the base still merges the base whatever GitHub says (#754).
+   Since #1102 `/context` also carries `answered`, `{ question, answer, at }`:
+   the run's newest `needs_input` question asked since the run's sign-off that a person answered
+   (`answered_by` set, so not the poller's own answers), its answer and when it was answered,
+   which `answerForBrief` in `src/core/answered-question.ts` picks.
+   The engine puts it in the brief of every agent that can change the branch: Green's, Open PR's,
+   the base merge's, and the addresser's at address and at PR review,
+   in every attempt whose agent runs, until one passes, and then in no later one of the claim.
+   Such an attempt sends the answer's time as `answeredAt` on its ended `/stage` report,
+   which `/stage` stores in `stage_run.answered_at` (migration 035),
+   and its message starts with a line saying its brief carried the owner's answer, with that time.
+   `/context` stops handing the answer on once an attempt that carried it has passed,
+   so a claim that runs no agent, a cancelled CI run and a failed attempt leave it for the next agent,
+   and of two unused answers it hands on only the newer.
    This holds only where the cell can re-run checks,
    and not on a commit whose failed checks it has already re-run.
    Since #974 a re-run ends the claim the same way.
@@ -1930,6 +1943,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Any other failure fails at once.
   PBI 876's scenarios start the container through a stand-in for Docker in `features/support/stand-in-docker.ts`,
   which refuses a host port another program holds, as Docker does, so cells and CI both run them.
+  The stand-in, "the other program", that a taken-port scenario of PBI 466, PBI 418 or PBI 876 starts takes its port through `takePort` in `features/steps/start-step.steps.ts` (PBI 815), which each item passes the function that makes its stand-in's server.
+  It tries the picked port first, and when that listen fails with EADDRINUSE, it picks another free port and tries there, up to 5 ports.
+  The start step's `picked` hook gives back the port the stand-in took, and the step offers the program under test that port.
+  When the stand-in can't take any port, `takePort` throws a `SetupError` that says "the scenario's setup failed: the stand-in couldn't take a port".
+  The start step and the Before hook's start pass it on rather than recording it as their own failure.
   `findFixedPorts` in `src/bdd/fixed-ports.ts` names each step file and line that listens on or connects to a fixed port,
   and PBI 390's scenarios run it over `features/steps`.
   Imports use explicit `.ts` extensions.
@@ -2700,7 +2718,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
   so a fresh database knows its board without a manual insert.
   An entry may also name `trustedBot`,
   the App's bot login,
-  such as `ricksu978-software-factory[bot]`.
+  such as `rick-s-software-factory[bot]`.
   Each run writes it to the repo's `trusted_bot`,
   so a changed login replaces the old one.
   An entry without it leaves `trusted_bot` as it was (PBI 95).
@@ -3039,6 +3057,10 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on every other.
     A question asked before PBI 260 has no `base`,
     and the poller reads it as `main`.
+  - `stage_run.answered_at timestamptz`,
+    added by `db/migrations/035_stage_run_answered_at.sql` (#1102),
+    when the owner answered the question the attempt's agent was briefed with,
+    and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
     `{ stageId, sha, fixed?, seen? }` on the pending-CI question,
@@ -10236,10 +10258,10 @@ end to end.
 - [ ] **Step 1:
   Name the board and sign in.**
   Write `config/sources.yml` with one entry:
-  repo `ricksu978/software-factory`,
+  repo `RickSuDev/software-factory`,
   the installation id from Task 2 Step 5,
   owner `{ type: user, login: ricksu978 }`,
-  `trustedBot` set to the App's bot login `ricksu978-software-factory[bot]`,
+  `trustedBot` set to the App's bot login `rick-s-software-factory[bot]`,
   the personal Project's number,
   and a `fieldMap` whose `statusFor` uses that board's Status option names.
   Start `aspire run` from the repo root and open the sign-in link from the control resource's console.
@@ -10385,7 +10407,7 @@ then records what happened.
     Owner on `rg-software-factory-aue` only,
     which it needs for the role assignments below.
     Its federated credential trusts one subject,
-    `repo:ricksu978/software-factory:environment:production`.
+    `repo:RickSuDev/software-factory:environment:production`.
     `deploy.yml` runs only into the `production` environment,
     whose required reviewer is the owner,
     and it has only a `workflow_dispatch` trigger,

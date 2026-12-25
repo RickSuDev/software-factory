@@ -1514,6 +1514,73 @@ describe("runCell", () => {
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId).sort(), ["t2", "t4"]);
   });
 
+  // #1102: the claim that takes over Green's CI wait passes Green with no agent. When the waited commit came from an
+  // attempt briefed with the answer, that pass uses it, so no agent later in the claim is briefed with it.
+  // When it came from a push before the answer, the answer is still unused and reaches Open PR's agent, the next one
+  // that runs, whose pass uses it, so the PR addresser after it isn't briefed with it either.
+  for (const briefed of [true, false]) {
+    test(`the next agent after a pass on Green's wait ${briefed ? "isn't" : "is"} briefed with the answer when the waited commit's attempt ${briefed ? "was" : "wasn't"} (#1102)`, async () => {
+      const at = "2026-12-20T12:30:00.000Z";
+      let fixed = false;
+      const h = harness({ nextStage: "green", ctx: { answered: { question: "Which total?", answer: "ANSWER-MARKER", at } }, script: (a) => {
+        if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "prints new line\n"); fixed = true; return; }
+        if (a.agent === "factory-pr-reviewer") return { text: fixed ? "APPROVED" : '{"finding":"Rename the log line.","path":"app.txt","line":1}\nOPEN: 1' };
+      } });
+      h.deps.ctx.ciWait = { stageId: "green", sha: "", since: new Date().toISOString(), ...(briefed ? { answeredAt: at } : {}) };
+      waitOnHead(h);
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "success", url: "https://github.com/acme/app/actions/runs/7001", failingTests: [] }];
+      await h.run();
+      assert.deepEqual(h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")), [], "Green's agent didn't run");
+      const addresser = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+      assert.ok(addresser.length >= 1);
+      const writer = h.agentCalls.find((a) => a.stage === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+      assert.ok(writer, "open-pr's agent ran");
+      assert.equal(writer.prompt.includes("ANSWER-MARKER"), !briefed, "open-pr's brief");
+      assert.ok(!addresser.some((a) => a.prompt.includes("ANSWER-MARKER")), "no addresser in the claim is briefed with a used answer");
+      const carried = h.calls.filter((c) => c.route === "/stage" && c.body.answeredAt).map((c) => c.body.stageId);
+      assert.deepEqual([...new Set(carried)], briefed ? [] : ["open-pr"]);
+    });
+  }
+
+  // #1102: Open PR and the base merge can change the branch too, so each is briefed with an unused answer.
+  const answeredCtx = { answered: { question: "Which total?", answer: "ANSWER-MARKER", at: "2026-12-20T12:30:00.000Z" } };
+  const openPrWriter = (a: { stage: string; mode: string; agent?: string; prompt: string }) => a.stage === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done");
+  test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: answeredCtx });
+    await h.run();
+    const writers = h.agentCalls.filter(openPrWriter);
+    assert.ok(writers.length >= 1, "open-pr's agent ran");
+    assert.ok(writers[0]!.prompt.includes("ANSWER-MARKER"), "open-pr's brief holds the answer");
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "passed" && c.body.answeredAt), "the passed attempt names the answer");
+    assert.ok(!h.agentCalls.some((a) => !openPrWriter(a) && a.prompt.includes("ANSWER-MARKER")), "no agent after the pass is briefed with it");
+  });
+
+  test("open-pr's retry after a failed attempt is briefed with the answer again (#1102)", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "open-pr", ctx: answeredCtx, script: (a, stage) => openPrWriter({ ...a, stage }) && n++ === 0 ? { ok: false, text: "API error 529" } : undefined });
+    await h.run();
+    const writers = h.agentCalls.filter(openPrWriter);
+    assert.ok(writers.length >= 2, "open-pr retried");
+    assert.ok(writers[1]!.prompt.includes("ANSWER-MARKER"), "the retry's brief holds the answer");
+  });
+
+  test("the merge pass's brief holds the owner's answer and the locked files (#1102)", async () => {
+    const h = harness({ nextStage: "green", conflict: true, ctx: { prNumber: 7, ...answeredCtx }, script: (a, stage) => {
+      if (stage === "merge" && a.prompt.includes("merge conflict")) {
+        writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--no-edit");
+      }
+    } });
+    await h.run();
+    const merge = h.agentCalls.find((a) => a.prompt.startsWith("# Resolve a merge conflict"))!;
+    assert.ok(merge, "the merge agent ran");
+    assert.ok(merge.prompt.includes("ANSWER-MARKER"), "the merge pass's brief holds the answer");
+    if (h.deps.ctx.lockSha && h.deps.ctx.lockedFiles.length) assert.match(merge.prompt, /## The locked feature files/);
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed" && c.body.answeredAt), "the passed merge names the answer");
+  });
+
   test("address's next claim answers a person's reply in a thread the earlier claim answered (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const since = new Date().toISOString();

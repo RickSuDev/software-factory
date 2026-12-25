@@ -3099,6 +3099,16 @@ stateDiagram-v2
 
       A claim after an answer to a question that blamed the base still merges the base (PBI 754).
 
+      When a person answers any question a stage after Specify asked, the next agent that can change the branch gets the question and the answer in its brief: Green, Open PR, the base merge, or the addresser at Address and PR review (#1102).
+
+      The answer holds until an attempt whose agent was briefed with it passes, so a claim that only waited on CI, or an attempt that failed or was stopped, doesn't use it up.
+      A push that cancels CI on the waited commit doesn't drop it either.
+
+      A newer answer replaces it.
+      It unlocks no signed-off scenario.
+
+      An attempt whose brief carried an answer says so in its recorded message, with the time of the answer.
+
       The attempt's message of a claim that skipped the merge names the commit CI was read on and the base commit it didn't merge.
 
       Open-pr's claim that ends this way carries what it wrote the PR body from: the summary, the risk tier, the self-review rounds and each scenario's results.
@@ -4664,6 +4674,12 @@ Feature: Export invoices to CSV
     and the server's start rejects then instead of ending the process.
 
     PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
+
+    The stand-in a taken-port scenario of PBI 466, PBI 418 or PBI 876 starts to hold the port its program is about to start on takes a port of its own the same way:
+
+    when another worker's server takes the stand-in's pick first, the stand-in picks another free port, and the program under test is offered the port the stand-in holds (PBI 815).
+
+    A stand-in that can't take any port fails the scenario as a failed setup, so the failure doesn't read as the start step or the Before hook under test failing.
 
     A check over the step definitions names any step that breaks this rule, by file and line.
 
@@ -8679,7 +8695,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Phase 0 makes one exception,
 
-    because it dogfoods on a personal account.
+    because its board is a Project on a personal account.
 
     GitHub documents Project access by GitHub Apps only for organizations,
 
@@ -11628,7 +11644,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
       the repo is this factory's own,
 
-      and the Project is on the same personal account,
+      and the Project is on the owner's personal account,
 
       so the factory builds its own remaining work.
 

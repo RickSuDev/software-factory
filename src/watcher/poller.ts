@@ -1051,13 +1051,14 @@ async function mergeChecked(
   const check = mergeCheckName(await host.readFile(repo, baseSha, ".factory/config.yml"));
   if (!check) return yes;
   const ledger = row.run_id ? rerunLedger(pool, row.run_id) : undefined;
-  // Only an InReview item goes back to Queued on a failure. Any other keeps the failed merge's branch, so a later poll
-  // reads that result again and doesn't have GitHub make a new merge for CI to run on at every poll.
-  const sendsBack = row.state === "InReview" && !!row.run_id;
-  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready, keepOnFailure: !sendsBack }, ledger, clock);
+  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready }, ledger, clock);
   if (v.kind === "merge") return { merge: true, ...(v.branch ? { branch: v.branch } : {}) };
-  if (v.kind === "failed" && sendsBack && row.run_id) {
+  // Only an InReview item goes back to Queued on a failure, and its branch goes once the send-back is stored, or once
+  // another path moved the item first. Until then the failed merge's branch stays, as it does for any other item, such
+  // as a NeedsInput one, so a later poll reads that result again and GitHub makes no new merge for CI to run on (#1249).
+  if (v.kind === "failed" && row.state === "InReview" && row.run_id) {
     await sendBackForMergeCheck(pool, { itemId: row.id, runId: row.run_id, externalId: row.external_id, prNumber }, v.failure, system);
+    await dropMergeCheckBranch(host, repo, prNumber, "was sent back for its merge check");
   }
   return { merge: false };
 }

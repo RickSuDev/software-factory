@@ -34,6 +34,7 @@ import { isPbi280, pass as pass280 } from "./pbi-280.steps.ts";
 import { isPbi286, pass as pass286 } from "./pbi-286.steps.ts";
 import { isPbi486, pass486 } from "./pbi-486.steps.ts";
 import { isPbi377, pass377 } from "./pbi-377.steps.ts";
+import { tryWaitFor, waitFor } from "../../src/testing/wait.ts";
 
 const NOW = new Date("2026-11-06T10:00:00Z");
 const REPO = "ricksu978/software-factory";
@@ -91,10 +92,7 @@ Before({ tags: "(@pbi-134 and @db) or @pbi-154", ...long }, async function () {
 After({ tags: "@pbi-134 or @pbi-154", ...long }, async function () {
   const c = ctx(this);
   for (const h of c.holders) await finish(h, "rollback").catch(() => undefined);
-  await Promise.race([
-    Promise.allSettled([...c.ticks, ...c.polls, ...c.requests].map((w) => w.promise)),
-    new Promise((resolve) => setTimeout(resolve, 10_000)),
-  ]);
+  await tryWaitFor("the scenario's ticks, polls and requests end", () => [...c.ticks, ...c.polls, ...c.requests].every((w) => w.done));
   if (c.server) {
     c.server.closeAllConnections();
     await new Promise<void>((resolve) => c.server!.close(() => resolve()));
@@ -131,11 +129,7 @@ async function blockedBy(h: Holder): Promise<number[]> {
 
 /** Waits until `n` backends wait on `h`'s lock. A step that never stalls fails here, in a Given or When. */
 async function stalledOn(h: Holder, n = 1, what = "the work"): Promise<void> {
-  const until = Date.now() + 15_000;
-  while ((await blockedBy(h)).length < n) {
-    assert.ok(Date.now() < until, `${what} never got stuck on the held lock`);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
+  await waitFor(`${what} gets stuck on the held lock`, async () => (await blockedBy(h)).length >= n);
 }
 
 function current(c: Ctx): Holder {
@@ -159,8 +153,7 @@ function track(p: Promise<unknown>, onError?: (e: unknown) => void): Work {
 
 async function ended(w: Work | undefined, what: string): Promise<void> {
   assert.ok(w, `no ${what} ran`);
-  await Promise.race([w.promise, new Promise((resolve) => setTimeout(resolve, 15_000))]);
-  assert.ok(w.done, `the ${what} never ended`);
+  await waitFor(`the ${what} ends`, () => w.done);
 }
 
 // --- the scheduler -------------------------------------------------------------------------------------------------

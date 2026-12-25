@@ -4,10 +4,11 @@
 // step "the owner reads the Backlog watcher row of the spec's §4". The spec-row scenarios are the five that step
 // starts: #578's three and #579's two, named in SPEC_ROW below.
 //
-// "The suite runs" runs `npm run bdd` in a scratch copy of the repo (PBI 390's scratchRepo), so it runs as CI runs it,
-// with the suite's support code and every step file, and reads the Cucumber Messages report it writes. A run of a
-// handful of scenarios takes one worker; each run takes one of the suite's nested-run slots
-// (features/support/nested-runs.ts). "A copy of the spec" is the spec as the repo holds it, with one sentence of the
+// "The suite runs" starts a nested run through the shared helper (#681, src/bdd/nested-run.ts) in a scratch copy of the
+// repo (PBI 390's scratchRepo), so it runs as CI runs it, with the suite's support code and the step files its scenarios
+// need, and reads the Cucumber Messages report it writes. A run of a handful of scenarios takes one worker, and a run
+// of whole features the worker count `npm run bdd` takes by default; the helper takes one of the suite's nested-run
+// slots (features/support/nested-runs.ts) for each run. "A copy of the spec" is the spec as the repo holds it, with one sentence of the
 // Backlog watcher row taken out or changed, written into the scratch copy before the run.
 //
 // A step "matched more than one step definition" when the report's test case names more than one step definition for
@@ -20,8 +21,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { inNestedSlot } from "../support/nested-runs.ts";
-import { cleanEnv, run, scratchRepo } from "./pbi-390.steps.ts";
+import { nestedRun as startNestedRun } from "../../src/bdd/nested-run.ts";
+import { DEFAULT_WORKERS } from "../../src/bdd/run.ts";
+import { cleanEnv, scratchRepo } from "./pbi-390.steps.ts";
 import { tally } from "./pbi-649.steps.ts";
 import { ctx as pbi990 } from "./pbi-990.steps.ts";
 import { coverageExits0, coverageRan, coverageSuiteClean } from "./pbi-726.steps.ts";
@@ -135,24 +137,24 @@ export function verdicts(report: string): Verdict[] {
 
 // ---- running the suite ----
 
-/** Runs `npm run bdd -- <args>` in a scratch copy of the repo, with the Given's spec, and keeps what it reported. */
-async function runSuite(world: object, args: string[], workers: string | null, limitMs: number): Promise<Nested> {
+/** Runs `paths` with `args` in a scratch copy of the repo, with the Given's spec, through the shared helper, and keeps what it reported. */
+async function runSuite(world: object, run: { paths: string[]; args: string[] }, workers: string | null, limitMs: number): Promise<Nested> {
   const c = ctx(world);
   const dir = scratchRepo(world);
   if (c.spec !== undefined) writeFileSync(join(dir, SPEC), c.spec);
-  const out = await inNestedSlot(() => run("npm", ["run", "bdd", "--", ...args], dir, cleanEnv(workers), limitMs));
-  const file = join(dir, "reports", "bdd.ndjson");
-  const report = existsSync(file) ? readFileSync(file, "utf8") : "";
-  const n: Nested = { status: out.status, stopped: out.stopped ?? false, out: out.out, report, verdicts: verdicts(report) };
-  console.log(`[pbi-1072] npm run bdd -- ${args.join(" ")}: ${out.stopped ? "killed at its time limit" : `exit ${out.status}`}, ` +
+  const args = [...run.args, "--parallel", workers ?? String(DEFAULT_WORKERS)];
+  const out = await startNestedRun({ cwd: dir, paths: run.paths, args, env: cleanEnv(workers), timeoutMs: limitMs });
+  const report = out.report;
+  const n: Nested = { status: out.status, stopped: out.stopped, out: out.out, report, verdicts: verdicts(report) };
+  console.log(`[pbi-1072] nested run of ${[...args, ...run.paths].join(" ")}: ${out.stopped ? "killed at its time limit" : `exit ${out.status}`}, ` +
     (n.verdicts.length <= 10 ? n.verdicts.map((v) => `"${v.name}" ${v.status}`).join("; ")
       : [...Map.groupBy(n.verdicts, (v) => v.status)].map(([s, vs]) => `${vs.length} ${s}`).join(", ")));
   c.nested = n;
   return n;
 }
 
-/** `npm run bdd` arguments that run the scenarios named `names` from `features`, and no others. */
-const byName = (names: string[], features: string[]) => [...names.flatMap((n) => ["--name", `^${escape(n)}$`]), ...features];
+/** A nested run of the scenarios named `names` from `features`, and no others. */
+const byName = (names: string[], features: string[]) => ({ paths: features, args: names.flatMap((n) => ["--name", `^${escape(n)}$`]) });
 
 function nestedRun(world: object): Nested {
   const n = ctx(world).nested;
@@ -222,7 +224,7 @@ When("the suite runs the scenario {string} from {word}", nested, async function 
 
 When(/^the suite runs (\S+\.feature) and (\S+\.feature) together$/, whole, async function (a: string, b: string) {
   for (const f of [a, b]) assert.ok(existsSync(join(repo, f)), `the repo has no ${f}`);
-  const n = await runSuite(this, [a, b], null, WHOLE_LIMIT_MS);
+  const n = await runSuite(this, { paths: [a, b], args: [] }, null, WHOLE_LIMIT_MS);
   assert.ok(n.stopped || n.status !== null, "the run neither finished nor was stopped at its time limit");
   assert.ok(n.verdicts.length > 0, `the run reported no scenario:\n${tail(n.out)}`);
 });
@@ -235,7 +237,7 @@ When("the suite runs the spec-row scenarios of #578's and #579's features agains
 });
 
 When("the owner dry-runs every scenario CI runs, with `npm run bdd -- --dry-run --tags \"not @local\"`", nested, async function () {
-  const n = await runSuite(this, ["--dry-run", "--tags", "not @local"], null, NESTED_LIMIT_MS);
+  const n = await runSuite(this, { paths: [], args: ["--dry-run", "--tags", "not @local"] }, null, NESTED_LIMIT_MS);
   assert.ok(n.stopped || n.status !== null, "the dry run neither finished nor was stopped at its time limit");
   assert.ok(n.verdicts.length > 0, `the dry run reported no scenario:\n${tail(n.out)}`);
 });

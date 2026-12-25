@@ -11,7 +11,7 @@
 // whatever the check counts. The practice run kills it once the run has ended.
 //
 // A practice scenario "whose steps start these git processes" runs no cell. It sets up a scratch repo, then, from its
-// "start", runs each git command of its table, waiting a second after each, and then checks its git processes against
+// "start", runs each git command of its table, and then checks its git processes against
 // its limit with #1136's check, which fails the scenario when they're over it.
 //
 // Steps this file shares with #1136's, #419's and #468's step files, such as "{string} is reported as failed", read
@@ -140,7 +140,8 @@ When(
 
 const runs = (world: object): Run[] => ctx1136(world).runs;
 
-const list = (ss: GitStart[]) => ss.map((s) => `  ${new Date(s.at).toISOString()} ${show(s)}${s.leftRunningBy ? ` (left running by "${s.leftRunningBy}")` : ""}`).join("\n");
+const list = (ss: GitStart[]) =>
+  ss.map((s) => `  ${new Date(s.at).toISOString()} ${show(s)} in ${s.cwd ?? "a directory the log doesn't give"}${s.leftRunningBy ? ` (left running by "${s.leftRunningBy}")` : ""}`).join("\n");
 
 /** Asserts that, in `run`, the process `left` left running started git processes while `name`'s setup and engine ran. */
 function leftStartedDuring(world: object, run: Run, left: string, name: string): void {
@@ -203,12 +204,8 @@ function equalCounts(world: object, name: string, expected: number): void {
   const detail = runs(world)
     .map((run, i) => {
       const w = gitWindow(world, name, run);
-      const counted = new Set(gitProcesses(world, name, run));
-      // The processes carrying the scenario's name in its window that weren't counted, and why, so a count that differs shows where.
-      const others = run.gitStarts.filter((s) => s.scenario === name && s.at >= w.start && s.at <= w.end && !counted.has(s));
-      const why = (s: GitStart) => (s.byGit ? "git itself started it" : `it ran in ${s.cwd}, another practice scenario's directory`);
-      const left = others.length ? `\nand, not counted, ${others.length} more carrying its name:\n${others.map((s) => `${list([s])} (${why(s)})`).join("\n")}` : "";
-      return `practice run ${i + 1}, ${ns[i]} git processes:\n${list([...counted])}${left}`;
+      const counted = gitProcesses(world, name, run);
+      return `practice run ${i + 1}, ${ns[i]} git processes from ${new Date(w.start).toISOString()} to ${new Date(w.end).toISOString()}:\n${list(counted)}`;
     })
     .join("\n");
   assert.ok(ns.every((n) => n === ns[0]), `"${name}" was counted ${ns.join(", ")} git processes in the practice runs\n${detail}`);

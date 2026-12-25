@@ -12,16 +12,14 @@
 // - "build": each build of the starting repo, written by features/support/starting-repo.ts's recordStartingRepoBuild,
 //   with where it was built and the commits its origin holds.
 // - "start" and "counted": when a practice scenario's first step began, and when its setup and the engine were done.
-// - "repo": where a practice scenario's root, origin and checkout are, the root's physical path, and the commits its
-//   origin held as it began.
+// - "repo": where a practice scenario's root, origin and checkout are, and the commits its origin held as it began.
 // - "checkout" and "origin": what a scenario's checkout or origin held when it began, for "records ... when it begins".
 // - "run": the stages a practice scenario's run went through, its PR bodies, and whether Green's commit reached its origin.
-// - "left": the process a practice scenario left running, for #1232's, with its process id, so the After hook here ends it.
+// - "left": the process a practice scenario left running, for #1232's, with its process id, so runInOneWorker ends it.
 // Every git process the run starts goes through a stand-in `git` first on PATH, which writes the time it started, and
 // its arguments, to the file PBI1136_GIT_LOG names and then runs the real git. src/bdd/git-processes.ts reads that log
 // and counts a scenario's git processes, from its "start" to its "counted", that came from that scenario: a Before hook
-// in the practice steps sets $PBI1136_SCENARIO to the scenario's name, which the processes it starts inherit, and that
-// didn't run in another practice scenario's directory, the root that one's "repo" record names (#1232).
+// in the practice steps sets $PBI1136_SCENARIO to the scenario's name, which the processes it starts inherit (#1232).
 //
 // #1232's practice scenarios that start git processes of their own, from a list, and check them against a limit, read
 // that list and limit from the file PBI1136_PRACTICES names.
@@ -37,7 +35,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { delimiter, join, relative, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
-import { checkGitProcessLimit, countedGitProcesses, parseGitLog, type GitStart, type GitWindow } from "../../src/bdd/git-processes.ts";
+import { checkGitProcessLimit, countedGitProcesses, gitStandInScript, parseGitLog, type GitStart, type GitWindow } from "../../src/bdd/git-processes.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { nestedRun } from "../../src/bdd/nested-run.ts";
 
@@ -72,7 +70,7 @@ export type Practice = {
 };
 
 type Build = { event: "build"; path: string; signedOff: boolean; refs: Record<string, string>; app: string };
-type RepoRec = { event: "repo"; scenario: string; root: string; real: string; origin: string; dir: string; refs: Record<string, string> };
+type RepoRec = { event: "repo"; scenario: string; root: string; origin: string; dir: string; refs: Record<string, string> };
 type CheckoutRec = { event: "checkout"; scenario: string; files: string[]; branches: string[]; app: string | null; head: string; branch: string };
 type OriginRec = { event: "origin"; scenario: string; refs: Record<string, string> };
 type RunRec = { event: "run"; scenario: string; stages: string[]; prBodies: string[]; greenOnOrigin: boolean; error: string | null };
@@ -102,7 +100,6 @@ export const isPbi1136 = (world: object): boolean => !!(world as { pbi1136?: Ctx
 After(function () {
   const c = (this as { pbi1136?: Ctx }).pbi1136;
   if (!c) return;
-  for (const run of c.runs) endLeftRunning(run.records);
   for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
 });
 
@@ -121,7 +118,7 @@ function endLeftRunning(records: Rec[]): void {
 const url = (path: string) => JSON.stringify(pathToFileURL(join(repo, path)).href);
 
 const PRACTICE_STEPS = `import { After, Before, Given, Then, When } from "@cucumber/cucumber";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -161,8 +158,7 @@ async function begin(world, name, nextStage) {
   world.pbi1136Name = name;
   await awaitLeftRunning(at);
   const c = setUp(world, nextStage, true);
-  // #1232: the root's physical path, the directory under which this scenario's own git processes run.
-  write({ event: "repo", scenario: name, root: c.root, real: realpathSync(c.root), origin: c.origin, dir: c.dir, refs: branchesOf(c.origin, ["main", BRANCH]) });
+  write({ event: "repo", scenario: name, root: c.root, origin: c.origin, dir: c.dir, refs: branchesOf(c.origin, ["main", BRANCH]) });
 }
 
 // Room for awaitLeftRunning's wait, which can take the wait helper's whole 60 seconds, and the setup after it.
@@ -274,17 +270,13 @@ Given("the PBI 1136 practice scenario {string} sets up a scratch repo", SETUP_LI
 });
 
 When("the PBI 1136 practice scenario starts its git processes", { timeout: 60_000 }, async function () {
-  for (const args of practice(this.pbi1136Name).args) {
-    execFileSync("git", args, { cwd: this.pbi1232Scratch, encoding: "utf8" });
-    // Long enough that a process another scenario left running starts git while these steps run.
-    await sleep(1000);
-  }
+  for (const args of practice(this.pbi1136Name).args) execFileSync("git", args, { cwd: this.pbi1232Scratch, encoding: "utf8" });
 });
 
 Then("the PBI 1136 practice scenario's git processes are within its limit", function () {
   const end = Date.now();
   write({ event: "counted", scenario: this.pbi1136Name, at: end });
-  const window = { scenario: this.pbi1136Name, start: this.pbi1232Start, end, dirs: [realpathSync(this.pbi1232Scratch)] };
+  const window = { scenario: this.pbi1136Name, start: this.pbi1232Start, end };
   const counted = countedGitProcesses(parseGitLog(readFileSync(process.env.PBI1136_GIT_LOG, "utf8")), window);
   checkGitProcessLimit(this.pbi1136Name, counted, practice(this.pbi1136Name).limit);
 });
@@ -338,25 +330,13 @@ function cleanEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-/**
- * A stand-in `git` that writes a line to $PBI1136_GIT_LOG, then runs the real git. The line, as src/bdd/git-processes.ts
- * reads it, is the time it started, in milliseconds, the practice scenario that left running the process that started
- * it ($PBI1232_LEFT_RUNNING), the practice scenario it came from ($PBI1136_SCENARIO), "1" when another git process
- * started it, the directory it ran in, its physical path, and its arguments, split by \x1f. It runs the real git with $PBI1136_IN_GIT set, so a git process that
- * git itself starts through PATH, such as a newer git's background maintenance, is marked, and isn't counted (#1232).
- * The whole line goes in one write, so lines that git processes started at once write don't run into each other.
- * The milliseconds are cut from `%N`, since the `date` of Ubuntu 26.04, uutils 0.10.0, drops the leading zeros of `%3N`:
- * a process that started 4 ms into a second was logged at 421 ms, so it fell outside its scenario's window (#1232).
- */
+/** Writes the stand-in `git`, src/bdd/git-processes.ts's gitStandInScript, to `bin`, running the git now first on PATH. */
 function gitStandIn(bin: string): void {
   const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   assert.ok(real, "there's no git on PATH");
   mkdirSync(bin, { recursive: true });
   const file = join(bin, "git");
-  writeFileSync(
-    file,
-    `#!/bin/sh\nns="$(date +%s%N)"\nline="\${ns%??????}$(printf '\\037%s' "\${PBI1232_LEFT_RUNNING:-}" "\${PBI1136_SCENARIO:-}" "\${PBI1136_IN_GIT:+1}" "$(pwd -P)" "$@")"\nprintf '%s\\n' "$line" >> "$PBI1136_GIT_LOG"\nPBI1136_IN_GIT=1 exec ${JSON.stringify(real)} "$@"\n`,
-  );
+  writeFileSync(file, gitStandInScript(real));
   chmodSync(file, 0o755);
 }
 
@@ -391,10 +371,16 @@ export async function runInOneWorker(world: object, practices?: Practice[], runN
   env.PBI1136_GIT_LOG = gitLog;
   env.PBI1136_PRACTICES = practiceFile;
   env.PATH = `${bin}${delimiter}${env.PATH ?? ""}`;
-  const { status, out, report: text } = await nestedRun({ cwd: dir, paths: ["features/practice.feature"], env, timeoutMs: RUN_TIMEOUT_MS });
-  const records_ = readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
-  // A process a practice scenario left running has done its part once the run has ended.
-  endLeftRunning(records_);
+  const readRecords = () => readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
+  let result: Awaited<ReturnType<typeof nestedRun>>;
+  try {
+    result = await nestedRun({ cwd: dir, paths: ["features/practice.feature"], env, timeoutMs: RUN_TIMEOUT_MS });
+  } finally {
+    // A process a practice scenario left running has done its part once the run has ended, or failed to finish.
+    endLeftRunning(readRecords());
+  }
+  const { status, out, report: text } = result;
+  const records_ = readRecords();
   const run: Run = {
     status,
     out,
@@ -664,10 +650,7 @@ Then("{string}'s PR body holds {string}", function (name: string, text: string) 
 export function gitWindow(world: object, name: string, run: Run = lastRun(world)): GitWindow {
   const start = one<{ event: "start"; scenario: string; at: number }>(world, "start", name, run).at;
   const end = one<{ event: "counted"; scenario: string; at: number }>(world, "counted", name, run).at;
-  // #1232: a git process run in another practice scenario's copy of the starting repo is that scenario's work, left
-  // going, so it isn't counted. Git the engine runs anywhere else, such as a temporary worktree, still is.
-  const othersDirs = run.records.filter((r): r is RepoRec => r.event === "repo" && r.scenario !== name).map((r) => r.real);
-  return { scenario: name, start, end, othersDirs };
+  return { scenario: name, start, end };
 }
 
 /** The git processes #1136's check counts for `name`'s setup and the engine, in `run`. */

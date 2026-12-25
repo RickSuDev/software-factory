@@ -4989,9 +4989,15 @@ Feature: Export invoices to CSV
 
     The test servers the nested run's scenarios left running are stopped once its coordinator has ended.
 
-    A worker the kernel kills at the cell's memory cap used to leave its coordinator running for good,
+    Without it, a coordinator that never ended would hold its step until the nested run's own time limit,
 
-    so the cell's run hung until its command timeout with nothing to say which nested run it waited on.
+    with nothing to say which nested run it waited on.
+
+    PBI 396's step also gives its nested run a time limit under both its own step limit and the idle window of `npm run bdd`'s watchdog,
+
+    and fails naming the nested run when that limit kills it, since worker threads that block never exit and so never start the coordinator time limit.
+
+    Why a coordinator outlived its workers in a cell isn't known yet: a worker is a thread of the coordinator, so the kernel can't kill one alone.
 
     The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
 

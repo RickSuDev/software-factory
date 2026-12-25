@@ -26,13 +26,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inNestedSlot } from "../../features/support/nested-runs.ts";
-import { PROBE_FD } from "./nested-run-probe.ts";
 import { running } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
 import { descendants } from "./watchdog.ts";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 
 const PROBE = fileURLToPath(new URL("./nested-run-probe.ts", import.meta.url));
+
+/** The fd the probe writes its lines to. It must match PROBE_FD in nested-run-probe.ts, which isn't imported here, since
+ * loading it would install its hook in whatever process loads this file. */
+const PROBE_FD = 3;
 
 /** What to run, and where. */
 export type NestedRunOptions = {
@@ -96,6 +99,18 @@ export function describeRun(options: Pick<NestedRunOptions, "paths" | "args">): 
   const at = args.lastIndexOf("--tags");
   const tags = at >= 0 && at + 1 < args.length ? ` with --tags "${args[at + 1]}"` : "";
   return `the nested cucumber run of ${options.paths.join(" ")}${tags}`;
+}
+
+/**
+ * The failure of a nested run its own time limit killed, `timeoutMs`, naming it as describeRun does. A caller that
+ * checks a run's `stopped` throws it, since worker threads that block never exit, so the coordinator time limit never
+ * starts for them, and only the run's own time limit ends it.
+ */
+export function stoppedAtLimit(options: Pick<NestedRunOptions, "paths" | "args">, result: NestedRun, timeoutMs: number): NestedRunUnfinished {
+  return new NestedRunUnfinished(
+    `${describeRun(options)} didn't finish: it was still running after ${seconds(timeoutMs)}, its time limit, so it was killed with every process under it. What it printed:\n${result.out.slice(-4_000)}`,
+    result,
+  );
 }
 
 const seconds = (ms: number) => `${Number((ms / 1_000).toFixed(3))} seconds`;
@@ -300,6 +315,8 @@ function coordinate(options: NestedRunOptions, stepFiles: string[], env: NodeJS.
       if (m.workerExited !== undefined) workers.delete(m.workerExited);
       if (started > 0 && workers.size === 0 && coordinatorTimer === undefined && !unfinished && !stopped) {
         coordinatorTimer = setTimeout(() => {
+          // "close" waits for every process holding the run's pipes; a coordinator that already exited isn't unfinished.
+          if (child.exitCode !== null || child.signalCode !== null) return;
           unfinished = true;
           killAll();
         }, limitMs);

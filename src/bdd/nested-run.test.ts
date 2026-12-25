@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
-import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, nestedArgs, nestedRun, NestedRunUnfinished, WITHOUT_HELPER } from "./nested-run.ts";
+import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, nestedArgs, nestedRun, NestedRunUnfinished, stoppedAtLimit, WITHOUT_HELPER } from "./nested-run.ts";
 import { running } from "./scenario-processes.ts";
 import { REGISTRY_ENV } from "../store/test-db-registry.ts";
 
@@ -84,6 +84,50 @@ test("the processes the coordinator started are killed with it", async () => {
   assert.ok(pid > 0, error.result.out);
   for (let i = 0; i < 40 && running(pid); i++) await new Promise((r) => setTimeout(r, 50));
   assert.equal(running(pid), false, `the coordinator's child ${pid} is still running`);
+});
+
+/** A stand-in whose own body is `source`, written to a file of its own. */
+function stand(source: string): string {
+  const file = join(scratch, `bin-${Math.random().toString(36).slice(2)}.mjs`);
+  writeFileSync(file, source);
+  return file;
+}
+
+test("a worker's exit is seen even when cucumber-js's own exit listener, added first, blocks the coordinator", async () => {
+  NESTED_RUN_LIMITS.coordinatorMs = 300;
+  const bin = stand(`
+import { Worker } from "node:worker_threads";
+new Worker("", { eval: true }).on("exit", () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); });
+`);
+  const began = Date.now();
+  const error = await nestedRun({ bin, cwd: scratch, paths: ["a.feature"], slot: false, timeoutMs: 15_000 }).catch((e: unknown) => e);
+  assert.ok(error instanceof NestedRunUnfinished, String(error));
+  assert.ok(Date.now() - began < 10_000, "the run lasted until its own time limit");
+});
+
+test("a coordinator that has exited isn't reported as still running while a process it left holds its output", async () => {
+  NESTED_RUN_LIMITS.coordinatorMs = 300;
+  const bin = stand(`
+import { Worker } from "node:worker_threads";
+import { spawn } from "node:child_process";
+spawn("sleep", ["2"], { stdio: ["ignore", "inherit", "inherit"], detached: true }).unref();
+new Worker("", { eval: true }).on("exit", () => setImmediate(() => process.exit(0)));
+`);
+  const r = await nestedRun({ bin, cwd: scratch, paths: ["a.feature"], slot: false });
+  assert.equal(r.status, 0);
+});
+
+test("worker threads that block never start the coordinator time limit; the run's own limit stops it, and its failure names it", async () => {
+  NESTED_RUN_LIMITS.coordinatorMs = 100;
+  const bin = stand(`
+import { Worker } from "node:worker_threads";
+for (let i = 0; i < 2; i++) new Worker("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)", { eval: true });
+`);
+  const options = { bin, cwd: scratch, paths: ["b.feature"], args: ["--tags", "not @local"], slot: false, timeoutMs: 800 };
+  const r = await nestedRun(options);
+  assert.equal(r.stopped, true);
+  const error = stoppedAtLimit(options, r, options.timeoutMs);
+  assert.match(error.message, /the nested cucumber run of b\.feature with --tags "not @local" didn't finish: it was still running after 0\.8 seconds/);
 });
 
 test("a coordinator that starts no worker has no time limit", async () => {

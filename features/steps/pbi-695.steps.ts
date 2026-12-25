@@ -259,8 +259,8 @@ function practice(world: object, name = ""): Practice {
   let p = c.practices.get(name);
   if (!p && name === "") {
     // PBI 390's step, or PBI 649's for one whose scenarios block forever, made the practice suite. This file runs a
-    // suite of as many scenarios, each passing or blocking forever as theirs do. Workers killed in a cell left their
-    // coordinator running, so a suite whose scenarios block has its coordinator keep running once its workers have exited.
+    // suite of as many scenarios, each passing or blocking forever as theirs do. A suite whose scenarios block has its
+    // coordinator keep running once its workers have exited, the case the coordinator time limit guards against.
     const given = p390(world).practice?.features.flatMap((f) => f.scenarios) ?? [];
     assert.ok(given.length > 0, "no practice suite was given");
     const blocks = given.every((x) => (x as { kind?: string }).kind === "block");

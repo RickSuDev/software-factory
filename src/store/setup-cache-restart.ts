@@ -53,11 +53,9 @@ export async function restartTest(d: RestartTestDeps): Promise<void> {
   const first = world("aaa111", firstStore, async (v) => void onHost.add(v));
   // The poll doesn't wait for the fill, nor for its record, which a busy database may take a while to write, so the test
   // waits for the record. The wait's limit counts from the start of the test, so it runs out even while the poll's own
-  // database calls are still under way.
+  // database calls are still under way: Promise.all rejects as soon as the wait does, even while the poll never returns.
   const wait = waitFor("the first worker's fill was recorded", () => recorded, d.clock ? { clock: d.clock } : {});
-  wait.catch(() => {});
-  await first.poll();
-  await wait;
+  await Promise.all([first.poll(), wait]);
   // main moved on with no lockfile change, and the worker restarts.
   let filled = false;
   const second = world("bbb222", (d.secondStore ?? ((s) => s))(pgCacheStore(d.pool)), async () => { filled = true; });

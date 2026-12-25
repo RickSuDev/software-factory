@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import type pg from "pg";
 import { fakeClock } from "../clock.ts";
 import { LEAST_LIMIT_MS } from "../testing/wait.ts";
 import type { CacheStore } from "../worker/setup-cache.ts";
@@ -54,4 +55,14 @@ describe("the setup_cache table (#1076)", dbTest, () => {
     assert.match(error.message, /waiting until the first worker's fill was recorded/);
     assert.equal(started, false, "the second worker started");
   });
+});
+
+test("the restart test fails once its wait runs out, even while the first poll waits on the database (#1243)", async () => {
+  const clock = fakeClock(new Date("2026-12-25T00:00:00Z"));
+  // The first worker's store never answers, as on a stuck database, so its poll never returns.
+  const run = restartTest({ pool: {} as pg.Pool, clock, firstStore: (s) => ({ ...s, all: () => new Promise(() => {}), get: () => new Promise(() => {}) }) });
+  const outcome = run.then(() => "passed", (e: Error) => e.message);
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  await clock.advance(LEAST_LIMIT_MS + 1000);
+  assert.equal(await outcome, "timed out after 60 seconds waiting until the first worker's fill was recorded");
 });

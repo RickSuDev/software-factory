@@ -222,31 +222,112 @@ describe("sh's time limit (PBI 399)", () => {
     assert.deepEqual(r, { code: 3, out: "out\nerr\n", all: "out\nerr\n", stopped: false });
   });
 
-  test("a command still running at its limit is stopped, with what it printed by then", async () => {
-    const t = Date.now();
-    const r = await sh("echo working; sleep 30", cwd, 300);
-    assert.equal(r.stopped, true);
-    assert.notEqual(r.code, 0);
-    assert.equal(r.all, "working\n");
-    assert.ok(Date.now() - t < 10_000, "sh waited for the command instead of stopping it");
+  // #1210: these tests check what sh did, not how long it took. The limit runs on node:test's fake setTimeout, which
+  // the test moves to the limit, and process.kill is watched, so a stop shows as the kill sh sent. A process a command
+  // left running is held open by the test until it has seen sh's result. A wait for something real to happen, a file a
+  // command writes or a process going, ends as soon as it happens and gives up only after 60 seconds.
+
+  /** Waits on the real clock, setInterval's, which no test here fakes, until `ok` holds, giving up after 60 seconds. */
+  async function until(ok: () => boolean, what: string): Promise<void> {
+    const end = performance.now() + 60_000;
+    while (!ok()) {
+      if (performance.now() > end) assert.fail(`${what}, after 60 seconds`);
+      await new Promise<void>((r) => {
+        const t = setInterval(() => (clearInterval(t), r()), 10);
+      });
+    }
+  }
+
+  const pidIn = (file: string) => (existsSync(file) ? Number(readFileSync(file, "utf8").trim()) || undefined : undefined);
+  const running = (pid: number) => {
+    try {
+      return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    } catch {
+      return false;
+    }
+  };
+  const killGroup = (pid: number | undefined) => {
+    try {
+      if (pid !== undefined) process.kill(-pid, "SIGKILL");
+    } catch {
+      // Gone.
+    }
+  };
+
+  /** The signals sh sent through process.kill while `fn` ran, each as [pid, signal], with setTimeout faked. */
+  async function watched(fn: (kills: () => [number, string][]) => Promise<void>): Promise<void> {
+    const kill = mock.method(process, "kill");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await fn(() => kill.mock.calls.map((c) => [Number(c.arguments[0]), String(c.arguments[1])]));
+    } finally {
+      mock.timers.reset();
+      kill.mock.restore();
+    }
+  }
+
+  test("a command still running at its limit is stopped when the clock reaches the limit, with what it printed by then", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-limit-"));
+    const pidFile = join(dir, "pid");
+    let pid: number | undefined;
+    try {
+      await watched(async (kills) => {
+        const r = sh(`echo working; echo $$ > "${pidFile}"; sleep 30`, cwd, 300);
+        await until(() => (pid = pidIn(pidFile)) !== undefined, "the command never started");
+        mock.timers.tick(299);
+        assert.deepEqual(kills().filter(([p]) => Math.abs(p) === pid), [], "sh stopped the command before the clock reached its limit");
+        mock.timers.tick(1);
+        assert.ok(kills().some(([p, s]) => Math.abs(p) === pid && s === "SIGTERM"), "sh didn't stop the command when the clock reached its limit");
+        const res = await r;
+        assert.equal(res.stopped, true);
+        assert.notEqual(res.code, 0);
+        assert.equal(res.all, "working\n");
+      });
+    } finally {
+      killGroup(pid);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  test("the stop reaches what the command started, so a child holding its output doesn't keep it waiting", async () => {
-    const t = Date.now();
-    const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 300);
-    assert.equal(r.stopped, true);
-    assert.ok(Date.now() - t < 10_000, "sh waited for the command's children");
+  test("the stop reaches what the command started, its whole process group, so a child holding its output doesn't keep it waiting", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-group-"));
+    const pidFile = join(dir, "pid");
+    const childFile = join(dir, "child");
+    let pid: number | undefined;
+    try {
+      await watched(async (kills) => {
+        const r = sh(`sh -c 'sleep 30' & echo $! > "${childFile}"; echo $$ > "${pidFile}"; sleep 30`, cwd, 300);
+        await until(() => (pid = pidIn(pidFile)) !== undefined, "the command never started");
+        mock.timers.tick(300);
+        assert.ok(kills().some(([p, s]) => p === -pid! && s === "SIGTERM"), `sh's stop went to ${JSON.stringify(kills())}, not to the command's process group -${pid}`);
+        const res = await r;
+        assert.equal(res.stopped, true);
+        const child = pidIn(childFile)!;
+        await until(() => !running(child), "the command's child was still running after sh's stop");
+      });
+    } finally {
+      killGroup(pid);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a command ends when its shell exits, though a process it left running still holds its output (PBI 503)", async () => {
-    const t = Date.now();
-    const r = await sh("echo begun; (trap '' TERM; while :; do echo still here; sleep 0.1; done) & echo ended", cwd, 60_000);
-    assert.equal(r.code, 0);
-    assert.equal(r.stopped, false);
-    assert.match(r.all, /^begun$/m);
-    assert.match(r.all, /^ended$/m);
-    assert.ok(Date.now() - t < 10_000, "sh waited for the process the command left running");
-    stopLeftovers();
+    const dir = mkdtempSync(join(tmpdir(), "sh-left-"));
+    const leftFile = join(dir, "left");
+    try {
+      const r = await sh(`echo begun; (trap '' TERM; while :; do echo still here; sleep 0.1; done) & echo $! > "${leftFile}"; echo ended`, cwd, 60_000);
+      // The process the command left running never ends by itself: it is still running now that sh has given its result.
+      const left = pidIn(leftFile);
+      assert.ok(left !== undefined, "the command left no process running");
+      assert.equal(running(left), true, "sh gave its result only once the process the command left running had ended");
+      assert.equal(r.code, 0);
+      assert.equal(r.stopped, false);
+      assert.match(r.all, /^begun$/m);
+      assert.match(r.all, /^ended$/m);
+    } finally {
+      stopLeftovers();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", async () => {
@@ -268,14 +349,25 @@ describe("sh's time limit (PBI 399)", () => {
     assert.equal(alive(), false, "the SIGKILL after the grace never reached the command's group");
   });
 
-  test("a command whose signal aborts is stopped, its children too, and isn't counted stopped at its limit (PBI 437)", async () => {
-    const t = Date.now();
-    const ac = new AbortController();
-    setTimeout(() => ac.abort(), 200);
-    const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 60_000, ac.signal);
-    assert.equal(r.stopped, false);
-    assert.notEqual(r.code, 0);
-    assert.ok(Date.now() - t < 10_000, "sh kept running after its signal aborted");
+  test("a command whose signal aborts is stopped as the signal aborts, its whole group, and isn't counted stopped at its limit (PBI 437)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-abort-"));
+    const pidFile = join(dir, "pid");
+    let pid: number | undefined;
+    try {
+      await watched(async (kills) => {
+        const ac = new AbortController();
+        const r = sh(`echo $$ > "${pidFile}"; sh -c 'sleep 30' & sleep 30`, cwd, 60_000, ac.signal);
+        await until(() => (pid = pidIn(pidFile)) !== undefined, "the command never started");
+        ac.abort();
+        assert.ok(kills().some(([p, s]) => p === -pid! && s === "SIGTERM"), `sh's stop on the abort went to ${JSON.stringify(kills())}, not to the command's process group -${pid}`);
+        const res = await r;
+        assert.equal(res.stopped, false);
+        assert.notEqual(res.code, 0);
+      });
+    } finally {
+      killGroup(pid);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -24,6 +24,9 @@ const WRONG_SECRET = "not-the-webhook-secret";
 const ABOUT_MS = 5_000;
 /** How near the browser must get an event to the moment the API sent it. */
 const PROMPT_MS = 2_000;
+/** How long, in real time, a step waits for the API's stream to close before it gives up (#1210). */
+const CLOSE_WAIT_MS = 90_000;
+const closeWait = { timeout: CLOSE_WAIT_MS + 30_000 };
 
 type Delivery = { body: Buffer; headers: Record<string, string> };
 
@@ -460,13 +463,16 @@ Then("the API's stream to the BFF was still open after {int} seconds", function 
   assert.ok(open >= secs * 1000, `the API's stream to the BFF closed after ${(open / 1000).toFixed(1)} seconds, by the ${a.closedBy}`);
 });
 
-Then("the API's stream to the BFF closes within {int} seconds of the browser closing its own", long, async function (secs: number) {
+// #1210: the API holds the stream open until its caller leaves, so the stream closing at all, by its caller, shows the
+// BFF closed it. The step waits for that however long it takes in real time, and gives up only after CLOSE_WAIT_MS.
+Then("the API's stream to the BFF closes once the browser has closed its own, though the API would hold it open", closeWait, async function () {
   const s = eventStream(this);
   assert.ok(s.closedAt, "alice's browser didn't close its stream");
+  assert.equal(apiPlan(this).endAfterMs, undefined, "the API was told to end the stream itself");
   const a = apiStream(this);
-  while (a.closedAt === undefined && Date.now() < s.closedAt + secs * 1000 + 500) await sleep(100);
-  assert.ok(a.closedAt !== undefined, `the API's stream to the BFF was still open ${secs} seconds after the browser closed its own`);
-  const gap = a.closedAt - s.closedAt;
-  assert.ok(gap >= 0, `the API's stream to the BFF closed ${(-gap / 1000).toFixed(1)} seconds before the browser closed its own, by the ${a.closedBy}`);
-  assert.ok(gap <= secs * 1000, `the API's stream to the BFF closed ${(gap / 1000).toFixed(1)} seconds after the browser closed its own`);
+  const giveUp = Date.now() + CLOSE_WAIT_MS;
+  while (a.closedAt === undefined && Date.now() <= giveUp) await sleep(100);
+  assert.ok(a.closedAt !== undefined, `the API's stream to the BFF was still open when the wait gave up, ${CLOSE_WAIT_MS / 1000} seconds after the browser closed its own`);
+  assert.equal(a.closedBy, "caller", `the API's stream to the BFF was closed by the ${a.closedBy}, not by its caller, the BFF`);
+  assert.ok(a.closedAt >= s.closedAt, `the API's stream to the BFF closed ${((s.closedAt - a.closedAt) / 1000).toFixed(1)} seconds before the browser closed its own`);
 });

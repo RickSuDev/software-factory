@@ -49,11 +49,14 @@ export const DEFAULT_START = "2026-01-01T00:00:00Z";
 const SINGLE = "the worker";
 const TRY = /pg_try_advisory_lock/i;
 const TOOK = /took the (worker )?lock/i;
+/** How long a wait for an outcome waits before it gives up (#1210): it ends as soon as the outcome happens. */
+const OUTCOME_MS = 60_000;
 /** The suite's own runs, in @ac-5, can take many minutes. */
 const SUITE = { timeout: 60 * 60_000 };
 
 type Conn = { queries: string[]; requests: number; ready: number; closed: boolean };
-export type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boardId?: string; firstTickAt?: number };
+/** `tickRead` brackets the worker's first tick on the real clock: a reading before it started and one once it had run. */
+export type W = Worker157 & { tag: string; conns: Conn[]; clock?: FakeClock; boardId?: string; tickRead?: { from: number; to: number } };
 
 /** `stepTimes` holds each of the scenario's steps, by its text, with its status and how long it took (PBI 944). */
 export type StepTime = { text: string; status: string; ms: number };
@@ -86,7 +89,7 @@ async function within(ms: number, ok: () => boolean | Promise<boolean>): Promise
   return true;
 }
 
-async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
+async function until(what: string, ok: () => boolean | Promise<boolean>, ms = OUTCOME_MS): Promise<void> {
   assert.ok(await within(ms, ok), `timed out waiting until ${what}`);
 }
 
@@ -310,10 +313,10 @@ export function started(world: object, w: W): void {
 /**
  * Waits, with no timed wait, until the worker's work has finished: no client of its pool is out or awaited, no
  * connection of its waits on a reply, and nothing it counts has moved for many turns of the event loop. Fails with what
- * was still busy when the worker hasn't settled within 10 real seconds.
+ * was still busy when the worker hasn't settled after OUTCOME_MS.
  */
 export async function settle(w: W): Promise<void> {
-  const end = Date.now() + 10_000;
+  const end = Date.now() + OUTCOME_MS;
   let calm = 0;
   let last = "";
   let still: string[] = [];
@@ -358,15 +361,17 @@ async function firstRun(w: W, job: Job): Promise<void> {
     await w.clock?.advance(1_000);
     await settle(w);
   }
-  await until(`${SINGLE} runs its ${job}`, () => count(w, job) >= 1, 15_000);
+  await until(`${SINGLE} runs its ${job}`, () => count(w, job) >= 1);
 }
 
 /** Starts the single worker on `clock` and waits for its first tick. */
 async function startTicked(world: object, clock: FakeClock | undefined, intervals: Start["intervals"] = {}): Promise<W> {
+  // The first tick runs as the worker starts, so the real clock's reading before the start comes before the tick's.
+  const from = Date.now();
   const w = await start(world, { name: SINGLE, clock, intervals });
   if (w.running) {
     await until(`${SINGLE} ticks`, () => count(w, "scheduler tick") >= 1);
-    w.firstTickAt ??= Date.now();
+    w.tickRead ??= { from, to: Date.now() };
   }
   return w;
 }
@@ -457,7 +462,7 @@ Given("a worker on a fake clock, with a {int}-second tick and its default outbox
 
 Given("a second worker on a fake clock, with its default intervals, has started beside it and is standing by", long, async function () {
   const w = await start(this, { name: "second", clock: await fakeClock(DEFAULT_START) });
-  if (w.running) await until("the second worker says it is standing by", () => standingBy(w), 10_000);
+  if (w.running) await until("the second worker says it is standing by", () => standingBy(w));
 });
 
 // ---- When ----
@@ -469,7 +474,7 @@ When("a worker given no clock and no intervals starts and ticks once", long, asy
 
 When("a second worker given no clock and no intervals starts beside it", long, async function () {
   const w = await start(this, { name: "second" });
-  if (w.running) await within(10_000, () => standingBy(w));
+  if (w.running) await within(OUTCOME_MS, () => standingBy(w));
 });
 
 When("the worker settles with the fake clock standing still", long, async function () {
@@ -548,41 +553,49 @@ Then("the second worker launched a cell for item {string}", function (name: stri
   assert.ok(w.launched.includes(id), `the second worker didn't launch item ${name}'s cell`);
 });
 
-async function tookLock(world: object, deadline: number): Promise<void> {
-  const w = second(world);
-  started(world, w);
-  const ok = await within(Math.max(deadline - Date.now(), 0), () => w.log.lines.some((l) => TOOK.test(l)));
-  assert.ok(ok, `the second worker's log doesn't say it took the lock: ${JSON.stringify(w.log.lines)}`);
+/** The time `w`'s fake clock reads, or undefined when it runs on none. */
+const clockAt = (w: W) => w.clock?.now().getTime();
+
+/** Fails unless `w`'s fake clock reads `at`, the time it read as the step began. */
+function stoodStill(w: W, label: string, at: number | undefined): void {
+  assert.ok(w.clock, `${label} runs on no fake clock`);
+  assert.equal(clockAt(w), at, `${label}'s fake clock moved on from ${iso(at)} to ${iso(clockAt(w))} while the step waited`);
 }
 
-Then("within {int} real seconds of the first worker stopping, the second worker's log records that it took the lock", long, async function (s: number) {
-  const at = w157(this).stoppedAt;
-  assert.ok(at !== undefined, "the first worker never stopped");
-  await tookLock(this, at + s * 1_000);
+/**
+ * Waits for the second worker's log to say it took the lock, with no move of its fake clock (#1210): the move the step
+ * before made is what let it, however long the machine takes to show it.
+ */
+async function tookLock(world: object): Promise<void> {
+  const w = second(world);
+  started(world, w);
+  const at = clockAt(w);
+  const ok = await within(OUTCOME_MS, () => w.log.lines.some((l) => TOOK.test(l)));
+  assert.ok(ok, `the second worker's log doesn't say it took the lock: ${JSON.stringify(w.log.lines)}`);
+  stoodStill(w, "the second worker", at);
+}
+
+Then("the second worker's log records that it took the lock, with its fake clock moved no further on", long, async function () {
+  await tookLock(this);
 });
 
-Then("within {int} real seconds the second worker's log records that it took the lock", long, async function (s: number) {
-  await tookLock(this, Date.now() + s * 1_000);
-});
-
-Then("within {int} real seconds the worker exits with an error saying it lost the worker lock", long, async function (s: number) {
-  const w = single(this);
-  started(this, w);
-  const c157 = w157(this);
+/** Waits for `w` to exit once its lock connection closed, with its fake clock standing still all the while (#1210). */
+async function exitsStill(world: object, w: W, label: string, message: RegExp): Promise<void> {
+  started(world, w);
+  const c157 = w157(world);
   if (c157.noLock) assert.fail(c157.noLock);
-  const deadline = (c157.stoppedAt ?? Date.now()) + s * 1_000;
-  assert.ok(await within(Math.max(deadline - Date.now(), 0), () => w.exit !== undefined), "the worker kept running after its lock connection closed");
-  assert.match(String((w.exit!.error as Error | undefined)?.message), /lost the worker lock/);
+  const at = clockAt(w);
+  assert.ok(await within(OUTCOME_MS, () => w.exit !== undefined), `${label} kept running after its lock connection closed`);
+  assert.match(String((w.exit!.error as Error | undefined)?.message), message);
+  stoodStill(w, label, at);
+}
+
+Then("the worker exits with an error saying it lost the worker lock, with its fake clock still standing still", long, async function () {
+  await exitsStill(this, single(this), SINGLE, /lost the worker lock/);
 });
 
-Then("within {int} real seconds the second worker exits with an error saying its lock connection closed while it stood by", long, async function (s: number) {
-  const w = second(this);
-  started(this, w);
-  const c157 = w157(this);
-  if (c157.noLock) assert.fail(c157.noLock);
-  const deadline = (c157.stoppedAt ?? Date.now()) + s * 1_000;
-  assert.ok(await within(Math.max(deadline - Date.now(), 0), () => w.exit !== undefined), "the second worker kept running after its lock connection closed");
-  assert.match(String((w.exit!.error as Error | undefined)?.message), /lock connection closed while it stood by/);
+Then("the second worker exits with an error saying its lock connection closed while it stood by, with its fake clock still standing still", long, async function () {
+  await exitsStill(this, second(this), "the second worker", /lock connection closed while it stood by/);
 });
 
 Then("the heartbeat shows {string}", long, async function (at: string) {
@@ -592,13 +605,15 @@ Then("the heartbeat shows {string}", long, async function (at: string) {
   assert.equal(iso(rows[0]), new Date(at).toISOString());
 });
 
-Then("the heartbeat shows a time within {int} seconds of the real time of the worker's tick", long, async function (s: number) {
+Then("the heartbeat shows a time the real clock read during the worker's tick", long, async function () {
   const w = single(this);
   started(this, w);
   const rows = await heartbeats();
   assert.equal(rows.length, 1, `the factory has ${rows.length} worker heartbeats, not one`);
-  assert.ok(w.firstTickAt !== undefined, "the worker never ticked");
-  assert.ok(Math.abs(rows[0] - w.firstTickAt) <= s * 1_000, `the heartbeat shows ${iso(rows[0])}, and the worker ticked at ${iso(w.firstTickAt)}`);
+  const read = w.tickRead;
+  assert.ok(read, "the worker never ticked");
+  assert.ok(rows[0] >= read.from && rows[0] <= read.to,
+    `the heartbeat shows ${iso(rows[0])}, and the real clock read ${iso(read.from)} before the worker's tick and ${iso(read.to)} once it had run`);
 });
 
 Then("the ticks after the first started at {int}-second steps from {string} to {string}", long, async function (s: number, from: string, to: string) {
@@ -642,7 +657,7 @@ Then("the second worker has asked the real clock for a lock retry timer of {int}
 Then("the second worker's log records that another worker holds the lock and it tries again every {int} seconds", long, async function (s: number) {
   const w = second(this);
   started(this, w);
-  const ok = await within(5_000, () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && new RegExp(`tries again every ${s} seconds`, "i").test(l)));
+  const ok = await within(OUTCOME_MS, () => w.log.lines.some((l) => /another worker holds the (worker )?lock/i.test(l) && new RegExp(`tries again every ${s} seconds`, "i").test(l)));
   assert.ok(ok, `the second worker's log says nothing of trying again every ${s} seconds: ${JSON.stringify(w.log.lines)}`);
 });
 
@@ -740,7 +755,7 @@ When("the owner runs PBI {int}'s scenario {string}", SUITE, async function (pbi:
   // One scenario runs with --parallel 0, so with no worker threads. With the default four, PBI 283's outline had four
   // nested runs at once, each loading the whole suite four times over, and in a cell's 4 GiB the kernel killed one. A
   // nested run that loses a worker never ends, so the suite never finished in a cell.
-  await runSuite(this, featureFiles(pbi), ["--parallel", "0", "--name", `^${escape(now)}$`], false);
+  await runSuite(this, featureFiles(pbi), ["--parallel", "0", "--name", `^${escape(now)}$`], true);
 });
 
 When("the owner runs every scenario of PBI {int} and PBI {int} not tagged @local", SUITE, async function (a: number, b: number) {
@@ -765,10 +780,17 @@ Then("the scenario passes", function () {
   assert.deepEqual(bad, [], `the scenario didn't pass: ${tail(s)}`);
 });
 
-Then("its steps took less than {int} real seconds in all", function (n: number) {
+/** The real timers the factory's code set in the run's processes, as PBI396_REAL_TIMERS recorded them. */
+function realTimersSet(s: Suite): string[] {
+  const lines = (s.timers ?? []).map((l) => JSON.parse(l) as { installed?: number; kind?: string; ms?: number; caller?: string });
+  assert.ok(lines.some((l) => l.installed), "the run's processes never installed the real timer spy");
+  return [...new Set(lines.filter((l) => l.kind).map((l) => `${l.kind}(${l.ms} ms) from ${l.caller}`))];
+}
+
+Then("none of its workers set a timer on the real clock", function () {
   const s = suiteOf(this);
-  assert.equal(s.cases.length, 1, `${s.cases.length} scenarios ran, not one`);
-  assert.ok(s.cases[0].stepMs < n * 1_000, `its steps took ${(s.cases[0].stepMs / 1_000).toFixed(1)} real seconds`);
+  assert.equal(new Set(s.cases.map((k) => k.name)).size, 1, `${s.cases.length} scenarios ran, not one`);
+  assert.deepEqual(realTimersSet(s), [], "the scenario's workers set timers on the real clock");
 });
 
 Then("every scenario passes", function () {
@@ -787,11 +809,7 @@ Then("no scenario was skipped or left undefined", function () {
 });
 
 Then("every worker their steps started in the test's own process was started on a fake clock", function () {
-  const s = suiteOf(this);
-  const lines = (s.timers ?? []).map((l) => JSON.parse(l) as { installed?: number; kind?: string; ms?: number; caller?: string });
-  assert.ok(lines.some((l) => l.installed), "the run's processes never installed the real timer spy");
-  const real = lines.filter((l) => l.kind).map((l) => `${l.kind}(${l.ms} ms) from ${l.caller}`);
-  assert.deepEqual([...new Set(real)], [], "the factory's code set timers on the real clock in the test's own process");
+  assert.deepEqual(realTimersSet(suiteOf(this)), [], "the factory's code set timers on the real clock in the test's own process");
 });
 
 Then("the feature file of PBI {int} is the same as on main before this item", function (pbi: number) {

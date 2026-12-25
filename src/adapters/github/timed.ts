@@ -11,6 +11,9 @@ import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
 /** How long one request to GitHub may take before it's dropped as GitHub failing; well under the cell's 90 seconds. */
 export const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
 
+/** The line the worker prints as it starts, naming the limit each GitHub request gives up at (#1210). */
+export const GITHUB_REQUEST_LIMIT_LINE = `github: each request gives up at its own ${GITHUB_REQUEST_TIMEOUT_MS} ms limit, on the clock timedOctokit is built with`;
+
 /** Statuses whose Response can't carry a body, not even an empty one. */
 const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 
@@ -43,7 +46,16 @@ export const GITHUB_ETAG_CACHE = etagCache();
  * reads ask again with the ETag of the answer GITHUB_ETAG_CACHE remembers for the same token, URL and Accept header
  * (#1106).
  */
-export const TimedOctokit = Octokit.defaults({ request: { fetch: etagFetch(GITHUB_ETAG_CACHE, timedFetch(GITHUB_REQUEST_TIMEOUT_MS)) } });
+export const TimedOctokit = timedOctokit();
+
+/**
+ * #1210: Octokit as TimedOctokit builds it, with the limit's signal made by `timeout`, AbortSignal.timeout by default, so
+ * a test runs the factory's own limit on a clock it moves, and its requests sent through `base`, `fetch` by default, so
+ * the test sees when an answer's headers arrive.
+ */
+export function timedOctokit(timeout?: (ms: number) => AbortSignal, base: typeof fetch = fetch) {
+  return Octokit.defaults({ request: { fetch: etagFetch(GITHUB_ETAG_CACHE, timedFetch(GITHUB_REQUEST_TIMEOUT_MS, base, timeout)) } });
+}
 
 /**
  * #1106: Octokit with the time limit whose plain reads ask again with the ETag of the answer `cache` remembers for the

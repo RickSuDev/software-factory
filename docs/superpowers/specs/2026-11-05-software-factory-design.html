@@ -4806,6 +4806,20 @@ Feature: Export invoices to CSV
 
     Files that held such checks before the guard are on its allowlist, each with its count, so none can gain another.
 
+    The scenarios and unit tests the guard first found show the same behaviour without a limit on real time (#1210):
+
+    a limit the code sets is shown on a fake clock the test moves, giving up when that clock reaches it;
+
+    things that must run at the same time are each held open until all have started;
+
+    something that must not wait for a thing left behind is checked while that thing is still open;
+
+    and something that must not cost much real time is shown by a count of the clock's moves or the timers fired.
+
+    A wait for an outcome ends as soon as the outcome happens and gives up only after 60 seconds or more,
+
+    and the guard's allowlist no longer names those files.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,

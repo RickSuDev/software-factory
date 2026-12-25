@@ -1514,6 +1514,10 @@ stateDiagram-v2
 
     an open blocker or the readiness gate (PBI 320).
 
+    The bug item of a red main passes the readiness gate without a judge while its body is as the factory wrote it,
+
+    as Red main in §10 describes.
+
     <span class="tag call">My call</span></li>
 
     <li><b>Coming back.</b>
@@ -9211,15 +9215,37 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
-    Its acceptance criteria ask for each failed check,
+    Its acceptance criteria are Given/When/Then lines,
 
-    and each failing test its log names,
+    one for each failed check:
 
-    to pass on every run,
+    given what made the check and the failing tests its log names fail on the merge commit,
 
-    so the same cause can't break <code>main</code> again,
+    when it happens again,
 
-    and say that a CI run passing on a re-run doesn't meet them (#1058).
+    then they pass,
+
+    so the same cause can't break <code>main</code> again.
+
+    No criterion asks for anything to pass "on every run" (#1185).
+
+    A line under the criteria says that a CI run passing on a re-run doesn't meet them,
+
+    so the same cause can't break <code>main</code> again (#1058).
+
+    While the item's body is still the one the factory filed,
+
+    the readiness gate passes it without asking the judge,
+
+    so the factory can start on the fix by itself.
+
+    Once a person edits the body,
+
+    the judge reads it like any other item.
+
+    An issue a person files with the same body isn't the break's bug item,
+
+    so the judge reads that too (#1185).
 
     The scheduler claims it before anything else in the queue,
 

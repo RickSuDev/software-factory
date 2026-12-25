@@ -7361,13 +7361,23 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     the failing tests under "Failing tests",
     a line of its own that starts "Implements:" and names the spec's §10 "Red main" rule,
     so the readiness gate finds the spec section it implements (PBI 354),
-    and acceptance criteria that ask for each failed check,
-    and each failing test it lists,
-    to pass on every run,
-    so the same cause can't break main again,
-    and say a CI run passing on a re-run doesn't meet them (#1058).
+    one Given/When/Then acceptance criterion for each failed check,
+    naming the check in backticks, the merge commit and the failing tests it lists:
+    given what made them fail on that commit, when it happens again, then they pass,
+    with no criterion saying "on every run" (#1185),
+    and a line under them that says a CI run passing on a re-run doesn't meet them,
+    so the same cause can't break main again (#1058).
+    `fileBugItems` keeps the body it filed in `main_break.bug_body`.
     The poller takes it in like any item,
     and the tick sets `bug_item_id` once it does.
+    The poller's readiness step passes `filedForRedMain` to `gate`
+    when the item is a break's bug item on that board, by `bug_external_id`,
+    and `filedAsIs` finds its body unchanged but for line endings, trailing space
+    and the GitHub adapter's dedupe marker line above it.
+    The gate then still applies the engine's rules,
+    and passes every dor.md line without asking the judge (#1185).
+    A person's edit, or an issue a person filed with the same body, goes to the judge as any item does.
+    The worker prints `FILED_AS_IS_LINE` from `src/worker/start-lines/1185.ts` as it starts.
     When the first parent failed every check that failed,
     main was already red:
     the item stays Accepted with `run.waits_on_branch = 'main'`,

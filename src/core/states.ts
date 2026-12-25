@@ -13,7 +13,7 @@ export type ItemEvent =
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
   | "returned" | "split_filed" | "children_done" | "children_not_done" | "rechecked" | "rule_change_approved" | "rules_edited"
   | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"
-  | "ci_pending" | "attempt_failed" | "cell_died" | "stalled";
+  | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Eligible", "readiness_failed", "NotReady"],
@@ -37,11 +37,17 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
   // A person may merge the PR while the item waits on a question asked after the PR opened (PBI 194).
   ["NeedsInput", "merged", "Accepted"],
+  // A person may merge the PR while the item waits Queued at address or pr-review, and the poller or the webhook notices
+  // (#596). Its own event, since PBI 7's table of `merged` edges leaves Queued out.
+  ["Queued", "merged_while_queued", "Accepted"],
   ["InReview", "approvals_met", "Accepted"], // Phase 1. In Phase 0 a merge is `merged`, a person's or the factory's (PBI 181).
   ["Accepted", "dod_verified", "Done"],
   ["Accepted", "dod_failed", "Failed"],
   ["InProgress", "retries_exhausted", "Failed"],
   ["NeedsInput", "timed_out", "Abandoned"],
+  // #964: CI finished on the commit the item's pending-CI question names, so the poller answers the question itself
+  // and the item goes back to Queued at the stage that asked.
+  ["NeedsInput", "ci_finished", "Queued"],
   ["SignOff", "timed_out", "Abandoned"],
   ["InProgress", "lease_expired", "Queued"],
   // PBI 549: the item's lease ran out for the third time in a row at one stage, so its cell keeps dying there.

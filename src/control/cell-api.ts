@@ -1,6 +1,7 @@
 // The cell API (plan Task 12). A cell reaches the control plane only here, with a run token tied to its lease
 // generation. Each call checks the token under the item's row lock, in the same transaction as its writes, so a
 // re-claim or the cell's own transition can't slip in between the check and the write (Review Focus 2).
+import { RateLimited, rateLimited, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
@@ -17,7 +18,7 @@ import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { closeStartedAttempts, DRAINING_BREAK, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
+import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
@@ -27,6 +28,8 @@ import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
+import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
+import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
 export function runToken(secret: string, runId: string, generation: number): string {
@@ -55,6 +58,18 @@ export type CellApiDeps = {
   sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
+  /**
+   * #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. Once GitHub has said the
+   * installation's limit is reached, the cell API sends nothing until the reset and answers 503 naming it.
+   */
+  rateLimits?: RateLimitScope;
+  /**
+   * #826: the tracker's key for the owner's board token a source's board reads go on, when they do (Source.board), so
+   * the cell API answers 503 during that token's hold too rather than sleeping it out.
+   */
+  boardOf?: (sourceId: string) => string | undefined;
+  /** #1065: the issue host flaky-test issues are filed and commented on through. Without one, `/flaky` answers 400. */
+  flakyTracker?: FlakyTracker;
 };
 
 // The only events a cell may send. Everything else is the control plane's, such as merged, which a steered cell
@@ -65,6 +80,29 @@ const BACK_TO_GREEN_FROM = new Set(["open-pr", "pr-review", "address"]);
 const USAGE_PAUSE_MS = 5 * 3_600_000;
 /** Floor shows a stage's last agent message cut to 500 characters, counted by code point so no emoji is split. */
 const cut = (s: string | null) => (s === null ? null : Array.from(s).slice(0, 500).join(""));
+/** #1102: a `/stage` report's `answeredAt`, when the owner answered the question its agent was briefed with. Null when
+ * absent; anything but an ISO time is turned down. */
+export function answeredAtOf(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || Number.isNaN(Date.parse(v))) throw new BadRequest("answeredAt must be an ISO time");
+  return new Date(v).toISOString();
+}
+
+/** #545: an address attempt's `deniedTools`, each tool call its addresser was denied, at most 50, with every string in a
+ * call's input cut to 1,000 characters, so a denied Write doesn't store its whole file, and each NUL or unpaired surrogate replaced by U+FFFD.
+ * Anything else is turned down. */
+export function deniedToolsOf(v: unknown): { tool: string; input: Record<string, unknown> }[] {
+  const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+  if (!Array.isArray(v) || !v.every((d) => isObject(d) && typeof d.tool === "string" && isObject(d.input))) {
+    throw new BadRequest("deniedTools must be a list of { tool, input }");
+  }
+  // Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD: a denied call never fails the whole report.
+  const text = (x: string, n: number) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, n).join("");
+  const capped = (x: unknown): unknown => typeof x === "string" ? text(x, 1000)
+    : Array.isArray(x) ? x.slice(0, 50).map(capped)
+    : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [text(k, 1000), capped(y)])) : x;
+  return v.slice(0, 50).map((d) => ({ tool: text(d.tool as string, 200), input: capped(d.input) as Record<string, unknown> }));
+}
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550): the tries its
  * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
  * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
@@ -175,20 +213,33 @@ export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?:
  * most 50. Each string is cut to 500 characters, a URL to 2,000.
  */
 export function carriedRerunOf(v: unknown, field = "ciPending.rerun"): CarriedRerun {
-  const r = v as { checks?: unknown; old?: unknown; notes?: unknown } | null;
+  const r = v as { checks?: unknown; old?: unknown; notes?: unknown; failingTests?: unknown; logUnread?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   const strs = (x: unknown) => Array.isArray(x) && x.every(str);
   const oldOk = (x: unknown) => Array.isArray(x) && x.every((o) => {
     const c = o as { name?: unknown; url?: unknown; completedAt?: unknown } | null;
     return !!c && str(c.name) && (c.url === undefined || str(c.url)) && (c.completedAt === undefined || str(c.completedAt));
   });
-  if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))) {
-    throw new BadRequest(`${field} must be { checks, old?, notes? }: the checks re-run, their old runs and what was said`);
+  // #1065: each re-run check's first run's failing tests.
+  const testsOk = (x: unknown) => Array.isArray(x) && x.every((o) => {
+    const c = o as { name?: unknown; tests?: unknown } | null;
+    return !!c && str(c.name) && strs(c.tests);
+  });
+  if (!r || typeof r !== "object" || !strs(r.checks) || (r.old !== undefined && !oldOk(r.old)) || (r.notes !== undefined && !strs(r.notes))
+    || (r.failingTests !== undefined && !testsOk(r.failingTests)) || (r.logUnread !== undefined && !strs(r.logUnread))) {
+    throw new BadRequest(`${field} must be { checks, old?, notes?, failingTests?, logUnread? }: the checks re-run, their old runs, what was said, their first runs' failing tests and the checks whose first run's log couldn't be read`);
   }
   const old = (r.old as { name: string; url?: string; completedAt?: string }[] | undefined)?.slice(0, 50)
     .map((o) => ({ name: cut(o.name)!, ...(o.url !== undefined ? { url: Array.from(o.url).slice(0, 2000).join("") } : {}), ...(o.completedAt !== undefined ? { completedAt: cut(o.completedAt)! } : {}) }));
   const notes = (r.notes as string[] | undefined)?.slice(0, 50).map((n) => cut(n)!);
-  return { checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}) };
+  const firstTests = (r.failingTests as { name: string; tests: string[] }[] | undefined)?.slice(0, 50)
+    // Past the MAX_FLAKY_TESTS the `/flaky` route files, so the tests it won't file are still sent, and it says so of each.
+    .map((f) => ({ name: cut(f.name)!, tests: f.tests.slice(0, 100).map((t) => cut(t)!) }));
+  const logUnread = (r.logUnread as string[] | undefined)?.slice(0, 50).map((n) => cut(n)!);
+  return {
+    checks: (r.checks as string[]).slice(0, 50).map((n) => cut(n)!), ...(old ? { old } : {}), ...(notes ? { notes } : {}), ...(firstTests ? { failingTests: firstTests } : {}),
+    ...(logUnread ? { logUnread } : {}),
+  };
 }
 
 /**
@@ -568,16 +619,16 @@ async function handBackFor(c: pg.PoolClient, itemId: string): Promise<"loan_reca
 /**
  * PBI 711: the open factory PRs are at or over review_capacity, and the item is neither PR work (prWork: it has an
  * open factory PR, or one depends on it) nor the bug item of a standing break on main, which is claimed past every
- * brake (PBI 562), nor an item marked Start now, which is claimed past review_capacity (PBI 712).
+ * brake (PBI 562), nor an item that counts as Start now, which is claimed past review_capacity (PBI 712), one that an
+ * item marked Start now depends on included (PBI 1080).
  */
 async function reviewCappedFor(c: pg.PoolClient, itemId: string, work?: Awaited<ReturnType<typeof prWork>>): Promise<boolean> {
   work ??= await prWork(c);
   if (work.some((w) => w.id === itemId)) return false;
   return (await c.query<{ capped: boolean }>(
-    `select $2::int >= (select review_capacity from wip_policy limit 1)
+    `${CLAIM_KEYS} select $2::int >= (select review_capacity from wip_policy limit 1)
        and not exists (select from main_break where cleared_at is null and bug_item_id = $1)
-       and not exists (select from override where scope = 'item' and kind = 'start_now' and target_id = $1
-         and cleared_at is null and (expires_at is null or expires_at > now())) as capped`,
+       and not exists (select from claim_key k where k.id = $1 and k.sn) as capped`,
     [itemId, work.filter((w) => w.pr).length],
   )).rows[0].capped;
 }
@@ -689,6 +740,15 @@ const routes: Record<string, Route> = {
       "select gate_run from stage_run where run_id = $1 and gate_run is not null order by started_at, attempt",
       [run.run_id],
     )).rows.map((r) => r.gate_run);
+    // #1075: the PR body's findings Open PR's or PR review's last attempt held, when it went back to Green on a line about
+    // the branch or PR review went back to Open PR on lines about the body. Open PR's next brief holds them, even when a
+    // new claim starts before Open PR runs again. An Open PR attempt that ended since, failed or passed, stored the ones
+    // its brief held, or the ones its check found.
+    const heldBodyFindings = (await c.query<{ body_findings: string[] | null }>(
+      `select body_findings from stage_run where run_id = $1 and stage_id in ('open-pr', 'pr-review') and status in ('failed', 'passed')
+       order by started_at desc, attempt desc limit 1`,
+      [run.run_id],
+    )).rows[0]?.body_findings ?? [];
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
@@ -708,8 +768,8 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the pending-CI cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null }>(
-      `select s.attempt, s.status, s.message, s.retry_carry,
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
+      `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
@@ -726,13 +786,30 @@ const routes: Record<string, Route> = {
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
       x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
+    // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
+    const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
+      `select s.stage_id, s.attempt, s.status, s.answered_at, p.at is not null as ci_pending, p.sha as ci_pending_sha
+       from stage_run s
+       left join lateral (select e.at, e.payload->>'sha' as sha from event e
+                          where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+                            and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at
+                          order by e.at desc limit 1) p on true
+       where s.run_id = $1`,
+      [run.run_id, run.item_id],
+    )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null,
+      ciPending: a.ci_pending, ciPendingSha: a.ci_pending_sha }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
-    const ciWait = l?.status === "stopped" && l.ci_wait
+    const pendingWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
         ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+    // #1102: the answer an attempt that stopped on the waited commit was briefed with, so the claim that takes the wait
+    // up and passes counts it used, as answerForBrief does. Found by commit, so it holds both for a wait a CI-only claim
+    // handed on and for one taken up again after the answer to the pending-CI question.
+    const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
+    const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
@@ -761,6 +838,33 @@ const routes: Record<string, Route> = {
       // PBI 365: pr-review runs while the run is still at open-pr or address too, so a feature change request it raised
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
+    }
+    // #1102: a question a stage after Specify asked, since the run's sign-off, and a person's answer to it (the poller's
+    // own answers leave answered_by null), for the brief of the claim's next agent that can change the branch, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
+    // unused answers, only the newer.
+    const answered = answerForBrief(
+      (await c.query<{ kind: string; body: string; asked_at: Date; answer: string; answered_at: Date }>(
+        `select kind, body, asked_at, answer, answered_at from question
+         where item_id = $1 and answer is not null and answered_at is not null and answered_by is not null
+           and asked_at >= coalesce((select signed_off_at from run where id = $3), $2)`,
+        [run.item_id, run.started_at, run.run_id],
+      )).rows.map((q) => ({ kind: q.kind, body: q.body, askedAt: q.asked_at.toISOString(), answer: q.answer, answeredAt: q.answered_at.toISOString() })),
+      // Every attempt, since the one that takes over a briefed attempt's CI wait and passes carries no answeredAt.
+      runAttempts,
+    );
+    // #1073: a merge check that failed twice sent the item back to Queued at green. Green's first attempt in the next
+    // claim is briefed with the failure, until a Green attempt has started since.
+    if (!retry && run.next_stage === "green") {
+      const failed = await c.query<{ findings: string[] }>(
+        `select e.payload->'findings' as findings from event e
+         where e.item_id = $1 and e.kind = 'transition' and e.payload->>'event' = 'changes_requested'
+           and e.payload->'cause'->>'kind' = 'merge_check_failed'
+           and not exists (select from stage_run s where s.run_id = $2 and s.stage_id = 'green' and s.started_at >= e.at)
+         order by e.at desc limit 1`,
+        [run.item_id, run.run_id],
+      );
+      const findings = failed.rows[0]?.findings;
+      if (Array.isArray(findings) && findings.length) retry = { stageId: "green", tried: 0, findings };
     }
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
@@ -797,12 +901,14 @@ const routes: Record<string, Route> = {
       stageAttempts: Object.fromEntries(attempts.rows.map((r) => [r.stage_id, r.attempt])),
       failedCiHeads,
       gateRuns,
+      ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
       resume,
       retry,
       ...(ciWait ? { ciWait } : {}),
+      ...(answered ? { answered } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
     };
@@ -905,14 +1011,55 @@ const routes: Record<string, Route> = {
     };
     const { rerun, refused } = await deps.repoHost.rerunChecksOnSha(repo, sha, checks).catch((e: unknown) => {
       // The host re-ran nothing. A 400 rolls the record back and hands the cell the host's reason for its note.
-      // A GitHub 5xx keeps its 503.
-      if (githubFailed(e)) throw e;
+      // A GitHub 5xx keeps its 503, and GitHub's rate limit its 503 naming the reset (#826).
+      if (githubFailed(e) || rateLimited(e)) throw e;
       if (e instanceof RerunRefused) logRefused(e.refused);
       throw new BadRequest(`the repo host re-ran none of the checks: ${e instanceof Error ? e.message : String(e)}`);
     });
     logRefused(refused);
     if (refused.length) await c.query("update ci_rerun set checks = $3 where run_id = $1 and sha = $2", [run.run_id, sha, rerun]);
     return { ok: true, rerun, refused };
+  },
+
+  // #1065: checks that failed on one of the run's own commits passed when they were re-run, so each test their first
+  // runs named is filed as flaky in the item's repo, or commented on in the open flaky issue naming it. The body is the
+  // commit and its re-runs, `{ sha, reruns: [{ check, firstRunUrl, tests }] }`, sent together so a test several checks
+  // name is one occurrence. Each check must read as passed on the commit, the factory must have re-run it there (the
+  // `ci_rerun` ledger names it), and its re-run's URL is the one the repo host lists for it, not the cell's. Each check
+  // run is filed once at most, so a cell that sends the same re-runs again files nothing (src/control/flaky-filing.ts).
+  // At most MAX_FLAKY_TESTS tests of each check run are filed, and each test past them answers an error saying so.
+  "POST flaky": async (deps, { c, run, body }) => {
+    const { repo, sha } = await ownCommit(deps, run, new URLSearchParams({ sha: str(body.sha, "sha") }));
+    if (!Array.isArray(body.reruns) || !body.reruns.length || body.reruns.length > 50) throw new BadRequest("reruns must be 1 to 50 re-runs, each { check, firstRunUrl?, tests }");
+    if (!deps.flakyTracker) throw new BadRequest("the control plane files no flaky-test issues");
+    const ledger = (await c.query<{ checks: string[] }>("select checks from ci_rerun where run_id = $1 and sha = $2", [run.run_id, sha])).rows[0];
+    const listedAll = await deps.repoHost.ciChecksOnSha(repo, sha) ?? [];
+    const over: { test: string; error: string }[] = [];
+    const reruns: FlakyRerun[] = [];
+    for (const raw of body.reruns as Record<string, unknown>[]) {
+      const r = raw && typeof raw === "object" ? raw : {};
+      const check = str(r.check, "check");
+      const named = [...new Set(strings(r.tests, "tests").filter((t) => t.trim() !== "").map((t) => cut(t)!))];
+      const tests = named.slice(0, MAX_FLAKY_TESTS);
+      for (const test of named.slice(MAX_FLAKY_TESTS)) over.push({ test, error: `the factory files at most ${MAX_FLAKY_TESTS} tests per check run, and the check "${check}" named ${named.length}` });
+      const firstRunUrl = typeof r.firstRunUrl === "string" ? r.firstRunUrl : "";
+      if (firstRunUrl && !/^https:\/\/\S{1,2000}$/.test(firstRunUrl)) throw new BadRequest("firstRunUrl must be an https URL");
+      if (!ledger?.checks.includes(check)) throw new BadRequest(`the check "${check}" wasn't re-run on ${sha}`);
+      const listed = listedAll.filter((x) => x.name === check);
+      if (!listed.length || listed.some((x) => x.conclusion !== "success")) throw new BadRequest(`the check "${check}" hasn't passed on ${sha}`);
+      reruns.push({ check, sha, firstRunUrl, rerunUrl: listed.find((x) => x.url)?.url ?? "", tests });
+    }
+    // One filing at a time per repo, so two runs that hit the same flake don't both find no open issue and file one each.
+    await c.query("select pg_advisory_xact_lock(1065, hashtext($1))", [repo]);
+    // A test past the cap of one check that another check names within its own is filed with that one.
+    const dropped = [...new Map(over.filter((o) => !reruns.some((r) => r.tests.includes(o.test))).map((o) => [o.test, o])).values()];
+    const outcomes = [...await fileFlaky(deps.flakyTracker, repo, `#${run.external_id}`, reruns), ...dropped];
+    const checks = reruns.map((r) => `"${r.check}"`).join(", ");
+    for (const o of outcomes) {
+      if ("error" in o) console.error(`cell API: the flaky issue for the test "${o.test}" of ${checks} on ${sha} couldn't be filed in ${repo} for run ${run.run_id}: ${o.error}`);
+      else if (o.action !== "already") console.log(`cell API: ${o.action === "filed" ? "filed" : "commented on"} flaky issue #${o.issue} in ${repo} for the test "${o.test}" of ${checks} on ${sha}, for run ${run.run_id}`);
+    }
+    return { outcomes };
   },
 
   "POST stage": async (deps, { c, run, body, now }) => {
@@ -938,29 +1085,42 @@ const routes: Record<string, Route> = {
     // PBI 550: a stopped attempt that ends its claim while CI runs hands its stage's budget on the same way, so Green's
     // tries hold across the claims its gate on CI spans.
     const retryCarry = body.retryCarry === undefined || !(status === "failed" || ciPending !== null) ? null : JSON.stringify(retryCarryOf(body.retryCarry));
+    // #1075: a failed Open PR or PR review attempt's PR body findings, held for Open PR's next brief.
+    const bodyFindings = body.bodyFindings === undefined || status !== "failed" || (stageId !== "open-pr" && stageId !== "pr-review") ? null
+      : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
+        ? JSON.stringify(body.bodyFindings)
+        : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
     if (!isEffort(body.effort)) throw new BadRequest(`effort must be one of ${EFFORTS.join(", ")}`);
+    // #545: how an address attempt's addresser ended, read before anything is written, so a malformed one changes nothing.
+    if (body.finished !== undefined && typeof body.finished !== "boolean") throw new BadRequest("finished must be true or false");
+    const finished = body.finished === undefined ? null : body.finished;
+    const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
       body.effort, gateRun,
       // #756: a failed attempt is never stored without a reason. A failed report that gives none gets the fallback.
       storedFailureReason(status, body.failureReason),
       // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
-      status === "started" ? now : null];
+      status === "started" ? now : null,
+      // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
+      answeredAtOf(body.answeredAt),
+      bodyFindings, finished, deniedTools];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
-         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18
+         retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
+         answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb)`,
         values,
       );
     }
@@ -1150,7 +1310,8 @@ const routes: Record<string, Route> = {
  * user's sign-in token or none, gets 401 before anything else. A wrong or stale run token gets 409 next, a bad request
  * from the current generation gets 400, and either way nothing is written.
  */
-export function cellApi(deps: CellApiDeps): Handler {
+export function cellApi(given: CellApiDeps): Handler {
+  const deps = paced(given);
   const now = deps.now ?? (() => new Date());
   // A run's config_sha never changes, so each (repo, config_sha) is read once. Only successful reads are kept.
   const grants = new Map<string, Grant>();
@@ -1213,6 +1374,9 @@ export function cellApi(deps: CellApiDeps): Handler {
       // The body is read before the token check but judged after it, so a fenced cell always gets 409, never 400.
       const body = await readJson(req).catch((e: unknown) => e as Error);
       try {
+        // #826: the holds other processes saved are read before the transaction opens, never inside it, so the guard in
+        // `paced` sees them and a held call gets 503 rather than waiting with a pool client held.
+        await deps.rateLimits?.limits.refresh();
         const result = await withTx(deps.pool, async (c) => {
           const run = uuid.test(m[1]) ? await lockRun(c, m[1]) : null;
           if (!current(deps.secret, run, token)) throw new Fenced();
@@ -1224,13 +1388,53 @@ export function cellApi(deps: CellApiDeps): Handler {
         if (e instanceof Fenced) json(res, 409, { error: "this run's lease generation has moved on" });
         // GitHub failing or out of reach behind the cell API is 503, so the cell retries it, and 500 stays for the
         // cell API's own faults (PBI 259).
-        else if (githubFailed(e)) {
+        // #826: GitHub said the installation's limit is reached, so nothing went to it. 503 too, naming the reset, so the
+        // cell waits and retries as it does for any GitHub outage.
+        else if (rateLimited(e)) {
+          console.error(`the cell API request ${name} for run ${m[1]}: ${e.message}`);
+          json(res, 503, { error: e.message, resetAt: e.hold.until.toISOString() });
+        } else if (githubFailed(e)) {
           console.error(`the cell API request ${name} for run ${m[1]}: GitHub failed:`, e);
           json(res, 503, { error: `GitHub failed: ${e instanceof Error ? e.message : String(e)}` });
         } else throw e;
       }
       return true;
     });
+  };
+}
+
+/**
+ * #826: `deps` whose repo host, backlogs and flaky tracker send GitHub nothing once it has said the installation's
+ * limit is reached, or a board's token's, throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
+ * running cell's work isn't starved by the background reads. Without a tracker, `deps` as they are.
+ */
+function paced(deps: CellApiDeps): CellApiDeps {
+  const scope = deps.rateLimits;
+  if (!scope) return deps;
+  // Each key the target's calls may go on is checked, so even a hold short enough for the Octokit hook to sleep out is
+  // answered 503 here, rather than slept with the cell's transaction open.
+  const guard = <T extends object>(target: T, keys: string[]): T => new Proxy(target, {
+    get(t, k) {
+      const v = Reflect.get(t, k);
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        for (const key of keys) {
+          const hold = scope.limits.limitReached(key);
+          if (hold) throw new RateLimited(hold);
+        }
+        return (v as (...a: unknown[]) => unknown).apply(t, args);
+      };
+    },
+  });
+  const installation = [scope.installation];
+  return {
+    ...deps,
+    repoHost: guard(deps.repoHost, installation),
+    backlogFor: (id) => {
+      const board = deps.boardOf?.(id) ?? scope.board;
+      return guard(deps.backlogFor(id), board ? [...installation, board] : installation);
+    },
+    ...(deps.flakyTracker ? { flakyTracker: guard(deps.flakyTracker, installation) } : {}),
   };
 }
 

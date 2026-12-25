@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createServer, request, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
-import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
+import { exportJWK, exportPKCS8, generateKeyPair, SignJWT, type CryptoKey } from "jose";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
-import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, startApi, viewerApi, type Api } from "./main.ts";
+import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, SIGNAL_LINE, startApi, viewerApi, type Api } from "./main.ts";
 
 describe("the API at startup", () => {
   test("names every setting it lacks, before it connects or listens", async () => {
@@ -19,6 +22,15 @@ describe("the API at startup", () => {
   test("refuses to start without PORT in an environment that names the cell API's address", async () => {
     const env = { FACTORY_DB_URI: "postgres://x@127.0.0.1:1/x", FACTORY_BLOB: "b", OIDC_ISSUER: "http://i", API_AUDIENCE: "a", GITHUB_WEBHOOK_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", CELL_CONTROL_URL: "http://localhost:7401" };
     await assert.rejects(main(env), /PORT is not set, and the API doesn't take its port from CELL_CONTROL_URL/);
+  });
+
+  test("stops reading the shared rate-limit holds when its start fails (#1184)", async (t) => {
+    const stop = t.mock.fn();
+    const share = t.mock.method(GitHubRateLimits.prototype, "share", () => stop);
+    const env = { FACTORY_DB_URI: "postgres://x@127.0.0.1:1/x", FACTORY_BLOB: "b", OIDC_ISSUER: "http://i", API_AUDIENCE: "a", GITHUB_WEBHOOK_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", PORT: "7401" };
+    await assert.rejects(main(env));
+    assert.equal(share.mock.callCount(), 1);
+    assert.equal(stop.mock.callCount(), 1);
   });
 });
 
@@ -74,6 +86,46 @@ describe("the API", dbTest, () => {
     await api?.stop();
     await new Promise<void>((r) => issuerServer.close(() => r()));
     await db?.stop();
+  });
+
+  // #726: the API process exits on a signal, so a coverage run gets the coverage of the code it ran. A process the
+  // signal kills outright writes none, and no scenario notices.
+  const skip = process.platform === "win32" ? "Windows can't deliver a SIGTERM the process catches" : false;
+  test("the API process says it handles signals, and exits with code 0 when it gets SIGTERM", { skip }, async () => {
+    const free = await new Promise<number>((resolve) => {
+      const s = createTcpServer().listen(0, () => {
+        const { port: p } = s.address() as AddressInfo;
+        s.close(() => resolve(p));
+      });
+    });
+    const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, FACTORY_DB_URI: db.url, FACTORY_BLOB: "UseDevelopmentStorage=true", OIDC_ISSUER: issuer, API_AUDIENCE: "factory-api",
+      GITHUB_WEBHOOK_SECRET: "s", GITHUB_APP_ID: "123456", GITHUB_APP_KEY: await exportPKCS8(privateKey), PORT: String(free),
+    };
+    delete env.CELL_CONTROL_URL;
+    const child = spawn(process.execPath, [fileURLToPath(new URL("./main.ts", import.meta.url))], { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stderr!.on("data", (b: Buffer) => void (stderr += b));
+    const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+    try {
+      const said = await Promise.race([
+        new Promise<boolean>((resolve) => child.stdout!.on("data", (b: Buffer) => {
+          stdout += b;
+          if (stdout.includes(SIGNAL_LINE)) resolve(true);
+        })),
+        exited.then(() => false),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 30_000).unref()),
+      ]);
+      assert.ok(said, `the API never said it handles signals\n${stdout}\n${stderr}`);
+      child.kill("SIGTERM");
+      const code = await Promise.race([exited, new Promise<string>((resolve) =>
+        setTimeout(() => resolve("still running 10 s later"), 10_000).unref())]);
+      assert.equal(code, 0, stderr);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
   });
 
   test("viewerApi answers a GET with no token as a viewer, a BFF path as /v1, and refuses blobs and events", async () => {

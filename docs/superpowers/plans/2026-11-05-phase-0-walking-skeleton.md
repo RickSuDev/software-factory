@@ -385,7 +385,7 @@ A task that touches one of them follows this section and does not restate it.
    the `ready` ones first
    (Queued, or SignOff or NeedsInput with an answer: work to do now),
    then the PR items waiting on CI (`waiting`: Queued with its claim ended on CI still running, PBI 515),
-   at pr-review (`lending`, PBI 735), address or green alike (PBI 899),
+   at open-pr, pr-review (`lending`, PBI 735), address or green alike (PBI 899),
    with the InReview ones, their PR waiting on a reviewer (`lending` too, PBI 897),
    so one waiting on CI at address or green never takes a slot ahead of a PR item whose CI has finished,
    then those waiting on a person (FeatureChangeRequest, an unanswered question),
@@ -396,6 +396,7 @@ A task that touches one of them follows this section and does not restate it.
    #921: so is one kept for a PR item waiting on CI at address or green,
    for one in NeedsInput with its question unanswered,
    and for one in FeatureChangeRequest.
+   #1258: so is one kept for a PR item waiting on CI at open-pr, its PR already open.
    `lendsSlot` in `src/scheduler/slots.ts` holds the rule.
    A lender whose slot a borrower holds takes no part in later ticks' sharing while it still waits,
    so its slot is lent once.
@@ -7798,6 +7799,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and CI finishing recalls nothing of it.
     - #921: `lendsSlot` has its own tests in `src/scheduler/slots.test.ts`:
       a Queued PR item lends its slot while CI runs at pr-review, address or green,
+      or at open-pr (#1258),
       and so does one InReview, in NeedsInput with its question unanswered, or in FeatureChangeRequest.
     - An InReview PR item lends its slot once,
       and once the review sends it back with no slot free the tick recalls the loan (PBI 897).
@@ -7806,7 +7808,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       and the slot goes back once only (PBI 897).
       A CI lender waits for a free slot instead, staying within current WIP (PBI 735).
     `src/control/cell-api.test.ts` covers the renewal and release of a cell in a lent slot,
-    and the scenarios of PBI 735, PBI 897 and #921 cover the rest.
+    and the scenarios of PBI 735, PBI 897, #921 and #1258 cover the rest.
   - **Usage reserve.**
     With `usage_paused_until` in the future,
     `tick` starts nothing,

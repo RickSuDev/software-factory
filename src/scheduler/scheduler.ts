@@ -912,7 +912,7 @@ async function missingFiles(d: MergedCiDeps, repo: string, sha: string, paths: s
  * too, though there never to an item whose run resumes at open-pr. Once CI on the lender's PR finishes and no slot is
  * free, the tick recalls the loan. PBI 897: so is the slot kept for an InReview PR item waiting on a reviewer, recalled
  * once the review sends it back. #921: and the slot kept for one waiting on CI at address or green, or on a person in
- * NeedsInput or FeatureChangeRequest, recalled once it can be claimed again. A borrower that handed back a recalled loan returns its slot to the lender.
+ * NeedsInput or FeatureChangeRequest, recalled once it can be claimed again. #1258: and at open-pr once its PR is open. A borrower that handed back a recalled loan returns its slot to the lender.
  */
 async function startNext(d: TickDeps, result: TickResult) {
   const policy = (await d.pool.query<{ current_wip: number; review_capacity: number; usage_paused_until: Date | null }>(
@@ -1048,7 +1048,7 @@ async function claimFree(
 
 /**
  * PBI 735: the PR work, each item marked `lending` when it's a PR item waiting on CI at pr-review: Queued at pr-review
- * while CI on its PR's head still runs (`skip`). #921: at address or green too.
+ * while CI on its PR's head still runs (`skip`). #921: at address or green too. #1258: and at open-pr once its PR is open.
  * PBI 897: a PR item InReview, its PR waiting on a reviewer, is marked `lending` too, since it can't be claimed until
  * the review sends it back. #921: and so is one waiting on a person, in NeedsInput with its question unanswered, or in
  * FeatureChangeRequest until the Product Owner decides. `lendsSlot` holds the rule.

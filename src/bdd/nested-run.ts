@@ -111,6 +111,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "It checks `npm run bdd`'s watchdog over practice suites, so it starts `npm run bdd` itself.",
   },
   {
+    file: "features/steps/pbi-661.steps.ts",
+    reason: "It measures `npm run bdd`'s own memory harness, its heap cap, budget and record, over practice suites and the whole suite, so it starts scripts/bdd.ts itself through startNestedRun.",
+  },
+  {
     file: "features/steps/pbi-681.steps.ts",
     reason: "It checks the shared helper against `npm run bdd` itself, the run that loads every step file, so it starts `npm run bdd`.",
   },

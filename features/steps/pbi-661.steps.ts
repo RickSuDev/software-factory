@@ -409,8 +409,10 @@ async function bddIn(world: object, dir: string, args: string[], env: NodeJS.Pro
   return (allSlots ? inAllNestedSlots : inNestedSlot)(async () => {
     const asked = /--max[-_]old[-_]space[-_]size=(\d+)/.exec(env.NODE_OPTIONS ?? "")?.[1];
     // startNestedRun beats while the run runs, so a practice run of many scenarios keeps the outer run's watchdog quiet.
+    // Written as one list, so #681's check on the places that start a nested run sees that this one runs scripts/bdd.ts.
+    const [command, script] = [process.execPath, "scripts/bdd.ts"];
     const nested = startNestedRun({
-      command: process.execPath, args: [join(repo, "scripts", "bdd.ts"), ...args], cwd: dir, env,
+      command, args: [join(repo, script), ...args], cwd: dir, env,
       ...(asked ? { heapCapMiB: Number(asked) } : {}),
     });
     const child = nested.child;

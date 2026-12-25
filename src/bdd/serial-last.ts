@@ -1,5 +1,5 @@
 // A cucumber-js plugin that `npm run bdd` loads (src/bdd/run.ts): it orders the scenarios with the @serial ones last,
-// and the longest ones first among their kind, as src/bdd/parallel.ts explains.
+// as src/bdd/parallel.ts explains.
 import { serialLast } from "./parallel.ts";
 
 type Pickles = readonly { pickle: { name: string; tags: readonly { name: string }[] } }[];

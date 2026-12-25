@@ -1915,9 +1915,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   or in a feature tagged `@serial`,
   starts only when no other runs,
   and none starts while it runs.
-  `src/bdd/serial-last.ts` queues the `@serial` scenarios last,
-  and, within each kind, the scenarios `LONGEST_FIRST` in `src/bdd/parallel.ts` names first (#661),
-  so #798's and #829's 20 runs of one scenario run beside the rest rather than after it, with the other workers idle.
+  `src/bdd/serial-last.ts` queues the `@serial` scenarios last.
   `features/support/step-limit.ts` sets cucumber-js's default step limit to `DEFAULT_STEP_LIMIT_MS` in `src/bdd/step-limit.ts`, 60 seconds (#1190),
   in place of cucumber-js's 5 seconds, which a step that starts a worker or a nested run outran on a busy machine with nothing wrong.
   A step that sets its own limit keeps it,
@@ -1969,8 +1967,12 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   With the default 4, PBI 283's outline had four such nested runs at once, each loading the whole suite four times over,
   and in a cell's 4 GiB the kernel killed one of them.
   A nested run that loses a worker never ends, so `npm run bdd` ran out the cell's `command_timeout_minutes` without a verdict.
-  Every step that runs a nested copy of the repo's suite takes one of 2 slots in `features/support/nested-runs.ts` for as long as that run lasts,
-  and waits for one when both are taken:
+  Every step that runs a nested copy of the repo's suite takes a slot in `features/support/nested-runs.ts` for as long as that run lasts,
+  and waits for one when every slot is taken.
+  `NESTED_SLOTS` comes from `nestedSlotsFor(memoryLimitBytes())` in `src/bdd/memory.ts` (#661):
+  the lower of the machine's memory and its cgroup's limit gives 1 slot below 6 GiB, so in a 4 GiB cell no two nested suite runs overlap,
+  and 2 from 6 GiB up, as in the factory's cells and CI's runners.
+  The steps that take one are
   PBI 396's `runSuite`, which PBI 283's scenarios use, PBI 376's `bdd:repeat` runs of the repo's own scenarios, and PBI 419's inner run.
   #681 adds one shared helper that starts a nested run, `nestedRun` in `src/bdd/nested-run.ts`, which takes one of those slots itself.
   It runs cucumber-js's bin from the directory it's given, as `npm run bdd` runs it,

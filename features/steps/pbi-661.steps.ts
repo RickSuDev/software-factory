@@ -39,6 +39,8 @@
 // the suite, which takes well over an hour, and the watchdog (src/bdd/watchdog.ts) stops a run after BDD_IDLE_SECONDS
 // of silence, 600 when unset. So run them with a longer idle window:
 //   BDD_IDLE_SECONDS=14400 node scripts/bdd.ts --tags "@pbi-661 and @local"
+// @ac-1's practice run of every scenario that starts a nested run is tagged @local too (#1285), since it took one of
+// CI's test jobs over 10 minutes. It starts no cell and runs on this machine. CI runs #1285's sample of them instead.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawnSync, type ChildProcess } from "node:child_process";

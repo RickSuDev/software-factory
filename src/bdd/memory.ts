@@ -163,9 +163,19 @@ export const NESTED_RUN_SCENARIOS: readonly string[] = [
 
 /**
  * The sample list (#1285): the names of at most four of NESTED_RUN_SCENARIOS that CI's practice run of nested-run
- * scenarios runs together. Not chosen yet.
+ * scenarios runs together, in #1285's @ac-3. #661's @ac-1 runs every one of NESTED_RUN_SCENARIOS together, which took one
+ * of CI's test jobs over 10 minutes, so it's tagged @local and the owner runs it. The sample holds one scenario of each
+ * kind of nested run: #157's workers in a process of their own, #283's run of another item's scenario, #376's
+ * `npm run bdd:repeat` on a scenario that starts no nested run, and #376's bdd:repeat of #157's takeover, a nested run
+ * that starts nested runs of its own and the heaviest of them. src/bdd/memory.test.ts checks that each name is a
+ * scenario of the suite and on NESTED_RUN_SCENARIOS, and that there are four at most.
  */
-export const NESTED_RUN_SAMPLE: readonly string[] = [];
+export const NESTED_RUN_SAMPLE: readonly string[] = [
+  "Three workers started together leave exactly one working",
+  "PBI 19's scenario \"Only allowlisted people get past sign-in\" signs in at the test sign-in provider, and passes",
+  "Only the named scenario runs",
+  "The takeover scenario passes on each of 3 runs back to back",
+];
 
 /** Where `npm run bdd` writes the run's memory record, from the directory it runs in. */
 export const MEMORY_RECORD = "reports/bdd-memory.json";

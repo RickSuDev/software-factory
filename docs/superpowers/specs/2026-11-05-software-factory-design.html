@@ -6702,7 +6702,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     on the cells' network under a cell's caps,
 
-    under the repo's <code>command_timeout_minutes</code>,
+    under the larger of the repo's <code>command_timeout_minutes</code> and 120 minutes,
 
     and copies the folder onto a fresh volume.
 
@@ -6727,6 +6727,12 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     The worker records each repo's filled cache in the database,
 
     so a restart keeps it.
+
+    A fill labels the volume it creates,
+
+    and a recorded volume that's gone from the host or has no label counts as an empty cache, so it's filled again,
+
+    since Docker makes a missing volume empty, with no label, for a cell that mounts it.
 
     A repo that doesn't set the key gets no cache mount (PBI 1076).
 

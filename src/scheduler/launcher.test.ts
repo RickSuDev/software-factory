@@ -105,7 +105,7 @@ describe("a repo's package cache (PBI 1076)", () => {
     const args = calls[0]!.args;
     assert.deepEqual(args.slice(0, 15), ["run", "--rm", "--network", "factory-cells", "--label", "factory.cache-fill=1",
       "--cpus", "2", "--memory", "6g", "--memory-swap", "6g", "--pids-limit", "4096", "--mount"]);
-    assert.equal(args[15], "type=volume,src=factory-cache-acme-app-bbb222,dst=/factory-cache");
+    assert.equal(args[15], "type=volume,src=factory-cache-acme-app-bbb222,dst=/factory-cache,volume-label=factory.cache-filled=1");
     for (const v of ["FILL_REPO=acme/app", "FILL_SHA=bbb222", "FILL_SETUP=npm ci", "FILL_FOLDER=.npm-cache", `HTTPS_PROXY=${proxy}`]) assert.ok(args.includes(v), v);
     assert.ok(!args.includes("factory.cell=1"), "a fill isn't a cell");
     assert.deepEqual(args.slice(-5, -2), ["--entrypoint", "sh", "factory-cell"]);

@@ -82,6 +82,12 @@ export type SetupCacheDeps = {
    * failed fill left, doesn't stay on the host's disk. Absent, only the volumes this run replaced are removed.
    */
   listVolumes?: () => Promise<string[]>;
+  /**
+   * Lists the cache volumes on the host that a fill made, those carrying `CACHE_FILLED_LABEL`. A repo whose recorded
+   * volume isn't among them, gone after a prune or a Docker reset, or made empty by Docker for a cell that mounted it
+   * while it was gone, is filled again. Absent, or when it fails, the recorded volumes are taken as they are.
+   */
+  filledVolumes?: () => Promise<string[]>;
   log: (line: string) => void;
 };
 
@@ -109,9 +115,17 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
    * claims again don't start without one.
    */
   let listed: Set<string> | null = null;
+  /**
+   * The volumes fills finished since this poll listed the filled volumes. A fill labels its volume as it creates it, so
+   * one that finished before the list is on it, and one that finished after is here.
+   */
+  const recent = new Set<string>();
 
   const startFill = (r: CacheRepo, sha: string, old: FilledCache | null) => {
-    const volume = name(r.repo, sha);
+    let volume = name(r.repo, sha);
+    // A fill of a volume that's gone from the host, at the commit it was recorded at. Docker may have made the name
+    // again, empty and without the label, for a cell, and a fill onto it wouldn't label it, so the fill takes a new name.
+    if (old && old.volume === volume) volume = `${volume}-${Date.now().toString(36)}`;
     const what = old ? "refill" : "fill";
     filling.add(r.repo);
     writing.add(volume);
@@ -119,6 +133,7 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
     void d.fill({ repo: r.repo, sha, setup: r.setup, folder: r.folder, volume, ...(r.minutes ? { minutes: r.minutes } : {}) })
       .then(async () => {
         await d.store.set(r.repo, { sha, volume });
+        recent.add(volume);
         d.log(`setup cache: ${what} of ${r.repo}'s cache from main at ${sha} finished; its cells now start from ${volume}`);
         if (old && old.volume !== volume) retired.add(old.volume);
       })
@@ -126,10 +141,17 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
       .finally(() => { filling.delete(r.repo); writing.delete(volume); });
   };
 
-  const pollRepo = async (r: CacheRepo) => {
+  const pollRepo = async (r: CacheRepo, filledOnHost: Set<string> | null) => {
     if (filling.has(r.repo)) return;
     const head = await d.mainHead(r.repo);
     const filled = await d.store.get(r.repo);
+    if (filled && filledOnHost && !filledOnHost.has(filled.volume) && !recent.has(filled.volume)) {
+      // The recorded volume holds no filled cache, so it counts as empty. Its cells keep mounting it till the fill
+      // ends, as with any refill, and it goes once the fill has replaced it.
+      d.log(`setup cache: ${r.repo}'s cache volume ${filled.volume} is gone from the host or holds no fill, so it's filled again`);
+      startFill(r, head, filled);
+      return;
+    }
     if (filled?.sha === head) return;
     if (filled) {
       const changed = await d.changedFiles(r.repo, filled.sha, head);
@@ -184,9 +206,16 @@ export function setupCacheKeeper(d: SetupCacheDeps): SetupCacheKeeper {
         d.log(`setup cache: ${gone} no longer sets commands.setup_cache, so its cells start without a cache`);
       }
       listed = now;
+      recent.clear();
+      const filledOnHost = d.filledVolumes
+        ? await d.filledVolumes().then((v) => new Set(v), (e) => {
+          d.log(`setup cache: the filled cache volumes couldn't be listed, so the recorded ones are taken as they are at this poll: ${reasonOf(e)}`);
+          return null;
+        })
+        : null;
       for (const r of repos) {
         try {
-          await pollRepo(r);
+          await pollRepo(r, filledOnHost);
         } catch (e) {
           d.log(`setup cache: ${r.repo}'s main couldn't be read, so its cache is checked again at the next poll: ${reasonOf(e)}`);
         }

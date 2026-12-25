@@ -80,6 +80,12 @@ export const CACHE_VOLUME_PREFIX = "factory-cache-";
 export const CACHE_FILL_LABEL = "factory.cache-fill";
 
 /**
+ * PBI 1076: the label a fill sets on the volume it writes to, as it creates it. Docker creates a missing volume empty for
+ * a cell that mounts it, with no label, so a recorded volume without it, or not on the host, holds no filled cache.
+ */
+export const CACHE_FILLED_LABEL = "factory.cache-filled";
+
+/**
  * PBI 1076: the name of the volume `repo`'s cache filled from commit `sha` is kept in. Docker allows letters, digits,
  * `_`, `.` and `-` in a volume's name, so any other character in the repo's name becomes `-`.
  */
@@ -146,7 +152,7 @@ export function dockerCacheFill(cfg: {
     try {
       await run("docker", [
         "run", "--rm", "--network", CELL_NETWORK, "--label", `${CACHE_FILL_LABEL}=1`, ...capArgs,
-        "--mount", `type=volume,src=${job.volume},dst=${CELL_CACHE_MOUNT}`,
+        "--mount", `type=volume,src=${job.volume},dst=${CELL_CACHE_MOUNT},volume-label=${CACHE_FILLED_LABEL}=1`,
         ...Object.entries(vars).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
         // A bare `-e NAME` passes the variable from docker's own environment.
         ...(token ? ["-e", "GH_TOKEN"] : []),

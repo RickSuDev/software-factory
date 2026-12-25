@@ -161,6 +161,54 @@ describe("setupCacheKeeper (PBI 1076)", () => {
       assert.deepEqual(removed, []);
       assert.deepEqual(await store.get("acme/app"), { sha: "aaa111", volume });
     });
+    function onHost(filled: () => Promise<string[]>) {
+      const store = memoryCacheStore();
+      const fills: string[] = [];
+      const lines: string[] = [];
+      const keeper = setupCacheKeeper({
+        repos: async () => [repo], mainHead: async () => "aaa111", changedFiles: async () => [], store,
+        fill: async (j) => void fills.push(j.volume), filledVolumes: filled, log: (l) => void lines.push(l),
+      });
+      return { store, fills, lines, keeper };
+    }
+    test("a cache whose volume is gone from the host, or holds no fill, is filled again under a new name", async () => {
+      const w = onHost(async () => []);
+      await w.store.set("acme/app", { sha: "aaa111", volume });
+      await w.keeper.poll();
+      assert.equal(w.fills.length, 1);
+      // Docker may have made the old name again, empty and unlabeled, for a cell, so the fill doesn't reuse it.
+      assert.ok(w.fills[0]!.startsWith(`${volume}-`), w.fills[0]);
+      await new Promise((r) => setImmediate(r));
+      assert.deepEqual(await w.store.get("acme/app"), { sha: "aaa111", volume: w.fills[0] });
+      assert.ok(w.lines.some((l) => l.includes("gone from the host")));
+    });
+    test("a cache whose volume a fill labeled is kept", async () => {
+      const w = onHost(async () => [volume]);
+      await w.store.set("acme/app", { sha: "aaa111", volume });
+      await w.keeper.poll();
+      assert.deepEqual(w.fills, []);
+    });
+    test("a list of filled volumes that fails changes nothing", async () => {
+      const w = onHost(async () => { throw new Error("Cannot connect to the Docker daemon"); });
+      await w.store.set("acme/app", { sha: "aaa111", volume });
+      await w.keeper.poll();
+      assert.deepEqual(w.fills, []);
+      assert.ok(w.lines.some((l) => l.includes("Cannot connect to the Docker daemon")));
+    });
+    test("a fill that finishes after the list was read isn't filled again", async () => {
+      let finish = () => {};
+      const store = memoryCacheStore();
+      const fills: string[] = [];
+      const keeper = setupCacheKeeper({
+        repos: async () => [repo], mainHead: async () => "aaa111", changedFiles: async () => [], store, log: () => {},
+        fill: (j) => { fills.push(j.volume); return new Promise<void>((r) => { finish = r; }); },
+        // The fill ends while the list is being read, which doesn't name its volume yet.
+        filledVolumes: async () => { finish(); await new Promise((r) => setImmediate(r)); return []; },
+      });
+      await keeper.poll();
+      await keeper.poll();
+      assert.deepEqual(fills, [volume]);
+    });
   });
 
   test("a repo that leaves command_timeout_minutes out gets a fill limit above 41 minutes", async () => {

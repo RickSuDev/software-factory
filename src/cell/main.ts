@@ -64,7 +64,8 @@ async function main(): Promise<string> {
   }
   const outcome = await runCell({
     api: cell, ctx: run, agent: runAgent, git: shellGit(dir, ctx.branch), dir,
-    repoHost: cellRepoHost(() => cell.githubToken()),
+    // #1166: the cell's own GitHub calls keep to the factory's rate-limit holds, through the cell API.
+    repoHost: cellRepoHost(() => cell.githubToken(), { api: cell }),
     sop, config: inputs.config, policies: inputs.policies, now: () => new Date(),
     // PBI 1076: where the launcher mounted the repo's package cache, read-only, when the repo has a filled one.
     ...(process.env[SETUP_CACHE_ENV] ? { setupCache: process.env[SETUP_CACHE_ENV] } : {}),

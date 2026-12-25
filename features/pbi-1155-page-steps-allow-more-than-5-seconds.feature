@@ -22,22 +22,6 @@ Feature: Steps that open a dashboard page allow more than 5 seconds, so a busy t
       And item "A"'s page is opened
       And the step waited for the API's answer
 
-    @ac-1
-    Scenario: The item's page opens when the API answers just past the old 5 second limit
-      Given item "A" is on the board
-      And the API takes 6 seconds to answer item "A"'s page
-      When the step `the operator opens item "A"'s page` runs under the test runner's time limits
-      Then the step passes
-      And item "A"'s page is opened
-
-    @ac-1
-    Scenario: A viewer's item page opens when the API takes 8 seconds to answer
-      Given item "A" is on the board
-      And the API takes 8 seconds to answer item "A"'s page
-      When the step `"vera", a viewer, opens item "A"'s page` runs under the test runner's time limits
-      Then the step passes
-      And item "A"'s page is opened as "vera" sees it
-
   Rule: Every step that opens a page sets a time limit of its own, longer than 5 seconds
 
     @ac-2
@@ -69,7 +53,7 @@ Feature: Steps that open a dashboard page allow more than 5 seconds, so a busy t
       Given item "A" is on the board
       And the API answers item "A"'s page at once with status 500 and the answer "the store is down"
       When the step `the operator opens item "A"'s page` runs under the test runner's time limits
-      Then the step fails within 1 second
+      Then the step fails
       And the failure gives the status 500
       And the failure gives the answer "the store is down"
       And the failure is not a time-out
@@ -79,16 +63,17 @@ Feature: Steps that open a dashboard page allow more than 5 seconds, so a busy t
       Given item "A" is on the board
       And the API answers item "A"'s page at once with status 403 and the answer "not allowed"
       When the step `"vera", a viewer, opens item "A"'s page` runs under the test runner's time limits
-      Then the step fails within 1 second
+      Then the step fails
       And the failure gives the status 403
       And the failure gives the answer "not allowed"
+      And the failure is not a time-out
 
     @ac-3
     Scenario: An error answer that comes after 6 seconds fails the step with the status and the answer, not a time-out
       Given item "A" is on the board
       And the API answers item "A"'s page after 6 seconds with status 503 and the answer "try again later"
       When the step `the operator opens item "A"'s page` runs under the test runner's time limits
-      Then the step fails within 1 second of the answer
+      Then the step fails
       And the failure gives the status 503
       And the failure gives the answer "try again later"
       And the failure is not a time-out

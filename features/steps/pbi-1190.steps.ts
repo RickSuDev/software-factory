@@ -14,6 +14,7 @@
 // worker whose mkdir succeeds runs it and writes the result there, and the others read it once it's written. The run
 // loads the support files alone, a light load, so it doesn't take one of the suite's nested-run slots.
 import { Given, supportCodeLibraryBuilder, Then, When } from "@cucumber/cucumber";
+import { clashPlanned, clashStepPassed } from "../support/port-clash.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -240,6 +241,8 @@ When("the results of the stand-in step with no limit of its own that never ends 
 // ---- @ac-2 ----
 
 Then("the step passes", function () {
+  // PBI 1198's scenarios word their outcome alike, for the server start step under their test.
+  if (clashPlanned(this)) return clashStepPassed(this);
   const s = step(this, "slow");
   assert.equal(s.status, "PASSED", `the stand-in step that takes 8 seconds didn't pass: ${describe(s)}`);
 });

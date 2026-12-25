@@ -252,6 +252,7 @@ Then("no test failed for want of the command's process id", function () {
   for (const t of results(c.run.stdout)) {
     assert.ok(!/ENOENT[^\n]*pid|no such file[^\n]*pid/i.test(t.body), `the test "${t.name}" failed for want of the command's process id:\n${t.body}`);
     assert.ok(!/\bNaN\b/.test(t.body), `the test "${t.name}" read no process id:\n${t.body}`);
+    assert.ok(!/waiting until the stand-in started its command/.test(t.body), `the test "${t.name}" timed out waiting for the command's process id:\n${t.body}`);
   }
 });
 

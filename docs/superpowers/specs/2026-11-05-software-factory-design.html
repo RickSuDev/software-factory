@@ -7306,9 +7306,9 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     This repo sets 90, since its full suite in CI can run past an hour (PBI 853).
 
-    The steps of its CI that run the tests have time limits that together stay below that,
+    The steps of its CI that run the tests have time limits that together stay 30 minutes below that,
 
-    so a run that hangs ends as a failed check before the factory would ask (#1282).
+    so tests that hang end as a failed check, and the factory asks only when GitHub takes longer than that to set up and report (#1282).
 
     <span class="tag call">My call</span></li>
 

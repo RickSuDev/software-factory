@@ -9010,15 +9010,35 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the Definition of Ready passes it (PBI 354).
 
-    Its acceptance criteria ask for each failed check,
+    Each failed check gets one acceptance criterion,
 
-    and each failing test its log names,
+    written as Given/When/Then so one test run can check it.
 
-    to pass on every run,
+    It names the check,
 
-    so the same cause can't break <code>main</code> again,
+    and the failing tests its log names,
 
-    and say that a CI run passing on a re-run doesn't meet them (#1058).
+    or the merge commit when the log names none.
+
+    No criterion asks for anything to pass "on every run" (#1185).
+
+    A line under the criteria says that a CI run passing on a re-run doesn't meet them,
+
+    so the same cause can't break <code>main</code> again (#1058).
+
+    While the item's body is still the one the factory filed,
+
+    the readiness gate passes it without asking the judge,
+
+    so the factory can start on the fix by itself.
+
+    Once a person edits the body,
+
+    the judge reads it like any other item.
+
+    An issue a person files with the same body isn't the break's bug item,
+
+    so the judge reads that too (#1185).
 
     The scheduler claims it before anything else in the queue,
 

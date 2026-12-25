@@ -16,9 +16,9 @@
 // - "BUG" is the break's bug item through main_break.bug_item_id. It carries no "bug" label on the board or in
 //   item.bug_label. A change of an item is a commit recorded as its run's merge_sha.
 // - A bug item's acceptance criteria are the lines of its body under its "## Acceptance criteria" heading, up to the
-//   next heading; each criterion is one list item (`- ` or `* `). A criterion asks for a test or a check to pass on
-//   every run when it names it and says "every run". One is met by CI passing on main alone when it asks for CI to pass
-//   on `main` and says nothing of every run.
+//   next heading; each criterion is one list item (`- ` or `* `). A criterion names a failing test when it holds the
+//   test's name, and a check when it holds its name in backticks (#1185). One is met by CI passing on main alone when
+//   it asks for something to pass and names `main`: a criterion for a check asks for it to pass on the item's change.
 // - A comment from the factory is a comment on the issue on the fake board, which takes comments only from the factory.
 //   A comment names the commit main is green at as "green at <sha>", the sha whole or shortened, in backticks or not,
 //   optionally after "commit". It says the cause still stands when it says "still stands" and names `main`.
@@ -284,20 +284,17 @@ async function filedBody(world: object): Promise<string> {
   return item.body;
 }
 
-const EVERY_RUN = /\bevery run\b/i;
-
-async function asksEveryRun(world: object, what: string): Promise<void> {
+async function names(world: object, what: string): Promise<void> {
   const criteria = criteriaOf(criteriaSection(await filedBody(world)));
-  assert.ok(criteria.some((c) => c.includes(what) && EVERY_RUN.test(c)),
-    `no acceptance criterion asks for "${what}" to pass on every run: ${JSON.stringify(criteria)}`);
+  assert.ok(criteria.some((c) => c.includes(what)), `no acceptance criterion names ${what}: ${JSON.stringify(criteria)}`);
 }
 
-Then("the bug item's acceptance criteria ask for the failing test {string} to pass on every run", long, async function (test: string) {
-  await asksEveryRun(this, test);
+Then("the bug item's acceptance criteria name the failing test {string}", long, async function (test: string) {
+  await names(this, test);
 });
 
-Then("the bug item's acceptance criteria ask for the failed check {string} to pass on every run", long, async function (check: string) {
-  await asksEveryRun(this, check);
+Then("the bug item's acceptance criteria name the failed check {string}", long, async function (check: string) {
+  await names(this, `\`${check}\``);
 });
 
 Then("the bug item's acceptance criteria say this is so the same cause can't break {string} again", long, async function (branch: string) {
@@ -312,15 +309,10 @@ Then("the bug item's acceptance criteria say that a CI run passing on a re-run d
   assert.ok(ok, `the acceptance criteria don't say a CI run passing on a re-run doesn't meet them:\n${section.join("\n")}`);
 });
 
-Then("the bug item has more than one acceptance criterion", long, async function () {
-  const criteria = criteriaOf(criteriaSection(await filedBody(this)));
-  assert.ok(criteria.length > 1, `the bug item has ${criteria.length} acceptance criteria: ${JSON.stringify(criteria)}`);
-});
-
 Then("no acceptance criterion of the bug item is met by CI passing on {string} alone", long, async function (branch: string) {
   const criteria = criteriaOf(criteriaSection(await filedBody(this)));
   const onBranch = new RegExp(`\\b${escapeRe(branch)}\\b`);
-  const alone = criteria.filter((c) => /\bpass/i.test(c) && onBranch.test(c) && !EVERY_RUN.test(c));
+  const alone = criteria.filter((c) => /\bpass/i.test(c) && onBranch.test(c));
   assert.deepEqual(alone, [], `these acceptance criteria are met by CI passing on ${branch} alone`);
 });
 

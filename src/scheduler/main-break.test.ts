@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { bugItem, causeStandsComment, compareWithParent } from "./main-break.ts";
+import { bugItem, causeStandsComment, compareWithParent, filedAsIs } from "./main-break.ts";
 
 describe("compareWithParent (PBI 255)", () => {
   const run = (name: string, status: "success" | "failure" | "pending" | "cancelled") => ({ name, status, url: `u/${name}` });
@@ -78,36 +78,66 @@ describe("bugItem (PBI 255)", () => {
     return (end < 0 ? rest : rest.slice(0, end)).filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
   };
 
-  test("#1058: asks for each failed check and each failing test to pass on every run, so the same cause can't break main again", () => {
-    const { body } = bugItem({ ...base, checks: [{ name: "test", url: "u1", tests: ["parses the config", "reads the board"] }, { name: "build", url: "u2", tests: [] }] });
+  const gwt = /\bGiven\b.*\bWhen\b.*\bThen\b/is;
+
+  test("#1185: gives each failed check one Given/When/Then criterion, naming the tests its log names", () => {
+    const { body } = bugItem({ ...base, checks: [{ name: "test", url: "u1", tests: ["parses the config", "reads the board"] }, { name: "bdd", url: "u2", tests: ["a red merge files a bug item"] }] });
     const got = criteria(body);
-    for (const what of ["`test`", "`build`", '"parses the config"', '"reads the board"']) {
-      assert.ok(got.some((c) => c.includes(what) && /every run/.test(c)), `${what}: ${JSON.stringify(got)}`);
-    }
-    assert.ok(got.some((c) => /can't break `main` again/.test(c)), JSON.stringify(got));
+    assert.equal(got.length, 2, JSON.stringify(got));
+    const [test, bdd] = got;
+    assert.match(test, gwt);
+    assert.ok(test.includes("`test`") && !test.includes("`bdd`"), test);
+    assert.ok(test.includes('"parses the config"') && test.includes('"reads the board"'), test);
+    assert.ok(bdd.includes("`bdd`") && bdd.includes('"a red merge files a bug item"') && !bdd.includes("parses the config"), bdd);
   });
 
-  test("#1058: says a CI run that passes on a re-run doesn't meet the criteria, and no criterion asks only for CI to pass on main", () => {
+  test("#1185: a check whose log names no test gets a criterion naming the check and the merge commit", () => {
+    const [only, ...rest] = criteria(bugItem({ ...base, checks: [{ name: "build", url: "u2", tests: [] }] }).body);
+    assert.deepEqual(rest, []);
+    assert.match(only, gwt);
+    assert.ok(only.includes("`build`") && only.includes("m3rg0010123456789"), only);
+  });
+
+  test("#1185: no criterion says \"on every run\", and with no failed check one criterion asks for every check to pass", () => {
+    const tests = Array.from({ length: 22 }, (_, i) => `t${i}`);
+    for (const checks of [[], [{ name: "build", url: "u", tests: [] }], [{ name: "test", url: "u", tests }]]) {
+      const got = criteria(bugItem({ ...base, checks }).body);
+      assert.ok(got.length > 0);
+      assert.deepEqual(got.filter((c) => /every\s+run/i.test(c)), []);
+      for (const c of got) assert.match(c, gwt);
+    }
+  });
+
+  test("#1058: says, below the criteria, that a CI run passing on a re-run doesn't meet them and the same cause can't break main again", () => {
     const { body } = bugItem({ ...base, checks: [{ name: "test", url: "u1", tests: ["parses the config"] }] });
     const got = criteria(body);
     const section = body.slice(body.indexOf("## Acceptance criteria"), body.indexOf("## Failed checks")).split("\n");
-    assert.ok(section.some((l) => /re-run/.test(l) && /doesn't meet/.test(l) && !l.startsWith("- ")), section.join("\n"));
+    assert.ok(section.some((l) => /re-run/.test(l) && /doesn't meet/.test(l) && /can't break `main` again/.test(l) && !l.startsWith("- ")), section.join("\n"));
     assert.ok(!got.some((c) => /re-run/.test(c)), JSON.stringify(got));
-    assert.deepEqual(got.filter((c) => /pass/.test(c) && /\bmain\b/.test(c) && !/every run/.test(c)), []);
   });
 
-  test("#1058: a check with more failing tests than are listed asks for the rest to pass on every run too", () => {
+  test("a check with more failing tests than are listed names the first 20 and says how many more failed", () => {
     const tests = Array.from({ length: 23 }, (_, i) => `t${i}`);
     const got = criteria(bugItem({ ...base, checks: [{ name: "test", url: "u1", tests }] }).body);
-    assert.ok(got.some((c) => c.includes('"t19"')));
-    assert.ok(!got.some((c) => c.includes('"t20"')));
-    assert.ok(got.some((c) => /and 3 more/.test(c) && /every run/.test(c)), JSON.stringify(got));
+    assert.equal(got.length, 1);
+    assert.ok(got[0].includes('"t19"') && !got[0].includes('"t20"'), got[0]);
+    assert.match(got[0], /\b3 more\b/);
   });
 
-  test("#1058: each failed check gets at most two criteria, however many tests fail", () => {
+  test("each failed check gets one criterion, however many tests fail", () => {
     const tests = Array.from({ length: 22 }, (_, i) => `t${i}`);
     const checks = [1, 2, 3, 4].map((n) => ({ name: `tests (${n})`, url: `u${n}`, tests })).concat([{ name: "ci", url: "u5", tests: [] }]);
-    assert.equal(criteria(bugItem({ ...base, checks }).body).length, 9);
+    assert.equal(criteria(bugItem({ ...base, checks }).body).length, 5);
+  });
+});
+
+describe("filedAsIs (#1185)", () => {
+  test("holds for the body as filed, whatever its line endings or trailing space, and not for an edited one", () => {
+    const body = "Line one\n\n## Acceptance criteria\n\n- Given a, when b, then c.";
+    assert.equal(filedAsIs(body, body), true);
+    assert.equal(filedAsIs(body, `${body.replace(/\n/g, "\r\n")}\r\n`), true);
+    assert.equal(filedAsIs(body, `${body}\n\nAlso check the config loader.`), false);
+    assert.equal(filedAsIs(null, body), false);
   });
 });
 

@@ -780,7 +780,8 @@ async function charge(d: MergedCiDeps, row: { item_id: string; repo_id: string; 
 /**
  * Files the bug item of each standing break that has none yet. A break that cleared before its bug item was filed, as
  * when filing failed for a few polls or a merge took over a cleared row, gets none: main is already green. The dedupe
- * key keeps a retry after a lost answer from filing a second.
+ * key keeps a retry after a lost answer from filing a second. The body it filed is kept, so the readiness gate knows the
+ * item as filed (#1185).
  */
 async function fileBugItems(d: MergedCiDeps) {
   const r = await d.pool.query<{ id: string; merge_sha: string; branch: string; pr_number: number | null; pr_url: string | null; failed_checks: FailedCheck[]; repo_url: string; source_id: string; external_id: string }>(
@@ -793,7 +794,7 @@ async function fileBugItems(d: MergedCiDeps) {
     await isolated(`filing the bug item for ${b.merge_sha}`, async () => {
       const { title, body } = bugItem({ sha: b.merge_sha, branch: b.branch, prNumber: b.pr_number, prUrl: b.pr_url, itemExternalId: b.external_id, checks: b.failed_checks });
       const externalId = await d.backlogFor(b.source_id).fileItem({ title, body, labels: [], repo: repoName(b.repo_url) }, `main-break:${b.merge_sha}`);
-      await d.pool.query("update main_break set bug_external_id = $2 where id = $1", [b.id, externalId]);
+      await d.pool.query("update main_break set bug_external_id = $2, bug_body = $3 where id = $1", [b.id, externalId, body]);
     });
   }
 }

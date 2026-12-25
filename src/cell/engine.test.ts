@@ -582,6 +582,40 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     meter.close();
   });
 
+  test("a report a message sent holds back onWaiting's, so a waiting call reports at most once a minute (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    let waiting!: () => void;
+    let say!: (l: string) => void;
+    let finish!: () => void;
+    const agent = (a: AgentArgs) => new Promise<AgentResult>((resolve) => {
+      waiting = () => a.onWaiting?.();
+      say = (l) => a.onMessage?.(l);
+      finish = () => resolve({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    now = PROGRESS_REPORT_MS;
+    say("a");
+    await turn();
+    assert.equal(reported.length, 1, "the first message reports at once");
+    now = 2 * PROGRESS_REPORT_MS - 1;
+    waiting();
+    await turn();
+    assert.equal(reported.length, 1, "onWaiting doesn't report within PROGRESS_REPORT_MS of the message's report");
+    now = 2 * PROGRESS_REPORT_MS;
+    waiting();
+    await turn();
+    assert.equal(reported.length, 2);
+    say("b");
+    await turn();
+    assert.equal(reported.length, 2, "a message just after onWaiting's report doesn't report again");
+    finish();
+    await call;
+    meter.close();
+  });
+
   test("only onWaiting is spaced by the cell's clock: a CI wait's steps are still spaced by real time (#1247)", async () => {
     let now = 0;
     const reported: string[] = [];

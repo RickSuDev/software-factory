@@ -958,14 +958,16 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
   let openedAt = 0;
-  // #1247: when the open attempt's last report for a call's onWaiting went, and when it opened, by `now`, the cell's clock.
-  // Only onWaiting is spaced by the cell's clock: a step or message spaced by it would report on every poll of a CI wait
-  // whose clock runs fast.
-  let waitedAt: number | null = null;
+  // #1247: when the open attempt's last report of any kind went, and when it opened, by `now`, the cell's clock. Only
+  // onWaiting is spaced by the cell's clock: a step or message spaced by it would report on every poll of a CI wait whose
+  // clock runs fast. Every report sets it, so a report a message, step or tool beat sent holds back onWaiting's too, and
+  // the attempt reports at most once a minute while a call waits.
+  let sentAtCell: number | null = null;
   let openedAtCell = 0;
   const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
   const send = (stage: MeteredStage) => {
     reportedAt = Date.now();
+    sentAtCell = now();
     reporting = progress!({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
       console.error(`progress report for ${stage.stageId}-${stage.attempt} failed:`, e);
     }).finally(() => { reporting = null; });
@@ -975,8 +977,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
     send(stage);
   };
   const waited = (stage: MeteredStage) => {
-    if (!progress || reporting || now() - (waitedAt ?? openedAtCell) < PROGRESS_REPORT_MS) return;
-    waitedAt = now();
+    if (!progress || reporting || now() - (sentAtCell ?? openedAtCell) < PROGRESS_REPORT_MS) return;
     send(stage);
   };
 
@@ -1003,7 +1004,7 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       fresh = false;
       reportedAt = null;
       openedAt = Date.now();
-      waitedAt = null;
+      sentAtCell = null;
       openedAtCell = now();
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);

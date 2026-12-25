@@ -172,15 +172,23 @@ async function runTests(world: object) {
   c.run = await run(process.execPath, ["--test", "--test-reporter=tap", UNIT_TEST], root, env);
   c.log = readLog(logFile);
   c.states = new Map(c.log.filter((e) => e.event === "spawn" && e.pid).map((e) => [e.pid!, state(e.pid!)]));
+  const names = results(c.run.stdout).map((t) => t.name);
+  for (const name of [KILLED_TEST, BACKGROUND_TEST]) {
+    assert.ok(names.includes(name), `the run of ${UNIT_TEST} reported no test "${name}":\n${c.run.stdout}\n${c.run.stderr}`);
+  }
 }
 
 When("the tests in `own-group.test.ts` run against that stand-in CLI", long, async function () {
   await runTests(this);
 });
 
-When("the tests in `own-group.test.ts` run against that cell", function () {
+When("the tests in `own-group.test.ts` run against that cell", async function () {
   // The run waits for the next step, which says how each test's wait for the command to be gone ends.
-  ctx(this).waitRunsOut = false;
+  const c = ctx(this);
+  assert.ok(c.leavesRunning, "no cell that leaves the agent's command running was set up");
+  const runTs = readFileSync(join(await scratch(this), "src/agent/run.ts"), "utf8");
+  assert.match(runTs, /#1251's scenario: the cell leaves the command running/, "the scratch copy's cell still stops the command");
+  c.waitRunsOut = false;
 });
 
 When("each test's wait for the command to be gone runs out", long, async function () {

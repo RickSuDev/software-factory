@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { runAgent } from "./run.ts";
 import { tryWaitFor, waitFor } from "../testing/wait.ts";
+// Counts a killed process no parent has reaped yet (a zombie) as gone.
+import { running } from "../bdd/scenario-processes.ts";
 
 // #1251: a busy machine can be slow to start the stand-in's command, so a test interrupts the cell only once the
 // command's pid is written, however long that takes.
@@ -16,20 +18,9 @@ async function commandStarted(PID: string): Promise<number> {
   return Number(readFileSync(PID, "utf8"));
 }
 
-/** Whether the process still runs: a killed one that no parent has reaped yet (a zombie) keeps its pid but doesn't. */
-function runs(pid: number): boolean {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return !["Z", "X", "x"].includes(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] ?? "");
-  } catch {
-    // No /proc entry: gone, or a system without /proc, where only whether the pid exists can be asked.
-    try { process.kill(pid, 0); return true; } catch { return false; }
-  }
-}
-
 // A process that is exiting loses its environment before its pid goes, so the call can return just before that.
 async function commandGone(pid: number): Promise<boolean> {
-  const gone = await tryWaitFor(`the command ${pid} is gone`, () => !runs(pid));
+  const gone = await tryWaitFor(`the command ${pid} is gone`, () => !running(pid));
   if (!gone) try { process.kill(pid, "SIGKILL"); } catch { /* gone after all */ }
   return gone;
 }
@@ -56,8 +47,8 @@ test("a left command is gone when the call returns, even when its CLI had to be 
   const interrupt = new AbortController();
   const ran = runAgent({ prompt: "go", model: "claude-opus-5-5", effort: "low", cwd: dir, mode: "cell", signal: new AbortController().signal, interrupt: interrupt.signal, backgroundRun: () => {} },
     ({ prompt, options }) => query({ prompt, options: { ...options, pathToClaudeCodeExecutable: cli, env: { ...process.env, PID } } }), { turnMs: 1000, stopMs: 1000, closeMs: 1000, termMs: 1000 });
-  const pid = await commandStarted(PID);
-  interrupt.abort();
+  // Aborts when the wait fails too, so the call ends its stand-in and the test file can exit.
+  const pid = await commandStarted(PID).finally(() => interrupt.abort());
   const r = await ran;
   assert.ok(await commandGone(pid), `the call returned, naming ${JSON.stringify(r.stoppedTasks)} as stopped, but the command still runs`);
 });
@@ -83,8 +74,8 @@ test("a command the cell stopped is named, even one the agent sent to the backgr
   const interrupt = new AbortController();
   const ran = runAgent({ prompt: "go", model: "claude-opus-5-5", effort: "low", cwd: dir, mode: "cell", signal: new AbortController().signal, interrupt: interrupt.signal, backgroundRun: () => {} },
     ({ prompt, options }) => query({ prompt, options: { ...options, pathToClaudeCodeExecutable: cli, env: { ...process.env, PID } } }), { turnMs: 1000, stopMs: 1000, closeMs: 1000, termMs: 1000 });
-  const pid = await commandStarted(PID);
-  interrupt.abort();
+  // Aborts when the wait fails too, so the call ends its stand-in and the test file can exit.
+  const pid = await commandStarted(PID).finally(() => interrupt.abort());
   const r = await ran;
   assert.ok(await commandGone(pid), "the command still runs");
   assert.deepEqual(r.stoppedTasks, ["sleep 300"]);

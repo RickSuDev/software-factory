@@ -110,12 +110,12 @@ Feature: Tests that compare real elapsed time with a limit check what the code d
         | 396  | a worker given no clock writes its heartbeat with a time it read from the real clock 3 seconds before its tick          | that the heartbeat shows a time the real clock read during the worker's tick    |
         | 944  | a move of the fake clock pauses for real once more for each minute it moves, besides once for each timer that falls due | the real pauses a move of the fake clock makes when few or no timers fall due   |
         | 334  | the factory gives up on a GitHub answer whose body stalls 2 seconds after GitHub's 30-second limit, not at it          | that the question fails when the clock reaches GitHub's limit                   |
+        | 334  | the factory sets no limit of its own on a GitHub answer whose body stalls                                    | that the question fails when the clock reaches GitHub's limit                 |
 
       @regression
       Examples: Code that today's checks already catch
         | item | broken                                                                                                       | behaviour                                                                     |
         | 280  | Floor asks for no new event stream when the old one ends                                                     | that the SPA asks for the event stream again                                  |
-        | 334  | the factory sets no limit of its own on a GitHub answer whose body stalls                                    | that the question fails when the clock reaches GitHub's limit                 |
         | 944  | a move of the fake clock pauses for real once for every 250 milliseconds it moves, as it did before #944     | the real pauses a move of the fake clock makes when few or no timers fall due |
         | 993  | the liveness check waits out its whole deadline before it passes, even once the process is gone              | that the liveness check passes as soon as the process is gone                 |
 

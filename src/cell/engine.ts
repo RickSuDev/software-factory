@@ -24,6 +24,7 @@ import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from
 import { failureReason, limitText, type FailureDetail } from "../core/failure-reason.ts";
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
+import { NetworkError } from "./retry.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
@@ -183,9 +184,12 @@ class Blocked extends Error {}
  */
 class PendingCi extends Blocked {
   readonly sha: string;
-  constructor(question: string, sha: string) {
+  /** #1150: the question came after the last read of CI on `sha` failed on every try, so the attempt spends no retry. */
+  readonly readFailed: boolean;
+  constructor(question: string, sha: string, readFailed = false) {
     super(question);
     this.sha = sha;
+    this.readFailed = readFailed;
   }
 }
 /**
@@ -304,14 +308,19 @@ class CiRunning extends Error {
   readonly since: Date;
   /** PBI 853: the repo's `ci_pending_minutes` this cell waits under, recorded on the ci_pending transition so the scheduler holds the item by the same cap. */
   readonly capMinutes: number;
+  /** #1150: the last answer of a read of CI on `sha` that failed after all its tries, which counts as CI still running. */
+  readonly failedRead?: string;
   /** #974: the checks the stage just asked the repo host to re-run on `sha`, when that re-run is what still runs. */
-  constructor(sha: string, since: Date, capMinutes: number, rerun?: string[]) {
-    super(rerun?.length
+  constructor(sha: string, since: Date, capMinutes: number, rerun?: string[], failedRead?: string) {
+    super(failedRead !== undefined
+      ? `The cell's read of CI on ${sha} failed on every try: ${failedRead}. A read of CI that GitHub keeps failing counts as CI still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim reads CI on ${sha} again, going on from that read once CI finishes, or asking about it ${capMinutes} minutes after the stage began waiting on ${sha}.`
+      : rerun?.length
       ? `The factory re-ran ${rerun.map((n) => `"${n}"`).join(", ")} on ${sha} once, and the re-run is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from what the re-run left once it finishes, without a second re-run, or reads CI once more and asks about it ${capMinutes} minutes after the re-run was asked for.`
       : `CI on ${sha} is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from this CI read once CI finishes, or reads CI once more and asks about it ${capMinutes} minutes after the stage began waiting on ${sha}.`);
     this.sha = sha;
     this.since = since;
     this.capMinutes = capMinutes;
+    if (failedRead !== undefined) this.failedRead = failedRead;
   }
 }
 
@@ -2135,9 +2144,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const began = (first?.since ?? d.now()).getTime();
     let lastRead = false;
     for (;;) {
+      // #1150: on a commit a stage pushed, a read GitHub kept failing past all the cell's tries counts as CI still
+      // running. Its NetworkError names the call, the commit and the last answer.
+      let failedRead: string | undefined;
       const s = await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
         if (e instanceof LeaseLost) throw e;
+        if (first && e instanceof NetworkError) {
+          failedRead = e.message;
+          return null;
+        }
         const n = opened?.number ?? ctx.prNumber;
         if (n === null) throw e;
         // A PR state that can't be read leaves the refusal itself as the attempt's message.
@@ -2149,6 +2165,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (!state.open) throw new ClosedUnmerged(`PR #${n} for \`${ctx.branch}\` was closed without a merge while the factory waited for CI on ${sha}, so the stage stops here.`);
         throw e;
       });
+      if (!s) {
+        // The read that failed was the last read: a second one at the cap would only make the same tries again.
+        const waited = d.now().getTime() - began;
+        const question = await pendingCiQuestion(api, sha, waited, ciCapMs, failedRead);
+        if (question) throw new PendingCi([question, ...(rerunSaid.get(sha) ?? [])].join(" "), sha, true);
+        if (first?.endClaim) throw new CiRunning(sha, new Date(began), ciCapMinutes, undefined, failedRead);
+        await meter.working(() => sleep(CHECKS_POLL_MS));
+        if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
+        continue;
+      }
       let running = s.status === "pending";
       if (s.status === "cancelled") {
         const now = await git.branchHead({ signal: fence.signal });
@@ -2341,7 +2367,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (endClaim) {
       rerunWaits.set(sha, asked);
       again = await waitForChecks(sha, undefined, { since: d.now(), endClaim, running: stale, rerun: true }).catch((e: unknown) => {
-        throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun) : e;
+        throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun, e.failedRead) : e;
       });
       rerunWaits.delete(sha);
     } else {
@@ -3927,7 +3953,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const pendingCi = e instanceof PendingCi && current ? { stageId: current.stageId, sha: e.sha,
         ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}),
         ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}) } : null;
-      await end("failed");
+      // #1150: a stage whose last read of CI failed on every try did its work and pushed it, so its attempt is
+      // recorded as stopped, spending no retry, and the question goes on as for CI that stayed pending.
+      if (e instanceof PendingCi && e.readFailed && current) {
+        current.message = e.message;
+        await end("stopped");
+      } else await end("failed");
       await transition({ event: "blocked", question: { kind: "needs_input", body, ...(e instanceof BaseFails ? { baseFailure: e.baseFailure } : {}),
         ...(pendingCi ? { pendingCi } : {}) } });
       return "waiting";

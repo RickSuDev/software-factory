@@ -380,7 +380,14 @@ function lastFailed(world: object): Record<string, any> {
   return f;
 }
 
-const messageOf = (world: object) => String(lastFailed(world).message ?? "");
+/** The last attempt that ended failed, or since #1150 stopped through ci_pending on a read of CI that kept failing. */
+function lastEnded(world: object): Record<string, any> {
+  const s = stageReports(cell(world)).filter((x) => x.status === "failed" || (x.status === "stopped" && x.ciPending)).at(-1);
+  assert.ok(s, `no attempt ended failed or through ci_pending; the cell ended ${cell(world).result ?? `with ${String(cell(world).error)}`}`);
+  return s;
+}
+
+const messageOf = (world: object) => String(lastEnded(world).message ?? "");
 
 Then("the cell asked for checks on that commit twice", function () {
   assert.equal(firstAsk(ctx(this), "GET /checks").length, 2);
@@ -463,6 +470,30 @@ Then("only then did the green attempt end failed", function () {
   const last = Math.max(...c.tries.filter((t) => t.call === "GET /checks").map((t) => t.seq), ...c.gitTries.map((t) => t.seq));
   assert.ok(reports.length && reports.at(-1)!.seq > last, "the attempt ended failed before the cell's last try");
   assert.equal(stageReports(r).at(-1)!.status, "failed");
+});
+
+// #1150: a read of CI that still fails after its tries counts as CI still running, so the attempt that made it ends
+// stopped through ci_pending, after the last try, and charges nothing.
+const endedThroughCiPending = (world: object) => {
+  const r = cell(world);
+  const last = stageReports(r).at(-1);
+  assert.equal(last?.status, "stopped", `the cell's last attempt ended ${String(last?.status)}, not stopped`);
+  assert.ok(last!.ciPending, "the stopped attempt carries no ciPending");
+  assert.equal(last!.stageId, "green");
+  assert.deepEqual(stageReports(r, "failed").map((x) => `${x.stageId}-${x.attempt}`), [], "an attempt ended failed");
+  assert.equal(r.result, "stopped");
+};
+
+Then("only then did the green attempt end, stopped through ci_pending as #1150 has it", function () {
+  const c = ctx(this);
+  endedThroughCiPending(this);
+  const reports = c.tries.filter((t) => t.call === "POST /stage" && normal(t));
+  const last = Math.max(...c.tries.filter((t) => t.call === "GET /checks").map((t) => t.seq));
+  assert.ok(reports.length && reports.at(-1)!.seq > last, "the attempt ended before the cell's last try");
+});
+
+Then("the green attempt ends stopped through ci_pending, as a read of CI that keeps failing does since #1150", function () {
+  endedThroughCiPending(this);
 });
 
 Then("the green attempt ends failed", function () {

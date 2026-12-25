@@ -626,7 +626,8 @@ Then("the question says the last read of CI on {string} failed", function (label
 Then(/^the question gives the last answer, (\d+)(?: "([^"]*)")?$/, function (status: string, text: string | undefined) {
   const q = question(this);
   assert.ok(new RegExp(`\\b${status}\\b`).test(q), `the question doesn't give the answer ${status}: ${q}`);
-  if (text !== undefined) assert.ok(q.includes(text), `the question doesn't give the answer "${text}": ${q}`);
+  // Cucumber passes null for the optional text when the step leaves it out.
+  if (text != null) assert.ok(q.includes(text), `the question doesn't give the answer "${text}": ${q}`);
 });
 
 Then("the question doesn't say {string}", function (text: string) {

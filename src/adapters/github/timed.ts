@@ -17,10 +17,12 @@ const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 /**
  * `fetch`, but aborted with a TimeoutError after `ms`, on top of any signal the caller passed. The limit covers the whole
  * body: the answer resolves only once its body has arrived, and a body that stalls or is cut off rejects the fetch.
+ * `timeout` makes the limit's signal, AbortSignal.timeout by default; a test passes one on its own clock.
  */
-export function timedFetch(ms: number, base: typeof fetch = fetch): typeof fetch {
+export function timedFetch(ms: number, base: typeof fetch = fetch, timeout: (ms: number) => AbortSignal = (t) => AbortSignal.timeout(t)): typeof fetch {
   const wrapped = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    const limit = AbortSignal.timeout(ms);
+    // The limit starts here, as the request goes to GitHub (#826): time a caller spent waiting before it doesn't count.
+    const limit = timeout(ms);
     const signal = init?.signal ? AbortSignal.any([init.signal, limit]) : limit;
     const res = await base(input, { ...init, signal });
     const body = NULL_BODY.has(res.status) ? null : await res.arrayBuffer();

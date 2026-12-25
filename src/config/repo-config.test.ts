@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { parse } from "yaml";
 import { ciPendingCapMs, commandTimeoutLine, ConfigError, failedRecheckHours, liveEvidenceHours, mergeCheckName, parseRepoConfig } from "./repo-config.ts";
+import { mergeCheckBranch } from "../watcher/merge-check.ts";
 
 const valid = `bdd:\n  parse: npm run bdd -- --dry-run\n  run: npm run bdd\n  report: reports/bdd.ndjson\ncommands:\n  test: npm test\n  lint: npm run lint\n`;
 
@@ -36,6 +38,16 @@ describe("parseRepoConfig", () => {
     assert.equal(parseRepoConfig(valid.replace("lint: npm run lint", "lint: npm run lint\n  setup: npm ci")).commands.setup, "npm ci");
     assert.throws(() => parseRepoConfig(valid.replace("lint: npm run lint", "lint: npm run lint\n  setup: ''")),
       (e: unknown) => e instanceof ConfigError && e.key === "commands.setup");
+  });
+
+  test("commands.setup_cache is optional, reads through as a folder under the home folder, and refuses one outside it (PBI 1076)", () => {
+    const withCache = (v: string) => parseRepoConfig(valid.replace("lint: npm run lint", `lint: npm run lint\n  setup_cache: ${v}`));
+    assert.equal(parseRepoConfig(valid).commands.setupCache, undefined);
+    assert.equal(withCache(".npm").commands.setupCache, ".npm");
+    assert.equal(withCache("./cache/npm/").commands.setupCache, "cache/npm");
+    for (const bad of ["''", "/var/cache", "../elsewhere", "a/../../b", "'.'", "3"]) {
+      assert.throws(() => withCache(bad), (e: unknown) => e instanceof ConfigError && e.key === "commands.setup_cache", bad);
+    }
   });
 
   test("web_tools defaults to none, takes the two known tools, and refuses anything else", () => {
@@ -115,6 +127,14 @@ describe("parseRepoConfig", () => {
     assert.equal(c.bdd.report, "reports/bdd.ndjson");
     // PBI 1031: the full BDD suite runs past 40 minutes in a cell.
     assert.equal(c.commandTimeoutMinutes, 90);
+  });
+
+  test("the merge check this repo's config names is a job that runs on the merge-check/ branches (#1073)", () => {
+    // The poller waits for a check by that name, so with none every PR behind main would wait for good.
+    const read = (...p: string[]) => readFileSync(join(import.meta.dirname, "..", "..", ...p), "utf8");
+    const wf = parse(read(".github", "workflows", "merge-check.yml")) as { on: { push: { branches: string[] } }; jobs: Record<string, { name?: string }> };
+    assert.deepEqual(Object.entries(wf.jobs).map(([id, job]) => job.name ?? id), [parseRepoConfig(read(".factory", "config.yml")).mergeCheck]);
+    assert.ok(wf.on.push.branches.some((b) => mergeCheckBranch(1).startsWith(b.replace("**", ""))), String(wf.on.push.branches));
   });
 });
 

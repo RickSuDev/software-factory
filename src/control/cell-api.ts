@@ -1,6 +1,7 @@
 // The cell API (plan Task 12). A cell reaches the control plane only here, with a run token tied to its lease
 // generation. Each call checks the token under the item's row lock, in the same transaction as its writes, so a
 // re-claim or the cell's own transition can't slip in between the check and the write (Review Focus 2).
+import { RateLimited, rateLimited, type RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { BlobSASPermissions, BlobServiceClient } from "@azure/storage-blob";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
@@ -27,6 +28,7 @@ import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
+import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "./flaky-filing.ts";
 
 /** HMAC-SHA256(secret, runId + ":" + generation) in hex. The scheduler hands it to the cell as RUN_TOKEN. */
@@ -56,6 +58,16 @@ export type CellApiDeps = {
   sleep?: (ms: number) => Promise<void>;
   /** Where a request still open after 60 seconds warns, and the clock that times it (PBI 134). */
   slow?: Slow;
+  /**
+   * #826: the rate-limit tracker and the installation the cell API's GitHub calls go to. Once GitHub has said the
+   * installation's limit is reached, the cell API sends nothing until the reset and answers 503 naming it.
+   */
+  rateLimits?: RateLimitScope;
+  /**
+   * #826: the tracker's key for the owner's board token a source's board reads go on, when they do (Source.board), so
+   * the cell API answers 503 during that token's hold too rather than sleeping it out.
+   */
+  boardOf?: (sourceId: string) => string | undefined;
   /** #1065: the issue host flaky-test issues are filed and commented on through. Without one, `/flaky` answers 400. */
   flakyTracker?: FlakyTracker;
 };
@@ -68,6 +80,14 @@ const BACK_TO_GREEN_FROM = new Set(["open-pr", "pr-review", "address"]);
 const USAGE_PAUSE_MS = 5 * 3_600_000;
 /** Floor shows a stage's last agent message cut to 500 characters, counted by code point so no emoji is split. */
 const cut = (s: string | null) => (s === null ? null : Array.from(s).slice(0, 500).join(""));
+/** #1102: a `/stage` report's `answeredAt`, when the owner answered the question its agent was briefed with. Null when
+ * absent; anything but an ISO time is turned down. */
+export function answeredAtOf(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || Number.isNaN(Date.parse(v))) throw new BadRequest("answeredAt must be an ISO time");
+  return new Date(v).toISOString();
+}
+
 /** #545: an address attempt's `deniedTools`, each tool call its addresser was denied, at most 50, with every string in a
  * call's input cut to 1,000 characters, so a denied Write doesn't store its whole file, and each NUL or unpaired surrogate replaced by U+FFFD.
  * Anything else is turned down. */
@@ -748,8 +768,8 @@ const routes: Record<string, Route> = {
     // PBI 515: an attempt that ended its claim while CI on the commit it pushed was still running left nothing in
     // progress either. The next claim goes on from that CI read instead, through ciWait, with the commit and when the
     // stage began waiting on it, so the pending-CI cap runs from then.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null }>(
-      `select s.attempt, s.status, s.message, s.retry_carry,
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
+      `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
@@ -766,13 +786,30 @@ const routes: Record<string, Route> = {
     const resumable = (x: { status: string; superseded: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
       x?.status === "stopped" && !x.superseded && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
+    // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
+    const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
+      `select s.stage_id, s.attempt, s.status, s.answered_at, p.at is not null as ci_pending, p.sha as ci_pending_sha
+       from stage_run s
+       left join lateral (select e.at, e.payload->>'sha' as sha from event e
+                          where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
+                            and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt and e.at >= s.started_at
+                          order by e.at desc limit 1) p on true
+       where s.run_id = $1`,
+      [run.run_id, run.item_id],
+    )).rows.map((a) => ({ stageId: a.stage_id, attempt: a.attempt, status: a.status, answeredAt: a.answered_at?.toISOString() ?? null,
+      ciPending: a.ci_pending, ciPendingSha: a.ci_pending_sha }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
-    const ciWait = l?.status === "stopped" && l.ci_wait
+    const pendingWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
         ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+    // #1102: the answer an attempt that stopped on the waited commit was briefed with, so the claim that takes the wait
+    // up and passes counts it used, as answerForBrief does. Found by commit, so it holds both for a wait a CI-only claim
+    // handed on and for one taken up again after the answer to the pending-CI question.
+    const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
+    const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
     let resume: { stageId: string | null; attempt: number } | null = resumable(l) ? { stageId: run.next_stage, attempt: l.attempt } : null;
     // PBI 562: pr-review runs while the run is still at open-pr or address, so a pr-review attempt a red main stopped
     // leaves the run there. When the run's last attempt is that one, pr-review's addresser carries on from its work.
@@ -802,6 +839,19 @@ const routes: Record<string, Route> = {
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
+    // #1102: a question a stage after Specify asked, since the run's sign-off, and a person's answer to it (the poller's
+    // own answers leave answered_by null), for the brief of the claim's next agent that can change the branch, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
+    // unused answers, only the newer.
+    const answered = answerForBrief(
+      (await c.query<{ kind: string; body: string; asked_at: Date; answer: string; answered_at: Date }>(
+        `select kind, body, asked_at, answer, answered_at from question
+         where item_id = $1 and answer is not null and answered_at is not null and answered_by is not null
+           and asked_at >= coalesce((select signed_off_at from run where id = $3), $2)`,
+        [run.item_id, run.started_at, run.run_id],
+      )).rows.map((q) => ({ kind: q.kind, body: q.body, askedAt: q.asked_at.toISOString(), answer: q.answer, answeredAt: q.answered_at.toISOString() })),
+      // Every attempt, since the one that takes over a briefed attempt's CI wait and passes carries no answeredAt.
+      runAttempts,
+    );
     // #1073: a merge check that failed twice sent the item back to Queued at green. Green's first attempt in the next
     // claim is briefed with the failure, until a Green attempt has started since.
     if (!retry && run.next_stage === "green") {
@@ -858,6 +908,7 @@ const routes: Record<string, Route> = {
       resume,
       retry,
       ...(ciWait ? { ciWait } : {}),
+      ...(answered ? { answered } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
     };
@@ -960,8 +1011,8 @@ const routes: Record<string, Route> = {
     };
     const { rerun, refused } = await deps.repoHost.rerunChecksOnSha(repo, sha, checks).catch((e: unknown) => {
       // The host re-ran nothing. A 400 rolls the record back and hands the cell the host's reason for its note.
-      // A GitHub 5xx keeps its 503.
-      if (githubFailed(e)) throw e;
+      // A GitHub 5xx keeps its 503, and GitHub's rate limit its 503 naming the reset (#826).
+      if (githubFailed(e) || rateLimited(e)) throw e;
       if (e instanceof RerunRefused) logRefused(e.refused);
       throw new BadRequest(`the repo host re-ran none of the checks: ${e instanceof Error ? e.message : String(e)}`);
     });
@@ -1053,20 +1104,23 @@ const routes: Record<string, Route> = {
       // #756: a failed attempt is never stored without a reason. A failed report that gives none gets the fallback.
       storedFailureReason(status, body.failureReason),
       // PBI 739: a `started` report is the attempt's first progress, so the stall check counts its silence from then.
-      status === "started" ? now : null, bodyFindings, finished, deniedTools];
+      status === "started" ? now : null,
+      // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
+      answeredAtOf(body.answeredAt),
+      bodyFindings, finished, deniedTools];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
-         body_findings = coalesce($20::jsonb, body_findings), finished = coalesce($21, finished), denied_tools = coalesce($22::jsonb, denied_tools)
+         answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, body_findings, finished, denied_tools)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20::jsonb, $21, $22::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb)`,
         values,
       );
     }
@@ -1256,7 +1310,8 @@ const routes: Record<string, Route> = {
  * user's sign-in token or none, gets 401 before anything else. A wrong or stale run token gets 409 next, a bad request
  * from the current generation gets 400, and either way nothing is written.
  */
-export function cellApi(deps: CellApiDeps): Handler {
+export function cellApi(given: CellApiDeps): Handler {
+  const deps = paced(given);
   const now = deps.now ?? (() => new Date());
   // A run's config_sha never changes, so each (repo, config_sha) is read once. Only successful reads are kept.
   const grants = new Map<string, Grant>();
@@ -1319,6 +1374,9 @@ export function cellApi(deps: CellApiDeps): Handler {
       // The body is read before the token check but judged after it, so a fenced cell always gets 409, never 400.
       const body = await readJson(req).catch((e: unknown) => e as Error);
       try {
+        // #826: the holds other processes saved are read before the transaction opens, never inside it, so the guard in
+        // `paced` sees them and a held call gets 503 rather than waiting with a pool client held.
+        await deps.rateLimits?.limits.refresh();
         const result = await withTx(deps.pool, async (c) => {
           const run = uuid.test(m[1]) ? await lockRun(c, m[1]) : null;
           if (!current(deps.secret, run, token)) throw new Fenced();
@@ -1330,13 +1388,53 @@ export function cellApi(deps: CellApiDeps): Handler {
         if (e instanceof Fenced) json(res, 409, { error: "this run's lease generation has moved on" });
         // GitHub failing or out of reach behind the cell API is 503, so the cell retries it, and 500 stays for the
         // cell API's own faults (PBI 259).
-        else if (githubFailed(e)) {
+        // #826: GitHub said the installation's limit is reached, so nothing went to it. 503 too, naming the reset, so the
+        // cell waits and retries as it does for any GitHub outage.
+        else if (rateLimited(e)) {
+          console.error(`the cell API request ${name} for run ${m[1]}: ${e.message}`);
+          json(res, 503, { error: e.message, resetAt: e.hold.until.toISOString() });
+        } else if (githubFailed(e)) {
           console.error(`the cell API request ${name} for run ${m[1]}: GitHub failed:`, e);
           json(res, 503, { error: `GitHub failed: ${e instanceof Error ? e.message : String(e)}` });
         } else throw e;
       }
       return true;
     });
+  };
+}
+
+/**
+ * #826: `deps` whose repo host, backlogs and flaky tracker send GitHub nothing once it has said the installation's
+ * limit is reached, or a board's token's, throwing RateLimited instead until the reset. Short of that, every call goes, however little budget is left, so a
+ * running cell's work isn't starved by the background reads. Without a tracker, `deps` as they are.
+ */
+function paced(deps: CellApiDeps): CellApiDeps {
+  const scope = deps.rateLimits;
+  if (!scope) return deps;
+  // Each key the target's calls may go on is checked, so even a hold short enough for the Octokit hook to sleep out is
+  // answered 503 here, rather than slept with the cell's transaction open.
+  const guard = <T extends object>(target: T, keys: string[]): T => new Proxy(target, {
+    get(t, k) {
+      const v = Reflect.get(t, k);
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        for (const key of keys) {
+          const hold = scope.limits.limitReached(key);
+          if (hold) throw new RateLimited(hold);
+        }
+        return (v as (...a: unknown[]) => unknown).apply(t, args);
+      };
+    },
+  });
+  const installation = [scope.installation];
+  return {
+    ...deps,
+    repoHost: guard(deps.repoHost, installation),
+    backlogFor: (id) => {
+      const board = deps.boardOf?.(id) ?? scope.board;
+      return guard(deps.backlogFor(id), board ? [...installation, board] : installation);
+    },
+    ...(deps.flakyTracker ? { flakyTracker: guard(deps.flakyTracker, installation) } : {}),
   };
 }
 

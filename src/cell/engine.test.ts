@@ -1514,6 +1514,73 @@ describe("runCell", () => {
     assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId).sort(), ["t2", "t4"]);
   });
 
+  // #1102: the claim that takes over Green's CI wait passes Green with no agent. When the waited commit came from an
+  // attempt briefed with the answer, that pass uses it, so no agent later in the claim is briefed with it.
+  // When it came from a push before the answer, the answer is still unused and reaches Open PR's agent, the next one
+  // that runs, whose pass uses it, so the PR addresser after it isn't briefed with it either.
+  for (const briefed of [true, false]) {
+    test(`the next agent after a pass on Green's wait ${briefed ? "isn't" : "is"} briefed with the answer when the waited commit's attempt ${briefed ? "was" : "wasn't"} (#1102)`, async () => {
+      const at = "2026-12-20T12:30:00.000Z";
+      let fixed = false;
+      const h = harness({ nextStage: "green", ctx: { answered: { question: "Which total?", answer: "ANSWER-MARKER", at } }, script: (a) => {
+        if (a.agent === "factory-pr-addresser") { writeFileSync(join(a.cwd, "app.txt"), "prints new line\n"); fixed = true; return; }
+        if (a.agent === "factory-pr-reviewer") return { text: fixed ? "APPROVED" : '{"finding":"Rename the log line.","path":"app.txt","line":1}\nOPEN: 1' };
+      } });
+      h.deps.ctx.ciWait = { stageId: "green", sha: "", since: new Date().toISOString(), ...(briefed ? { answeredAt: at } : {}) };
+      waitOnHead(h);
+      h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+      h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "success", url: "https://github.com/acme/app/actions/runs/7001", failingTests: [] }];
+      await h.run();
+      assert.deepEqual(h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")), [], "Green's agent didn't run");
+      const addresser = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+      assert.ok(addresser.length >= 1);
+      const writer = h.agentCalls.find((a) => a.stage === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+      assert.ok(writer, "open-pr's agent ran");
+      assert.equal(writer.prompt.includes("ANSWER-MARKER"), !briefed, "open-pr's brief");
+      assert.ok(!addresser.some((a) => a.prompt.includes("ANSWER-MARKER")), "no addresser in the claim is briefed with a used answer");
+      const carried = h.calls.filter((c) => c.route === "/stage" && c.body.answeredAt).map((c) => c.body.stageId);
+      assert.deepEqual([...new Set(carried)], briefed ? [] : ["open-pr"]);
+    });
+  }
+
+  // #1102: Open PR and the base merge can change the branch too, so each is briefed with an unused answer.
+  const answeredCtx = { answered: { question: "Which total?", answer: "ANSWER-MARKER", at: "2026-12-20T12:30:00.000Z" } };
+  const openPrWriter = (a: { stage: string; mode: string; agent?: string; prompt: string }) => a.stage === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done");
+  test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: answeredCtx });
+    await h.run();
+    const writers = h.agentCalls.filter(openPrWriter);
+    assert.ok(writers.length >= 1, "open-pr's agent ran");
+    assert.ok(writers[0]!.prompt.includes("ANSWER-MARKER"), "open-pr's brief holds the answer");
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "passed" && c.body.answeredAt), "the passed attempt names the answer");
+    assert.ok(!h.agentCalls.some((a) => !openPrWriter(a) && a.prompt.includes("ANSWER-MARKER")), "no agent after the pass is briefed with it");
+  });
+
+  test("open-pr's retry after a failed attempt is briefed with the answer again (#1102)", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "open-pr", ctx: answeredCtx, script: (a, stage) => openPrWriter({ ...a, stage }) && n++ === 0 ? { ok: false, text: "API error 529" } : undefined });
+    await h.run();
+    const writers = h.agentCalls.filter(openPrWriter);
+    assert.ok(writers.length >= 2, "open-pr retried");
+    assert.ok(writers[1]!.prompt.includes("ANSWER-MARKER"), "the retry's brief holds the answer");
+  });
+
+  test("the merge pass's brief holds the owner's answer and the locked files (#1102)", async () => {
+    const h = harness({ nextStage: "green", conflict: true, ctx: { prNumber: 7, ...answeredCtx }, script: (a, stage) => {
+      if (stage === "merge" && a.prompt.includes("merge conflict")) {
+        writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--no-edit");
+      }
+    } });
+    await h.run();
+    const merge = h.agentCalls.find((a) => a.prompt.startsWith("# Resolve a merge conflict"))!;
+    assert.ok(merge, "the merge agent ran");
+    assert.ok(merge.prompt.includes("ANSWER-MARKER"), "the merge pass's brief holds the answer");
+    if (h.deps.ctx.lockSha && h.deps.ctx.lockedFiles.length) assert.match(merge.prompt, /## The locked feature files/);
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed" && c.body.answeredAt), "the passed merge names the answer");
+  });
+
   test("address's next claim answers a person's reply in a thread the earlier claim answered (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const since = new Date().toISOString();
@@ -2795,8 +2862,28 @@ describe("runCell", () => {
     h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: false`\n");
     assert.equal(await h.run(), "waiting");
     assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
-    const checked = h.calls.filter((c) => c.route === "/policy-results").map((c) => c.body.checkedSha);
-    assert.ok(checked.length > 0 && checked.every((s) => s && s !== h.lockSha));
+    // #1074: a line that names no CI check runs at the fix before the push, so it fails the attempt there.
+    const failed = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.ok(failed.length > 0);
+    assert.match(JSON.stringify(failed[0].body), /Definition of Done line 1 failed: Unit tests pass/);
+  });
+
+  test("an address fix whose failed line the base fails too asks about the base and pushes nothing (#1074, PBI 215)", async () => {
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a, stage) => { if (stage === "address" && a.agent === "factory-pr-addresser") commitWork(a.cwd, "app.txt", "fix\n"); } });
+    h.deps.ctx.dodCheckedSha = h.lockSha;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: echo 'not ok 1 - parses the config'; exit 1`\n");
+    const tip = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
+    const base = git(h.dir, "rev-parse", "origin/main");
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "blocked");
+    assert.deepEqual(t.question.baseFailure, { sha: base, tests: ["parses the config"], base: "main" });
+    // The held commit fails the line, so it stays off the branch, and the question says the branch holds the earlier work.
+    assert.notEqual(git(h.dir, "rev-parse", "HEAD"), tip);
+    assert.equal(git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH), tip);
+    assert.match(t.question.body, /didn't push the item's latest commit/);
+    assert.ok(!t.question.body.includes("work so far is pushed"));
   });
 
   test("an address fix whose CI check passed takes the check's verdict, and the line's command doesn't run (PBI 229)", async () => {
@@ -2973,6 +3060,21 @@ describe("runCell", () => {
     const own = h.agentCalls.filter((a) => a.mode === "cell" && (a.agent || !/^\{"index":\d+,"criterion":/m.test(a.prompt)));
     assert.deepEqual([...new Set(own.map((a) => a.stage))], ["red", "green", "self-review", "open-pr", "pr-review"]);
     for (const a of own) assert.match(a.prompt, /## The locked feature files[\s\S]*features\/pbi-482\.feature/, `the ${a.stage} brief`);
+  });
+
+  test("with locked feature files, both review briefs except the own-branch scenario check from the no-scenario-change rule (#1091)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    assert.equal(await h.run(), "done");
+    const self = h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!;
+    const pr = h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!;
+    assert.match(self.prompt, /## The locked feature files/);
+    assert.match(self.prompt, /No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: hold that one open even in a locked file/);
+    assert.match(pr.prompt, /## The locked feature files/);
+    assert.match(pr.prompt, /No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file/);
+    // No line in either brief states the ban on scenario changes without the exception.
+    for (const p of [self.prompt, pr.prompt]) {
+      for (const l of p.split("\n").filter((l) => /may ask for a change to a scenario/.test(l))) assert.match(l, /except a finding under the factory's check/, l);
+    }
   });
 
   test("a scenario note from the approving self-review round reaches the PR body for the person who merges", async () => {
@@ -4769,6 +4871,45 @@ describe("the PR review at a commit the repo host has (PBI 727)", () => {
     assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
   });
 
+  test("a base merge failing a line that names no CI check isn't pushed, and goes back to Green (#1074)", async () => {
+    const h = harness({ nextStage: "pr-review" });
+    moveMain(h);
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f base.txt`\n");
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let atCi = "";
+    const checks = h.deps.api.checks;
+    h.deps.api.checks = async (sha) => { atCi ||= git(h.origin, "rev-parse", BRANCH); return checks(sha); };
+    await h.run().catch(() => {});
+    assert.equal(atCi || before, before, "the merge that fails the line was pushed and CI read on it");
+    assert.equal(git(h.origin, "rev-parse", BRANCH), before, "the merge stays unpushed");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "failed");
+    assert.ok(failed, "the pr-review attempt failed");
+    assert.match(JSON.stringify(failed.body), /Prose rules hold/);
+    assert.ok(!h.calls.some((c) => c.route === "/repo/postReview"), "the held merge is never reviewed");
+  });
+
+  test("address with only a base conflict doesn't push a merge failing a line that names no CI check (#1074)", async () => {
+    const h = harness({ nextStage: "address", conflict: true, script: (a) => {
+      if (a.prompt.includes("merge conflict")) {
+        writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+        git(a.cwd, "add", "-A");
+        git(a.cwd, "commit", "-q", "--no-edit");
+      }
+    } });
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: false, lastChangesRequestedAt: null });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: ! grep -q 'both sides' app.txt`\n");
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let atCi = "";
+    const checks = h.deps.api.checks;
+    h.deps.api.checks = async (sha) => { atCi ||= git(h.origin, "rev-parse", BRANCH); return checks(sha); };
+    await h.run().catch(() => {});
+    assert.equal(atCi || before, before, "the merge that fails the line was pushed and CI read on it");
+    assert.equal(git(h.origin, "rev-parse", BRANCH), before, "the merge stays unpushed");
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.ok(failed, "the address attempt failed");
+    assert.match(JSON.stringify(failed.body), /Prose rules hold/);
+  });
+
   test("a repo host that doesn't have the commit fails the attempt with its message", async () => {
     const h = harness({ nextStage: "pr-review" });
     h.deps.repoHost.diffLines = async (_r, _n, sha) => { throw new Error(`The repo host doesn't have commit ${sha}.`); };
@@ -4778,6 +4919,50 @@ describe("the PR review at a commit the repo host has (PBI 727)", () => {
     assert.ok(failed, "the pr-review attempt failed");
     assert.match(failed.body.message, new RegExp(`doesn't have commit ${head}`));
     assert.ok(!h.calls.some((c) => c.route === "/repo/postReview"));
+  });
+});
+
+describe("the PR review's hand-back of a failed line (#1074)", () => {
+  for (const failsOnce of [false, true]) test(`a reply counts once per round, hand-back ${failsOnce}`, async () => {
+    let reviews = 0, fixes = 0;
+    const h = harness({ nextStage: "open-pr", script: (a) => {
+      if (a.agent === "factory-pr-reviewer") {
+        const t = /"threadId": "([^"]+)"/.exec(a.prompt)?.[1];
+        reviews++;
+        return { text: t ? `{"thread":"${t}","settled":${reviews >= 3},"reason":"still"}\n${reviews >= 3 ? "APPROVED" : "OPEN: 1"}` : '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1' };
+      }
+      if (a.agent === "factory-pr-addresser") {
+        fixes++;
+        const file = /The reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const t = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, JSON.stringify({ threadId: t, body: `kept, run ${fixes}` }) + "\n", { flag: "a" });
+        if (failsOnce && fixes === 1) commitWork(a.cwd, "bad.txt", "bad\n");
+        if (failsOnce && fixes === 2) { git(a.cwd, "rm", "-q", "bad.txt"); git(a.cwd, "commit", "-q", "-m", "drop"); }
+      }
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+    assert.equal(await h.run(), "done");
+  });
+
+  for (const line of ["true", "test ! -f bad.txt"]) test(`the note on undone edits reaches the next review, line ${line}`, async () => {
+    let reviews = 0, fixes = 0;
+    const h = harness({ nextStage: "open-pr", script: (a) => {
+      if (a.agent === "factory-pr-reviewer" && ++reviews === 1) return { text: '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1' };
+      if (a.agent === "factory-pr-addresser") {
+        if (++fixes === 1) {
+          writeFileSync(join(a.cwd, "bad.txt"), "bad\n");
+          git(a.cwd, "add", "-A");
+          git(a.cwd, "commit", "-q", "--amend", "-m", "reworded");
+        } else if (fixes === 2) {
+          git(a.cwd, "rm", "-q", "bad.txt");
+          git(a.cwd, "commit", "-q", "-m", "drop bad.txt");
+        }
+      }
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: " + line + "`\n");
+    await h.run().catch(() => {});
+    const second = h.agentCalls.filter((a) => a.agent === "factory-pr-reviewer")[1];
+    assert.match(second!.prompt, /## Edits the factory undid/);
   });
 });
 
@@ -5337,6 +5522,21 @@ describe("a failed attempt's reason (#756)", () => {
   test("an addresser that fails with nothing said gets the fallback reason", async () => {
     const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
       script: (a) => (a.agent === "factory-pr-addresser" ? { ok: false, text: "" } : undefined) });
+    await h.run();
+    assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
+  });
+
+  test("an addresser handed a failed line back that fails with nothing said gets the fallback reason too (#1074)", async () => {
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser") return undefined;
+        // The first call commits a fix that fails the line; the hand-back ends saying it failed, with no message.
+        if (calls++ % 2 === 0) { commitWork(a.cwd, "app.txt", `fix ${calls}\n`); return undefined; }
+        return { ok: false, text: "" };
+      } });
+    h.deps.ctx.dodCheckedSha = h.lockSha;
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: false`\n");
     await h.run();
     assert.equal(closing(h, "address")[0].failureReason, "unknown: no message captured");
   });

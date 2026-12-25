@@ -15,6 +15,7 @@
 // The cell asks for this through the cell API's `fileFlaky` (src/cell/api-client.ts). The control plane knows the
 // run's item and its repo, so the cell sends only the commit and its re-runs: each check, both runs' URLs and the tests.
 import { githubFailed } from "../adapters/github/errors.ts";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "./retro-filing.ts";
 
 /**
@@ -160,7 +161,8 @@ export async function fileFlaky(tracker: FlakyTracker, repo: string, item: strin
   try {
     issues = (await tracker.issuesWithLabel(repo, FLAKY_LABEL)).filter((i) => i.labels.includes(FLAKY_LABEL)).sort((a, b) => a.number - b.number);
   } catch (e) {
-    if (githubFailed(e)) throw e;
+    // #826: a rate-limit refusal is thrown too, so the cell API answers 503 and the cell retries the filing.
+    if (githubFailed(e) || rateLimited(e)) throw e;
     return tests.map((test) => ({ test, error: why(e) }));
   }
   let labelled = false;
@@ -197,7 +199,7 @@ export async function fileFlaky(tracker: FlakyTracker, repo: string, item: strin
       issues.push({ repo, number, title, body, open: true, labels: [FLAKY_LABEL] });
       out.push({ test, issue: number, action: "filed" });
     } catch (e) {
-      if (githubFailed(e)) throw e;
+      if (githubFailed(e) || rateLimited(e)) throw e;
       out.push({ test, error: why(e) });
     }
   }

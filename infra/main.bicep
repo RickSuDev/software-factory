@@ -104,7 +104,7 @@ resource deployFederation 'Microsoft.ManagedIdentity/userAssignedIdentities/fede
   name: 'github-production'
   properties: {
     issuer: 'https://token.actions.githubusercontent.com'
-    subject: 'repo:ricksu978/software-factory:environment:production'
+    subject: 'repo:RickSuDev/software-factory:environment:production'
     audiences: ['api://AzureADTokenExchange']
   }
 }

@@ -4,20 +4,24 @@
 //
 // The guard reads every `.feature` file under `features/` and every step definition under `features/steps/` of a repo.
 // - A feature file's step bounds elapsed time when it says something finishes, arrives or is done within a time:
-//   "in under 1.5 seconds", "in under 500 ms", "in less than 2 seconds". A time that bounds nothing, such as "began
-//   waiting 5 minutes ago" or "the step's time limit is 60 seconds", isn't one.
+//   "in under 1.5 seconds", "within 500 ms", "less than 2 seconds", "at most 30 seconds", "no more than 1 minute". A
+//   time that bounds nothing, such as "began waiting 5 minutes ago" or "the step's time limit is 60 seconds", isn't
+//   one, nor is a time on a fake clock, the step saying "fake clock" or "on its clock".
 // - A step definition bounds elapsed time when it compares a difference of two clock readings, `Date.now()` or
-//   `performance.now()` less an earlier reading, to a limit, inline or through a name it kept the difference in. A
-//   difference it only logs, or a time it builds from `Date.now()`, isn't one. The comparison counts when its line, or
-//   the line after it, asserts or throws, so a loop that polls until a deadline isn't one.
+//   `performance.now()`, or a name holding one's reading, less an earlier reading, to a limit: inline, or through a
+//   name or property it kept the difference in, bare or wrapped in a call such as `Math.round(`. A difference it only
+//   logs, or a time it builds from `Date.now()`, isn't one. Each statement is judged whole, so an `assert.ok(` wrapped
+//   onto several lines counts, and the comparison counts when its statement asserts or throws, so a loop that polls
+//   until a deadline isn't one.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
 // Each such check is a finding naming the file and its line, with the alternative: fake timers, or a count of the work
 // in flight, in place of a time limit.
 //
 // The allowlist, ALLOWLIST_FILE in the repo, is a JSON object from a file's repo-relative path to the number of such
-// checks it held before the guard: `{ "features/pbi-123-x.feature": 2 }`. A file on it may hold up to that many. One
-// that holds more is a finding naming the file, saying how many it holds and how many its allowlist lets it hold. A
-// file not on it may hold none. A repo without the file has an empty allowlist.
+// checks it held before the guard and the written reason they read the real clock:
+// `{ "features/pbi-123-x.feature": { "checks": 2, "reason": "..." } }`. An entry without a reason is an error. A file
+// on it may hold up to that many. One that holds more is a finding naming the file, saying how many it holds and how
+// many its allowlist lets it hold. A file not on it may hold none. A repo without the file has an empty allowlist.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -34,55 +38,129 @@ export type ElapsedFinding = { file: string; line?: number; message: string };
 export type GuardResult = { ok: boolean; findings: ElapsedFinding[]; report: string };
 
 const STEP = /^\s*(?:Given|When|Then|And|But|\*)\s/;
-const BOUNDS_TIME = /\bin (?:under|less than|at most|no more than) [0-9][0-9._]* ?(?:ms|milliseconds?|s|secs?|seconds?|minutes?)\b/i;
+const TIME = String.raw`[0-9][0-9._]* ?(?:ms|milliseconds?|s|secs?|seconds?|minutes?)\b`;
+/** "in under 1.5 seconds", "within 500 ms", "less than 2 seconds", "at most 30 seconds", "no more than 1 minute". */
+const BOUNDS_TIME = new RegExp(String.raw`\b(?:(?:in )?(?:under|less than|at most|no more than)|within) ${TIME}`, "i");
+/** A step about a fake clock: its time is the fake clock's, which no busy machine can push past a limit. */
+const FAKE_CLOCK = /\bfake clock\b|\bon its clock\b/i;
+/** Text in double quotes, with any `\"` inside it. */
+const QUOTED = /"(?:[^"\\]|\\.)*"/g;
 
 /** The lines, by number, of a feature file's steps that bound elapsed time. */
 export function featureChecks(text: string): number[] {
   const out: number[] = [];
   text.split("\n").forEach((l, i) => {
-    if (STEP.test(l) && BOUNDS_TIME.test(l.replace(/"[^"]*"/g, '""'))) out.push(i + 1);
+    if (!STEP.test(l)) return;
+    const claim = l.replace(QUOTED, '""');
+    if (BOUNDS_TIME.test(claim) && !FAKE_CLOCK.test(claim)) out.push(i + 1);
   });
   return out;
 }
 
-const CLOCK_DIFF = /\b(?:performance|Date)\.now\(\)\s*-\s*(?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*/;
-const KEPT = /\b([A-Za-z_$][\w$]*)\s*=\s*(?:performance|Date)\.now\(\)\s*-\s*[A-Za-z_$]/;
-const COMPARES = /(?:<=?|>=?)/;
-/** A string on one line, whose text is data, not code: code a step definition writes to a file isn't its own check. */
-const STRINGS = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
-const ASSERTS = /\bassert\b|\bexpect\(|\bthrow\b/;
-
-/** The lines, by number, of a step definition that compare a difference of two clock readings to a limit. */
-export function clockChecks(code: string): number[] {
-  const lines = code.split("\n").map((l) =>
-    /^\s*\/\//.test(l) ? "" : l.replace(STRINGS, '""').replace(/=>/g, "  ").replace(/<</g, "  ").replace(/>>/g, "  "));
-  const kept = new Set<string>();
-  for (const l of lines) {
-    const m = KEPT.exec(l);
-    if (m) kept.add(m[1]);
+/**
+ * The code with each comment and string blanked to spaces, keeping every newline, so offsets and line numbers hold.
+ * A string's text is data, not code: code a step definition writes to a file isn't its own check.
+ */
+function blank(code: string): string {
+  const out = code.split("");
+  const wipe = (from: number, to: number) => {
+    for (let k = from; k < to; k++) if (out[k] !== "\n") out[k] = " ";
+  };
+  let i = 0;
+  while (i < code.length) {
+    const c = code[i];
+    if (c === "/" && code[i + 1] === "/") {
+      let j = code.indexOf("\n", i);
+      if (j < 0) j = code.length;
+      wipe(i, j);
+      i = j;
+    } else if (c === "/" && code[i + 1] === "*") {
+      let j = code.indexOf("*/", i + 2);
+      j = j < 0 ? code.length : j + 2;
+      wipe(i, j);
+      i = j;
+    } else if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      while (j < code.length && code[j] !== c && (c === "`" || code[j] !== "\n")) j += code[j] === "\\" ? 2 : 1;
+      j = Math.min(j + 1, code.length);
+      wipe(i + 1, j - 1);
+      i = j;
+    } else i++;
   }
-  const keptCompared = (l: string) =>
-    [...kept].some((k) => new RegExp(`(?<![\\w$.])${k}\\s*(?:<=?|>=?)|(?:<=?|>=?)\\s*${k}(?![\\w$])`).test(l));
-  const out: number[] = [];
-  lines.forEach((l, i) => {
-    if (!COMPARES.test(l)) return;
-    const asserts = ASSERTS.test(l) || ASSERTS.test(lines[i + 1] ?? "");
-    if (!asserts) return;
-    const inline = CLOCK_DIFF.test(l) && /(?:performance|Date)\.now\(\)\s*-[^;]*?(?:<=?|>=?)|(?:<=?|>=?)[^;]*?(?:performance|Date)\.now\(\)\s*-/.test(l);
-    if (inline || keptCompared(l)) out.push(i + 1);
-  });
-  return out;
+  return out.join("").replace(/=>|<<|>>/g, "  ");
 }
 
-/** The repo's allowlist, each file with the number of elapsed-time checks it may hold, or null for none read. */
-export function readAllowlist(root: string): Map<string, number> | null {
+const ID = String.raw`[A-Za-z_$][\w$]*`;
+const NOW = String.raw`(?:performance|Date)\.now\(\)`;
+const CMP = String.raw`(?:<=?|>=?)`;
+/** What may sit between a duration and its comparison: arithmetic, numbers and closing brackets. */
+const TAIL = String.raw`[\s)*/+\-\d._]*`;
+/** What may sit between a comparison and a duration: arithmetic, numbers and opening brackets. */
+const HEAD = String.raw`[\s(*/+\-\d._]*`;
+/** Calls and brackets a duration may be wrapped in, such as `Math.round(`. */
+const WRAP = String.raw`(?:[\w$.]+\(\s*|\(\s*)*`;
+const ASSERTS = /\bassert\b|\bexpect\(|\bthrow\b/;
+const esc = (s: string) => s.replace(/[$]/g, "\\$");
+
+/**
+ * The lines, by number, of a step definition that compare a difference of two clock readings to a limit.
+ * A difference is `Date.now()` or `performance.now()`, or a name that holds one's reading, less an earlier reading. It
+ * counts inline, or through a name or a property it was kept in, bare or wrapped in a call such as `Math.round(`. Each
+ * statement, up to a `;` or `}`, is judged whole, so an `assert.ok(` wrapped onto several lines counts. The comparison
+ * counts when its statement asserts or throws, so a loop that polls until a deadline isn't one.
+ */
+export function clockChecks(code: string): number[] {
+  const text = blank(code);
+  const readings = new Set<string>();
+  for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.])(${ID})\s*=\s*${NOW}\s*(?=[;,)}\n]|$)`, "g"))) readings.add(m[1]);
+  const later = readings.size ? `|(?<![\\w$.])(?:${[...readings].map(esc).join("|")})` : "";
+  const diff = String.raw`(?:${NOW}${later})\s*-\s*(?:${ID}\.)*${ID}`;
+  const names = new Set<string>();
+  const props = new Set<string>();
+  for (const m of text.matchAll(new RegExp(String.raw`(?:(\.)|(?<![\w$.]))(${ID})\s*(?::\s*number\s*)?=(?![=>])\s*${WRAP}${diff}`, "g"))) {
+    (m[1] ? props : names).add(m[2]);
+  }
+  for (const m of text.matchAll(new RegExp(String.raw`(?<![\w$.?])(${ID})\s*:\s*${WRAP}${diff}`, "g"))) props.add(m[1]);
+  const kept = [
+    ...[...names].map((k) => String.raw`(?<![\w$.])${esc(k)}(?![\w$])`),
+    ...[...props].map((k) => String.raw`\.${esc(k)}(?![\w$])`),
+  ];
+  const duration = kept.length ? `(?:${diff}|${kept.join("|")})` : diff;
+  const compared = new RegExp(String.raw`${duration}${TAIL}${CMP}|${CMP}${HEAD}${WRAP}${duration}`, "g");
+  const lineAt = (offset: number) => text.slice(0, offset).split("\n").length;
+  const out = new Set<number>();
+  let from = 0;
+  for (const m of [...text.matchAll(/[;}]/g), { index: text.length }]) {
+    const stmt = text.slice(from, m.index);
+    if (ASSERTS.test(stmt)) {
+      compared.lastIndex = 0;
+      const hit = compared.exec(stmt);
+      if (hit) {
+        // The comparison opens the match, or closes it: its line is the check's line.
+        const at = /^[<>]/.test(hit[0]) ? 0 : hit[0].search(/[<>]=?$/);
+        out.add(lineAt(from + hit.index + at));
+      }
+    }
+    from = (m.index ?? text.length) + 1;
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/** One file on the allowlist: how many elapsed-time checks it may hold, and why its checks must read the real clock. */
+export type AllowEntry = { checks: number; reason: string };
+
+/** The repo's allowlist, each file with the elapsed-time checks it may hold and the reason, or null for none read. */
+export function readAllowlist(root: string): Map<string, AllowEntry> | null {
   const file = join(root, ALLOWLIST_FILE);
   if (!existsSync(file)) return null;
   const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-  const out = new Map<string, number>();
-  for (const [path, n] of Object.entries(raw)) {
-    if (typeof n !== "number" || !Number.isInteger(n) || n < 0) throw new Error(`${ALLOWLIST_FILE}: "${path}" holds ${JSON.stringify(n)}, not a count`);
-    out.set(path, n);
+  const out = new Map<string, AllowEntry>();
+  for (const [path, v] of Object.entries(raw)) {
+    const e = (v ?? {}) as Partial<AllowEntry>;
+    const n = e.checks;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0) throw new Error(`${ALLOWLIST_FILE}: "${path}" holds ${JSON.stringify(v)}, without a count of checks`);
+    if (typeof e.reason !== "string" || e.reason.trim() === "") throw new Error(`${ALLOWLIST_FILE}: "${path}" gives no reason its checks must read the real clock`);
+    out.set(path, { checks: n, reason: e.reason });
   }
   return out;
 }
@@ -103,7 +181,7 @@ const rel = (root: string, p: string) => relative(root, p).split(sep).join("/");
 
 /** Runs the guard over the repo at `root`. */
 export function elapsedGuard(root: string): GuardResult {
-  const allow = readAllowlist(root) ?? new Map<string, number>();
+  const allow = readAllowlist(root) ?? new Map<string, AllowEntry>();
   const files: { file: string; lines: number[]; kind: string }[] = [];
   for (const p of walk(join(root, "features"), (n) => n.endsWith(".feature")).sort()) {
     files.push({ file: rel(root, p), lines: featureChecks(readFileSync(p, "utf8")), kind: "a step that bounds elapsed time" });
@@ -114,7 +192,7 @@ export function elapsedGuard(root: string): GuardResult {
   const findings: ElapsedFinding[] = [];
   for (const f of files) {
     if (f.lines.length === 0) continue;
-    const may = allow.get(f.file);
+    const may = allow.get(f.file)?.checks;
     if (may === undefined) {
       for (const line of f.lines) findings.push({ file: f.file, line, message: `${f.kind}: ${ALTERNATIVE}` });
     } else if (f.lines.length > may) {

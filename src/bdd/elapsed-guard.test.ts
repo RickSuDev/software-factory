@@ -21,13 +21,29 @@ test("a step that bounds how long something takes is a check of elapsed time", (
     "    Then it finishes in under 1.5 seconds",
     "    Then the Floor's data arrives in under 500 ms",
     "    And the tick finishes in less than 2 seconds",
+    "    Then the Floor's data arrives within 500 ms",
+    "    Then the command ends within 30 seconds",
+    "    Then it takes less than 2 seconds",
+    "    And the cell waited at most 1 minute",
+    "    And it answered no more than 35 seconds after it asked",
     "    Given item 701's stage began waiting on CI 5 minutes ago",
     "    Then the step's time limit is 60 seconds",
     '    Given the step "Then it finishes in under 1.5 seconds"',
     "  A description that says it loads in under 1.5 seconds",
     "    | Then it finishes in under 1.5 seconds |",
   ].join("\n");
-  assert.deepEqual(featureChecks(text), [3, 4, 5]);
+  assert.deepEqual(featureChecks(text), [3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
+test("a time on a fake clock, or inside a quote with escaped quotes, bounds no elapsed time", () => {
+  const text = [
+    "Feature: x",
+    "  Scenario: y",
+    "    And the second worker's fake clock moves at most 30 seconds on",
+    "    And each tick came at most 1 second after the one before, on its clock",
+    '    And the step "When it runs on \\"takes over within 30 seconds\\"" holds',
+  ].join("\n");
+  assert.deepEqual(featureChecks(text), []);
 });
 
 test("a step definition comparing a clock difference to a limit, inline or kept in a name, is a check", () => {
@@ -44,6 +60,30 @@ test("a step definition comparing a clock difference to a limit, inline or kept 
     "const f = (x: number) => x;",
   ].join("\n");
   assert.deepEqual(clockChecks(code), [1, 2, 3, 5]);
+});
+
+test("a check written over several lines, kept in a property, rounded, or from a stored end reading is a check", () => {
+  assert.deepEqual(clockChecks("assert.ok(\n  Date.now() - from < 1500,\n  'slow');"), [2]);
+  assert.deepEqual(clockChecks("const end = performance.now();\nassert.ok(end - from < 1500);"), [2]);
+  assert.deepEqual(clockChecks("c.ran = { ms: Date.now() - from };\nassert.ok(c.ran.ms < 1500);"), [2]);
+  assert.deepEqual(clockChecks("c.ms = Date.now() - from;\nassert.ok(c.ms <= 1500);"), [2]);
+  assert.deepEqual(clockChecks("const took = Math.round(performance.now() - from);\nassert.ok(took < 1500);"), [2]);
+  assert.deepEqual(clockChecks("const s = (Date.now() - from) / 1000;\nif (s > 5) {\n  throw new Error('slow');\n}"), [2]);
+});
+
+test("a check in a string, a comment or a polling loop is no check", () => {
+  const code = [
+    "// assert.ok(Date.now() - from < 1500);",
+    "/* assert.ok(Date.now() - from < 1500); */",
+    "write(`assert.ok(Date.now() - from < 1500);",
+    "assert.ok(Date.now() - from < 1500);`);",
+    "while (Date.now() - start < limit) {",
+    "  await sleep(10);",
+    "}",
+    "const end = Date.now() + 5000;",
+    "assert.ok(end > 0);",
+  ].join("\n");
+  assert.deepEqual(clockChecks(code), []);
 });
 
 test("the guard names each check with its file, its line and the alternative", () => {
@@ -65,9 +105,9 @@ test("the guard names each check with its file, its line and the alternative", (
 
 test("a file on the allowlist may hold as many checks as it lets, and no more", () => {
   const slow = "Feature: x\n  Scenario: y\n    Then a finishes in under 1 second\n    Then b finishes in under 2 seconds\n";
-  const root = repoWith({ "features/pbi-900-slow.feature": slow, [ALLOWLIST_FILE]: JSON.stringify({ "features/pbi-900-slow.feature": 2 }) });
+  const root = repoWith({ "features/pbi-900-slow.feature": slow, [ALLOWLIST_FILE]: JSON.stringify({ "features/pbi-900-slow.feature": { checks: 2, reason: "real processes" } }) });
   try {
-    assert.deepEqual(readAllowlist(root), new Map([["features/pbi-900-slow.feature", 2]]));
+    assert.deepEqual(readAllowlist(root), new Map([["features/pbi-900-slow.feature", { checks: 2, reason: "real processes" }]]));
     assert.equal(elapsedGuard(root).ok, true);
     writeFileSync(join(root, "features/pbi-900-slow.feature"), `${slow}    Then c finishes in under 3 seconds\n`);
     const g = elapsedGuard(root);
@@ -77,6 +117,17 @@ test("a file on the allowlist may hold as many checks as it lets, and no more", 
     assert.match(g.findings[0].message, /holds 3 .* allowlist lets it hold 2/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an allowlist entry without a written reason, or a bare count, is an error", () => {
+  for (const entry of [2, { checks: 2 }, { checks: 2, reason: "  " }]) {
+    const root = repoWith({ [ALLOWLIST_FILE]: JSON.stringify({ "features/a.feature": entry }) });
+    try {
+      assert.throws(() => readAllowlist(root), /features\/a\.feature/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   }
 });
 

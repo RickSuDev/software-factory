@@ -29,7 +29,7 @@
 //
 // @ac-6, @ac-7 and @ac-8 run the guard, `elapsedGuard` from src/bdd/elapsed-guard.ts, over a scratch repo written to a
 // temp directory, or over this repo. Its allowlist is the JSON file ALLOWLIST_FILE names, from a file's path to the
-// number of elapsed-time checks it may hold. "It names <file> at line <n>" is a finding for that file and line. "It says
+// number of elapsed-time checks it may hold and the reason, here always "a practice entry". "It names <file> at line <n>" is a finding for that file and line. "It says
 // the file holds 3 ... where its allowlist lets it hold 2" is a finding for the file whose message says both numbers,
 // 3 before 2. "It suggests fake timers or a count of the work in flight" is every finding saying both.
 import { After, Given, Then, When } from "@cucumber/cucumber";
@@ -37,7 +37,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ALLOWLIST_FILE, elapsedGuard, readAllowlist, type GuardResult } from "../../src/bdd/elapsed-guard.ts";
+import { ALLOWLIST_FILE, elapsedGuard, readAllowlist, type AllowEntry, type GuardResult } from "../../src/bdd/elapsed-guard.ts";
 import { nestedRun as startNestedRun } from "../../src/bdd/nested-run.ts";
 import { ctx as p175, get } from "./pbi-175.steps.ts";
 import { rowFor } from "./pbi-430.steps.ts";
@@ -101,7 +101,7 @@ type Ctx = {
   nested?: Nested;
   scratch?: string;
   guard?: GuardResult;
-  allowlist?: Map<string, number> | null;
+  allowlist?: Map<string, AllowEntry> | null;
   read?: string;
   readFile?: string;
   cleanup: string[];
@@ -602,7 +602,8 @@ function stepsCode(world: object, path: string, lines: Map<number, string>): voi
 function allowlist(world: object, entries: Record<string, number>): void {
   const file = join(scratch(world), ALLOWLIST_FILE);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(entries, null, 2)}\n`);
+  const listed = Object.fromEntries(Object.entries(entries).map(([path, checks]) => [path, { checks, reason: "a practice entry" }]));
+  writeFileSync(file, `${JSON.stringify(listed, null, 2)}\n`);
 }
 
 Given(re(`a scratch repo whose feature file "([^"]+)" has, on line (\\d+), the step "(.+)"`), function (path: string, n: string, step: string) {

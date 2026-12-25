@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
 import { pipefailed } from "../core/pipefail.ts";
@@ -602,5 +602,46 @@ describe("a cell session's input after its first result (#842)", () => {
     let got: unknown;
     await runAgent({ ...base, mode: "judge" }, ({ prompt }) => { got = prompt; return stream(result("success", false, {})) as never; });
     assert.equal(got, "p");
+  });
+});
+
+describe("when a cell session is done (#842)", () => {
+  const sys = (m: object) => ({ type: "system", ...ids, ...m }) as never;
+  const res = result("success", false, {}) as never;
+
+  test("a background task holds the session open until its notification", () => {
+    const d = sessionDone();
+    d.see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
+    assert.equal(d.see(res), false);
+    d.see(sys({ subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "" }));
+    assert.equal(d.see(res), true);
+  });
+
+  test("a task moved to the background holds it, and its end as a task_updated lets it go", () => {
+    const d = sessionDone();
+    d.see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: false }));
+    assert.equal(d.see(res), true);
+    d.see(sys({ subtype: "task_updated", task_id: "b1", patch: { is_backgrounded: true } }));
+    assert.equal(d.see(res), false);
+    d.see(sys({ subtype: "task_updated", task_id: "b1", patch: { status: "killed" } }));
+    assert.equal(d.see(res), true);
+  });
+
+  test("an ambient task never holds the session open, though it joins the set before its task_started", () => {
+    const d = sessionDone();
+    d.see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "w1", description: "watch", ambient: true }] }));
+    d.see(sys({ subtype: "task_started", task_id: "w1", description: "watch", is_backgrounded: true, ambient: true }));
+    assert.equal(d.see(res), true);
+  });
+
+  test("background_tasks_changed replaces the set, and an interrupt ends the session at its result", () => {
+    const d = sessionDone();
+    d.see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
+    d.see(sys({ subtype: "background_tasks_changed", tasks: [] }));
+    assert.equal(d.see(res), true);
+    d.see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "b2", description: "y" }] }));
+    assert.equal(d.see(res), false);
+    d.interrupted();
+    assert.equal(d.see(res), true);
   });
 });

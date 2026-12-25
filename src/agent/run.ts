@@ -379,7 +379,8 @@ export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage
  * #842: tells, as a session's messages pass, when the session is done: a result with no background task of the session
  * still running, or the first result after an interrupt. A background task runs from its task_started, or the
  * task_updated that moves it to the background, to its task_notification or end; background_tasks_changed, when it
- * comes, replaces the set.
+ * comes, replaces the set. An ambient task isn't activity and never holds the session open: the set leaves it out, and
+ * it joins the set before its task_started, so task_started must leave it out too.
  */
 export function sessionDone(): { see: (m: SDKMessage) => boolean; interrupted: () => void } {
   const running = new Set<string>();
@@ -387,7 +388,7 @@ export function sessionDone(): { see: (m: SDKMessage) => boolean; interrupted: (
   const see = (m: SDKMessage): boolean => {
     if (m.type === "result") return interrupted || running.size === 0;
     if (m.type !== "system") return false;
-    if (m.subtype === "task_started") { if (m.is_backgrounded === true) running.add(m.task_id); }
+    if (m.subtype === "task_started") { if (m.is_backgrounded === true && !m.ambient) running.add(m.task_id); }
     else if (m.subtype === "task_updated") {
       if (m.patch.status && ["completed", "failed", "killed"].includes(m.patch.status)) running.delete(m.task_id);
       else if (m.patch.is_backgrounded === true) running.add(m.task_id);

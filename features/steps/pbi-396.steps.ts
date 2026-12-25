@@ -31,9 +31,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NestedRunUnfinished, nestedRun, stoppedAtLimit, type NestedRun } from "../../src/bdd/nested-run.ts";
+import { NestedRunUnfinished, nestedRunToEnd, suiteRunMs, type NestedRun } from "../../src/bdd/nested-run.ts";
 import { DEFAULT_WORKERS, SERIAL_LAST } from "../../src/bdd/run.ts";
-import { DEFAULT_IDLE_SECONDS, idleWindow } from "../../src/bdd/watchdog.ts";
 import { createPool } from "../../src/store/db.ts";
 import type { FakeClock } from "../../src/clock.ts";
 import { realTimers, trackTimers } from "../support/real-timers.ts";
@@ -662,20 +661,6 @@ export function featureFiles(pbi: number): string[] {
   return files;
 }
 
-/** The most a step that calls runSuite gives it: PBI 944's step allows 30 minutes, so the run ends well inside that. */
-const SUITE_RUN_CAP_MS = 25 * 60_000;
-
-/**
- * How long runSuite's nested run may take before it's killed and the scenario fails naming it (#695): under the step
- * limit of every step that calls runSuite, and under the idle window of `npm run bdd`'s watchdog, since a nested run's
- * output goes to the step and not to the outer run, so the watchdog would otherwise kill the whole run first.
- */
-export function suiteRunMs(env: NodeJS.ProcessEnv = process.env): number {
-  const w = idleWindow(env);
-  const idleMs = ("seconds" in w ? w.seconds : DEFAULT_IDLE_SECONDS) * 1_000;
-  return Math.min(idleMs - Math.min(60_000, idleMs / 10), SUITE_RUN_CAP_MS);
-}
-
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
@@ -693,12 +678,11 @@ export async function runSuite(world: object, files: string[], extra: string[], 
   // A run that fails still has its report read and kept, so a scenario can read what it reported before it failed.
   let failure: { error: unknown } | undefined;
   const options = { cwd: process.cwd(), paths: files, args: ["--plugin", SERIAL_LAST, ...parallel, ...extra], env: runEnv, timeoutMs: suiteRunMs() };
-  const r: NestedRun = await nestedRun(options).catch((error: unknown) => {
+  // Worker threads that block never exit, so only the run's own time limit ends it; nestedRunToEnd then fails naming it.
+  const r: NestedRun = await nestedRunToEnd(options).catch((error: unknown) => {
     failure = { error };
     return error instanceof NestedRunUnfinished ? error.result : { status: null, signal: null, stopped: false, out: "", report: "", stepFiles: [] };
   });
-  // Worker threads that block never exit, so only the run's own time limit ends it; the scenario then fails naming it.
-  if (!failure && r.stopped) failure = { error: stoppedAtLimit(options, r, options.timeoutMs) };
   const { status: code, out } = r;
   const suite: Suite = { code, out, cases: [], pickles: 0, finished: false };
   if (r.report) {

@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { inNestedSlot } from "../../features/support/nested-runs.ts";
 import { running } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
-import { descendants } from "./watchdog.ts";
+import { DEFAULT_IDLE_SECONDS, descendants, idleWindow } from "./watchdog.ts";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 
 const PROBE = fileURLToPath(new URL("./nested-run-probe.ts", import.meta.url));
@@ -111,6 +111,32 @@ export function stoppedAtLimit(options: Pick<NestedRunOptions, "paths" | "args">
     `${describeRun(options)} didn't finish: it was still running after ${seconds(timeoutMs)}, its time limit, so it was killed with every process under it. What it printed:\n${result.out.slice(-4_000)}`,
     result,
   );
+}
+
+/** The most a suite run may take: PBI 944's step, which calls PBI 396's runSuite, allows 30 minutes, so the run ends well inside that. */
+export const SUITE_RUN_CAP_MS = 25 * 60_000;
+
+/**
+ * How long a suite run, the nested run PBI 396's runSuite starts, may take before it's killed and the scenario fails
+ * naming it (#695): under the step limit of every step that calls runSuite, and a minute under the idle window of
+ * `npm run bdd`'s watchdog, since a nested run's output goes to the step and not to the outer run, so the watchdog
+ * would otherwise kill the whole run first.
+ */
+export function suiteRunMs(env: NodeJS.ProcessEnv = process.env): number {
+  const w = idleWindow(env);
+  const idleMs = ("seconds" in w ? w.seconds : DEFAULT_IDLE_SECONDS) * 1_000;
+  return Math.min(idleMs - Math.min(60_000, idleMs / 10), SUITE_RUN_CAP_MS);
+}
+
+/**
+ * Starts a nested run as nestedRun does, and fails with stoppedAtLimit's NestedRunUnfinished, naming the run, when its
+ * own time limit killed it. Worker threads that block never exit, so the coordinator time limit never starts for them,
+ * and only the run's own limit ends it (#695).
+ */
+export async function nestedRunToEnd(options: NestedRunOptions): Promise<NestedRun> {
+  const r = await nestedRun(options);
+  if (r.stopped) throw stoppedAtLimit(options, r, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  return r;
 }
 
 const seconds = (ms: number) => `${Number((ms / 1_000).toFixed(3))} seconds`;

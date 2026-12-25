@@ -2001,6 +2001,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   If it's still running then, `nestedRun` kills it with every process under it,
   and fails with a `NestedRunUnfinished` that names the run's feature files and tags and says its workers had all exited.
   A run whose workers are still running isn't killed for it, so a quiet worker isn't cut short.
+  Workers that block never exit, so `runSuite` also gives its nested run a time limit of its own, `nested-run.ts`'s `suiteRunMs`:
+  a minute under the idle window of `npm run bdd`'s watchdog, so 9 minutes by default, and never over 25.
+  A run still going then is killed, and `nestedRunToEnd`, which `runSuite` calls, fails with a `NestedRunUnfinished` that names it.
   Each nested run records its test servers in a registry of its own, a directory inside the outer run's registry,
   and `nestedRun` stops what is left there once its coordinator has ended.
   A Postgres server daemonizes, so it isn't under a coordinator the step kills, and it ran on until the outer run ended.

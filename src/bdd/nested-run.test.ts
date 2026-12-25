@@ -6,7 +6,8 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
-import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, nestedArgs, nestedRun, NestedRunUnfinished, stoppedAtLimit, WITHOUT_HELPER } from "./nested-run.ts";
+import { DEFAULT_COORDINATOR_MS, NESTED_RUN_LIMITS, nestedArgs, nestedRun, nestedRunToEnd, NestedRunUnfinished, SUITE_RUN_CAP_MS, suiteRunMs, WITHOUT_HELPER } from "./nested-run.ts";
+import { DEFAULT_IDLE_SECONDS, IDLE_SETTING } from "./watchdog.ts";
 import { running } from "./scenario-processes.ts";
 import { REGISTRY_ENV } from "../store/test-db-registry.ts";
 
@@ -124,10 +125,28 @@ import { Worker } from "node:worker_threads";
 for (let i = 0; i < 2; i++) new Worker("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)", { eval: true });
 `);
   const options = { bin, cwd: scratch, paths: ["b.feature"], args: ["--tags", "not @local"], slot: false, timeoutMs: 800 };
-  const r = await nestedRun(options);
-  assert.equal(r.stopped, true);
-  const error = stoppedAtLimit(options, r, options.timeoutMs);
+  const error = await nestedRunToEnd(options).then(() => undefined, (e: unknown) => e);
+  assert.ok(error instanceof NestedRunUnfinished, `the run that was stopped at its time limit didn't fail: ${String(error)}`);
+  assert.equal(error.result.stopped, true);
   assert.match(error.message, /the nested cucumber run of b\.feature with --tags "not @local" didn't finish: it was still running after 0\.8 seconds/);
+});
+
+test("a suite run's time limit stays a minute under the watchdog's idle window, and under 25 minutes", () => {
+  assert.equal(suiteRunMs({}), DEFAULT_IDLE_SECONDS * 1_000 - 60_000);
+  assert.ok(suiteRunMs({}) < DEFAULT_IDLE_SECONDS * 1_000);
+  for (const seconds of [5, 60, 300, 600, 1_200, 3_600]) {
+    const ms = suiteRunMs({ [IDLE_SETTING]: String(seconds) });
+    assert.ok(ms > 0 && ms < seconds * 1_000, `${ms} ms isn't under an idle window of ${seconds} seconds`);
+    assert.ok(ms <= SUITE_RUN_CAP_MS && SUITE_RUN_CAP_MS < 30 * 60_000, `${ms} ms is over 25 minutes`);
+  }
+});
+
+test("a nested run that ends within its time limit is given back by nestedRunToEnd", async () => {
+  const bin = join(scratch, "quick.mjs");
+  writeFileSync(bin, "process.exit(0);");
+  const r = await nestedRunToEnd({ bin, cwd: scratch, paths: ["a.feature"], slot: false, timeoutMs: 15_000 });
+  assert.equal(r.stopped, false);
+  assert.equal(r.status, 0);
 });
 
 test("a coordinator that starts no worker has no time limit", async () => {

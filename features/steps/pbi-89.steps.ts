@@ -545,9 +545,9 @@ When("it takes a labelled item through readiness, Specify, sign-off, Red, Green 
   const f = c.factory!;
   c.ext = await f.addItem("Export to CSV", ["Exports one month"]);
   await f.poll();
-  await f.tick();
+  await f.advance(c.ext);
   await f.approveInRunDetail(c.ext);
-  await f.tick();
+  await f.advance(c.ext);
 });
 
 async function messages(c: Ctx) {

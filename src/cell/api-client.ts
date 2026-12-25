@@ -9,6 +9,8 @@ import type { CellContext, GateRun } from "./engine.ts";
 import { realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
+import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
+import type { DeniedCall } from "./address-end.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
 export const CALL_TIMEOUT_MS = 90_000;
@@ -62,7 +64,7 @@ export type StageReport = {
    * #756: on a failed report, why the attempt failed: the agent's last message when it said it failed, the exit code
    * when its process died before it said anything, the time limit when the attempt timed out, or the text of the
    * error the engine hit. Never empty: with none of those, "unknown: no message captured". Stored as
-   * stage_run.failure_reason.
+   * stage_run.failure_reason. PBI 545: an address attempt whose agent didn't finish gives the agent's last message.
    */
   failureReason?: string;
   /** A passed self-review's `SCENARIO NOTE:` lines, kept with the run for a later claim's PR body (PBI 152). */
@@ -79,6 +81,14 @@ export type StageReport = {
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    */
   retryCarry?: { tried: number; findings: string[] };
+  /** #1102: set on an attempt whose agent's brief carried the owner's answer: when the owner answered, as an ISO time. */
+  answeredAt?: string;
+  /**
+   * #1075: set on a failed Open PR attempt that goes back to Green on a failed Definition of Done line about the branch
+   * while lines about the PR body failed too: those lines' findings, which the next claim's context hands back as
+   * `heldBodyFindings` for Open PR's next brief.
+   */
+  bodyFindings?: string[];
   /**
    * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
    * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.
@@ -117,6 +127,10 @@ export type StageReport = {
    * when the gate ran in CI, the attempt's message names the check and its URL for Floor.
    */
   gate?: GateLine[];
+  /** PBI 545: set on an address attempt, whether its agent ended with the address stage's completion result. */
+  finished?: boolean;
+  /** PBI 545: set on an address attempt, each tool call its agent was denied, empty when none was. */
+  deniedTools?: DeniedCall[];
 };
 /** PBI 550: one line of Green's gate, the repo's command for it, and its verdict. */
 export type GateLine = { line: "bdd.run" | "commands.test" | "commands.lint"; command: string; status: "passed"; reason: string };
@@ -171,6 +185,12 @@ export type CellApi = {
    * why; no answer means every named check was re-run. The checks' new results come from `checks` as before.
    */
   rerunFailedChecks?(sha: string, checks: string[]): Promise<RerunAnswer | void>;
+  /**
+   * #1065: checks that failed on `sha` passed when they were re-run, so each test their first runs named is filed as
+   * flaky in the item's repo, or commented on in the open flaky issue naming it (src/control/flaky-filing.ts). The
+   * checks go together, so a test several of them name is one occurrence. Answers what became of each test.
+   */
+  fileFlaky?(sha: string, reruns: FlakyRerun[]): Promise<FlakyOutcome[]>;
   /**
    * Ends the claim of a cell a restart stopped with no attempt open (PBI 140), or of one that ended at a stage boundary
    * while a restart was being prepared (PBI 301). Outside a restart it changes nothing.
@@ -261,6 +281,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     rerunFailedChecks: async (sha, checks) => {
       const a = await call("POST", "/rerun-checks", { sha, checks }, { once: true });
       return Array.isArray(a?.rerun) ? { rerun: a.rerun, refused: Array.isArray(a.refused) ? a.refused : [] } : undefined;
+    },
+    // #1065: the control plane files each check run once at most, so a retry files nothing twice.
+    fileFlaky: async (sha, reruns) => {
+      const a = await call("POST", "/flaky", { sha, reruns: reruns.map((r) => ({ check: r.check, firstRunUrl: r.firstRunUrl, tests: r.tests })) });
+      return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
     ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
     async upload({ kind, stageId, attempt, body }) {

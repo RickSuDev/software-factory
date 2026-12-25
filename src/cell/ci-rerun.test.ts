@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { failedNames, refusedNotes, rerunNotes } from "./ci-rerun.ts";
+import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes } from "./ci-rerun.ts";
 
 const SHA = "c0ffee1234567890";
 
@@ -84,5 +84,50 @@ describe("refusedNotes", () => {
       `The check "ci" failed on c0ffee1, and the factory couldn't re-run it (GitHub answered 403 to POST /a with no message), so the failure stands.`,
       `The check "e2e" failed on c0ffee1, and the factory couldn't re-run it (GitHub answered 422 to POST /b: not done; really), so the failure stands.`,
     ]);
+  });
+});
+
+// #1065: a re-run that passes names the tests its first run failed, and what became of their flaky issues.
+describe("flaky re-runs", () => {
+  const before = [
+    { name: "ci", conclusion: "failure" as const, url: "https://ci/1", failingTests: ["totals include VAT", "rounds to cents"] },
+    { name: "build", conclusion: "failure" as const, url: "https://ci/2" },
+    { name: "lint", conclusion: "success" as const, url: "https://ci/3" },
+  ];
+  test("takes each re-run check's first run from CI before the re-run", () => {
+    assert.deepEqual(firstRuns(["ci", "build"], before), [
+      { name: "ci", url: "https://ci/1", tests: ["totals include VAT", "rounds to cents"] },
+      { name: "build", url: "https://ci/2", tests: [] },
+    ]);
+  });
+
+  test("only the checks that passed on the re-run count, with the re-run's URL", () => {
+    const after = [
+      { name: "ci", conclusion: "success" as const, url: "https://ci/1r" },
+      { name: "build", conclusion: "failure" as const, url: "https://ci/2r" },
+    ];
+    const first = firstRuns(["ci", "build"], before);
+    assert.deepEqual(passedReruns(SHA, ["ci", "build", "e2e"], "failure", after, first), [
+      { check: "ci", sha: SHA, firstRunUrl: "https://ci/1", rerunUrl: "https://ci/1r", tests: ["totals include VAT", "rounds to cents"] },
+    ]);
+    assert.deepEqual(passedReruns(SHA, ["build"], "success", null, first).map((r) => r.check), ["build"]);
+    assert.deepEqual(passedReruns(SHA, ["build"], "failure", null, first), []);
+  });
+
+  test("names the first run's failing tests, or says its log named none", () => {
+    const [ci, build] = passedReruns(SHA, ["ci", "build"], "success", null, firstRuns(["ci", "build"], before)).map((r) => firstRunNotes([r])[0]);
+    assert.match(ci, /^The first run of the check "ci" on c0ffee1 failed the tests "totals include VAT" and "rounds to cents"/);
+    assert.match(build, /^The first run of the check "build" on c0ffee1 named no failing test/);
+  });
+
+  test("says what became of each test's flaky issue", () => {
+    const notes = flakyNotes([
+      { test: "a", issue: 1001, action: "filed" }, { test: "b", issue: 900, action: "commented" },
+      { test: "c", issue: 900, action: "already" }, { test: "d", error: "403: Resource not accessible by integration" },
+    ]);
+    assert.match(notes[0], /filed flaky issue #1001 for the test "a"/);
+    assert.match(notes[1], /commented on flaky issue #900/);
+    assert.match(notes[2], /#900 already holds/);
+    assert.match(notes[3], /flaky issue for the test "d" couldn't be filed \(403: Resource not accessible by integration\)/);
   });
 });

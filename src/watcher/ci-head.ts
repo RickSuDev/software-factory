@@ -3,6 +3,7 @@
 // a failure on an older commit of the PR, or on any commit that isn't the head when the factory reads it, is ignored.
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { ChangeCause, CiCheck, RepoHost } from "../adapters/types.ts";
 import { realClock, type Clock } from "../clock.ts";
 import { ciFailureOf, ciFindings, ciSharedWithBase, type CiFailure } from "../core/ci-findings.ts";
@@ -35,10 +36,15 @@ export async function headCiFailure(
   const f: HeadCiFailure = ciFailureOf(head, checks);
   if (!f.checks.length) return null;
   // The base is only read for a failure every check of which names its tests, since only then can the base share it.
-  // A base that can't be read leaves the failure the item's, as the cell charges it.
+  // A base that can't be read leaves the failure the item's, as the cell charges it. A read GitHub's rate limit refused
+  // (#826) is thrown instead, so the poller moves nothing and reads again once the hold ends.
   if (f.checks.every((c) => c.failingTests.length)) {
-    const base = await host.defaultBranchSha(repo).catch(() => null);
-    if (base && base !== head && ciSharedWithBase(f, await host.ciChecksOnSha(repo, base).catch(() => null))) return null;
+    const unlessLimited = (e: unknown) => {
+      if (rateLimited(e)) throw e;
+      return null;
+    };
+    const base = await host.defaultBranchSha(repo).catch(unlessLimited);
+    if (base && base !== head && ciSharedWithBase(f, await host.ciChecksOnSha(repo, base).catch(unlessLimited))) return null;
   }
   if (neverRerun.length) f.neverRerun = neverRerun;
   return f;
@@ -120,7 +126,8 @@ async function afterRerun(
         rerun = (await host.rerunChecksOnSha(repo, sha, failed)).rerun;
       } catch (e) {
         await reruns.settle(sha, []);
-        if (githubFailed(e)) throw e;
+        // #826: GitHub's rate limit refused the ask, so nothing was re-run and the next poll asks again.
+        if (githubFailed(e) || rateLimited(e)) throw e;
         console.error(`re-running ${failed.join(", ")} on ${sha} failed, so the red CI stands:`, e);
       }
       if (!rerun.length) return asRead(checks);

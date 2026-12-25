@@ -142,6 +142,8 @@ export function deps(world: object) {
     env: {},
     webhookSecret: "webhook-secret",
     readBlob: async () => null,
+    // What a feature that runs the cell API with more (#826's rate-limit tracker) hands over as `cellApiDeps`.
+    ...(world as { cellApiDeps?: object }).cellApiDeps,
   };
 }
 
@@ -298,9 +300,14 @@ Given("a fresh factory database", long, async function () {
 });
 
 Given("a fresh factory database where item {string} was claimed, so its run is in progress at lease generation {int}", long, async function (name: string, generation: number) {
+  await claimedFresh(this, name, generation);
+});
+
+/** A fresh database where item `name` was claimed, its run in progress at lease generation `generation`. #826 reuses it. */
+export async function claimedFresh(world: object, name: string, generation: number): Promise<void> {
   await fresh();
-  const c = ctx(this);
-  const p16 = p16ctx(this);
+  const c = ctx(world);
+  const p16 = p16ctx(world);
   const m = await p16mods();
   assert.ok(m, "a module PBI 16's steps need is missing");
   p16.mods = m;
@@ -318,7 +325,7 @@ Given("a fresh factory database where item {string} was claimed, so its run is i
   (c.repoHost ??= fakeRepoHost()).files.set(`${REPO}@cfg1234:.factory/config.yml`, CONFIG);
   p16.first = { runId: claim.runId, generation: claim.generation, token: runToken(SECRET, claim.runId, claim.generation) };
   p16.before = await snapshot();
-});
+}
 
 Given("a fresh factory database where item {string} waits for sign-off", long, async function (name: string) {
   await fresh();

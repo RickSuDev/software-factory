@@ -15,7 +15,7 @@ import { readCellImage } from "../store/cell-image.ts";
 import { waitingOnCi } from "../store/ci-wait.ts";
 import { actorJoin } from "../store/events.ts";
 import { issueRepos } from "../store/issues.ts";
-import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, ITEM_WITHDRAWN, LEASE_RAN_OUT, mainIsRed, nextUp, prWork } from "../store/items.ts";
+import { CELL_EXIT_DETAIL, claimKeys, ENDED_BY_BOARD_ORDER, factoryQueue, ITEM_WITHDRAWN, LEASE_RAN_OUT, mainIsRed, nextUp, openDependencies, prWork } from "../store/items.ts";
 import { activeOverrides } from "../store/overrides.ts";
 import { failedItems, failedOnMain } from "../store/rechecks.ts";
 import { latestApproval, ruleChangesChecked, waitsForApproval } from "../store/rule-changes.ts";
@@ -335,10 +335,15 @@ export async function featureChangeDecision(pool: pg.Pool, id: string): Promise<
 
 /**
  * Where an item stands, for Run detail in the API (redesign step 8b): an operator's override
- * buttons, or null for anyone else, its Start now and a Move the board's order ended, which anyone sees, its claim key,
- * a Split parent's children and a Failed item's last re-check.
+ * buttons, or null for anyone else, its Start now with its open dependencies (PBI 1080) and a Move the board's order
+ * ended, which anyone sees, its claim key,
+ * a Split parent's children and a Failed item's last re-check. `repoHost` is the one Floor reads CI with, so a dependency
+ * the scheduler passes over while CI on its commit runs says so, as Floor's row for it does (PBI 515).
  */
-export async function itemStanding(pool: pg.Pool, id: string, state: string, canOperate: boolean) {
+export async function itemStanding(
+  pool: pg.Pool, id: string, state: string, canOperate: boolean, now = new Date(),
+  repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>,
+) {
   const held = (await pool.query<{ held: boolean }>("select held from item where id = $1", [id])).rows[0].held;
   // An active Start now shows to anyone who opens the page (PBI 265).
   const startNow = (await pool.query<{ reason: string; by: string | null }>(
@@ -361,6 +366,12 @@ export async function itemStanding(pool: pg.Pool, id: string, state: string, can
     ? { control: latestMove.kind === "move_up" ? "Move up" as const : "Move down" as const, at: latestMove.cleared_at }
     : null;
   const claim = (await claimKeys(pool, [id])).get(id) ?? null;
+  // PBI 1080: each open dependency with its own repo, as every list on Floor links it (issueRepos), and whether the
+  // scheduler passes it over while CI on its commit runs. One the factory holds no item for has no repo it can tell.
+  const deps = startNow ? await openDependencies(pool, id) : [];
+  const tracked = deps.flatMap((d) => (d.id ? [d.id] : []));
+  const depRepos = await issueRepos(pool, tracked);
+  const onCi = tracked.length ? await waitingOnCi(pool, repoHost, now, repoHost) : new Set<string>();
   return {
     controls: canOperate
       ? {
@@ -369,6 +380,10 @@ export async function itemStanding(pool: pg.Pool, id: string, state: string, can
       }
       : null,
     startNow,
+    // PBI 1080: an item marked Start now names each open dependency, down the chain, and what it needs to start.
+    openDependencies: deps.map((d) => ({
+      ...d, repo: d.id ? depRepos.get(d.id) ?? null : null, ...(d.id && onCi.has(d.id) ? { waitingOnCi: true } : {}),
+    })),
     unlocked,
     moveEnded,
     claim,

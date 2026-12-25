@@ -211,7 +211,12 @@ function write(dir: string, path: string, text: string) {
 
 Given("a run for item {int} whose PR is in review, with open PR {int}", function (_item: number, pr: number) {
   assert.equal(pr, PR);
-  const run = setUp(this, "address", true);
+  prInReview(this);
+});
+
+/** The run, at address with its PR in review. #964's scenarios set it up too, from #941's first step. */
+export function prInReview(world: object): void {
+  const run = setUp(world, "address", true);
   run.prNumber = PR;
   // The branch's own work adds src/app.ts, which a base commit can conflict with.
   write(run.dir, "src/app.ts", BRANCH_APP);
@@ -219,10 +224,10 @@ Given("a run for item {int} whose PR is in review, with open PR {int}", function
   git(run.dir, "commit", "-q", "-m", "the branch's work");
   git(run.dir, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
   run.startHead = git(run.dir, "rev-parse", "HEAD");
-  mine(this);
+  mine(world);
   // GitHub hasn't worked out the PR's mergeability until a step says how it reports it.
-  thePr(this).mergeable = null;
-});
+  thePr(world).mergeable = null;
+}
 
 // Before the claim it names the branch's head; once a step has named the commit, as the PR addresser's fix, it reads it.
 Given("the head of PR {int}'s branch on the repo host is {string}", function (pr: number, label: string) {

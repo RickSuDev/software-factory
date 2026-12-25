@@ -271,8 +271,8 @@ export async function newSource(world: object): Promise<void> {
   )).rows[0].id;
 }
 
-// PBI 452, PBI 453 and PBI 917 run on the same close path and Retro sweep, so their scenarios get this set-up too.
-Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028", ...long }, async function () {
+// PBI 452, PBI 453, PBI 917 and PBI 666 run on the same close path and Retro sweep, so their scenarios get this set-up too.
+Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666", ...long }, async function () {
   const db = await testDb();
   assert.ok(db, "src/store/test-db.ts doesn't exist");
   // A worker's scenarios share its database one at a time, and the sweep runs every Retro due in it. Retros an earlier
@@ -283,7 +283,7 @@ Before({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi
   onTimeSet.push(told);
 });
 
-After({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028", ...long }, async function () {
+After({ tags: "@pbi-451 or @pbi-452 or @pbi-453 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666", ...long }, async function () {
   const c = ctx(this);
   c.release();
   await Promise.all(c.sweeps);

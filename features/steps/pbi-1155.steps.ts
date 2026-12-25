@@ -441,42 +441,14 @@ function constant(root: string, file: string, source: string, name: string, seen
 
 const calls = (body: string, names: Iterable<string>) => [...names].some((n) => new RegExp(`(?<![\\w$])${n.replace(/\$/g, "\\$")}\\s*\\(`).test(body));
 
-/** The page helpers of each step file read so far, by root and file. */
-const helperCache = new Map<string, Set<string>>();
-
-/**
- * The page helpers `source`, the file `file`, imports from other step files, by the name it knows them by: each a
- * function its own file counts as a page helper.
- */
-function importedPageHelpers(root: string, file: string, source: string, seen: Set<string>): Set<string> {
-  const out = new Set<string>();
-  for (const imp of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)) {
-    if (!imp[2].startsWith(".")) continue;
-    const target = relative(root, resolve(root, dirname(file), imp[2])).split(sep).join("/");
-    if (!existsSync(join(root, target))) continue;
-    let theirs: Set<string> | null = null;
-    for (const spec of imp[1].split(",")) {
-      const s = /^\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(spec);
-      if (!s || PAGE_HELPERS.includes(s[1])) continue;
-      theirs ??= pageHelpers(root, target, blankComments(readFileSync(join(root, target), "utf8")), seen);
-      if (theirs.has(s[1])) out.add(s[2] ?? s[1]);
-    }
-  }
-  return out;
+/** A file's function bodies by name, and the names it imports from other step files. */
+interface HelperFile {
+  bodies: Map<string, string>;
+  imports: { local: string; target: string; name: string }[];
 }
 
-/**
- * The functions of `source`, the file `file`, that call `fetchPage` or `openItem`, themselves or through another of
- * them, and the page helpers it imports from other step files.
- */
-function pageHelpers(root: string, file: string, source: string, seen: Set<string> = new Set()): Set<string> {
-  // Each file is worked out once and remembered, as many step files import the same few. `seen` holds the files being
-  // read further up, so an import cycle ends instead of recursing.
-  const key = `${root}\0${file}`;
-  const known = helperCache.get(key);
-  if (known) return known;
-  if (seen.has(key)) return new Set();
-  seen.add(key);
+/** The functions `source` declares, by name, each with its body. */
+function functionBodies(source: string): Map<string, string> {
   const bodies = new Map<string, string>();
   for (const m of source.matchAll(/^(?:export\s+)?(?:async\s+)?function\s*\*?\s*([\w$]+)\s*(?:<[^>]*>)?\(/gm)) {
     const paramsClose = closing(source, m.index + m[0].length - 1);
@@ -490,18 +462,68 @@ function pageHelpers(root: string, file: string, source: string, seen: Set<strin
     const end = source[start] === "{" || source[start] === "(" ? closing(source, start) + 1 : source.indexOf("\n", start);
     bodies.set(m[1], source.slice(start, end < 0 ? undefined : end));
   }
-  const helpers = importedPageHelpers(root, file, source, seen);
+  return bodies;
+}
+
+/** The names `source`, the file `file`, imports from other files of the repo, each with the file and its own name. */
+function localImports(root: string, file: string, source: string): HelperFile["imports"] {
+  const out: HelperFile["imports"] = [];
+  for (const imp of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)) {
+    if (!imp[2].startsWith(".")) continue;
+    const target = relative(root, resolve(root, dirname(file), imp[2])).split(sep).join("/");
+    if (!existsSync(join(root, target))) continue;
+    for (const spec of imp[1].split(",")) {
+      const s = /^\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(spec);
+      if (s && !PAGE_HELPERS.includes(s[1])) out.push({ local: s[2] ?? s[1], target, name: s[1] });
+    }
+  }
+  return out;
+}
+
+/** The page helpers of each file under `dir` and of each file they import, worked out once per root and dir. */
+const helperCache = new Map<string, Map<string, Set<string>>>();
+
+/**
+ * The page helpers of each step file under `dir`, by file, each by the name its file knows it by: a function that calls
+ * `fetchPage` or `openItem`, itself or through another page helper, or a page helper it imports from another file.
+ *
+ * One set per file for all the files, gone over until a pass adds nothing, so files that import each other see each
+ * other's helpers in full, whatever order they're read in.
+ */
+function pageHelpersByFile(root: string, dir: string): Map<string, Set<string>> {
+  const key = `${root}\0${dir}`;
+  const known = helperCache.get(key);
+  if (known) return known;
+  const files = new Map<string, HelperFile>();
+  const queue = stepFiles(root, dir);
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (files.has(file)) continue;
+    const source = blankComments(readFileSync(join(root, file), "utf8"));
+    const imports = localImports(root, file, source);
+    files.set(file, { bodies: functionBodies(source), imports });
+    for (const i of imports) if (!files.has(i.target)) queue.push(i.target);
+  }
+  const helpers = new Map([...files.keys()].map((f) => [f, new Set<string>()]));
   for (let grew = true; grew; ) {
     grew = false;
-    for (const [name, body] of bodies) {
-      if (helpers.has(name) || PAGE_HELPERS.includes(name)) continue;
-      if (calls(body, [...PAGE_HELPERS, ...helpers])) {
-        helpers.add(name);
-        grew = true;
+    for (const [file, { bodies, imports }] of files) {
+      const mine = helpers.get(file)!;
+      for (const i of imports) {
+        if (!mine.has(i.local) && helpers.get(i.target)!.has(i.name)) {
+          mine.add(i.local);
+          grew = true;
+        }
+      }
+      for (const [name, body] of bodies) {
+        if (mine.has(name) || PAGE_HELPERS.includes(name)) continue;
+        if (calls(body, [...PAGE_HELPERS, ...mine])) {
+          mine.add(name);
+          grew = true;
+        }
       }
     }
   }
-  seen.delete(key);
   helperCache.set(key, helpers);
   return helpers;
 }
@@ -519,8 +541,9 @@ function stepFiles(root: string, dir: string): string[] {
 /** The steps under `dir` that call `fetchPage` or `openItem`, or, when `throughHelper`, a helper of their file that does. */
 export function pageSteps(root: string, dir: string, throughHelper: boolean): StepDef[] {
   const out: StepDef[] = [];
+  const byFile = throughHelper ? pageHelpersByFile(root, dir) : new Map<string, Set<string>>();
   for (const file of stepFiles(root, dir)) {
-    const helpers = throughHelper ? pageHelpers(root, file, blankComments(readFileSync(join(root, file), "utf8"))) : new Set<string>();
+    const helpers = byFile.get(file) ?? new Set<string>();
     for (const s of stepDefinitions(root, file)) {
       if (throughHelper ? calls(s.body, helpers) : calls(s.body, PAGE_HELPERS)) out.push(s);
     }

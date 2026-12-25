@@ -3748,6 +3748,10 @@ stateDiagram-v2
 
       with a squash merge at the head it read,
 
+      sending no commit message of its own unless the PR's title or a commit's message holds a skip-CI marker,
+
+      when it sends the message GitHub would write with the marker taken out, so CI still runs on main's commit (#1132),
+
       once GitHub reports the PR as <code>clean</code>,
 
       an allowlisted user has approved it (a stranger's approval never counts,
@@ -4095,6 +4099,22 @@ Feature: Export invoices to CSV
     the cell checks that the local branch only adds commits to the remote tip it cloned or last pushed,
 
     and fails the attempt the same way when it doesn't.
+
+    The commits a push adds lose any of GitHub's skip-CI markers from their messages first (#1132):
+
+    "[skip ci]", "[ci skip]", "[no ci]", "[skip actions]" or "[actions skip]", in any case, loses its brackets,
+
+    and a "skip-checks: true" trailer is dropped,
+
+    so a message that only quotes a marker doesn't stop CI on the branch.
+
+    Each such commit keeps its files, its authors and the rest of its message.
+
+    Commits already on GitHub, the branch's tip or any commit of main a base merge took in, keep their SHAs,
+
+    so the push stays a fast-forward,
+
+    and the cell reads CI on the commit it pushed.
 
     The self-reviewer is also told that the messages of commits already pushed aren't findings,
 
@@ -4483,6 +4503,36 @@ Feature: Export invoices to CSV
     each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.
 
     So a run that passes under that fault shows which way the news got past it.
+
+    Each run loads from <code>features/steps</code> only the step files the scenario needs, as a nested run does (#681).
+
+    <span class="tag call">My call</span></li>
+
+    <li><b>Nested runs load only what they run.</b>
+
+    Some scenarios start a cucumber-js run inside them, a nested run, to check how other scenarios behave.
+
+    Each starts it through one shared helper, <code>nestedRun</code> in <code>src/bdd/nested-run.ts</code>,
+
+    which loads <code>features/support</code>, as every run does,
+
+    and from <code>features/steps</code> only the step files that define the steps of the scenarios it runs,
+
+    not the close to 300 others.
+
+    It reads the step files as text and loads none to choose:
+
+    a file that defines one of the steps, has a hook the scenarios' tags select, or defines a parameter type a chosen file uses is loaded.
+
+    A step no file defines still fails the run, which names it as undefined, as a run that loads every file does.
+
+    A step file that starts cucumber-js some other way is named, with its reason, in the helper's own list,
+
+    such as a step that checks <code>npm run bdd</code> itself.
+
+    And no scenario CI runs repeats one of the suite's own scenarios more than 3 times;
+
+    a repeat of 20 runs in a row is tagged <code>@local</code>, for the owner to run (#681).
 
     <span class="tag call">My call</span></li>
 

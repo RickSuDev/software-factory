@@ -2027,6 +2027,20 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   a cucumber-js killed while it held a slot left the slot's directory behind,
   process ids come round again,
   and a later cucumber-js given that id found both slots taken for good, so each of its workers waited at its first nested run with no output.
+  PBI 396's `runSuite` starts its cucumber-js through `src/bdd/nested-run.ts`'s `nestedRun` (#695),
+  which preloads `src/bdd/nested-run-probe.ts` into that coordinator with `node --import`.
+  The probe writes a line to fd 3 as each worker thread starts and exits, since only the coordinator's own process sees its workers.
+  Once every worker has exited, the coordinator has `NESTED_RUN_LIMITS.coordinatorMs`, 60 seconds by default, to end.
+  If it's still running then, `nestedRun` kills it with every process under it,
+  and fails with a `NestedRunUnfinished` that names the run's feature files and tags and says its workers had all exited.
+  A run whose workers are still running isn't killed for it, so a quiet worker isn't cut short.
+  Workers that block never exit, so `runSuite` also gives its nested run a time limit of its own, `nested-run.ts`'s `suiteRunMs`:
+  a minute under the idle window of `npm run bdd`'s watchdog, so 9 minutes by default, and never over 25.
+  A run still going then is killed, and `nestedRunToEnd`, which `runSuite` calls, fails with a `NestedRunUnfinished` that names it.
+  Each nested run records its test servers in a registry of its own, a directory inside the outer run's registry,
+  and `nestedRun` stops what is left there once its coordinator has ended.
+  A Postgres server daemonizes, so it isn't under a coordinator the step kills, and it ran on until the outer run ended.
+  `stopRegistered` stops a nested registry's servers too, so the outer run's guard still reaches them if the outer run is killed first.
   `src/bdd/nested-slots.test.ts` drives the slots from `BDD_WORKERS` worker threads after such a process, and hangs against the directory named for the id alone.
   #649's scenario that takes the fix out checks that.
   `src/bdd/deadlock.ts`'s `putBackWithoutFix` (#990) puts each file the fix changed back in a scratch copy as it stood in the parent of `1ba833e`, the fix's merge to main, and keeps the regression test as main holds it.

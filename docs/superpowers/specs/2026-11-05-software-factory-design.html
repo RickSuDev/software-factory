@@ -4999,6 +4999,24 @@ Feature: Export invoices to CSV
 
     and each of its workers waited at its first nested run until the cell's command timeout.
 
+    A nested cucumber run a scenario starts has a coordinator time limit (#695):
+
+    once its workers have all exited, its coordinator has 60 seconds to end,
+
+    or the step kills it with every process under it and fails, naming the nested run's feature files and tags.
+
+    The test servers the nested run's scenarios left running are stopped once its coordinator has ended.
+
+    Without it, a coordinator that never ended would hold its step until the nested run's own time limit,
+
+    with nothing to say which nested run it waited on.
+
+    PBI 396's step also gives its nested run a time limit under both its own step limit and the idle window of `npm run bdd`'s watchdog,
+
+    and fails naming the nested run when that limit kills it, since worker threads that block never exit and so never start the coordinator time limit.
+
+    Why a coordinator outlived its workers in a cell isn't known yet: a worker is a thread of the coordinator, so the kernel can't kill one alone.
+
     The check that the regression test hangs or fails once the fix is taken out puts the fix's files back as they stood before the fix's merge to main, not as main holds them,
 
     since main holds the fix once it merges (#990).

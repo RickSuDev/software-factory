@@ -24,7 +24,7 @@ import { transitionItem } from "../../src/store/items.ts";
 import type { ItemEvent, ItemState } from "../../src/core/states.ts";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
-import { ctx as p265, inState, itemOf, nextUpNames, pageStep } from "./pbi-265.steps.ts";
+import { ctx as p265, inState, itemOf, nextUpNames } from "./pbi-265.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 
 const REPO = "octo/repo";
@@ -163,7 +163,7 @@ When(re(`the readiness gate passes items ${LIST}`), async function (list: string
 
 // ---- Floor ----
 
-Then(re(`Floor's "Production Line" lists "([^"]+)" to claim (ahead of|behind) "([^"]+)"`), pageStep, async function (a: string, where: string, b: string) {
+Then(re(`Floor's "Production Line" lists "([^"]+)" to claim (ahead of|behind) "([^"]+)"`), long, async function (a: string, where: string, b: string) {
   const listed = await nextUpNames(this);
   const ia = listed.indexOf(a), ib = listed.indexOf(b);
   assert.ok(ia >= 0 && ib >= 0, `Floor's Production Line doesn't list both "${a}" and "${b}" to claim: ${listed.join(", ")}`);

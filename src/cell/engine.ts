@@ -525,6 +525,17 @@ export function interruptedNote(runs: number): string {
   return `The cell interrupted your call to hand over the ${which} ended. That interrupt came from the cell: the "[Request interrupted by user]" you saw, and, if it landed during a tool call, the tool result that says the user doesn't want to take that action and to wait for the user. No one asked you to stop: carry on with your stage from where you were, with the ${runs > 1 ? "results" : "result"} below.`;
 }
 
+/**
+ * #1173: what an agent the cell interrupted hears next when the cell stopped background commands it had left running,
+ * such as a loop waiting on a log, so its call could return once its turn had ended. It names each command it stopped.
+ */
+export function stoppedTasksNote(commands: string[]): string {
+  const named = commands.map((c) => `\`${c}\``);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
+  const one = commands.length === 1;
+  return `The cell stopped the background ${one ? "command" : "commands"} you left running, ${list}, once your interrupted turn had ended, so the stage could go on. ${one ? "It isn't" : "They aren't"} running any more: start ${one ? "it" : "one"} again only if your stage still needs it, and don't wait on a log for a test run the cell runs for you.`;
+}
+
 const stoppedAt = (what: string, command: string, minutes: number) =>
   `the cell stopped ${what} \`${command}\` at its time limit of ${minutes} minute${minutes === 1 ? "" : "s"}`;
 
@@ -1782,7 +1793,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
       // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
       const interrupted = interrupt.signal.aborted && !r.ok;
-      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...await Promise.all(runs)].join("\n\n");
+      // #1173: it also hears which background commands it left running the cell stopped, so its call could return.
+      const stopped = r.stoppedTasks?.length ? [stoppedTasksNote(r.stoppedTasks)] : [];
+      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...stopped, ...await Promise.all(runs)].join("\n\n");
       // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
       settle(r);
       session = r.sessionId ?? session;

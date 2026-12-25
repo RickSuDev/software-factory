@@ -15,7 +15,7 @@ import { RateLimitedCall } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
@@ -5153,6 +5153,29 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.match(one, /the tool result that says the user doesn't want to take that action and to wait for the user/);
     assert.ok(!one.includes("\n"), "the note is one paragraph");
     assert.match(interruptedNote(2), /the results of the test runs you started in the background, which have ended/);
+  });
+
+  test("an interrupted call's next message names each background command the cell stopped, after the interrupt note (#1173)", async () => {
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun) return;
+      a.backgroundRun("npm test");
+      await new Promise((res) => (a.interrupt?.aborted ? res(null) : a.interrupt?.addEventListener("abort", res, { once: true })));
+      return { ok: false, text: "[Request interrupted by user]", sessionId: "s-green", stoppedTasks: ["tail -f test.log", "while true; do sleep 10; done"] };
+    }, deps: { shell: async (command, cwd, limitMs) => command.startsWith(inBashPipefail("npm ").slice(0, -1)) ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs) } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.ok(next.prompt.startsWith(`${interruptedNote(1)}\n\n${stoppedTasksNote(["tail -f test.log", "while true; do sleep 10; done"])}\n\n`), next.prompt);
+    assert.equal(next.resume, "s-green");
+    assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("stoppedTasksNote says the cell stopped each command, in one paragraph (#1173)", () => {
+    const one = stoppedTasksNote(["until grep -q passing test.log; do sleep 5; done"]);
+    assert.match(one, /^The cell stopped the background command you left running, `until grep -q passing test\.log; do sleep 5; done`/);
+    assert.ok(!one.includes("\n"), "the note is one paragraph");
+    const two = stoppedTasksNote(["tail -f test.log", "while true; do sleep 10; done"]);
+    assert.match(two, /^The cell stopped the background commands you left running, `tail -f test\.log` and `while true; do sleep 10; done`/);
   });
 
   test("a run the cell stopped at its limit hands the stage the gate's message, with no exit status", async () => {

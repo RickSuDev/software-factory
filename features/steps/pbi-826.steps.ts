@@ -457,6 +457,10 @@ When(re(`the factory asks GitHub about the checks on a commit for installation "
       const run = { id: 826, name: "ci", head_sha: CHECKED, status: "completed", conclusion: "success", html_url: "https://github.com/acme/app/runs/826", details_url: "https://github.com/acme/app/runs/826", completed_at: c.now.toISOString(), app: { slug: "actions" } };
       return new Response(JSON.stringify({ total_count: 1, check_runs: [run] }), { status: 200, headers });
     }
+    // #1175: every suite has completed, so the check run alone decides.
+    if (url.pathname === `/repos/acme/app/commits/${CHECKED}/check-suites`) {
+      return new Response(JSON.stringify({ total_count: 0, check_suites: [] }), { status: 200, headers });
+    }
     return new Response(JSON.stringify({ message: "Not Found" }), { status: 404, headers });
   }) as typeof fetch;
   const timeout = (ms: number) => {

@@ -64,6 +64,7 @@ import { etagCache } from "../../src/adapters/github/etag.ts";
 import { githubRepoHost } from "../../src/adapters/github/repo-host.ts";
 import { githubOctokit } from "../../src/adapters/github/timed.ts";
 import { ctx as pr128 } from "./pbi-128.steps.ts";
+import { ctx as ci292 } from "./pbi-292.steps.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { nextClaim } from "./pbi-423.steps.ts";
 import { waitingOnCi, now } from "./pbi-515-db.steps.ts";
@@ -345,6 +346,9 @@ BeforeStep({ tags: "@pbi-1175 and not @db" }, function ({ pickleStep }) {
   if (!w.pbi18 || !w.pbi1175) return;
   // PBI 128's fake repo host passes CI on a commit no step names, and PBI 550's CI lays over it.
   if (!w.pbi128) pr128(this);
+  // PBI 515's and #974's steps read commits by PBI 292's labels, as #1053's do.
+  const roles = ci292(this).roles;
+  for (const [label, sha] of m389(this).labels) if (!roles.has(label)) roles.set(label, { kind: "sha", sha });
   const text = pickleStep.text;
   // "Green pushed <c> and ended its claim while CI on it was still running" holds for the first claim: from the next
   // claim on, CI on <c> is the stand-in's while Green runs and PBI 128's otherwise, not PBI 550's running CI.

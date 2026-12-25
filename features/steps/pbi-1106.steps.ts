@@ -171,6 +171,10 @@ async function answer(c: Ctx, req: IncomingMessage, res: ServerResponse): Promis
     }
     return send(200, checkRunsBody(sha, runsFor(c, who, sha)), true);
   }
+  // #1175: every suite has completed, so the check runs alone decide.
+  if (method === "GET" && /^\/repos\/acme\/widgets\/commits\/[^/]+\/check-suites$/.test(path)) {
+    return send(200, { total_count: 0, check_suites: [] }, true);
+  }
   if (method === "GET" && /^\/repos\/acme\/widgets\/commits\/[^/]+\/status$/.test(path)) {
     return send(200, { state: "pending", total_count: 0, statuses: [] }, true);
   }

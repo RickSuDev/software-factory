@@ -10371,6 +10371,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     It never remembers an answer over 256 KiB, such as a job log, a compare diff or a file's contents, nor one that came through a redirect, and passes either on as it came.
     The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
     An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
+    A failed job's log is too big to remember that way, so when the factory reads a commit's checks it remembers the failing tests the log named instead (#1410).
+    A finished job's log doesn't change and a re-run gets a job id of its own, so each process downloads the log once, however often the Floor page and the scheduler read the commit.
+    Each process remembers the last 500 jobs, by repo and job id.
+    A read that failed, was refused or came back empty isn't remembered, so the next one downloads the log again.
 
     The worker, the API and the cell API each count their GitHub requests by route, so the reads that spend the hourly limit can be found and cut (#1318).
     A route is its template, such as <code>GET /repos/{owner}/{repo}/commits/{ref}/check-runs</code>, never a filled-in path.

@@ -287,7 +287,8 @@ async function runNextClaim(world: object): Promise<void> {
   git(dir, "config", "user.email", "cell@example.com");
   git(dir, "config", "user.name", "cell");
   Object.assign(run, {
-    dir, nextStage: "green", decision: null, prNumber,
+    // `/context` gives every claim after sign-off the run's newest decision, here the sign-off's approve.
+    dir, nextStage: "green", decision: { kind: "approve", text: "" }, prNumber,
     calls: [], agentCalls: [], stage: "", prBodies: [], result: null, error: null, earlierCalls: first,
     startHead: git(dir, "rev-parse", "HEAD"),
   });

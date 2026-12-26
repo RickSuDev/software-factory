@@ -3855,10 +3855,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // A head CI passed, reran green or still runs on has no failure, so open-pr reads CI on it as on any head.
       if (f.checks.length) ciOnHead = f;
       else failedHeads.delete(head);
-    } else if (ctx.nextStage === "green" && ctx.ciWait?.stageId !== "green" && (!ctx.decision || ctx.retry?.stageId === "green")) {
+    } else if (ctx.nextStage === "green" && ctx.ciWait?.stageId !== "green" && (ctx.decision?.kind !== "answer" || ctx.retry?.stageId === "green")) {
       // #1292: a claim at green on a head an earlier claim saw CI fail on, with no answer since, is Green fixing that
       // failure, as after the stall check failed a Green attempt that was fixing it: its brief names the failure, and
-      // leaving the head unchanged asks. After an answer, Green runs on the answer first, as PBI 315 has it.
+      // leaving the head unchanged asks. After an answer, Green runs on the answer first, as PBI 315 has it. Every claim
+      // after sign-off carries a decision, at least the sign-off's approve, so only an answer counts as one since.
       ciOnHead = failedHeads.get(await git.head()) ?? null;
     }
 

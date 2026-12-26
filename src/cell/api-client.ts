@@ -1,7 +1,7 @@
 // The cell's side of the cell API (plan Task 12), over HTTP with the run token. A 409 means the lease generation
 // moved on, so the cell must stop at once (Run contract 2). Any other 4xx means the call is wrong as sent (#806).
 import type { Effort } from "../store/effort.ts";
-import type { FeatureChangeFile } from "../core/feature-change.ts";
+import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
@@ -99,6 +99,11 @@ export type StageReport = {
    * parts. The next claim's context hands the newest back as `prWrittenFrom`.
    */
   prWrittenFrom?: CarriedPr;
+  /**
+   * PBI 840: sent on a second `started` report of a `merge` attempt whose merge changed a locked feature file, before the
+   * merge is pushed. Until a request goes out, the next claim's context hands it back as `mergeRequest`.
+   */
+  mergeRequest?: MergeRequest;
   /**
    * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
    * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.

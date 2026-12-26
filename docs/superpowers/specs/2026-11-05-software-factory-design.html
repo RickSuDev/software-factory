@@ -4334,7 +4334,11 @@ Feature: Export invoices to CSV
 
     A merge's request holds each locked file the merge changed, with its text at the lock commit, the merge's version
 
-    and a reason that says the merge of the base changed it (PBI 840).
+    and a reason that says the merge of the base changed it, and whether the change is the base's own (PBI 840).
+
+    A merge with no conflict asks too, when it brings in the base's own change to a locked file.
+
+    The request is recorded before the merge is pushed, so a claim that ends before asking leaves it for the next claim to send.
 
     A merge that changes no locked feature file goes on to the stage as before.
 

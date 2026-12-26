@@ -16,7 +16,7 @@ import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
 import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
-import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
+import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile, type MergeRequest } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
@@ -119,6 +119,11 @@ export type CellContext = {
    * (PBI 840). Absent or null otherwise.
    */
   retry?: RetryCarry | null;
+  /**
+   * PBI 840: the feature change request an earlier claim's merge of the base recorded and never sent, with the commit
+   * its push was to put on the branch. Absent when none waits, as once a request was sent or the lock moved.
+   */
+  mergeRequest?: MergeRequest;
   /**
    * #1075: the PR body's findings Open PR's last attempt held when it went back to Green on a failed line about the
    * branch, for Open PR's next brief. Absent or empty when none wait.
@@ -649,6 +654,14 @@ async function showAt(dir: string, rev: string, path: string): Promise<string> {
   const { stdout } = await run("git", ["ls-tree", "-z", "--name-only", rev, "--", path], { cwd: dir, maxBuffer: MAX_OUTPUT });
   if (!stdout.split("\0").includes(path)) return "";
   return (await run("git", ["show", `${rev}:${path}`], { cwd: dir, maxBuffer: MAX_OUTPUT })).stdout;
+}
+
+/** The tree git alone makes of merging `theirs` into `ours`, conflict markers and all, without touching the checkout. */
+async function mergedTree(dir: string, ours: string, theirs: string): Promise<string> {
+  const { stdout } = await run("git", ["merge-tree", "--write-tree", "--no-messages", ours, theirs], { cwd: dir, maxBuffer: MAX_OUTPUT })
+    // Exit code 1 is a conflict, whose tree is printed all the same.
+    .catch((e: { code?: unknown; stdout?: string }) => { if (e.code === 1 && e.stdout) return { stdout: e.stdout }; throw e; });
+  return stdout.split("\n")[0]!.trim();
 }
 
 /** Every tracked or new .feature file in the checkout, by repo-relative path. */
@@ -4200,6 +4213,50 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return resolved;
   };
 
+  // PBI 840: a merge of the base may change a locked feature file: the merge agent edits it to fit the base, as when the
+  // base renamed a step the item's scenarios use, or git takes the base's own change to it. Restoring it silently at the
+  // next stage would leave the item's own scenarios failing on the base, so the merge asks for the feature change instead.
+  // Each locked file the merge changed, against the branch before it, is put in the request with its text at the lock
+  // commit and the merge's (empty for a file it deleted). Every locked file that differs from the lock is restored in a
+  // commit of its own, so the branch keeps the signed-off files until the owner accepts, and the rest of the merge is
+  // pushed when FeatureChange ends the claim. A merge that changed none goes on.
+  // The request is recorded on the `merge` attempt before that push, with the commit the push will put on the branch: a
+  // claim that ends between the push and the transition leaves the base merged, so no later merge would ask again. The
+  // next claim sends the recorded request when its branch holds that commit, and merges and asks afresh when it doesn't.
+  const askMergedLock = async (before: string, baseAt: string): Promise<void> => {
+    if (!ctx.lockSha || !ctx.lockedFiles.length) return;
+    const merged = new Map<string, string>();
+    for (const path of ctx.lockedFiles) merged.set(path, await showAt(dir, "HEAD", path));
+    const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
+    if (!restored.length) return;
+    await git.commitAll(`merge(${tag}): restore the locked feature files`);
+    const asked: FeatureChangeFile[] = [];
+    let auto: string | null = null;
+    for (const path of restored) {
+      const after = merged.get(path)!;
+      const was = await showAt(dir, before, path);
+      if (after === was) continue;
+      // What git alone makes of the merge tells the base's own change from the agent's edit. The agent may also have
+      // settled a conflict in the file by taking the base's version whole, which is the base's change too.
+      auto ??= await mergedTree(dir, before, baseAt);
+      const byGit = await showAt(dir, auto, path);
+      const basesOwn = after === byGit || (byGit !== was && after === await showAt(dir, baseAt, path));
+      asked.push({ path, merge: true, before: await showAt(dir, ctx.lockSha, path), after,
+        reason: basesOwn
+          ? `The merge of ${ctx.base} brought in ${ctx.base}'s own change to this file. Turning this request down keeps the signed-off file, which undoes that change on this branch.`
+          : `The merge of ${ctx.base} changed it to fit the base, where the agent resolved the conflict.` });
+    }
+    const note = asked.length
+      ? `The merge of ${ctx.base} asks to change ${asked.map((f) => f.path).join(", ")}. The factory restored ${restored.join(", ")} to the lock commit ${ctx.lockSha.slice(0, 7)}, pushed the rest of the merge and put the request before the owner.`
+      : `The factory undid an edit to ${restored.join(", ")} and restored it to the lock commit ${ctx.lockSha.slice(0, 7)}: the feature files are locked since the owner signed off the scenarios, so any change to one is undone.`;
+    if (asked.length) {
+      // The push takes skip-CI markers out of the commits it adds (#1132), so they go first: the record names the pushed commit.
+      const head = await git.dropSkipMarkers(pushedTip);
+      await sendStage({ ...startedReport!, mergeRequest: { head, files: asked } });
+    }
+    if (current) current.message = current.message ? `${current.message}\n\n${note}` : note;
+    if (asked.length) throw new FeatureChange(asked, note);
+  };
   // Merges the base into the branch. A conflict gets one agent pass, then blocks with its paths. The pass is an
   // attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
   // the check after the pass merges the same commit again, so a base that moved while the agent worked doesn't block
@@ -4215,31 +4272,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // still holds its older base, so onBase runs a failing command there (PBI 754), not at the fetched `origin/<base>`.
   // PBI 928: `mergeable` "if-clean", for a claim with no PR that GitHub could ask, asks git instead whether the fetched
   // base merges cleanly into the branch, and leaves it unmerged as for `true` when it does. A conflict merges it.
-  // PBI 840: a merge agent may change a locked feature file to fit the base, as when the base renamed a step the item's
-  // scenarios use. Restoring it silently at the next stage would leave the item's own scenarios failing on the base, so
-  // the merge asks for the feature change instead. Each locked file the merge changed, against the branch before it, is
-  // put in the request with its text at the lock commit and the merge's (empty for a file it deleted). Every locked file
-  // that differs from the lock is restored in a commit of its own, so the branch keeps the signed-off files until the
-  // owner accepts, and the rest of the merge is pushed when FeatureChange ends the claim. A merge that changed none goes on.
-  const askMergedLock = async (before: string): Promise<void> => {
-    if (!ctx.lockSha || !ctx.lockedFiles.length) return;
-    const merged = new Map<string, string>();
-    for (const path of ctx.lockedFiles) merged.set(path, await showAt(dir, "HEAD", path));
-    const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
-    if (!restored.length) return;
-    await git.commitAll(`merge(${tag}): restore the locked feature files`);
-    const asked: FeatureChangeFile[] = [];
-    for (const path of restored) {
-      if (merged.get(path) === await showAt(dir, before, path)) continue;
-      asked.push({ path, reason: `The merge of ${ctx.base} changed it to fit the base, where the agent resolved the conflict.`,
-        before: await showAt(dir, ctx.lockSha, path), after: merged.get(path)! });
-    }
-    const note = asked.length
-      ? `The merge of ${ctx.base} asks to change ${asked.map((f) => f.path).join(", ")}. The factory restored ${restored.join(", ")} to the lock commit ${ctx.lockSha.slice(0, 7)}, pushed the rest of the merge and put the request before the owner.`
-      : `The factory undid an edit to ${restored.join(", ")} and restored it to the lock commit ${ctx.lockSha.slice(0, 7)}: the feature files are locked since the owner signed off the scenarios, so any change to one is undone.`;
-    if (current) current.message = current.message ? `${current.message}\n\n${note}` : note;
-    if (asked.length) throw new FeatureChange(asked, note);
-  };
   let baseMerged = false;
   let baseMergedIn = false;
   const mergeBase = async (stage: string, mergeable: boolean | "if-clean" | null = null): Promise<boolean> => {
@@ -4276,7 +4308,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await git.commitAll(`merge ${ctx.base}`);
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
-      await askMergedLock(before);
+      await askMergedLock(before, baseAt);
+      await end("passed");
+    } else if (ctx.lockSha && ctx.lockedFiles.length && (await git.head()) !== before
+      && !(await matchesLock(dir, before, ctx.lockedFiles)) && !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles))) {
+      // PBI 840: git merged the base's own change to a locked file with no conflict, so no agent ran. The merge asks all
+      // the same, on a `merge` attempt of its own. One that changed no locked file records no attempt.
+      await begin("merge");
+      await askMergedLock(before, baseAt);
       await end("passed");
     }
     return (await git.head()) !== before;
@@ -4298,6 +4337,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await begin("address");
         throw new AlreadyMerged(`PR #${ctx.prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory has nothing to address on it.`);
       }
+    }
+
+    // PBI 840: an earlier claim's merge of the base changed a locked feature file, and the claim ended before it asked.
+    // When the branch holds that merge, no merge would ask again, so its recorded request goes out now, before any stage
+    // runs. When the push never got there, the base is merged afresh below, and that merge asks.
+    if (ctx.mergeRequest && await run("git", ["merge-base", "--is-ancestor", ctx.mergeRequest.head, "HEAD"], { cwd: dir }).then(() => true, () => false)) {
+      await transition({ event: "feature_change_requested", featureChange: ctx.mergeRequest.files });
+      return "waiting";
     }
 
     // PBI 317: a claim at green on the factory's answer to an older "Address failed" question naming only CI failures
@@ -4623,7 +4670,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await release();
         return "stopped";
       }
-      const { leased, pushed } = await pushWorkInProgress("work in progress, GitHub's rate limit");
+      // PBI 840: a merge isn't resumed, so its work isn't pushed: the next claim merges the base again, and asks again
+      // when that changes a locked feature file.
+      const { leased, pushed } = current.stageId === "merge" ? { leased: true, pushed: false }
+        : await pushWorkInProgress("work in progress, GitHub's rate limit");
       if (!leased) return "stopped";
       current.message = e.message;
       current.messageFirst = true;

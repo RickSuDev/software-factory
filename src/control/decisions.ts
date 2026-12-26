@@ -125,14 +125,19 @@ const featureChangeAnnouncements: Record<"approve" | "changes", string> = {
   approve: "Feature change approved. The factory committed the proposed feature files to the branch, locked them there, and resumes the stage that asked.",
   changes: "Feature change turned down. The locked feature files stay as they were, and the stage that asked runs again with this note.",
 };
+/** PBI 840: the same for a request a merge of the base asked, where no stage asked. */
+const mergeChangeAnnouncements: typeof featureChangeAnnouncements = {
+  approve: "Feature change approved. The factory committed the proposed feature files to the branch, locked them there, and resumes the run at the stage the merge came before.",
+  changes: "Feature change turned down. The locked feature files stay as they were, and the stage the merge came before runs with this note.",
+};
 
 /**
  * The comment that announces an applied decision on the item, quoting its text. The worker posts it from the decision's
  * outbox row (PBI 219), so the dashboard and a comment command only apply the decision, and it's announced once.
  */
-export function announcement(kind: DecisionKind, text: string, about?: string, offBoard = false): string {
+export function announcement(kind: DecisionKind, text: string, about?: string, offBoard = false, byMerge = false): string {
   const said = offBoard && kind === "answer" ? OFF_BOARD_ANSWER
-    : about === FEATURE_CHANGE && kind !== "answer" ? featureChangeAnnouncements[kind] : announcements[kind];
+    : about === FEATURE_CHANGE && kind !== "answer" ? (byMerge ? mergeChangeAnnouncements : featureChangeAnnouncements)[kind] : announcements[kind];
   return text ? `${said}\n\n> ${text.replace(/\n/g, "\n> ")}` : said;
 }
 
@@ -248,6 +253,11 @@ export async function decideFeatureChange(
       // The request was asked after the command was posted, so its author never saw it.
       if (asked && asked.at.getTime() > d.askedBy.getTime()) return "ignored";
     }
+    // The run's last attempt is the one that asked. A claim's base merge is the last attempt only when it asked itself,
+    // since a stage follows one that passed (PBI 840).
+    const asker = (await c.query<{ id: string; stage_id: string }>(
+      "select id, stage_id from stage_run where run_id = $1 order by started_at desc, attempt desc limit 1", [run.id])).rows[0];
+    const byMerge = asker?.stage_id === "merge";
     if (d.kind === "approve") {
       if (!deps.repoHost) throw new Error("approving a feature change request needs a repo host to commit the proposed files");
       if (!run.repo_url) throw new Error(`run ${run.id} has no repo`);
@@ -263,20 +273,17 @@ export async function decideFeatureChange(
       // since, so that note no longer holds.
       await c.query("update stage_run set retry_carry = null where run_id = $1 and stage_id = 'merge' and retry_carry is not null", [run.id]);
     } else {
-      // The run's last attempt is the one that asked, which `/context` reads as the next claim's retry. A claim's base
-      // merge is the last attempt only when it asked itself, since a stage follows one that passed (PBI 840). For pr-review, which runs while the run stays at open-pr or address, `/context` hands
-      // it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
+      // `/context` reads the note on the attempt that asked as the next claim's retry. For pr-review, which runs while
+      // the run stays at open-pr or address, `/context` hands it as pr-review's, and the engine keeps it for pr-review's addresser. No tries are spent: the owner's answer
       // gives the stage its tries afresh.
-      const asker = (await c.query<{ id: string; stage_id: string }>(
-        "select id, stage_id from stage_run where run_id = $1 order by started_at desc, attempt desc limit 1", [run.id])).rows[0];
       if (asker) {
         await c.query("update stage_run set retry_carry = $2 where id = $1",
-          [asker.id, JSON.stringify({ tried: 0, findings: [turnedDownFinding(d.text, asker.stage_id === "merge")] })]);
+          [asker.id, JSON.stringify({ tried: 0, findings: [turnedDownFinding(d.text, byMerge)] })]);
       }
     }
     await transitionItem(c, d.itemId, "feature_change_decided", { actor: "human", actorId: d.userId }, { decision: d.kind });
     const eventId = await appendEvent(c, {
-      actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { about: FEATURE_CHANGE, kind: d.kind, via: d.via, text: d.text },
+      actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { about: FEATURE_CHANGE, kind: d.kind, via: d.via, text: d.text, ...(byMerge ? { byMerge } : {}) },
     });
     await writeOutboxRows(c, CONSUMER.decisionAnnouncement, eventId, [d.itemId]);
     return "applied";

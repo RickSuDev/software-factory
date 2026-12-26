@@ -17,7 +17,7 @@ import { workOutbox } from "../worker/outbox.ts";
 import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
-import { decideFeatureChange, turnedDownFinding } from "./decisions.ts";
+import { announcement, decideFeatureChange, turnedDownFinding } from "./decisions.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -1721,6 +1721,48 @@ describe("cell API", dbTest, () => {
         [cell.runId, JSON.stringify({ tried: 1, findings: ["totals include VAT fails"] })]);
       await decided(cell, "changes");
       assert.deepEqual(await retryOf(cell), { stageId: "green", tried: 1, findings: [turnedDownFinding(note, true), "totals include VAT fails"] });
+    });
+
+    test("a merge's request is handed to the next claim until it's sent, and a rate limit on its push leaves the run's stage as it was", async () => {
+      const cell = await claimed("open-pr");
+      await db.pool.query("update run set features_lock_sha = 'lock1', locked_files = '{features/a.feature}' where id = $1", [cell.runId]);
+      host.files.set(`${repo}@lock1:features/a.feature`, "old\n");
+      const head = "a".repeat(40);
+      const merge = { stageId: "merge", attempt: 1 };
+      const file = { path: "features/a.feature", reason: "The merge of main changed it", after: "new\n", merge: true };
+      const post = (body: object) => send(cell.runId, cell.token, "POST", "/stage", body);
+      const handed = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.mergeRequest;
+      assert.equal((await post({ ...merge, status: "started" })).status, 200);
+      assert.equal(await handed(), undefined);
+      assert.equal((await post({ stageId: "green", attempt: 1, status: "started", mergeRequest: { head, files: [file] } })).status, 400);
+      assert.equal((await post({ ...merge, status: "started", mergeRequest: { head: "main", files: [file] } })).status, 400);
+      assert.equal((await post({ ...merge, status: "started", mergeRequest: { head, files: [file] } })).status, 200);
+      const files = [{ ...file, before: "old\n" }];
+      assert.deepEqual(await handed(), { head, files });
+      // Another lock drops it.
+      await db.pool.query("update run set features_lock_sha = 'lock2' where id = $1", [cell.runId]);
+      assert.equal(await handed(), undefined);
+      await db.pool.query("update run set features_lock_sha = 'lock1' where id = $1", [cell.runId]);
+
+      assert.equal((await post({ ...merge, status: "stopped", rateLimitedUntil: new Date(at.getTime() + 60_000).toISOString(), workPushed: false, message: "refused" })).status, 200);
+      assert.equal((await item(cell.itemId)).state, "Queued");
+      assert.equal((await runRow(cell.runId)).next_stage, "open-pr");
+
+      // The next claim sends the request, and no later one gets it again.
+      const generation = (await db.pool.query("update item set state = 'InProgress' where id = $1 returning lease_generation", [cell.itemId])).rows[0].lease_generation;
+      cell.token = runToken(secret, cell.runId, generation);
+      assert.deepEqual(await handed(), { head, files });
+      assert.equal((await send(cell.runId, cell.token, "POST", "/transition", { event: "feature_change_requested", featureChange: files })).status, 200);
+      assert.deepEqual((await runRow(cell.runId)).feature_change, files);
+      assert.equal((await db.pool.query("select from stage_run where run_id = $1 and merge_request is not null", [cell.runId])).rowCount, 0);
+    });
+
+    test("the decision's comment names the stage the merge came before, not a stage that asked", async () => {
+      for (const kind of ["approve", "changes"] as const) assert.doesNotMatch(announcement(kind, "", "feature_change", false, true), /stage that asked/);
+      const cell = await claimed("open-pr");
+      await decided(cell, "changes");
+      const said = await db.pool.query("select payload from event where item_id = $1 and kind = 'decision'", [cell.itemId]);
+      assert.equal(said.rows[0].payload.byMerge, true);
     });
 
     test("an approval of a later merge's request drops the note no stage has read yet", async () => {

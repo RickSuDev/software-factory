@@ -8324,15 +8324,28 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   The engine looks for conflict markers in those paths before it calls `commitAll`,
   which would otherwise commit the markers as the resolution.
   After the check, when the run has a lock,
+  and after a merge with no conflict that changed a locked file,
+  which gets a `merge` attempt of its own with no agent,
   the engine reads each locked file at the merge's head and runs `restoreLock`,
   committing any file it put back as `merge(<tag>): restore the locked feature files` (PBI 840).
-  Each restored file whose merged text differs from the branch's before the merge is one the merge agent changed to fit the base.
-  For those it ends the `merge` attempt failed,
+  Each restored file whose merged text differs from the branch's before the merge is one the merge changed.
+  For those it first records the request on the `merge` attempt,
+  as `mergeRequest` on a second `started` report,
+  with the commit the push will put on the branch,
+  which the cell API keeps in `stage_run.merge_request` until a request is sent.
+  `/context` hands it to the next claim while the run's lock is the one it was made under,
+  so a claim that ended between the push and the request loses nothing:
+  a branch that holds the commit asks at once, before any stage,
+  and one that doesn't merges the base again and asks afresh.
+  A GitHub rate limit on that push pushes nothing more,
+  and the run stays at the stage the merge came before.
+  Then it ends the `merge` attempt failed,
   with a message that says the merge of the base asks to change them,
   pushes the rest of the merge,
   posts `feature_change_requested` with each file's text at the lock commit as `before`,
   the merge's as `after`, empty for a file it deleted,
-  and a `reason` that names the base,
+  a `reason` that names the base and says whether the change is the base's own or the agent's,
+  and `merge: true`, which the comment on the item words itself by,
   and returns `waiting`,
   as a stage's request does.
   A merge that changed no locked file passes as before.

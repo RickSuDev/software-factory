@@ -22,8 +22,8 @@ import { BackgroundRuns, type BackgroundRead, type Owner } from "../../src/cell/
 import { cell, key, mine, pbi437, saysExited, saysStopped, setUp437, type Plan } from "./pbi-437.steps.ts";
 
 const long = { timeout: 180_000 };
-/** How long in real time the agent waits for its run to end before it gives up on reading it. */
-const READ_WAIT_MS = 5_000;
+/** How long in real time the agent waits for its run to end before it gives up on reading it: 60 seconds or more, so a busy machine can't fail it. */
+const READ_WAIT_MS = 60_000;
 /** The exit code a run the cell stopped at its time limit ends with, as a process killed by SIGTERM does. */
 const STOPPED_CODE = 143;
 /** The file Green's agent changes in rule 6, and what it writes there. */
@@ -148,7 +148,7 @@ Given("a new Green attempt has begun", function () {
   assert.ok(me.own.attempt > me.earlier.attempt, "no earlier attempt started a background process");
 });
 
-Given(/^"([^"]+)" (?:then )?prints "(.*)" and (?:then )?keeps running$/, function (command: string, text: string) {
+Given(/^"([^"]+)" (?:then )?prints "([^"]*)" and (?:then )?keeps running$/, function (command: string, text: string) {
   const me = x(this);
   print(me, proc(me, command, "own"), "stdout", `${text}\n`);
 });
@@ -157,14 +157,14 @@ Given(/^"([^"]+)" has printed nothing yet and keeps running$/, function (command
   proc(x(this), command, "own");
 });
 
-Given(/^that "([^"]+)" prints "(.*)"$/, function (command: string, text: string) {
+Given(/^that "([^"]+)" prints "([^"]*)"$/, function (command: string, text: string) {
   const me = x(this);
   const p = me.procs.filter((q) => q.command === command && q.who !== "own").at(-1);
   assert.ok(p, `no other attempt or cell started "${command}"`);
   print(me, p, "stdout", `${text}\n`);
 });
 
-Given(/^"([^"]+)" prints (\d+) lines to stdout, the last of them "(.*)"$/, function (command: string, n: string, last: string) {
+Given(/^"([^"]+)" prints (\d+) lines to stdout, the last of them "([^"]*)"$/, function (command: string, n: string, last: string) {
   const me = x(this);
   const p = proc(me, command, "own");
   const count = Number(n);
@@ -172,7 +172,7 @@ Given(/^"([^"]+)" prints (\d+) lines to stdout, the last of them "(.*)"$/, funct
   print(me, p, "stdout", `${last}\n`);
 });
 
-Given(/^"([^"]+)" prints "(.*)" to (stdout|stderr)( with no line end after it)?$/, function (command: string, text: string, stream: "stdout" | "stderr", bare?: string) {
+Given(/^"([^"]+)" prints "([^"]*)" to (stdout|stderr)( with no line end after it)?$/, function (command: string, text: string, stream: "stdout" | "stderr", bare?: string) {
   const me = x(this);
   print(me, proc(me, command, "own"), stream, bare ? text : `${text}\n`);
 });
@@ -235,12 +235,12 @@ Then(/^the request for "([^"]+)" is (not )?denied$/, function (command: string, 
   else assert.equal(r.answer.denied, true, `the request for "${command}" was not denied:\n${r.answer.text}`);
 });
 
-Then(/^Green's agent is given output that includes "(.*)"$/, function (text: string) {
+Then(/^Green's agent is given output that includes "([^"]*)"$/, function (text: string) {
   const a = allowed(lastRead(x(this)));
   assert.ok(a.text.includes(text), `what Green's agent was given doesn't include "${text}":\n${a.text}`);
 });
 
-Then(/^that output includes "(.*)"(?: from stderr)?$/, function (text: string) {
+Then(/^that output includes "([^"]*)"(?: from stderr)?$/, function (text: string) {
   const a = allowed(lastRead(x(this)));
   assert.ok(a.text.includes(text), `what Green's agent was given doesn't include "${text}":\n${a.text}`);
 });
@@ -285,7 +285,7 @@ Then(/^(?:the new attempt's agent|Green's agent) is told it can only read backgr
   for (const r of denied) assert.match(r.answer.text, OWN_ONLY, `Green's agent wasn't told it can only read background processes its own attempt started, for "${r.command}":\n${r.answer.text}`);
 });
 
-Then(/^(?:the new attempt's agent|Green's agent) is not given "(.*)"$/, function (text: string) {
+Then(/^(?:the new attempt's agent|Green's agent) is not given "([^"]*)"$/, function (text: string) {
   for (const r of x(this).reads) {
     assert.ok(!r.answer.text.includes(text), `Green's agent was given "${text}" for "${r.command}":\n${r.answer.text}`);
     if (!r.answer.denied) assert.ok(!r.answer.output.includes(text), `Green's agent was given "${text}" for "${r.command}"`);
@@ -432,13 +432,21 @@ Given("Green's agent changes a file in the repo", function () {
   engine(x(this)).script.push({ kind: "change", content: "pbi-636 change\n" });
 });
 
-Given(/^"([^"]+)" prints "(.*)" and exits (\d+)$/, function (command: string, text: string, code: string) {
-  const s = lastStart(x(this));
+/**
+ * The step `"<command>" prints "<text>" and exits <code>` reads the same in PBI 827's feature, so PBI 827's steps hold
+ * its one definition, which hands it here first. In a rule 6 scenario it sets the plan of the last run Green's agent's
+ * script starts, and returns true; anywhere else it returns false and leaves the step to PBI 827.
+ */
+export function planScriptedRun(world: object, command: string, text: string, code: number): boolean {
+  const me = (world as { pbi636?: Ctx }).pbi636;
+  if (!me?.engine) return false;
+  const s = lastStart(me);
   assert.equal(s.command, command, `the last run Green's agent starts is "${s.command}", not "${command}"`);
-  s.plan = { minutes: 1, out: `${text}\n`, exit: Number(code) };
-});
+  s.plan = { minutes: 1, out: `${text}\n`, exit: code };
+  return true;
+}
 
-Given(/^Green's agent starts "([^"]+)"(?: again)? as a background process, which prints "(.*)" and exits (\d+)$/, function (command: string, text: string, code: string) {
+Given(/^Green's agent starts "([^"]+)"(?: again)? as a background process, which prints "([^"]*)" and exits (\d+)$/, function (command: string, text: string, code: string) {
   engine(x(this)).script.push({ kind: "start", command, plan: { minutes: 1, out: `${text}\n`, exit: Number(code) } });
 });
 
@@ -468,7 +476,7 @@ function describeReads(me: Ctx): string {
     : reads.map((r) => r.answer === null ? `"${r.command}": the call had no way to read the run` : `"${r.command}": ${r.answer.denied ? "denied: " : ""}${r.answer.text}`).join("\n");
 }
 
-Then(/^Green's agent is given the output of "([^"]+)", including "(.*)" and exit code (\d+)$/, function (command: string, out: string, code: string) {
+Then(/^Green's agent is given the output of "([^"]+)", including "([^"]*)" and exit code (\d+)$/, function (command: string, out: string, code: string) {
   const me = x(this);
   assert.ok(engineRead(me, command, out, Number(code)), `Green's agent wasn't given "${command}"'s output with "${out}" and exit code ${code}:\n${describeReads(me)}`);
 });

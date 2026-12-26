@@ -1716,7 +1716,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     answeredAt?: string;
   } | null = null;
   // #1102: the question and the owner's answer the claim's next agent that can change the branch is briefed with:
-  // Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
+  // Red's (#1181), Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
   // Each attempt whose agent runs gets them until one passes, so a failed attempt's retry gets them again, and no agent
   // after that one is briefed with them.
   let answered: AnsweredQuestion | null = ctx.answered ?? null;
@@ -2921,7 +2921,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
       const undone = await keepLock("red", `red(${tag}): step definitions`, said.text);
       if (undone.length) return undone;
       const parse = await bdd("parse");

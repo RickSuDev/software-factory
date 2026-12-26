@@ -730,7 +730,7 @@ A task that touches one of them follows this section and does not restate it.
    the run's newest `needs_input` question asked since the run's sign-off that a person answered
    (`answered_by` set, so not the poller's own answers), its answer and when it was answered,
    which `answerForBrief` in `src/core/answered-question.ts` picks.
-   The engine puts it in the brief of every agent that can change the branch: Green's, Open PR's,
+   The engine puts it in the brief of every agent that can change the branch: Red's (since #1181), Green's, Open PR's,
    the base merge's, and the addresser's at address and at PR review,
    in every attempt whose agent runs, until one passes, and then in no later one of the claim.
    Such an attempt sends the answer's time as `answeredAt` on its ended `/stage` report,

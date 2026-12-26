@@ -2147,6 +2147,23 @@ describe("runCell", () => {
   // #1102: Open PR and the base merge can change the branch too, so each is briefed with an unused answer.
   const answeredCtx = { answered: { question: "Which total?", answer: "ANSWER-MARKER", at: "2026-12-20T12:30:00.000Z" } };
   const openPrWriter = (a: { stage: string; mode: string; agent?: string; prompt: string }) => a.stage === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done");
+  // #1181: Red's agent asked, so it's briefed with the answer until an attempt of its own passes.
+  test("red's attempts are briefed with the owner's answer until one passes, and green isn't after it (#1181)", async () => {
+    let reds = 0;
+    const h = harness({ nextStage: "red", ctx: answeredCtx, script: (_a, stage) => {
+      // A scenario that already passes fails Red's gate, on the first attempt only.
+      if (stage === "red" && reds++ === 0) writeFileSync(join(h.root, "fx", "run.ndjson"), report(["Criterion 1 holds", "Criterion 2 holds"], "green"));
+    } });
+    await h.run();
+    const briefs = (stage: string) => h.agentCalls.filter((a) => a.stage === stage && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done")).map((a) => a.prompt);
+    assert.equal(briefs("red").length, 2, "red failed once and passed on its retry");
+    for (const b of briefs("red")) assert.ok(b.includes("Which total?") && b.includes("ANSWER-MARKER"), "red's brief holds the question and the answer");
+    assert.ok(briefs("green").length >= 1, "green's agent ran");
+    for (const b of briefs("green")) assert.ok(!b.includes("ANSWER-MARKER"), "green isn't briefed with a used answer");
+    const ended = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "red" && c.body.status !== "started");
+    assert.deepEqual(ended.map((c) => [c.body.status, c.body.answeredAt]), [["failed", answeredCtx.answered.at], ["passed", answeredCtx.answered.at]]);
+  });
+
   test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
     const h = harness({ nextStage: "open-pr", ctx: answeredCtx });
     await h.run();

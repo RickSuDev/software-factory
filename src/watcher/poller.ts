@@ -22,7 +22,7 @@ import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Polic
 import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
-import { rerunNotShown } from "../store/ci-wait.ts";
+import { answeredOnHead, rerunNotShown, unfinishedOnHead, type AnsweredCi } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
@@ -846,16 +846,26 @@ async function requeueAfterBasePassed(pool: pg.Pool, host: RepoHost, sourceId: s
  */
 export const PENDING_CI_ANSWER_LINE = "poller: answers a pending-CI question itself once CI on its commit passes or fails";
 
+/** #725: the PR whose head a pending-CI question's wait was on, and what a person already answered about that head. */
+type OnHead = { prNumber: number | null; answered: AnsweredCi[] };
+
 /**
  * How CI on a pending-CI question's commit ended, as far as the factory answers it (#964): passed when every check
  * passed, failed when a check failed and none still runs, and null otherwise, so the question stays open. A commit
  * whose CI still runs, whose only unpassed checks were cancelled, or whose CI can't be read gets null. Cancelled CI
  * waits for a re-run or a person, as the cell's own wait does (PBI 423). A question about a re-run of failed checks,
  * whose `pending_ci` holds `rerun`, also gets null while that re-run hasn't finished (#974, #1053).
+ * #725: a question from a wait on a PR's head (`head`), whose `pending_ci` says `unread` or names the head its claim was
+ * dispatched past its wait on, also gets null while anything on the
+ * commit is unfinished by the scheduler's rule (unfinishedOnHead): a pending commit status, or a check the base's rules
+ * require that hasn't reported while the PR merges cleanly, unless a person's earlier answer about this commit went past
+ * it. The cell asked about those, so the owner answers it, or they finish. Rules that can't be read reject, so the
+ * question waits for the next poll.
  */
-export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string, rerun?: CarriedRerun): Promise<"passed" | "failed" | null> {
+export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string, rerun?: CarriedRerun, head?: OnHead): Promise<"passed" | "failed" | null> {
   const status = await host.checksOnSha(repo, sha);
   if (status !== "success" && status !== "failure") return null;
+  if (head && (await unfinishedOnHead(host, repo, sha, head.prNumber, head.answered, true)).length) return null;
   if (rerun && await rerunUnfinished(host, repo, sha, rerun)) return null;
   if (status === "success") return "passed";
   return (await host.pendingChecksOnSha(repo, sha)).length === 0 ? "failed" : null;
@@ -885,13 +895,15 @@ async function rerunUnfinished(host: RepoHost, repo: string, sha: string, rerun:
  * first wins and nothing is logged twice.
  */
 async function answerPendingCi(pool: pg.Pool, host: RepoHost, sourceId: string): Promise<void> {
-  const waiting = (await pool.query<{ id: string; external_id: string; question_id: string; body: string; pending_ci: { stageId: string; sha: string; rerun?: CarriedRerun } | null; repo: string | null }>(
+  const waiting = (await pool.query<{ id: string; external_id: string; question_id: string; body: string; pending_ci: { stageId: string; sha: string; unread?: true; rerun?: CarriedRerun } | null; head_sha: string | null; pr_number: number | null; repo: string | null }>(
     `select i.id, i.external_id, q.id as question_id, q.body, q.pending_ci,
+            (select e.payload->'headWait'->>'sha' from event e where e.item_id = i.id and e.kind = 'transition'
+               and e.payload->>'event' = 'claimed' order by e.at desc, e.id desc limit 1) as head_sha, r.pr_number,
             coalesce(i.repo, replace(rp.url, 'https://github.com/', '')) as repo
      from item i
      join lateral (select id, body, pending_ci from question where item_id = i.id and answer is null and closed_at is null
                    order by asked_at desc limit 1) q on true
-     left join lateral (select repo_id from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
+     left join lateral (select repo_id, pr_number from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
      left join repo rp on rp.id = r.repo_id
      where i.source_id = $1 and i.state = 'NeedsInput' and not i.held`,
     [sourceId],
@@ -900,7 +912,9 @@ async function answerPendingCi(pool: pg.Pool, host: RepoHost, sourceId: string):
     const sha = w.pending_ci?.sha ?? pendingCiShaOf(w.body);
     if (!sha || !w.repo) return;
     const rerun = w.pending_ci?.rerun && Array.isArray(w.pending_ci.rerun.checks) ? w.pending_ci.rerun : undefined;
-    const outcome = await pendingCiOutcome(host, w.repo, sha, rerun);
+    const head = w.pending_ci?.unread === true || w.head_sha === sha
+      ? { prNumber: w.pr_number, answered: await answeredOnHead(pool, w.id, sha) } : undefined;
+    const outcome = await pendingCiOutcome(host, w.repo, sha, rerun, head);
     if (!outcome) return;
     const answered = await withTx(pool, async (c) => {
       const cur = (await c.query<{ next_stage: string | null }>(

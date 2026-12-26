@@ -116,13 +116,23 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 }
 
 /**
- * #1292: a `started` report's `briefedFindings`, the findings the attempt's brief holds, kept as a carry's are, so the
- * stall check can hand them to the attempt's retry. Null on any other report, or when the brief holds none.
+ * #1292: the most characters one briefed finding keeps, CI_LOGS_CHARS in `src/cell/engine.ts`: the size a CI failure's
+ * log finding is built to stay under, so the stall check hands Green's retry that finding whole.
+ */
+export const BRIEFED_FINDING_CHARS = 40_000;
+
+/**
+ * #1292: a `started` report's `briefedFindings`, the findings the attempt's brief holds, at most 50, so the stall check
+ * can hand them to the attempt's retry. Each is kept whole: a CI failure's log finding ends in its log's last lines,
+ * which name the error, inside fenced blocks, and a cut copy would lose that tail and leave a fence open, so the rest of
+ * the retry's brief would read as CI output (PBI 232). A finding longer than BRIEFED_FINDING_CHARS is left out rather
+ * than cut. Null on any other report, or when the brief holds none.
  */
 export function briefedFindingsOf(status: string, v: unknown): string[] | null {
   if (v === undefined || status !== "started") return null;
   if (!Array.isArray(v) || !v.every((f) => typeof f === "string")) throw new BadRequest("briefedFindings must be a list of strings");
-  return v.length ? retryCarryOf({ tried: 0, findings: v }).findings : null;
+  const kept = (v as string[]).filter((f) => Array.from(f).length <= BRIEFED_FINDING_CHARS).slice(0, 50);
+  return kept.length ? kept : null;
 }
 
 /**

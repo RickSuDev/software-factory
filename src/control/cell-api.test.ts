@@ -11,7 +11,9 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
+import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -2159,4 +2161,22 @@ test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and reje
   assert.throws(() => rateLimitReportOf({ status: 429, headers: [] }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: { "retry-after": {} } }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
+});
+
+describe("briefedFindingsOf (#1292)", () => {
+  test("keeps a CI failure's log finding whole, so its log's last lines and closing fence reach the retry", () => {
+    const log = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(40)}`).join("\n") + "\nError: the real failure";
+    const finding = ciLogs("CI failed on c0ffee1, Green's commit", [{ name: "ci", url: "https://ci.example/1", log: log.slice(-FAILED_LOG_CHARS) }])!;
+    assert.ok(finding.length > 4000, "the finding is longer than a carry's 4,000 characters");
+    const [kept] = briefedFindingsOf("started", [finding])!;
+    assert.equal(kept, finding);
+    assert.ok(kept.includes("Error: the real failure"));
+    assert.equal(kept.split("```").length % 2, 1, "every fence the finding opens is closed");
+  });
+
+  test("leaves out a finding longer than a CI log finding can be rather than cutting it", () => {
+    assert.equal(BRIEFED_FINDING_CHARS, CI_LOGS_CHARS);
+    assert.deepEqual(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1), "lint failed"]), ["lint failed"]);
+    assert.equal(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1)]), null);
+  });
 });

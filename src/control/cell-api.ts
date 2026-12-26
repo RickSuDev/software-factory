@@ -1369,7 +1369,8 @@ const routes: Record<string, Route> = {
     const call = oneOf(body.call, "call", ["GET /context"] as const);
     const message = str(body.message, "message").slice(0, HAND_BACK_MESSAGE_CHARS);
     const status = optional(body.status, (v) => int(v, "status"));
-    const error = optional(body.error, (v) => str(v, "error"))?.slice(0, HAND_BACK_MESSAGE_CHARS) ?? null;
+    // A 5xx with an empty body, or one whose body couldn't be read, leaves the cell no error to name: that's none.
+    const error = optional(body.error || null, (v) => str(v, "error"))?.slice(0, HAND_BACK_MESSAGE_CHARS) ?? null;
     const resetAt = optional(body.resetAt, (v) => rateLimitResetOf(v, now));
     const started = (await c.query<{ n: number }>(
       `select count(*)::int as n from stage_run s where s.run_id = $1 and s.started_at >= coalesce(

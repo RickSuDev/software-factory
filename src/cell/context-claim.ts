@@ -50,11 +50,31 @@ export function contextHandBack(e: unknown): HandBack | null {
   return { call: CALL, status, error, resetAt, message };
 }
 
+/** How often the cell renews its lease while it asks for its context, as the engine does during a stage. */
+export const CONTEXT_RENEW_MS = 60_000;
+
+/** Calls `fn` every `ms` until the returned function is called. */
+export type Every = (fn: () => Promise<void>, ms: number) => () => void;
+
+const realEvery: Every = (fn, ms) => {
+  const t = setInterval(() => void fn(), ms);
+  t.unref();
+  return () => clearInterval(t);
+};
+
 /**
  * The run's context, as `api.context()` answers it. When that call fails on every try, the cell hands back its claim
  * before the error goes on to the caller. A hand-back that fails itself is logged, and the lease then runs out as before.
+ * The lease is renewed every minute while the request and the hand-back are tried, since slow 5xx answers and the waits
+ * between tries can outlast the lease, and a lease that ran out would count a cell death all the same. A renewal that
+ * fails is ignored: the hand-back's own answer says whether the claim is still the cell's.
  */
-export async function contextOrHandBack(api: HttpCellApi, log: (line: string) => void = (l) => console.error(l)): Promise<CellContext> {
+export async function contextOrHandBack(
+  api: HttpCellApi,
+  log: (line: string) => void = (l) => console.error(l),
+  every: Every = realEvery,
+): Promise<CellContext> {
+  const stop = every(() => api.lease({ once: true }).then(() => {}, () => {}), CONTEXT_RENEW_MS);
   try {
     return await api.context();
   } catch (e) {
@@ -67,5 +87,7 @@ export async function contextOrHandBack(api: HttpCellApi, log: (line: string) =>
       log(`the cell couldn't hand back its claim after ${CALL} failed: ${h instanceof Error ? h.message : String(h)}`);
     }
     throw e;
+  } finally {
+    stop();
   }
 }

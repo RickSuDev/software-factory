@@ -1868,7 +1868,9 @@ A task that touches one of them follows this section and does not restate it.
       When that call ends in `NetworkError` or `RateLimitedCall`, every try failed on the network or a 5xx, so `contextHandBack` builds the hand-back from the last try: the client's `Transient` now carries the cell API's `status` and `why`, and `RateLimitedCall` keeps the last `RateLimitRefusal` as its cause.
       The client's `handBack` sends it to the cell API's `POST hand-back` as `{ call, status, error, resetAt, message }`, and the cell then ends with the call's error as before; a hand-back that fails is logged, and the lease runs out as it did.
       A lost lease or any other 4xx hands back nothing.
+      While the call and the hand-back are tried, `contextOrHandBack` renews the lease with `lease({ once: true })` every `CONTEXT_RENEW_MS` (60 seconds), ignoring a renewal that fails, since slow 5xx answers and the waits between tries can outlast the 300-second lease.
       The route turns down a call other than `GET /context` and a claim whose cell started an attempt since its `claimed` move.
+      An empty `error`, from a 5xx with no body, is taken as none.
       It sets `run.cell_stopped_generation` through `markCellStopped`, so `countDeath` counts nothing should the lease run out, and under an operator's `stop_run` keeps the claim.
       Otherwise it moves the item to Queued, leaving `run.next_stage`, `cell_deaths` and `cell_death_stage` as they were: through `rate_limited` with `until` cut by `rateLimitResetOf` when the cell named a reset, so `waitingOnRateLimit` holds it, and through `lease_expired` otherwise.
       Either payload carries `reason: "context_failed"` (`CONTEXT_FAILED` in `src/core/hand-back.ts`), the stage, the call, the status, the error and the message, cut to `HAND_BACK_MESSAGE_CHARS`.

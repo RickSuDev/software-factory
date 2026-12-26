@@ -956,6 +956,8 @@ stateDiagram-v2
 
     nor does one whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an operator's stop,
 
+    nor one whose cell released it because GitHub failed before its first attempt began,
+
     since that cell was alive to report.
 
     A death at another stage counts from 1 again,
@@ -10417,15 +10419,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     An attempt that another refused call stops has its work so far pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
     The push after the reset sends the same commit, so the stage's agent isn't run again, and the cell asks for no GitHub token while it waits (#1320).
+    That holds for the push of Green's work before the question about a failing base as well as for a stage's own push.
+    A stop or a lost lease during the wait leaves that commit unpushed, and the next claim starts the stage afresh.
+    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
     The first call a claimed cell makes, its request for its context, reads part of that context from GitHub, so a 5xx there is GitHub failing, not the item or its cell (#950).
     When that request fails on every try, the cell hands its claim back to the factory before it ends, with a message that names the request, the cell API's answer and its error, and GitHub's reset time when the answer named one.
     The item goes back to Queued at the stage it was claimed at, and its count of cell deaths in a row stays as it was, so however many claims in a row end this way, none sends the item to Failed.
     With a reset time the scheduler passes the item over until that reset, as after a stage the rate limit stopped.
+    The lease is renewed every minute while the request and the hand-back are tried, since slow answers and the waits between tries can outlast it.
     Run detail shows the message until a cell claims the item again.
     A cell that stops renewing its lease without reporting still counts as a death, and the third in a row at one stage still sends the item to Failed through <code>cell_died</code>.
-    That holds for the push of Green's work before the question about a failing base as well as for a stage's own push.
-    A stop or a lost lease during the wait leaves that commit unpushed, and the next claim starts the stage afresh.
-    A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).

@@ -694,6 +694,52 @@ describe("cell API", dbTest, () => {
     assert.equal(r.status, 400);
   });
 
+  test("a hand-back whose last 5xx had an empty body is accepted, as one naming no error (#950)", async () => {
+    const cell = await claimed("green");
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 502, error: "", resetAt: null, message: "GET /context failed" });
+    assert.deepEqual([r.status, r.body], [200, { ok: true }]);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+  });
+
+  test("a cell whose GET /context tries each answer 503 after 40 seconds keeps its lease renewed, so its hand-back counts no death (#950)", async () => {
+    const { httpCellApi } = await import("../cell/api-client.ts");
+    const { contextOrHandBack, CONTEXT_RENEW_MS } = await import("../cell/context-claim.ts");
+    const cell = await claimed("green");
+    const renewals: { fn: () => Promise<void>; ms: number; last: number }[] = [];
+    const api = httpCellApi({ controlUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, runId: cell.runId, runToken: cell.token, generation: cell.generation }, {
+      fetch: (async (url: string, init: RequestInit) => {
+        if (!url.endsWith("/context")) return fetch(url, init);
+        clock = new Date(clock.getTime() + 40_000);
+        return new Response('{"error":"GitHub failed: timeout"}', { status: 503 });
+      }) as typeof fetch,
+      // The scheduler expires leases every 15 seconds (TICK_MS); a renewal due on the cell's clock runs first.
+      sleep: async (ms) => {
+        for (let left = ms; left > 0; left -= 15_000) {
+          clock = new Date(clock.getTime() + Math.min(left, 15_000));
+          for (const r of renewals) {
+            if (clock.getTime() - r.last >= r.ms) {
+              r.last = clock.getTime();
+              await r.fn();
+            }
+          }
+          await withTx(db.pool, (c) => expireLeases(c, clock));
+        }
+      },
+      log: () => {},
+    });
+    const logged: string[] = [];
+    await assert.rejects(contextOrHandBack(api, (l) => logged.push(l), (fn, ms) => {
+      const r = { fn, ms, last: clock.getTime() };
+      renewals.push(r);
+      return () => void renewals.splice(renewals.indexOf(r), 1);
+    }));
+    assert.equal(renewals.length, 0, "the renewal stops once the cell is done with its context");
+    assert.equal(CONTEXT_RENEW_MS, 60_000);
+    assert.match(logged.join("\n"), /handed back its claim/);
+    assert.equal((await db.pool.query("select cell_deaths from run where id = $1", [cell.runId])).rows[0].cell_deaths, 0);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+  });
+
   // #1167: a call GitHub's rate limit still refused after all of the cell's tries.
   test("a stopped attempt refused for GitHub's rate limit ends the claim through rate_limited, at its own stage, and counts against no retries", async () => {
     const cell = await claimed("open-pr");

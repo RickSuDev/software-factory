@@ -4177,9 +4177,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #1292: a claim at green on a head an earlier claim saw CI fail on, with no answer since, is Green fixing that
       // failure, as after the stall check failed a Green attempt that was fixing it: its brief names the failure, and
       // leaving the head unchanged asks. After an owner's answer given since the failure was recorded, Green runs on
-      // the answer first, as PBI 315 has it, unless green carries a retry, which is Green still fixing it.
-      const f = failedHeads.get(await git.head());
-      if (f && (!f.answeredSince || ctx.retry?.stageId === "green")) ciOnHead = plainCi(f);
+      // the answer first, as PBI 315 has it, unless green carries a retry of an attempt that was briefed with this head's
+      // CI failure, which is Green still fixing it. A retry of an attempt that ran on the answer alone, with no CI
+      // finding for this head in its carry, stays on the answer, so the failure the answer moved past doesn't come back.
+      const head = await git.head();
+      const f = failedHeads.get(head);
+      const stillFixing = ctx.retry?.stageId === "green" && ctx.retry.findings.some((x) => ciShaOf(x) === head);
+      if (f && (!f.answeredSince || stillFixing)) ciOnHead = plainCi(f);
     }
 
     // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or after a

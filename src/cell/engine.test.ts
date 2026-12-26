@@ -4317,6 +4317,29 @@ describe("runCell", () => {
     assert.ok(!brief.includes("https://ci.example/7201"), brief);
   });
 
+  test("a stall of a Green attempt that ran on the owner's answer alone doesn't bring back the CI failure the answer moved past (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 3 }, decision: { kind: "answer", text: "Treat the check as flaky." },
+      retry: { stageId: "green", tried: 1, findings: ["The attempt stalled: no output for 10 minutes."] } } });
+    h.deps.ctx.failedCiHeads = [{ sha: git(h.dir, "rev-parse", "HEAD"), checks: [{ name: "ci", url: "https://ci.example/7201", failingTests: [] }], answeredSince: true, green: true }];
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && a.mode === "cell")!.prompt;
+    assert.ok(brief.includes("The attempt stalled"), brief);
+    assert.ok(!brief.includes("https://ci.example/7201"), brief);
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started")!;
+    assert.equal(started.body.ciFailure ?? null, null);
+  });
+
+  test("a stall of a Green attempt briefed with the head's CI failure keeps fixing it after an owner's answer (#1292)", async () => {
+    const vat = { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] };
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 3 }, decision: { kind: "answer", text: "Use the net price." } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.failedCiHeads = [{ sha: head, checks: [vat], answeredSince: true, green: true }];
+    h.deps.ctx.retry = { stageId: "green", tried: 1, findings: stallFindings("Stalled: no output.", ciFindings({ sha: head, checks: [vat] })) };
+    await h.run();
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started")!;
+    assert.equal(started.body.ciFailure?.sha, head);
+  });
+
   test("an answer older than the CI failure doesn't hide it from Green (#1292)", async () => {
     const vat = { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] };
     const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 3 }, decision: { kind: "answer", text: "Use the net price." } } });

@@ -132,7 +132,7 @@ export type StageReport = {
    * cancelled, an ISO time, so the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed,
    * or the hour from the earlier of `since` and this has passed.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun };
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
@@ -174,7 +174,7 @@ export type TransitionBody = {
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];

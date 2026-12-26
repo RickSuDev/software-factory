@@ -3597,6 +3597,8 @@ stateDiagram-v2
 
       a flaky check doesn't cost the item a claim, a base merge and a PR review round.
 
+      A check that passed on its re-run had a flaky first run, so each test that first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065).
+
       The re-run is recorded by run and sha with the cell's,
 
       so a commit's checks are re-run once whichever asks,
@@ -4034,6 +4036,8 @@ stateDiagram-v2
       and the pair as it is now is merged and checked instead.
 
       A failed check is re-run once on GitHub.
+
+      When that re-run passes, each test the first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065), and the merge goes on.
 
       A cancelled run proves nothing, so the poller has GitHub merge the same pair again, and the check runs on the new commit.
 
@@ -8098,6 +8102,55 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     on top of the formula.
 
     The formula's own penalty only shapes the number between those bounds.</li>
+
+    <li><b>Waiting on CI at address.</b>
+
+    The scheduler passes over an item it could claim at address while anything on its PR's head commit is unfinished (#725):
+
+    a check run queued or in progress, a commit status pending, a check suite that still runs between a workflow's jobs, or a check the rules of <code>main</code> require that hasn't reported yet.
+
+    That holds an item Queued by requested changes, by an address attempt that ended without finishing, by its own stage's wait on CI, or after a new push, and one whose question was answered.
+
+    Only the head commit counts, and a head on which nothing has reported and nothing is required holds nothing.
+
+    CI still running on a commit address waited on stops counting once the PR's head is read as a newer commit.
+
+    The wait keeps the repo's <code>ci_pending_minutes</code>, counted from when the item began waiting on the head it waits on now:
+
+    the transition or answer that let it be claimed, or its stage's recorded wait, for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
+
+    A claim handed back before it did any work keeps the wait it was in, so its transition doesn't restart the limit on the same head.
+    So does a claim past the limit that ends before an attempt gets past that wait, as when its cell fails to start, a restart ends it or its lease runs out.
+
+    While a run a person cancelled on the commit address waited on still reads cancelled, and that commit is still the head, the cancelled run's own hour holds the item instead, even when a required check never reported.
+
+    When only required checks that haven't reported are left on the head and its run reads cancelled, they neither hold the item nor lead to a pending-CI question, however the item came to wait: those checks can't report without a re-run, and a re-run counts as unfinished again.
+
+    Once the repo's <code>ci_pending_minutes</code> have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
+
+    so the cell takes it up as its CI wait, reads the head by the same rule, and asks the owner the pending-CI question, naming what is unfinished.
+
+    That holds for the commit address itself pushed and waited on, unless its run reads cancelled, when the cell asks about the cancelled run.
+
+    It holds for a head pushed during address's own CI wait too: the claim takes up the wait on that head, and keeps the threads the earlier attempt fixed and read.
+
+    The poller leaves this question open while a commit status on the head is pending or a required check hasn't reported, even when every check run has passed.
+
+    A person's answer to the pending-CI question lets the claim go past each pending commit status and each unreported required check the question named, for as long as that head is the PR's head.
+
+    A check run that still runs holds the head after the answer too, and a new head starts a new wait.
+
+    While GitHub reports that the PR conflicts with its base, a required check that hasn't reported holds nothing, since GitHub runs no <code>pull_request</code> workflow on such a PR until address merges the base and pushes.
+
+    When no addresser has read the review yet, the addresser is briefed on every trusted comment, a review summary included, once CI has finished.
+
+    When CI on the head failed, the addresser reads that review first, with the failure in its brief, before the run goes back to Green.
+
+    A repo host that can't be read for the head or its checks doesn't hold the item, save a read GitHub's rate limit refused, which does.
+
+    When only the base's rules can't be read, no check counts as required, and the check runs and commit statuses on the head still decide.
+
+    "Production Line" shows such an item as waiting on CI.</li>
 
   </ul>
 

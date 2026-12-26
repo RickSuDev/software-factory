@@ -39,6 +39,20 @@ describe("removeCredentials", () => {
     assert.ok(!prompt.includes(token), prompt.split("\n").find((l) => l.includes(token)) ?? "");
     assert.match(prompt, /Never quote a credential/);
   });
+
+  test("a stateless installation token, ghs_<app id>_<JWT>, is removed whole", () => {
+    const long = `ghs_123456_eyJhbGciOiJSUzI1NiJ9.${"aB3-_".repeat(20)}.${"Zz9_-".repeat(20)}`;
+    assert.equal(removeCredentials(`GH_TOKEN=${long} gh api user`), `GH_TOKEN=${REMOVED} gh api user`);
+  });
+
+  test("a token on its own line of another tool's input is removed", () => {
+    const token = `ghs_${"A1b2".repeat(9)}`;
+    const hex = "cd".repeat(32);
+    const [e] = transcriptEntries(assistant([{ type: "tool_use", id: "t", name: "Write", input: { file_path: "a.txt", content: `token:\n${token}\n${hex}\n` } }]));
+    assert.ok(!e.text.includes(token), e.text);
+    assert.ok(!e.text.includes(hex), e.text);
+    assert.equal(e.text, `Write {"file_path":"a.txt","content":"token:\\n${REMOVED}\\n${REMOVED}\\n"}`);
+  });
 });
 
 describe("transcriptDigest", () => {

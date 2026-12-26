@@ -9,8 +9,9 @@ export const REMOVED = "[removed]";
  * the text must be read before it's clipped: a token cut in half no longer matches.
  */
 const SHAPES: [RegExp, string][] = [
-  // GitHub's tokens: installation, OAuth, user-to-server, personal and refresh, and fine-grained personal tokens.
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, REMOVED],
+  // GitHub's tokens: installation, OAuth, user-to-server, personal and refresh, and fine-grained personal tokens. An
+  // installation token may be stateless, ghs_<app id>_<JWT>, so the value takes `_`, `.` and `-` as well.
+  [/\bgh[pousr]_[A-Za-z0-9._-]{20,}/g, REMOVED],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, REMOVED],
   // Anthropic's API keys.
   [/\bsk-ant-[A-Za-z0-9_-]{10,}/g, REMOVED],

@@ -59,6 +59,8 @@ export const WAIT_NAME = /^(wait[A-Z]\w*|waitFor|tryWaitFor|until|within|eventua
 const TIMER: Record<string, number> = { sleep: 0, pause: 0, delay: 0, setTimeout: 1 };
 /** An object property that holds a limit of time. */
 const LIMIT_KEY = /ms|limit|timeout/i;
+/** An object property that holds a pause between checks, not a limit, such as `intervalMs` or `pollMs`. */
+const PAUSE_KEY = /interval|poll|pause|every|delay|sleep|backoff|step/i;
 
 /** With `guard`, a wait helper's largest number under this is a count, such as `waitForCalls(2)`, not a time. */
 const COUNT_BELOW = 50;
@@ -101,19 +103,25 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
   // after the first, which is what the helper waits on, that comes before any number written in the call, as in
   // `waitUntil(ok, WAIT_LIMIT_MS, 50)`. An imported name the helper waits on, `waitFor(isReady, 10_000)`, or a pause
   // after a written limit, `waitFor(ok, 10_000, pollMs)`, isn't its limit (#1312).
+  // An option counts as the limit only under a limit key that isn't a pause key: an imported `intervalMs` or `pollMs`
+  // beside a written `limitMs: 10_000` leaves that limit to be read. A written number under a limit key always wins.
   const importedLimit = (i: number): boolean => {
     let written = false;
+    let importedOption = false;
+    let writtenOption = false;
     for (const [n, arg] of args(toks, match, i + 1).entries()) {
       if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
         for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
-          if (!p.key.startsWith("fake") && LIMIT_KEY.test(p.key) && isImported(p.value)) return true;
+          if (p.key.startsWith("fake") || !LIMIT_KEY.test(p.key) || PAUSE_KEY.test(p.key)) continue;
+          if (isImported(p.value)) importedOption = true;
+          else if (value(p.value) !== undefined) writtenOption = true;
         }
       } else if (n > 0 && !isFunction(toks, match, arg)) {
         if (!written && isImported(arg)) return true;
         if (value(arg) !== undefined) written = true;
       }
     }
-    return false;
+    return importedOption && !writtenOption;
   };
   const short = (r: Range) => {
     const v = value(r);

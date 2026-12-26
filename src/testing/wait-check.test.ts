@@ -66,6 +66,9 @@ test("#1209's guard reading: a date or a compared reading is no deadline, an una
   assert.deepEqual(guard(`import { isReady } from "./x.ts";\nawait waitFor(isReady, 10_000);`), ["2:10000"]);
   assert.deepEqual(guard(`import { pollMs } from "./x.ts";\nawait waitFor(ok, 10_000, pollMs);`), ["2:10000"]);
   assert.deepEqual(guard(`import { ok } from "./x.ts";\nawait waitFor(ok, { timeoutMs: 10_000 });`), ["2:10000"]);
+  // An imported pause under an options key that says `ms` isn't the limit: the written limit beside it still counts.
+  assert.deepEqual(guard(`import { POLL_MS } from "./x.ts";\nawait waitUntil(ok, { limitMs: 10_000, intervalMs: POLL_MS });`), ["2:10000"]);
+  assert.deepEqual(guard(`import { POLL_MS } from "./x.ts";\nawait waitUntil(ok, { timeoutMs: 10_000, pollMs: POLL_MS });`), ["2:10000"]);
   // Without the guard reading, #1211's check reads these as it did.
   assert.deepEqual(kinds(`const at = new Date(Date.now() + 1000);`), ["gives-up-early@1"]);
 });

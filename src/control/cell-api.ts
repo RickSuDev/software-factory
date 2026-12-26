@@ -27,6 +27,7 @@ import { loanOf } from "../store/loans.ts";
 import { saveHold } from "../store/rate-holds.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
+import { currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
 import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
@@ -1065,6 +1066,9 @@ const routes: Record<string, Route> = {
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
+      // #1404: the coding model setting as it is now, read once as the cell starts, as the effort is: null while none is
+      // set, and the cell then names its SOP's `models.coding`.
+      codingModel: await currentCodingModel(c),
       resume,
       retry,
       ...(ciWait ? { ciWait } : {}),

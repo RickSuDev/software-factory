@@ -46,6 +46,7 @@ import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
 import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.ts";
+import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort } from "../store/effort.ts";
 import { repoName } from "../store/runs.ts";
 import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
@@ -133,7 +134,7 @@ export type RetroFilingDeps = {
   boardFor: (repo: string) => Promise<RetroBoard | null>;
   /** The agent that writes a retro PBI against the Definition of Ready of `repo`, the repo it is filed in. */
   writer: (a: AgentArgs, repo: string) => Promise<AgentResult>;
-  /** The model the writer runs on. */
+  /** The SOP's coding model, which the writer runs on while no coding model is set (#1404). */
   model: string;
   /** Of `candidates`, the numbers of the issues that cover the improvement's problem. */
   covering: (improvement: RetroImprovement, candidates: RetroIssue[]) => Promise<number[]>;
@@ -476,7 +477,7 @@ export function agentCovering(agent: (a: AgentArgs) => Promise<AgentResult>, mod
     if (candidates.length === 0) return [];
     const effort = await currentEffort(pool);
     const r = await agent({
-      prompt: coveringPrompt(imp, candidates), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
+      prompt: coveringPrompt(imp, candidates), model: codingModelInUse(await currentCodingModel(pool), { models: { coding: model } }), effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
     });
     const numbers = r.ok ? parseCovering(r.text, candidates) : null;
     if (!numbers) throw new Error(`the coverage check ${r.ok ? "replied with something that isn't a list of issues" : `failed: ${r.text}`}`);
@@ -659,7 +660,7 @@ async function fileImprovement(
   const rules = repo === d.factoryRepo ? await readFactoryRules(d.tracker, repo) : undefined;
   const effort = await currentEffort(d.pool);
   const result = await d.writer({
-    prompt: writerPrompt({ source, imp, repo, dor, closed, rules }), model: d.model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
+    prompt: writerPrompt({ source, imp, repo, dor, closed, rules }), model: codingModelInUse(await currentCodingModel(d.pool), { models: { coding: d.model } }), effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
     signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
   }, repo);
   const written = result.ok ? parseWrittenPbi(result.text) : null;

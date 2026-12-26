@@ -10316,8 +10316,14 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A stage attempt whose call the cell API still refuses for the rate limit on the cell's last try is recorded as stopped, so it spends none of the stage's retries.
     Its message names the call and the reset time, the claim ends, and the item goes back to Queued at that stage.
     The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
-    The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
+    A push still refused for the rate limit on the cell's last try waits for that reset, an hour at most, and is then tried again, since the stage's work is nowhere but in the cell until it's pushed.
+    While it waits, the cell renews its lease and sends its started report as during any GitHub call, and a stop or a lost lease ends the wait at once.
+    Only a push refused for the rate limit again after the reset stops the attempt.
+    An attempt that another refused call stops has its work so far pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
+    The push after the reset sends the same commit, so the stage's agent isn't run again, and the cell asks for no GitHub token while it waits (#1320).
+    That holds for the push of Green's work before the question about a failing base as well as for a stage's own push.
+    A stop or a lost lease during the wait leaves that commit unpushed, and the next claim starts the stage afresh.
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.

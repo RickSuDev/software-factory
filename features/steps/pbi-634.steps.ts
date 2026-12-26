@@ -45,6 +45,7 @@ import { runTheCell, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { ctx as p259, fakeGitExec } from "./pbi-259.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { CELL_SECRET } from "./pbi-89.steps.ts";
+import { assertNoLeaseRanOut, isPbi1320 } from "./pbi-1320.steps.ts";
 
 const run = promisify(execFile);
 const REPO = "acme/app";
@@ -480,6 +481,8 @@ Then(/^that history entry carries green's attempt (\d+) message saying the push 
 });
 
 Then("item {int}'s history says nothing about a lease running out", long, async function (_item: number) {
+  // #1320: a cell on the fake control plane, whose lease ran out when its renewals left a gap past the lease's length.
+  if (isPbi1320(this)) return assertNoLeaseRanOut(this);
   const events = await history(this);
   const said = events.filter((e) => e.payload?.event === "lease_expired" || LEASE_OUT.test(JSON.stringify(e.payload ?? {})) || JSON.stringify(e.payload ?? {}).includes(LEASE_RAN_OUT));
   assert.deepEqual(said.map((e) => ({ kind: e.kind, ...e.payload })), [], "item 482's history says its lease ran out");

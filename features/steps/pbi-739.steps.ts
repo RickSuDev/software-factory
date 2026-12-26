@@ -27,6 +27,7 @@ import { runTheCell, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { CELL_SECRET } from "./pbi-89.steps.ts";
 import { serveCells } from "./pbi-140.steps.ts";
 import { tryWaitFor } from "../../src/testing/wait.ts";
+import { isPbi1320, setStallTimeout } from "./pbi-1320.steps.ts";
 
 const REPO = "ricksu978/software-factory";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop/default.yml"), "utf8");
@@ -193,6 +194,8 @@ async function running(world: object, name: string, cell: string, stage: string,
 const cellFor = (name: string) => `cell-${name.toLowerCase()}`;
 
 Given("the stall timeout is {int} minutes", function (n: number) {
+  // #1320: the stall check over the fake control plane its cell runs against.
+  if (isPbi1320(this)) return setStallTimeout(this, n);
   const c = ctx(this);
   assert.ok(n > 0, `a stall timeout of ${n} minutes`);
   // The timeout holds for every attempt the scenario launches, so it's set before the first.

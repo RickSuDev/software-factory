@@ -1,18 +1,18 @@
 @pbi-858
-Feature: Green that gets the "commit isn't on the run's branch" 400 for a commit it just pushed waits on CI instead of failing
-  Green's CI gate pushes Green's commit to the run's branch and then asks the cell API, through `GET /checks`, for
+Feature: A stage that gets the "commit isn't on the run's branch" 400 for a commit it just pushed waits on CI instead of failing
+  Green and Open PR each push a commit to the run's branch and then ask the cell API, through `GET /checks`, for
   CI on that commit. GitHub can take a while to show a commit that was just pushed. The cell API asks GitHub again
   for about 30 seconds before it answers 400, saying the branch doesn't hold the commit (#617). A 400 is never
-  retried, so today the Green attempt ends failed and spends one of Green's retries, even though the cell's own
+  retried, so today the attempt ends failed and spends one of its stage's retries, even though the cell's own
   push of that commit succeeded and the code may be fine.
-  With this item, when the cell pushed the commit in its own claim and the push succeeded, that 400 counts as CI
+  With this item, when a stage pushed the commit in its own claim and the push succeeded, that 400 counts as CI
   still running on the commit. The attempt is recorded as stopped and spends no retry. The claim ends through
-  `ci_pending`, and the item goes back to Queued at Green, as for a first CI wait. The attempt's message names the
-  commit and the branch, and says GitHub didn't yet show the commit on the branch. The next claim reads CI on that
-  commit again without running Green's agent. Once the repo's `ci_pending_minutes` have passed since Green began
-  waiting on the commit, a claim that still finds the commit missing from the branch asks the pending-CI question.
-  Nothing else changes. When the cell didn't push the commit in its own claim, or its push of it failed, the 400
-  fails the attempt as today.
+  `ci_pending`, and the item goes back to Queued at that stage, as for a first CI wait. The attempt's message names
+  the commit and the branch, and says GitHub didn't yet show the commit on the branch. The next claim reads CI on
+  that commit again without running the stage's agent. Once the repo's `ci_pending_minutes` have passed since the
+  stage began waiting on the commit, a claim that still finds the commit missing from the branch asks the
+  pending-CI question. Nothing else changes. When the cell didn't push the commit in its own claim, or its push of
+  it failed, the 400 fails the attempt as today.
   An attempt "charged" is one that counts against its stage's retries. Item 482 is an issue in the repo
   "acme/widgets", whose `ci_pending_minutes` is 60, and its run's branch is "factory/pbi-482-r1". These scenarios
   run the cell engine against a fake control plane, a fake cell API, a fake agent, a fake repo host and a fake
@@ -24,7 +24,7 @@ Feature: Green that gets the "commit isn't on the run's branch" 400 for a commit
     And the repo's Definition of Done line 1 is "Tests pass. `run: npm test` `ci: ci`"
     And Green's implementation is at commit "c0ffee1"
 
-  Rule: A 400 for a commit Green's gate just pushed, with a push that succeeded, stops the attempt and sends the item back to Queued at Green through ci_pending
+  Rule: A 400 for a commit a stage just pushed in its own claim, with a push that succeeded, stops the attempt and sends the item back to Queued at that stage through ci_pending
 
     @ac-1
     Scenario: Green whose pushed commit isn't on the branch yet ends its claim through ci_pending at Green
@@ -46,6 +46,19 @@ Feature: Green that gets the "commit isn't on the run's branch" 400 for a commit
       And the owner is asked no question
       And the item doesn't move to NeedsInput
       And open-pr didn't run
+
+    @ac-1
+    Scenario: Open PR whose pushed commit isn't on the branch yet ends its claim through ci_pending at open-pr
+      Given CI has passed on "c0ffee1"
+      And open-pr pushes the PR's first head "c0ffee2"
+      And the cell API answers 400, saying "factory/pbi-482-r1" doesn't hold "c0ffee2", when open-pr asks for checks on it
+      When the cell runs
+      Then open-pr pushed "c0ffee2" to the item's branch in this claim, and the push succeeded
+      And the open-pr attempt is recorded as stopped
+      And the open-pr attempt doesn't count against the stage's retries
+      And the item's event log holds a "ci_pending" transition for "c0ffee2"
+      And the item moves to Queued
+      And the item's run resumes from "open-pr"
 
   Rule: An attempt that ended its claim this way counts against none of the stage's retries
 
@@ -182,20 +195,9 @@ Feature: Green that gets the "commit isn't on the run's branch" 400 for a commit
   Rule: The spec's §10 "Network blips to GitHub" describes this behaviour
 
     @ac-7
-    Scenario: §10 says a 400 for a commit the cell just pushed ends the claim through ci_pending, charged nothing
+    Scenario: §10 says a 400 for a commit the cell pushed in its own claim waits on CI rather than failing the attempt
       When the owner reads the "Network blips to GitHub" entry of the spec's §10
-      Then the entry says that when Green's gate pushed a commit in its own claim, the push succeeded, and `GET /checks` answers 400 because the branch doesn't hold it, the attempt is recorded as stopped
-      And the entry says such an attempt ends through `ci_pending`, the item goes back to Queued at Green, and it counts against no retries
-      And the entry says the attempt's message names the commit and the branch and says GitHub didn't yet show the commit on the branch
-      And the entry cites #858 for this behaviour
-
-    @ac-7
-    Scenario: §10 says the next claim reads CI again without the agent, and asks the pending-CI question after ci_pending_minutes
-      When the owner reads the "Network blips to GitHub" entry of the spec's §10
-      Then the entry says the next claim reads CI on that commit again without running Green's agent
-      And the entry says that once the repo's `ci_pending_minutes` have passed since Green began waiting on the commit, a claim that still doesn't find it on the branch asks the pending-CI question
-
-    @ac-7
-    Scenario: §10 says the 400 still fails the attempt when the cell didn't push the commit in its claim or its push failed
-      When the owner reads the "Network blips to GitHub" entry of the spec's §10
-      Then the entry says a 400 for a commit the cell didn't push in its own claim, or whose push failed, fails the attempt as before
+      Then the entry says that when the 400 names a commit the cell pushed in its own claim with a push that succeeded, the cell does not fail the attempt
+      And the entry says the cell ends its claim as for CI still running on that commit, through `ci_pending`, charging no retry
+      And the entry says the 60 minutes before the pending-CI question run from when the stage began waiting on the commit
+      And the entry says a 400 for any other commit still fails the attempt

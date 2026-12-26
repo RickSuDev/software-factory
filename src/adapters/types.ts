@@ -277,13 +277,19 @@ export type MergeView = {
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
 export type MergeResult = { merged: true; sha: string } | { merged: false; reason: string };
 
+/**
+ * A check the host didn't re-run, and why. #1019: `askAgain` is set when the host didn't turn it down but failed, or its
+ * rate limit refused the request, so the same ask may succeed later.
+ */
+export type RefusedCheck = { check: string; reason: string; askAgain?: true };
+
 /** PBI 233: the checks a re-run started, and each named check the host refused to re-run, with why. */
-export type RerunAnswer = { rerun: string[]; refused: { check: string; reason: string }[] };
+export type RerunAnswer = { rerun: string[]; refused: RefusedCheck[] };
 
 /** PBI 420: a re-run the host refused for every check asked for, with each check's reason, so each can be logged. */
 export class RerunRefused extends Error {
-  readonly refused: { check: string; reason: string }[];
-  constructor(refused: { check: string; reason: string }[]) {
+  readonly refused: RefusedCheck[];
+  constructor(refused: RefusedCheck[]) {
     super(refused.map((r) => `${r.check}: ${r.reason}`).join("; "));
     this.name = "RerunRefused";
     this.refused = refused;

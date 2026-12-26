@@ -208,6 +208,8 @@ export type CellDeps = {
   home?: string;
   /** PBI 1076: writes a line to the cell's log. Defaults to console.error. */
   log?: (line: string) => void;
+  /** #1347: hears each stage the claim starts an attempt of, by its id, so a process that ends early can name it. */
+  onStage?: (stageId: string) => void;
 };
 
 /** What a command the cell ran ended with. `stopped` is true when the cell stopped it at its time limit (PBI 399). */
@@ -1864,6 +1866,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (d.now().getTime() - started > WALL_CLOCK_MS) throw new Blocked("the run used up its 8h wall clock");
     const attempt = (lastAttempt.get(stageId) ?? 0) + 1;
     lastAttempt.set(stageId, attempt);
+    d.onStage?.(stageId);
     // #962: a request held at a stage carries to its next attempt, which goes on from the same commits.
     if (heldAt !== stageId) heldAsk = new Map();
     heldAt = stageId;

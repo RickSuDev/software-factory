@@ -39,7 +39,7 @@ export function compareWithParent(merge: CheckRun[], parent: CheckRun[]): Compar
 export const CAUSE_STANDS_LINE = "worker: a break on main that clears with no fix merged leaves its bug item queued, ordered as any bug item, and comments that the cause still stands (#1058)";
 
 /** At most this many failing tests are listed for each check, so a log full of failures can't swamp the item. */
-const TESTS_PER_CHECK = 20;
+export const TESTS_PER_CHECK = 20;
 
 /** The failing tests of a check, quoted: the first TESTS_PER_CHECK by name and a count of the rest. */
 function listed(tests: string[]): string {

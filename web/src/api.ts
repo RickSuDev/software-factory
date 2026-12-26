@@ -197,6 +197,8 @@ export type ItemData = {
   /** True when the stored transcripts can be served, each from /bff/v1/blobs/{transcript_ref}. */
   linkBlobs: boolean;
   fixingCi?: CiFailure | null;
+  /** #950: the message the item's cell handed back its claim with when its context request failed, and when, or null. */
+  handedBack?: { message: string; at: string } | null;
   /** PBI 329: true for a SignOff or NeedsInput item whose question was answered, which waits for a cell. */
   answered?: boolean;
   /** PBI 329: the decision on an answered item's last question, approve, changes or answer, or null. */

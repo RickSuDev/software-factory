@@ -838,6 +838,9 @@ When("the push-path guard test runs", LONG, function () {
   const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", join(repo, "src/cell/push-path.test.ts")],
     { cwd: repo, env: { ...process.env, PUSH_GUARD_ROOT: m.guardRoot }, encoding: "utf8", timeout: 100_000 });
   m.guard = { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+  // "it passes" and "it fails" are shared steps (pbi-1168's and pbi-1083's) that read the world's `unitTest`.
+  (this as { unitTest?: { code: number; stdout: string; stderr: string } }).unitTest =
+    { code: m.guard.code, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 });
 
 function guard(world: object): { code: number; out: string } {
@@ -845,16 +848,6 @@ function guard(world: object): { code: number; out: string } {
   assert.ok(g, "the push-path guard test never ran");
   return g;
 }
-
-Then("it passes", function () {
-  const g = guard(this);
-  assert.equal(g.code, 0, `the push-path guard test failed:\n${g.out}`);
-});
-
-Then("it fails", function () {
-  const g = guard(this);
-  assert.notEqual(g.code, 0, `the push-path guard test passed:\n${g.out}`);
-});
 
 Then("it found the shared push step as the only place in stage or cell code that pushes", function () {
   const g = guard(this);

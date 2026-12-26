@@ -23,17 +23,22 @@ import { loadInputs, runCell } from "./cell/engine.ts";
 import { cloneRun, shellGit } from "./cell/git.ts";
 import { startServer } from "./http/server.ts";
 import type { Launcher } from "./scheduler/launcher.ts";
-import { tick } from "./scheduler/scheduler.ts";
+import { tick, type TickResult } from "./scheduler/scheduler.ts";
 import { handleWebhook } from "./watcher/webhook.ts";
 import { pollOnce } from "./watcher/poller.ts";
 import { withTx } from "./store/db.ts";
 import { workOutbox } from "./worker/outbox.ts";
+import { ADDRESS_DONE } from "./cell/address-end.ts";
 
 const exec = promisify(execFile);
 const SECRET = "cell-secret";
 const WEBHOOK_SECRET = "webhook-secret";
 export const REPO = "acme/app";
 export const OWNER_LOGIN = "owner";
+/** #1207: how long a step that takes an item further waits for a tick to claim it, by default. */
+export const CLAIM_TIMEOUT_MS = 60_000;
+/** #1207: the pause between the ticks of a step that waits for its item's claim. */
+const CLAIM_RETRY_MS = 25;
 const sop = loadSop(readFileSync(join(import.meta.dirname, "..", "sop", "default.yml"), "utf8"));
 const fwd = (p: string) => p.replace(/\\/g, "/");
 
@@ -193,7 +198,11 @@ export async function startFactory(pool: pg.Pool) {
       // Green passes only with a clean working tree (PBI 535), so its agent commits its work.
       git(a.cwd, "add", "-A");
       git(a.cwd, "commit", "-q", "-m", `green: item ${ext}`);
-    } else if (cell.stage === "address") writeFileSync(join(a.cwd, `item-${ext}.txt`), "built, review addressed\n");
+    } else if (cell.stage === "address") {
+      writeFileSync(join(a.cwd, `item-${ext}.txt`), "built, review addressed\n");
+      // PBI 545: the addresser ends with the address stage's completion result, as a finished one does.
+      if (a.agent === "factory-pr-addresser") text = `Addressed.\n${ADDRESS_DONE}`;
+    }
     else if (cell.stage === "open-pr") text = `## Problem\n\nBuilds item ${ext}.`; // PBI 216: the PR body starts with it
     return { ok: true, text, costUsd: 0.25, tokensIn: 10, tokensOut: 5, model: a.model, limit: null, usage: null, transcript: "{}\n" };
   };
@@ -253,6 +262,22 @@ export async function startFactory(pool: pg.Pool) {
     return r.status;
   };
 
+  /**
+   * #1207: the other sessions on this database with a transaction open, one line each, marking those that hold a lock
+   * on the item table, so a tick that claims nothing shows what may hold the item's row.
+   */
+  const openTransactions = async () => {
+    const r = await pool.query<{ pid: number; app: string; state: string; xact_start: Date; holds_item: boolean; query: string }>(
+      `select a.pid, a.application_name as app, a.state, a.xact_start,
+              exists (select 1 from pg_locks l where l.pid = a.pid and l.relation = 'item'::regclass and l.granted) as holds_item,
+              left(a.query, 200) as query
+         from pg_stat_activity a
+        where a.datname = current_database() and a.pid <> pg_backend_pid() and a.xact_start is not null
+        order by a.xact_start`);
+    if (!r.rows.length) return "  (none)";
+    return r.rows.map((x) => `  pid ${x.pid}${x.holds_item ? " [holds a lock on item]" : ""} app=${JSON.stringify(x.app)} ${x.state} since ${x.xact_start.toISOString()}: ${x.query.replace(/\s+/g, " ")}`).join("\n");
+  };
+
   const f = {
     pool, board, host, sourceId, ownerId, blobs, scenarios, errors, ci,
     /** A labelled item on the board, in the repo, with these criteria. Returns its external id. */
@@ -265,12 +290,47 @@ export async function startFactory(pool: pg.Pool) {
       });
       await worker();
     },
+    /** #1207: every scheduler tick so far, in order, with what each started. */
+    ticks: [] as TickResult[],
+    /** #1207: run before and after each scheduler tick, given the tick's number counted from 1. */
+    onTick: {} as { before?: (n: number) => Promise<void>; after?: (n: number) => Promise<void> },
+    /** #1207: how long `advance` keeps ticking for its item to be claimed before it fails. */
+    claimTimeoutMs: CLAIM_TIMEOUT_MS,
     /** One scheduler tick, then waits for the cell it started, if any, to finish. */
     async tick() {
-      await tick({ pool, launcher, now: new Date(), killFlag: false, repoHost: host, backlogFor, secret: SECRET, controlUrl, sopVersion: sop.version });
+      const n = f.ticks.length + 1;
+      await f.onTick.before?.(n);
+      try {
+        f.ticks.push(await tick({ pool, launcher, now: new Date(), killFlag: false, repoHost: host, backlogFor, secret: SECRET, controlUrl, sopVersion: sop.version }));
+      } finally {
+        await f.onTick.after?.(n);
+      }
       await Promise.all(running.splice(0));
       if (errors.length) throw errors[0];
       await worker();
+    },
+    /**
+     * #1207: takes the item `ext` one stage further. Ticks until a tick claims it, for up to `claimTimeoutMs`, then
+     * waits for its cell. Throws, naming the item and its state, if no tick claimed it in that time.
+     */
+    async advance(ext: string) {
+      const deadline = Date.now() + f.claimTimeoutMs;
+      let logged = false;
+      for (;;) {
+        const n = f.ticks.length;
+        await f.tick();
+        // The fake factory runs one item at a time, so any start in the tick is this item's claim.
+        if (f.ticks.slice(n).some((t) => t.started.length > 0)) return;
+        // #1207: the cause of the claimless ticks in CI isn't confirmed, so the first one logs who might hold the row.
+        if (!logged) {
+          logged = true;
+          console.error(`#1207: a tick claimed nothing for item ${ext}; sessions with a transaction open:\n${await openTransactions()}`);
+        }
+        if (Date.now() >= deadline) break;
+        await new Promise((r) => setTimeout(r, CLAIM_RETRY_MS));
+      }
+      const row = (await pool.query<{ title: string; state: string }>("select title, state from item where id = $1", [await itemId(ext)])).rows[0];
+      throw new Error(`no scheduler tick claimed item ${ext} ("${row?.title ?? "unknown"}") within ${f.claimTimeoutMs} ms; it is still ${row?.state ?? "missing"}. Sessions with a transaction open:\n${await openTransactions()}`);
     },
     async approveInRunDetail(ext: string) {
       const id = (await itemId(ext))!;

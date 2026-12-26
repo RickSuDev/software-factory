@@ -20,7 +20,7 @@ These steps are for the board's owner, `ricksu978`. To point the factory at your
 ### Run it
 
 ```powershell
-git clone https://github.com/ricksu978/software-factory.git
+git clone https://github.com/RickSuDev/software-factory.git
 cd software-factory
 aspire run
 ```

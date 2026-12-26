@@ -32,7 +32,7 @@
 // directory, and SIGKILLs any practice run still going.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -42,6 +42,7 @@ import { STAGE_IDS } from "../../src/config/sop.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { dockerLauncher, type Run as DockerRun } from "../../src/scheduler/launcher.ts";
 import { startTestDb } from "../../src/store/test-db.ts";
+import { startNestedRun, type NestedRun } from "../../src/bdd/nested-runs.ts";
 
 const repo = process.cwd();
 const execFileAsync = promisify(execFile);
@@ -70,6 +71,7 @@ type PracticeRun = {
   scenarios: PracticeScenario[];
   workers?: number;
   child?: ChildProcess;
+  run?: NestedRun;
   ended?: Promise<Output>;
   output?: Output;
 };
@@ -106,7 +108,7 @@ After({ timeout: 120_000 }, async function () {
   const c = (this as { pbi486?: Ctx }).pbi486;
   if (!c) return;
   for (const r of c.runs.values()) {
-    if (r.child?.pid && r.output === undefined) killGroup(r.child.pid, "SIGKILL");
+    if (r.child?.pid && r.output === undefined) signalRun(r, "SIGKILL");
     await r.ended?.catch(() => undefined);
     for (const s of records(r)) stopServer(s.data, s.pid);
   }
@@ -204,14 +206,6 @@ function sweepSharedMemory(): void {
     } catch {
       // gone already
     }
-  }
-}
-
-function killGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    // the group is gone
   }
 }
 
@@ -362,26 +356,36 @@ function cleanEnv(r: PracticeRun): NodeJS.ProcessEnv {
   return env;
 }
 
-/** Starts `npm run bdd` in the practice project, in a process group of its own, as a cell runs a command. */
+/**
+ * Starts `npm run bdd` in the practice project, in a process group of its own, as a cell runs a command. It's a nested
+ * suite run, so it runs through src/bdd/nested-runs.ts, with the harness's heap cap (#661), and the steps that signal
+ * its group do it through the nested run, so a kill the test means isn't taken for the out-of-memory killer's.
+ */
 function startRun(r: PracticeRun): void {
   assert.ok(r.scenarios.length > 0, `practice run "${r.name}" has no scenarios`);
   writePractice(r);
-  const child = spawn("npm", ["run", "bdd"], { cwd: r.dir, env: cleanEnv(r), detached: true, stdio: ["ignore", "pipe", "pipe"] });
-  r.child = child;
-  const out: string[] = [];
-  for (const s of [child.stdout!, child.stderr!]) s.on("data", (b: Buffer) => out.push(b.toString()));
-  const timer = setTimeout(() => killGroup(child.pid!, "SIGKILL"), RUN_TIMEOUT_MS);
-  r.ended = new Promise<Output>((resolve, reject) => {
-    child.on("error", (e) => {
+  const run = startNestedRun({ command: "npm", args: ["run", "bdd"], cwd: r.dir, env: cleanEnv(r), detached: true });
+  r.child = run.child;
+  r.run = run;
+  const timer = setTimeout(() => signalRun(r, "SIGKILL"), RUN_TIMEOUT_MS);
+  const ended = run.ended.then(
+    ({ code, signal, out }) => {
       clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (status, signal) => {
+      r.output = { status: code, signal, out };
+      return r.output;
+    },
+    (e: unknown) => {
       clearTimeout(timer);
-      r.output = { status, signal, out: out.join("") };
-      resolve(r.output);
-    });
-  });
+      throw e;
+    },
+  );
+  ended.catch(() => {});
+  r.ended = ended;
+}
+
+/** Sends `signal` to the practice run's whole process group. */
+function signalRun(r: PracticeRun, signal: NodeJS.Signals): void {
+  r.run?.kill(signal, { group: true });
 }
 
 async function ended(r: PracticeRun): Promise<Output> {
@@ -514,18 +518,17 @@ When(/^the practice run is (.+) once its server answers$/, runStep, async functi
   const r = practiceRun(this);
   startRun(r);
   await untilServer(r);
-  const pid = r.child!.pid!;
   if (how === "interrupted, as Ctrl-C at a terminal does") {
     // A terminal sends Ctrl-C's SIGINT to every process in its foreground process group.
-    killGroup(pid, "SIGINT");
+    signalRun(r, "SIGINT");
   } else if (how === "sent SIGTERM to its whole process group, as a cell does when a command runs out of time") {
-    killGroup(pid, "SIGTERM");
+    signalRun(r, "SIGTERM");
   } else if (how === "sent SIGTERM to its whole process group, then SIGKILL after the cell's grace period") {
-    killGroup(pid, "SIGTERM");
+    signalRun(r, "SIGTERM");
     await Promise.race([ended(r), sleep(CELL_GRACE_MS)]);
-    killGroup(pid, "SIGKILL");
+    signalRun(r, "SIGKILL");
   } else if (how === "sent SIGKILL to its whole process group at once") {
-    killGroup(pid, "SIGKILL");
+    signalRun(r, "SIGKILL");
   } else {
     assert.fail(`PBI 486's steps don't know how to stop a run "${how}"`);
   }

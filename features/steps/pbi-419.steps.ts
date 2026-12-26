@@ -23,7 +23,6 @@
 // scenarios are left out because this scenario is one, and it would run itself.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,8 +31,9 @@ import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { ctx as pbi284, heartbeatAMomentAgo } from "./pbi-284.steps.ts";
 import { ctx as pbi390, runInScratch, type Run } from "./pbi-390.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
+import { nestedRun } from "../../src/bdd/nested-run.ts";
 import { isPbi468, practiceResult, runTwoPractices } from "./pbi-468.steps.ts";
+import { isPbi1136, practiceResult as practiceResult1136, runTwoPractices as runTwoPractices1136 } from "./pbi-1136.steps.ts";
 
 const repo = process.cwd();
 const PBI_284_FEATURE = "features/pbi-284-api-bearer-auth-roles.feature";
@@ -337,41 +337,15 @@ async function runInner(world: object, pbi284Name?: string): Promise<Inner> {
     c.pbi284 = pbi284Name;
   }
   const records = join(dir, "records.ndjson");
-  const reportFile = join(dir, "report.ndjson");
   const env = cleanEnv();
   env.PBI419_RECORDS = records;
   if (c.floor !== undefined) env.PBI419_FLOOR = String(c.floor);
-  const bin = join(repo, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-  const args = [
-    bin,
-    "--import", "features/support/**/*.ts",
-    "--import", "features/steps/**/*.ts",
-    "--import", steps,
-    "--format", `message:${reportFile}`,
-    "--format", "progress",
-    "--parallel", "1",
-    "--force-exit",
-    ...features,
-  ];
-  // The inner run loads the whole suite, so it takes one of the suite's few nested-run slots
-  // (features/support/nested-runs.ts), and its own timeout starts once it has one.
-  const out = await inNestedSlot(() => new Promise<{ status: number | null; out: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
-    const chunks: string[] = [];
-    for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => chunks.push(b.toString()));
-    const timer = setTimeout(() => child.kill("SIGKILL"), INNER_TIMEOUT_MS);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (status) => {
-      clearTimeout(timer);
-      resolve({ status, out: chunks.join("") });
-    });
-  }));
+  // The shared helper (#681) runs them in one worker, loading the step files PBI 284's scenario needs, and takes one of
+  // the suite's nested-run slots (features/support/nested-runs.ts); the run's own time limit starts once it has one.
+  const out = await nestedRun({ cwd: repo, paths: features, imports: [steps], env, timeoutMs: INNER_TIMEOUT_MS });
   const lines = existsSync(records) ? readFileSync(records, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
   for (const l of lines) if (l.event === "pid") c.pids.push(l.pid);
-  const report = existsSync(reportFile) ? readFileSync(reportFile, "utf8") : "";
+  const report = out.report;
   const inner: Inner = {
     ...out,
     report,
@@ -507,6 +481,8 @@ Given(
 When("the two practice scenarios run one after the other in a single cucumber worker", innerRun, async function () {
   // PBI 468's scenarios use this step too, for practice scenarios of their own.
   if (isPbi468(this)) return runTwoPractices(this);
+  // So do PBI 1136's.
+  if (isPbi1136(this)) return runTwoPractices1136(this);
   assert.equal(ctx(this).practices.length, 2, "there aren't two practice scenarios");
   await runInner(this);
 });
@@ -536,8 +512,8 @@ Then("no write to the heartbeat row happened while {string} ran", function (name
 });
 
 Then("{string} is reported as failed", function (name: string) {
-  // PBI 468's scenarios use this step too, for practice scenarios of their own.
-  const r = isPbi468(this) ? practiceResult(this, name) : result(inner(this), name);
+  // PBI 468's and PBI 1136's scenarios use this step too, for practice scenarios of their own.
+  const r = isPbi468(this) ? practiceResult(this, name) : isPbi1136(this) ? practiceResult1136(this, name) : result(inner(this), name);
   assert.equal(r.verdict, "red", `"${name}" is reported ${r.verdict}${r.reason ? `: ${r.reason}` : ""}`);
 });
 

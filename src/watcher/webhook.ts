@@ -7,7 +7,8 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
-import { headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
+import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
+import { dropMergeCheckBranch } from "./merge-check.ts";
 import { logAttemptedMerge } from "./merge.ts";
 
 /** True only for `sha256=` plus the hex HMAC-SHA256 of the body. A `sha1=` header or no header is false. */
@@ -76,7 +77,7 @@ export async function handleWebhook(deps: WebhookDeps, req: { headers: Record<st
   }
   // A failed move is logged, not thrown: the delivery is already recorded, so GitHub's redelivery would be dropped,
   // and the poller's next pass catches the same merge, close or review from the PR's state.
-  await applyPrEvent(deps.pool, event).catch((e) => console.error(`applying ${event.kind} failed, the poller retries it:`, e));
+  await applyPrEvent(deps.pool, event, deps.repoHost).catch((e) => console.error(`applying ${event.kind} failed, the poller retries it:`, e));
   if (event.kind === "checks_completed" && deps.repoHost) {
     await applyChecksCompleted(deps.pool, deps.repoHost, event).catch((e) => console.error("applying checks_completed failed, the poller retries it:", e));
   }
@@ -87,12 +88,13 @@ const github = { actor: "system", actorId: "github" } as const;
 
 /**
  * Plan Task 17: what a merge, a close or a review does to the item whose open run holds the PR. A merge moves InReview,
- * InProgress during address, or NeedsInput (PBI 194) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
+ * InProgress during address, NeedsInput (PBI 194), FeatureChangeRequest (PBI 364), or Queued waiting to be claimed at
+ * address or pr-review (#596) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
  * Failed. A close without a merge withdraws the item. A changes-requested review with a summary from an allowlisted
  * login, newer than `run.reviews_seen_at`, sends an InReview item back to address (Run contract 10). An item another path moved
  * first is left alone.
  */
-async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent): Promise<void> {
+async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent, host?: RepoHost): Promise<void> {
   if (e.kind !== "pr_merged" && e.kind !== "pr_closed" && !(e.kind === "review" && e.state === "changes_requested")) return;
   const row = (await pool.query<{ item_id: string; state: string; run_id: string; reviews_seen_at: Date | null; trusted_bot: string | null }>(
     `select i.id as item_id, i.state, r.id as run_id, r.reviews_seen_at, repo.trusted_bot from run r join item i on i.id = r.item_id join repo on repo.id = r.repo_id
@@ -102,18 +104,21 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent): Promise<void
   if (!row) return;
   try {
     if (e.kind === "pr_merged") {
-      if (row.state !== "InReview" && row.state !== "InProgress" && row.state !== "NeedsInput" && row.state !== "FeatureChangeRequest") return;
+      if (!["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued"].includes(row.state)) return;
       await withTx(pool, async (c) => {
-        await transitionItem(c, row.item_id, "merged", github);
+        await transitionItem(c, row.item_id, row.state === "Queued" ? "merged_while_queued" : "merged", github);
         await c.query("update run set merge_sha = $2 where id = $1", [row.run_id, e.mergeSha]);
         // A merge the factory asked for whose answer it never got is still logged as the factory's (PBI 181).
         await logAttemptedMerge(c, row.item_id, e.prNumber, e.mergeSha, github);
       });
+      // #1073: a merge check that ran when the PR merged leaves its branch, which nothing later deletes.
+      await dropMergeCheckBranch(host, e.repo, e.prNumber, "merged");
     } else if (e.kind === "pr_closed") {
       // The factory's own close comes from moving the item already, so only someone else's withdraws it.
       // trusted_bot may be stored without "[bot]" (issue #79), and GitHub always sends an App's login with it.
       if (row.trusted_bot && loginKey(e.by) === botKey(row.trusted_bot)) return;
       await withTx(pool, (c) => transitionItem(c, row.item_id, "withdrawn", github));
+      await dropMergeCheckBranch(host, e.repo, e.prNumber, "closed");
     } else {
       if (row.state !== "InReview") return;
       // The payload carries no line comments, so a review with no summary may hold nothing but a reply inside the
@@ -137,8 +142,8 @@ async function applyPrEvent(pool: pg.Pool, e: FactoryWebhookEvent): Promise<void
 /**
  * PBI 235: checks completed on `sha` in the repo. Each InReview item whose open run's PR in that repo has `sha` as its
  * head, as the PR is read now, and whose CI failed there, goes back to address with the failure detail, as the poller
- * sends it. A delivery about an older commit of the PR, one the PR has since moved past, or a commit on no PR the
- * factory holds sends nothing back.
+ * sends it, a standing break's bug item included when main's head fails the same tests (PBI 618). A delivery about an
+ * older commit of the PR, one the PR has since moved past, or a commit on no PR the factory holds sends nothing back.
  */
 async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<FactoryWebhookEvent, { kind: "checks_completed" }>): Promise<void> {
   // Most deliveries are for CI that passed, so one read of the commit's checks spares reading every PR's head.
@@ -152,7 +157,7 @@ async function applyChecksCompleted(pool: pg.Pool, host: RepoHost, e: Extract<Fa
   // One PR that can't be read doesn't stop the others; the poller's next pass reads it again.
   for (const row of rows) {
     try {
-      const failed = await headCiFailure(host, e.repo, row.pr_number, { sha: e.sha }, rerunLedger(pool, row.run_id));
+      const failed = await headCiFailure(host, e.repo, row.pr_number, { sha: e.sha, fixesBreak: await fixesStandingBreak(pool, row.item_id) }, rerunLedger(pool, row.run_id));
       if (failed) await sendBackForCi(pool, { itemId: row.item_id, runId: row.run_id, externalId: row.external_id }, failed, github);
     } catch (err) {
       console.error(`reading CI on PR #${row.pr_number} in ${e.repo} failed, the poller retries it:`, err);

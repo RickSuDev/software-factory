@@ -17,9 +17,15 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { memoryLimitBytes, nestedSlotsFor } from "../../src/bdd/memory.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
 
-export const NESTED_SLOTS = 2;
+/**
+ * 2 on a machine with more than 6 GiB, as CI's runners have, and 1 on one with 6 GiB or less, as in a factory cell's
+ * 6 GiB or a cell limited to 4 GiB, where two nested runs of the suite at once took the full suite past its budget and
+ * the kernel killed the test process (#661, nestedSlotsFor).
+ */
+export const NESTED_SLOTS = nestedSlotsFor(memoryLimitBytes());
 const SLOTS = join(tmpdir(), `bdd-nested-slots-${processIdentity()}`);
 
 /** Runs `run` once one of the NESTED_SLOTS slots is free, holding it until `run` settles. */
@@ -41,5 +47,34 @@ export async function inNestedSlot<T>(run: () => Promise<T>): Promise<T> {
       }
     }
     await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+/**
+ * Runs `run` once it holds every one of the NESTED_SLOTS slots, holding them until `run` settles (#661). A nested run
+ * that starts nested runs of its own, as #661's practice runs of the suite's own scenarios do, loads the whole suite
+ * two levels deep, and two of them at once took the full suite's peak past its memory budget. The slots are taken in
+ * order, so two steps waiting for all of them can't each hold one the other waits for.
+ */
+export async function inAllNestedSlots<T>(run: () => Promise<T>): Promise<T> {
+  mkdirSync(SLOTS, { recursive: true });
+  const held: string[] = [];
+  try {
+    for (let i = 0; i < NESTED_SLOTS; i++) {
+      const slot = join(SLOTS, String(i));
+      for (;;) {
+        try {
+          mkdirSync(slot);
+          held.push(slot);
+          break;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+    }
+    return await run();
+  } finally {
+    for (const slot of held) rmSync(slot, { recursive: true, force: true });
   }
 }

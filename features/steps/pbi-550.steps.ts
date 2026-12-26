@@ -1,6 +1,6 @@
 // Step definitions for the cell scenarios of features/pbi-550-green-gate-on-ci.feature. The @db scenarios, the
-// scheduler's, are in pbi-550-db.steps.ts. PBI 784's, PBI 958's and #1053's scenarios run on
-// this harness too (pbi-784.steps.ts, pbi-806.steps.ts, pbi-958.steps.ts, pbi-1053.steps.ts).
+// scheduler's, are in pbi-550-db.steps.ts. PBI 784's, PBI 958's, #1053's and #1175's scenarios run on
+// this harness too (pbi-784.steps.ts, pbi-806.steps.ts, pbi-958.steps.ts, pbi-1053.steps.ts, pbi-1175.steps.ts).
 //
 // Every scenario runs the engine through PBI 18's harness from Red (its "a run for item 482 whose scenarios were signed
 // off", "the cell runs" and runTheCell), with PBI 128's fake repo host and PR reviewer, which "CI passes on every commit
@@ -57,8 +57,12 @@ import { runTheCell } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
 import { nextClaim, runNextClaim } from "./pbi-423.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
+import { pbi1065 } from "./pbi-1065.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
+import { pbi1102 } from "./pbi-1102.steps.ts";
+import { pbi1292 } from "./pbi-1292.steps.ts";
+import { assertNotCharged, assertNotFailed, isPbi1320 } from "./pbi-1320.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -118,17 +122,22 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053" }, function () {
-  (this as { pbi389?: Ctx389 }).pbi389 = {
+Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053 or @pbi-1175" }, function () {
+  enter550(this);
+});
+
+/** Puts a scenario on this harness, as the Before does for the tags it names. #1209's Green after CI and #1150's Green scenarios run on it. */
+export function enter550(world: object): void {
+  (world as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,
     logFile: "", planFile: "", fixture: "",
   };
-  (this as { pbi550?: Mine }).pbi550 = {
+  (world as { pbi550?: Mine }).pbi550 = {
     t: T0, claim: 1, ci: new Map(), lastCi: null, pushed: null, fixLabel: null, firstGateFails: null, greenCalls: 0,
     reads: [], runningReads: new Map(), installedOn: null, stageFile: "",
   };
-});
+}
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const short = (sha: string) => sha.slice(0, 7);
@@ -327,7 +336,7 @@ export function prepare(world: object) {
   writeWhere(world, "");
 }
 
-BeforeStep({ tags: "(@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053) and not @db" }, function ({ pickleStep }) {
+BeforeStep({ tags: "(@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053 or @pbi-1175) and not @db" }, function ({ pickleStep }) {
   if (pickleStep.text === "the cell runs" && (this as { pbi18?: unknown }).pbi18) prepare(this);
 });
 
@@ -345,6 +354,7 @@ Given("the check {string} is still running on {string} when Green's gate reads C
 });
 
 Given("Green pushed {string} and ended its claim while CI on it was still running", LONG, async function (label: string) {
+  if (pbi1102.active(this)) return pbi1102.greenPushedAndEnded(this, label);
   const m = mine(this);
   const p = m389(this);
   p.greenLabel ??= label;
@@ -402,6 +412,8 @@ Given("the check {string} is still running on {string} {int} minutes after Green
 // ---- Givens: Green ----
 
 Given("Green's fix is the commit {string}", function (label: string) {
+  // #1065's runs are PBI 292's, whose CI gives Green's fix its label.
+  if (pbi1065.active(this)) return pbi1065.greenFixIs(this, label);
   mine(this).fixLabel = label;
 });
 
@@ -417,7 +429,10 @@ Given("Green's second gate run passes", function () {
 
 When("the next claim's cell runs from green", LONG, async function () {
   // #941: an item answered on a question that blamed the base is PBI 754's claim, and one answered on the pending-CI
-  // question is #941's.
+  // question is #941's. #1102's run claims of its own.
+  if (pbi1102.active(this)) return pbi1102.nextClaim(this, "green");
+  // #1292's next claim follows a stall or earlier claims' CI failures, with the context the cell API hands it.
+  if (pbi1292.active(this)) return pbi1292.nextClaim(this);
   if (pbi754.active(this)) return pbi754.claimAgain(this, "green");
   if (pbi941.active(this)) return pbi941.nextClaim(this, "green");
   const m = mine(this);
@@ -468,8 +483,11 @@ Then("Green's gate pushed {string} to the item's branch", function (label: strin
 
 type Call = CellCtx["calls"][number];
 
-/** The ended report of the green attempt in which Green's gate read CI on Green's commit. */
-function greenAttemptOnCi(world: object): Record<string, any> {
+/**
+ * The ended report of the green attempt in which Green's gate read CI on Green's commit. In a #1175 scenario it is the
+ * attempt that ended to wait for CI, so one that ended any other way isn't it.
+ */
+export function greenAttemptOnCi(world: object): Record<string, any> {
   const m = mine(world);
   const c = cell(world);
   settled(c);
@@ -482,16 +500,23 @@ function greenAttemptOnCi(world: object): Record<string, any> {
   assert.ok(started, "no green attempt had started when Green's gate read CI");
   const ended = c.calls.slice(read.index + 1).find((x) => x.route === "/stage" && x.body.stageId === "green" && x.body.status !== "started" && x.body.attempt === started.body.attempt);
   assert.ok(ended, `the green attempt ${started.body.attempt} that read CI on ${short(sha)} never ended`);
+  if ((world as { pbi1175?: unknown }).pbi1175) {
+    assert.ok(ended.body.status === "stopped" && ended.body.ciPending?.sha === sha,
+      `the green attempt ${started.body.attempt} that read CI on ${short(sha)} didn't end to wait for CI: it ended ${ended.body.status}${ended.body.ciPending ? ` waiting on ${String(ended.body.ciPending.sha)}` : ""}: ${ended.body.message ?? ""}`);
+  }
   return ended.body;
 }
 
 Then("the green attempt doesn't count against the stage's retries", function () {
+  // #1320: the green attempt whose push waited for GitHub's rate-limit reset.
+  if (isPbi1320(this)) return assertNotCharged(this, "green");
   const b = greenAttemptOnCi(this);
   assert.notEqual(b.status, "failed", `the green attempt ${b.attempt} ended failed, which counts against the stage's retries: ${b.message ?? ""}`);
   assert.equal(b.retryCarry, undefined, `the green attempt ${b.attempt} handed the next claim a retry: ${JSON.stringify(b.retryCarry)}`);
 });
 
 Then("the green attempt doesn't end as failed", function () {
+  if (isPbi1320(this)) return assertNotFailed(this, "green");
   const b = greenAttemptOnCi(this);
   assert.notEqual(b.status, "failed", `the green attempt ${b.attempt} ended failed: ${b.message ?? ""}`);
 });

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, mock, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import type { BacklogAdapter } from "../adapters/types.ts";
-import { announcement, decide } from "../control/decisions.ts";
+import { announcement, decide, OFF_BOARD_ANSWER } from "../control/decisions.ts";
 import { withTx } from "../store/db.ts";
 import { overrideItem, transitionItem } from "../store/items.ts";
 import { writeOutboxRows } from "../store/outbox.ts";
@@ -23,6 +24,8 @@ describe("workOutbox", dbTest, () => {
   let board: ReturnType<typeof fakeBacklog>;
   /** External ids whose every board call fails. */
   let refused: Set<string>;
+  /** #1167: external ids whose every board call GitHub's rate limit refuses, until the time each names. */
+  let limited: Map<string, Date>;
 
   before(async () => {
     db = await startTestDb();
@@ -38,6 +41,7 @@ describe("workOutbox", dbTest, () => {
     )).rows[0].id;
     board = fakeBacklog();
     refused = new Set();
+    limited = new Map();
     mock.method(console, "error", () => {});
   });
 
@@ -47,6 +51,8 @@ describe("workOutbox", dbTest, () => {
       if (typeof v !== "function") return v;
       return async (...args: unknown[]) => {
         if (refused.has(String(args[0]))) throw new Error("the board refuses");
+        const until = limited.get(String(args[0]));
+        if (until) throw new RateLimited({ installation: "board:acme", until, remaining: 0, limit: 5000 });
         return v.apply(target, args);
       };
     },
@@ -134,6 +140,39 @@ describe("workOutbox", dbTest, () => {
     assert.deepEqual((await outbox()).map((r) => [r.item_id, r.attempts]), [[a, MAX_ATTEMPTS]]);
   });
 
+  test("#1167: a row GitHub's rate limit refuses keeps its count of attempts, is due at the reset, and is never set aside for it", async () => {
+    const a = await item("1", "Queued");
+    await withTx(db.pool, (c) => transitionItem(c, a, "claimed", system));
+    await db.pool.query("update outbox set attempts = $1", [MAX_ATTEMPTS - 1]);
+    const until = (await db.pool.query<{ t: Date }>("select now() + interval '10 minutes' as t")).rows[0].t;
+    limited.set("1", until);
+    await workOutbox(deps());
+    const rows = (await db.pool.query<{ attempts: number; failed: boolean; next: Date }>(
+      "select attempts, failed_at is not null as failed, next_attempt_at as next from outbox")).rows;
+    assert.deepEqual(rows, [{ attempts: MAX_ATTEMPTS - 1, failed: false, next: until }]);
+    limited.clear();
+    await db.pool.query("update outbox set next_attempt_at = now()");
+    await workOutbox(deps());
+    assert.equal(await statuses("1"), "Doing");
+    assert.deepEqual(await outbox(), []);
+  });
+
+  test("#1167: a row with one call refused for the rate limit and another failing counts the attempt", async () => {
+    const a = await item("1", "Queued");
+    await withTx(db.pool, (c) => transitionItem(c, a, "claimed", system));
+    const until = new Date(Date.now() + 600_000);
+    const mixed = new Proxy(board.adapter, {
+      get(target, prop, receiver) {
+        const v = Reflect.get(target, prop, receiver);
+        if (prop === "setStatus") return async () => { throw new RateLimited({ installation: "board:acme", until, remaining: 0, limit: 5000 }); };
+        if (prop === "claim") return async () => { throw new Error("the board refuses"); };
+        return v;
+      },
+    });
+    await workOutbox({ ...deps(), backlogFor: () => mixed });
+    assert.deepEqual((await outbox()).map((r) => [r.attempts, r.due]), [[1, false]]);
+  });
+
   const mirrorRow = async (id: string): Promise<OutboxRow> => {
     const r = (await outbox()).find((x) => x.consumer === "board_mirror" && x.item_id === id);
     assert.ok(r, "no board mirror row");
@@ -210,6 +249,28 @@ describe("workOutbox", dbTest, () => {
     await runRowEffects(deps(), row);
     await runRowEffects(deps(), row);
     assert.deepEqual(await board.comments("1"), [announcement("answer", "Use euros")]);
+  });
+
+  test("an answer on an item off the board is announced on its issue in its stored repo, saying it waits to be back on the board (PBI 583)", async () => {
+    const id = await item("131", "NeedsInput");
+    await db.pool.query("update item set repo = 'acme/app', off_board_from = 'InProgress' where id = $1", [id]);
+    const user = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'olu', 'olu', 'operator', false) returning id`,
+    )).rows[0].id;
+    await db.pool.query("insert into run (item_id, run_number, next_stage) values ($1, 1, 'green')", [id]);
+    await db.pool.query("insert into question (item_id, kind, body) values ($1, 'needs_input', 'Withdraw it?')", [id]);
+    assert.equal(await withTx(db.pool, (c) => decide(c, { itemId: id, userId: user, kind: "answer", text: "Carry on", via: "dashboard" })), "applied");
+    const repos: (string | null | undefined)[] = [];
+    const offBoard: BacklogAdapter = { ...board.adapter, comment: async (ext, body, key, repo) => {
+      repos.push(repo);
+      if (!repo) throw new Error(`no issue #${ext} on project 7`);
+      return board.adapter.comment(ext, body, key);
+    } };
+    const [r] = await outbox();
+    await runRowEffects({ ...deps(), backlogFor: () => offBoard }, { seq: r.seq, consumer: r.consumer as OutboxRow["consumer"], eventId: r.event_id, itemId: r.item_id });
+    assert.deepEqual(repos, ["acme/app"]);
+    assert.deepEqual(await board.comments("131"), [announcement("answer", "Carry on", undefined, true)]);
+    assert.match(OFF_BOARD_ANSWER, /back on the board/);
   });
 
   test("a comment command's decision is announced in the same pass", async () => {

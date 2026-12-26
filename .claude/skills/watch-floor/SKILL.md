@@ -58,7 +58,9 @@ It checks the change from the commit the services run to `origin/main` first, th
 4. Waits for the worker to run that commit.
 
 Done when it prints `done: the factory runs <sha>`. Any `STOP:` line ends it and goes to the owner as written. A STOP before the drain posts nothing:
-- `package.json`, `package-lock.json`, `web/package.json`, `web/package-lock.json` or `aspire-apphost/` changed, which needs an npm install or an AppHost restart by hand.
+- `package-lock.json`, `web/package-lock.json` or `aspire-apphost/` changed, which needs an npm install or an AppHost restart by hand.
+- `package.json` or `web/package.json` changed in more than its `scripts`, such as a dependency, which needs an npm install by hand. The line names the file and each top-level key that differs. A change to only the `scripts` needs no install, so the restart goes on.
+- `package.json` or `web/package.json` can't be read as JSON at the commit the services run or on `main`, or `main` adds or deletes it.
 - The main checkout has local commits, or uncommitted or untracked changes to a file `main` changes.
 
 A STOP after the drain says what it already did and leaves Prepare restart on, so the factory claims nothing until the owner acts. Resume or a worker restart that clears Prepare restart mid-drain also stops it, before any service restarts.
@@ -67,7 +69,7 @@ A STOP after the drain says what it already did and leaves Prepare restart on, s
 
 ```
 bugs="${TMPDIR:-/tmp}/watch-floor-bugs.json"
-gh issue list -R ricksu978/software-factory --label bug --state open -L 1000 --json number,title,body > "$bugs"
+gh issue list -R RickSuDev/software-factory --label bug --state open -L 1000 --json number,title,body > "$bugs"
 gh project item-list 4 --owner ricksu978 --format json -L 2000 | jq -r --slurpfile b "$bugs" '.items[] | select(.content.type == "Issue" and (.content.number as $n | [$b[0][].number] | index($n))) | "\(.priority // "none") #\(.content.number)"' | tr -d '\r'
 ```
 
@@ -82,8 +84,8 @@ Each line gives a bug's priority and its number. The listing reads all 600 or so
    ```
 
    Each row is a count and the start of a message. Match the rows against the problem each bug's body in `${TMPDIR:-/tmp}/watch-floor-bugs.json` describes, and take the bug below the gap's priority with the highest count. When no row matches any of them, take the oldest of them, the lowest issue number.
-2. **Set.** `gh project item-edit 4 --owner ricksu978 --url https://github.com/ricksu978/software-factory/issues/<n> --field Priority --value <new>`. The value is the bare `1` or `2`, the option the board's other priority bugs carry. The factory reads only the bare numbers 1 to 5, so `P1` or `P2` would leave the bug at 3.
-3. **Comment.** `gh issue comment <n> -R ricksu978/software-factory --body "Moving from priority <old> to <new>, because <reason>."` Write `no priority` for a bug that had none. The reason gives the matched rows and their counts, or says that no bug below the gap showed a cost in the last 7 days and this one is the oldest.
+2. **Set.** `gh project item-edit 4 --owner ricksu978 --url https://github.com/RickSuDev/software-factory/issues/<n> --field Priority --value <new>`. The value is the bare `1` or `2`, the option the board's other priority bugs carry. The factory reads only the bare numbers 1 to 5, so `P1` or `P2` would leave the bug at 3.
+3. **Comment.** `gh issue comment <n> -R RickSuDev/software-factory --body "Moving from priority <old> to <new>, because <reason>."` Write `no priority` for a bug that had none. The reason gives the matched rows and their counts, or says that no bug below the gap showed a cost in the last 7 days and this one is the oldest.
 
 A bug moved from Priority 2 to Priority 1 opens a gap at 2, so carry on down the list you hold. Only move bugs up. Done when five or more lines read `1`, five or more read `2`, and every bug you moved has its comment. When no bug is left below a gap, stop there and report the gap. Report each move with its reason.
 

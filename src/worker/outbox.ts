@@ -2,8 +2,10 @@
 // place outbox rows are handled: it mirrors each transition and override onto the item's board, runs each comment
 // command and posts each decision's announcement, and removes a row once every effect of it has succeeded. A row
 // whose effect fails stays in the outbox, is tried again with backoff, and holds back no other item. After its tenth
-// failed attempt it's marked failed and set aside (PBI 221).
+// failed attempt it's marked failed and set aside (PBI 221). A row whose call GitHub's rate limit refused keeps its
+// count of attempts and runs again once the reset has passed (#1167).
 import type pg from "pg";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type { FactoryWebhookEvent } from "../adapters/types.ts";
 import { mirror, type BoardDeps } from "../control/board.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
@@ -92,7 +94,12 @@ async function workRows(deps: OutboxDeps): Promise<boolean> {
           await c.query("delete from outbox where seq = $1", [row.seq]);
         } catch (e) {
           const attempts = found.attempts + 1;
-          if (attempts >= MAX_ATTEMPTS) {
+          if (rateLimited(e)) {
+            // #1167: GitHub's rate limit refused the row's call, which is a reason to wait, not a failure. The row keeps
+            // its count of attempts, so it's never set aside for the hour, and runs again once the reset has passed.
+            console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} waits for GitHub's rate limit, and runs again at ${e.hold.until.toISOString()}`);
+            await c.query("update outbox set next_attempt_at = greatest(now(), $2) where seq = $1", [row.seq, e.hold.until]);
+          } else if (attempts >= MAX_ATTEMPTS) {
             console.error(`outbox: the ${row.consumer} row ${row.seq} for item ${row.itemId} failed ${attempts} times, and is marked failed and set aside:`, e);
             await c.query("update outbox set attempts = $2, failed_at = now() where seq = $1", [row.seq, attempts]);
           } else {
@@ -142,8 +149,8 @@ type Event = { kind: string; payload: Record<string, unknown>; at: Date };
 export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"approved" | undefined> {
   if (!row.itemId) return;
   const event = (await deps.pool.query<Event>("select kind, payload, at from event where id = $1", [row.eventId])).rows[0];
-  const item = (await deps.pool.query<{ source_id: string; external_id: string }>(
-    "select source_id, external_id from item where id = $1", [row.itemId],
+  const item = (await deps.pool.query<{ source_id: string; external_id: string; repo: string | null }>(
+    "select source_id, external_id, repo from item where id = $1", [row.itemId],
   )).rows[0];
   if (!event || !item) return;
   const p = event.payload;
@@ -153,8 +160,9 @@ export async function runRowEffects(deps: OutboxDeps, row: OutboxRow): Promise<"
     const featureChange = Array.isArray(p.featureChange) ? (p.featureChange as FeatureChangeFile[]) : null;
     await mirror(deps, row.itemId, p.to as ItemState, how, { eventId: row.eventId, seq: row.seq, question, featureChange });
   } else if (row.consumer === CONSUMER.decisionAnnouncement) {
-    const body = announcement(p.kind as DecisionKind, typeof p.text === "string" ? p.text : "", typeof p.about === "string" ? p.about : undefined);
-    await deps.backlogFor(item.source_id).comment(item.external_id, body, `decision:${row.eventId}`);
+    const body = announcement(p.kind as DecisionKind, typeof p.text === "string" ? p.text : "", typeof p.about === "string" ? p.about : undefined, p.offBoard === true);
+    // The item's stored repo takes the comment straight to its issue, which an item off the board needs (PBI 583).
+    await deps.backlogFor(item.source_id).comment(item.external_id, body, `decision:${row.eventId}`, item.repo);
     // Both a comment's /approve and the dashboard's Approve write this row from decide, so either starts a pass. A
     // comment's row is written while its command runs, so the same workRows call picks it up (PBI 525).
     if (p.kind === "approve") return "approved";

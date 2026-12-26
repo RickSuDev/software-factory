@@ -1,0 +1,30 @@
+name: merge-check
+run-name: "Merge check - #${{ github.run_number }}"
+
+# The quick check the factory waits on before it merges a PR that is behind main (#1073). The poller has GitHub merge
+# the PR's head into main's tip on merge-check/pr-<number>, and reads the check `merge_check` in .factory/config.yml
+# names, this job, on that commit. ci.yml and prose.yml leave those branches out, so each costs one machine, not six.
+on:
+  push:
+    branches: ["merge-check/**"]
+
+# A newer merge of the same PR replaces the one still being checked. The poller reads a cancelled check as no verdict.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  merge-check:
+    runs-on: ubuntu-latest
+    # It takes about 4 minutes. One that hangs fails here, not at GitHub's 6 hours, since the PR waits on it.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.0
+          cache: npm
+      - run: npm ci
+      # Some unit tests serve the built files, as in ci.yml.
+      - run: npm run --if-present build
+      - run: npm run merge-check

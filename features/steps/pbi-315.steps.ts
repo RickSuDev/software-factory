@@ -38,6 +38,8 @@ import { ctx as pr128 } from "./pbi-128.steps.ts";
 import { brief, ctx as ci292, install as installCi, keyOf, namesWord, saysFailedOn, settled, shaOf } from "./pbi-292.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi809 } from "./pbi-809.steps.ts";
+import { pbi1074 } from "./pbi-1074.steps.ts";
+import { pbi1292 } from "./pbi-1292.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -67,7 +69,8 @@ function cell(world: object): CellCtx {
   return w.pbi18;
 }
 
-function own(world: object): Ctx {
+/** #1292 runs its claims on this file's: its first claim through runFirstClaim, its next claim on this context. */
+export function own(world: object): Ctx {
   const w = world as { pbi315?: Ctx };
   w.pbi315 ??= {
     noCommit: { first: new Set(), next: new Set() }, nextFixes: 0, claim: 0, first: null, next: null, startedOn: null,
@@ -136,6 +139,8 @@ Given("in the next claim Green makes no commit", function () {
 });
 
 Given("in the next claim Green's fix for the CI failure makes no commit", function () {
+  // #1292: the next claim's fix may be its first Green attempt, so it's the attempt briefed with the CI failure.
+  if (pbi1292.active(this)) return pbi1292.fixMakesNoCommit(this);
   own(this).noCommit.next.add(2);
 });
 
@@ -245,10 +250,14 @@ When("the next claim's cell runs from Green", LONG, async function () {
   for (const x of first) {
     if (x.route === "/stage" && x.body.status === "started") attempts[x.body.stageId] = Math.max(attempts[x.body.stageId] ?? 0, Number(x.body.attempt ?? 0));
   }
-  const failedCiHeads: CiFailure[] = [];
+  // #1292: as `/context` marks them, each head a green report names is Green's, and the owner answered after each.
+  const failedCiHeads: (CiFailure & { green?: boolean; answeredSince?: boolean })[] = [];
   for (const x of first) {
     const f = x.route === "/stage" ? (x.body.ciFailure as CiFailure | undefined) : undefined;
-    if (f && !failedCiHeads.some((g) => g.sha === f.sha)) failedCiHeads.push(f);
+    if (!f) continue;
+    let g = failedCiHeads.find((h) => h.sha === f.sha);
+    if (!g) failedCiHeads.push(g = { ...f, answeredSince: true });
+    if (x.body.stageId === "green") g.green = true;
   }
   const pr = first.filter((x) => x.route === "/pr").at(-1);
   // A fresh clone of the item's branch, as a new cell makes.
@@ -329,6 +338,8 @@ Then("the factory read CI on {string}", function (label: string) {
   if (pbi807.active(this)) return pbi807.readCi(this, label);
   // PBI 809's claim at address runs alone, with no next claim.
   if (pbi809.active(this)) return pbi809.readCi(this, label);
+  // #1074's claim ran alone, with no next claim.
+  if (pbi1074.ranAlone(this)) return pbi1074.readCi(this, label);
   nextClaim(this);
   const sha = shaOf(this, label);
   const all = [...firstClaim(this).calls, ...nextClaim(this).calls];

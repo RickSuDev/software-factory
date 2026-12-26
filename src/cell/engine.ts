@@ -81,6 +81,12 @@ export type CellContext = {
    */
   failedCiHeads?: CiFailure[];
   /**
+   * #996: for a red main's bug item, the failed checks its main_break row records, each with its URL and the failing
+   * tests its log names, as the item's body lists them under "Failed checks". Absent for any other item, a bug item a
+   * person filed included, whatever its body says.
+   */
+  redMainChecks?: { name: string; url: string; tests: string[] }[];
+  /**
    * PBI 680: each Green gate run that passed in an earlier claim of this run, oldest first, as the run's attempts
    * reported them with `gateRun`. A self-review claim that follows a hand-back finds where the full suite passed at the
    * commit under review here. Absent or empty when no earlier claim's gate passed.

@@ -10676,7 +10676,26 @@ from spec §6 rows 1 to 7:
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
   Since PBI 917 it also gives each review round's findings and each feature change request.
-  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, base merges and the full transcripts.
+  #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
+  `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.
+  Each entry is cut to 2,000 characters, and a digest over its limit keeps entries from its start up to half the limit and from its end for the rest, and its record's detail counts those left out.
+  A digest's size counts each entry as the prompt lists it: its time, kind and quoted text.
+  Every digest of an item shares `RETRO_DIGESTS_LIMIT` (160,000 characters), so an item with many attempts still gets a prompt within the model's context window: `digestLimits` keeps a digest that needs no more than an equal share whole and splits the rest equally among the larger ones, each up to `TRANSCRIPT_DIGEST_LIMIT` (40,000).
+  `trimDigest` first shortens each entry to fit in half its digest's limit, so the first and last entries always fit, and the detail says when it shortened any.
+  An attempt with no `transcript_ref`, or none in the store, says "No transcript was stored" and otherwise reads as before.
+  A stored transcript that can't be read throws, as records that can't be read do, so the Retro sends nothing and its claim running out tries it again.
+  `transcriptEntries` takes each credential shape (`removeCredentials` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
+  The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.
+  `sources.branchCommits(itemId, branch)` lists each run's branch commits once, oldest first, on the first-parent line, and the commits made after one attempt's end and no later than the next one's start in the same run go in a record "Commits before <stage> attempt <n>", whose `commits` give each sha, subject and `mergedBase`.
+  `gitBranchCommits(dir, branch, base)` in `src/control/retro-commits.ts` reads them from a git repo, and a commit merged the base when one of its other parents is a commit the base holds.
+  The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits(repo, branch, prNumber)` in the repo of the item's run.
+  With the run's `pr_number` it reads the PR's commits, paged, up to GitHub's 250, since GitHub deletes a merged PR's branch; with none, or a PR GitHub doesn't know, it compares the default branch with the item's branch.
+  Either way a merge whose other parent the list doesn't hold merged the base (`branchCommitLine`).
+  When neither lists them it answers null, and the log and a record "Commits of <branch>", before the run's second attempt, say the commits are unknown, not none.
+  Any other failure throws.
+  The prompt lists each digest entry under its record, and says that a finding about what an attempt did must agree with that attempt's transcript digest.
+  The worker prints `RETRO_READS_TRANSCRIPTS_LINE` once as it starts, from `src/worker/start-lines/1052.ts`, as #1052's live evidence.
+  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
   The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
   It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.

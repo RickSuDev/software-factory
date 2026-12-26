@@ -42,7 +42,7 @@ import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
-import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
+import { retroSources, runDueRetros, stageRecords, type RecordSources, type RetroDeps } from "../control/retro.ts";
 import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
 import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import { takeoverWatch } from "./takeover.ts";
@@ -118,7 +118,10 @@ export type WorkerDeps = {
    * The Retro agent and its model (PBI 451). With it, the worker sweeps the queued Retros on each tick, each read on its
    * clock. Without it, Retros stay queued.
    */
-  retro?: Pick<RetroDeps, "agent" | "model">;
+  retro?: Pick<RetroDeps, "agent" | "model"> & {
+    /** #1052: where the Retro's records read stored transcripts and the branch's commits. Unset, they read neither. */
+    sources?: RecordSources;
+  };
   /**
    * Where and how a recorded Retro's improvements are filed as retro PBIs or comments (PBI 452). With it, each Retro
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
@@ -652,7 +655,7 @@ function jobs(
     const now = () => (d.now ? d.now() : clock.now());
     const filing = d.retroFiling;
     loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
-      await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId) });
+      await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId, retro.sources) });
       // PBI 452: each recorded Retro's improvements become retro PBIs, or comments on open ones that cover them.
       // Each goes on the board that maps the repo it's filed in, so the factory picks it up there.
       if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
@@ -806,7 +809,11 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
     split: { sop, agent: runAgent, seen: new Map(), effort },
     // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451).
-    retro: { agent: runAgent, model: sop.models.coding },
+    // #1052: its records read each attempt's stored transcript and the commits the item's branch gained between attempts.
+    retro: {
+      agent: runAgent, model: sop.models.coding,
+      sources: retroSources({ pool, readBlob: blobReader(blob), ...(repoHost.branchCommits ? { branchCommits: repoHost.branchCommits.bind(repoHost) } : {}) }),
+    },
     // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
     ...(retroFiling ? { retroFiling } : {}),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,

@@ -1928,6 +1928,10 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
+
+    each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
+
     each CI failure an attempt was sent back to fix,
 
     each question with its answer,
@@ -1942,11 +1946,31 @@ stateDiagram-v2
 
     since only an approved one changed the feature files that merged (PBI 917).
 
-    Each review finding on its own with its verdict,
+    One attempt's digest is cut to 40,000 characters, keeping the transcript's first and last entries,
 
-    base merges and the full transcripts aren't kept apart by the factory yet,
+    and every digest of the item shares 160,000 characters, so an item with many attempts still fits the model's context,
 
-    so the call doesn't get them.
+    and an attempt with no stored transcript says so (#1052).
+
+    An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
+
+    so each digest entry has its credentials replaced with <code>[removed]</code> before it's cut:
+
+    GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
+
+    The call is told never to quote a credential from a record,
+
+    and a retro PBI's title and body, and a retro comment, go through the same removal again just before the tracker files them.
+
+    A merged item's commits are read from its PR, since its branch is deleted on merge,
+
+    and when neither the PR nor the branch lists them, the records say they're unknown.
+
+    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest.
+
+    Each review finding on its own with its verdict isn't kept apart by the factory yet,
+
+    so the call doesn't get it.
 
     A later stage can change what an earlier one made,
 

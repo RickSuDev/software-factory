@@ -3653,6 +3653,26 @@ describe("runCell", () => {
     for (const a of own) assert.match(a.prompt, /## The locked feature files[\s\S]*features\/pbi-482\.feature/, `the ${a.stage} brief`);
   });
 
+  test("a red main's bug item's self-review and PR review briefs hold its failed checks and failing tests (#996)", async () => {
+    const h = harness({ nextStage: "self-review", ctx: { redMainChecks: [{ name: "test", url: "https://github.com/acme/widgets/runs/901", tests: ["parses the config", "reads the board"] }] } });
+    assert.equal(await h.run(), "done");
+    const self = h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!;
+    const pr = h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!;
+    for (const p of [self.prompt, pr.prompt]) {
+      assert.match(p, /The item follows as JSON/);
+      assert.ok(p.includes("https://github.com/acme/widgets/runs/901"), p);
+      assert.ok(p.includes('"reads the board"'), p);
+    }
+  });
+
+  test("any other item's self-review and PR review briefs hold no item data, as before (#996)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    assert.equal(await h.run(), "done");
+    for (const agent of ["factory-self-reviewer", "factory-pr-reviewer"]) {
+      assert.doesNotMatch(h.agentCalls.find((a) => a.agent === agent)!.prompt, /The item follows as JSON/, agent);
+    }
+  });
+
   test("with locked feature files, both review briefs except the own-branch scenario check from the no-scenario-change rule (#1091)", async () => {
     const h = harness({ nextStage: "self-review" });
     assert.equal(await h.run(), "done");

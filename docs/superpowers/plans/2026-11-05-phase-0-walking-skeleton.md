@@ -522,7 +522,10 @@ A task that touches one of them follows this section and does not restate it.
      cleared or not,
      and absent for any other item,
      so every stage's brief holds them in the item's data as `failedChecks`,
-     each check's name, URL and `failingTests`, after the acceptance criteria (#996);
+     each check's name, URL and `failingTests`, after the acceptance criteria (#996).
+     A check lists at most `TESTS_PER_CHECK` (20) failing tests, as the item's body does,
+     and counts the rest in `moreFailingTests`.
+     The self-review and PR review briefs, which hold no item data for any other item, hold it for this one;
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).

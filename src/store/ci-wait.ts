@@ -155,8 +155,10 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReade
  * (headSince). A `ci_pending` item names `sha`, the commit its stage pushed and waited on, and `capMs` when its cell
  * recorded one: while the head is still that commit its recorded wait and cap stand, and a head that moved on from it
  * begins a wait of its own when first seen. `cancelled` says a person cancelled CI on `sha`, as #1040's `cancelledAt` on its ci_pending transition names.
- * `handedBack` says the transition that queued it was a cell's hand-back of a claim it did no work in (#950, #1408),
- * so the wait it was in goes on: its head's recorded start stands while the head is unchanged (headSince).
+ * `handedBack` says the claim that ended as it was queued left it in the wait it was in, so that wait goes on: its
+ * head's recorded start stands while the head is unchanged (headSince). That is a cell's hand-back of a claim it did no
+ * work in (#950, #1408), or a claim that took up an overdue `headWait` and ended before any attempt got past it
+ * (endedInHeadWait), as when its cell failed to start.
  * `answered` holds the pending-CI questions a person answered for the item, whose answers let its claim go past what
  * they named on the head they were about (pastAnswer).
  */
@@ -176,12 +178,25 @@ export async function answeredOnHead(c: pg.Pool | pg.PoolClient, itemId: string,
 }
 
 /**
+ * #725: whether the item's last transition, `e`, ended a claim that took up a `headWait` no attempt got past, in SQL
+ * over headWaits' `i`, `r` and `e`. The cell's first step at address is to read CI on that head, so an attempt it
+ * stopped, or its death or a restart cut short, with no transcript and no tokens never ran its agent and was still in
+ * the wait. A claim's base merge comes before that read, so its attempt doesn't count. A ci_pending transition records
+ * its own wait. event.at and stage_run.started_at both come from the database's clock, so they compare.
+ */
+const endedInHeadWait = `(e.payload->>'from' = 'InProgress' and e.payload->>'event' <> 'ci_pending' and exists (
+         select from (select at, payload from event where item_id = i.id and kind = 'transition' and payload->>'event' = 'claimed' order by at desc, id desc limit 1) cl
+         where cl.payload->'headWait'->>'sha' is not null and not exists (
+           select from stage_run s where s.run_id = r.id and s.started_at >= cl.at and s.stage_id <> 'merge'
+             and (s.status <> 'stopped' or s.transcript_ref is not null or coalesce(s.tokens_in, 0) + coalesce(s.tokens_out, 0) > 0))))`;
+
+/**
  * #725: every item waiting on CI on its PR's head before address, Queued or answered and neither held nor blocked, as
  * prWaits picks them (a held or blocked item isn't claimed, so its PR isn't read), or with `only`, that item alone.
  */
 export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Promise<HeadWait[]> {
   const rows = (await c.query<{ id: string; pr_number: number; repo_url: string; since: Date; sha: string | null; cap_minutes: string | null; cancelled_at: string | null; handed_back: boolean; answered: AnsweredCi[] | null }>(
-    `select i.id, r.pr_number, repo.url as repo_url, coalesce(i.state = 'Queued' and e.payload->>'reason' = $2, false) as handed_back,
+    `select i.id, r.pr_number, repo.url as repo_url, coalesce(i.state = 'Queued' and (e.payload->>'reason' = $2 or ${endedInHeadWait}), false) as handed_back,
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then coalesce((e.payload->>'since')::timestamptz, e.at)
             when i.state = 'Queued' then coalesce(e.at, r.started_at)
             else coalesce((select max(q.answered_at) from question q where q.item_id = i.id and q.answer is not null), e.at, r.started_at) end as since,
@@ -190,7 +205,7 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'cancelledAt' end as cancelled_at,
        ${answeredCiOf("i.id")} as answered
      from item i
-     join lateral (select repo_id, pr_number, next_stage, started_at from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
+     join lateral (select id, repo_id, pr_number, next_stage, started_at from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      left join lateral (select at, payload from event e where e.item_id = i.id and e.kind = 'transition' order by e.at desc, e.id desc limit 1) e on true
      join repo on repo.id = r.repo_id
      where (i.state = 'Queued' or ${ANSWERED}) and not i.held and cardinality(i.blocked_by) = 0
@@ -211,7 +226,7 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
  * waited on (a `ci_pending` wait whose head has moved on), which began its wait `now`. A head other than the one last
  * read for the same wait began its wait `now`, when it was first seen, so a push while the item waits restarts the
  * repo's cap and the new head gets all of it. Every head read is recorded, finished or not. Two reads at once settle
- * on one row. A wait queued by a hand-back (`handedBack`) is the one before it going on: a hand-back changes nothing
+ * on one row. A wait queued by a claim that ended still in it (`handedBack`) is the one before it going on: such a claim changes nothing
  * the item waits on, so a head it recorded keeps its start, and only a head that moved began its wait `now`.
  */
 export function headSince(c: pg.Pool | pg.PoolClient, now: Date): HeadSince {

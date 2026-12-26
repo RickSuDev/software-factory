@@ -6720,6 +6720,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     When its transition names `cancelledAt` and the head is still its commit, `heldOnHead` leaves it to `heldOnCi`'s hour while `checksOnSha` reads `cancelled`, so a required check the cancelled run never reached doesn't hold it longer.
     `headSince` keeps that in `head_wait`, one row per item: every head read and when its wait began, the item's last transition, its answer, or its recorded wait for the first head read in a wait, and the read's time for each head after it, so a push while the item waits restarts the limit.
     An item queued by a cell's hand-back of a claim it did no work in (#1408) keeps the start `head_wait` has for the same head.
+    So does one whose claim recorded a `headWait` and ended with no attempt past it: none but the base merge's, or only ones stopped with no transcript and no tokens, whose agent never ran.
     Once the `ci_pending_minutes` have passed, the item is claimable, and `claimNext`'s `claimDetail` hook records `headWait: { sha, since }` on the claim's `claimed` transition through `overdueHeadWait`.
     `GET context` hands that to the cell as its `ciWait` at address, with an empty `seen` and `unread: true`, when no other wait applies,
     and `GET checks` and `GET pending-checks` read that head by `unfinishedOnHead`, the same rule, so the cell asks the pending-CI question at once and names what is unfinished.

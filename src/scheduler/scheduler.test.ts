@@ -209,6 +209,49 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [id], "the wait on h1 began 70 minutes ago, so the item is claimed and its cell asks");
   });
 
+  // Each way a claim that took up an overdue wait can end, and whether the wait on the same head goes on after it.
+  const attemptOf = (stage: string, set: string) => async (id: string, runId: string) => {
+    await db.pool.query(`insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, $2, 1, 'started', clock_timestamp())`, [runId, stage]);
+    await db.pool.query(`update stage_run set ${set} where run_id = $1`, [runId]);
+    await withTx(db.pool, (c) => transitionItem(c, id, "lease_expired", { actor: "agent", actorId: runId }, { reason: "restart" }));
+  };
+  const ends: [string, boolean, ((id: string, runId: string) => Promise<void>) | "start fails"][] = [
+    ["its cell fails to start", true, "start fails"],
+    ["its lease runs out before an attempt", true, async (id) => {
+      await db.pool.query("update item set lease_expires = $2 where id = $1", [id, ago(60_000)]);
+      assert.deepEqual(await withTx(db.pool, (c) => expireLeases(c, NOW)), [id]);
+    }],
+    ["a restart ends it during the base merge", true, attemptOf("merge", "status = 'passed', tokens_in = 5")],
+    ["a restart stops its address attempt while it reads CI", true, attemptOf("address", "status = 'stopped', tokens_in = 0, tokens_out = 0")],
+    ["a restart stops its address attempt once its agent ran", false, attemptOf("address", "status = 'stopped', transcript_ref = 't'")],
+    ["its address attempt failed", false, attemptOf("address", "status = 'failed'")],
+  ];
+  for (const [how, kept, end] of ends) {
+    test(`a claim past the pending-CI limit ${kept ? "keeps" : "doesn't keep"} the wait's start on the same head when ${how} (#725)`, async (t) => {
+      const id = await atAddress("Queued", { open: true, merged: false });
+      Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h1" });
+      const runId = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+      repoHost.ciChecks.set(`${REPO}@h1`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+      const since = ago(61 * 60_000);
+      await withTx(db.pool, (c) => appendEvent(c, { actor: "system", actorId: "poller", itemId: id, kind: "transition", at: since,
+        payload: { event: "changes_requested", from: "InReview", to: "Queued" } }));
+      await run(ago(2 * 60_000));
+      assert.deepEqual(started.map((e) => e.ITEM_ID), [], "held within the limit");
+      if (end === "start fails") {
+        t.mock.method(console, "error", () => {});
+        t.mock.method(launcher, "start", async () => { throw new Error("no cell"); }, { times: 1 });
+      }
+      await run();
+      if (end !== "start fails") await end(id, runId);
+      assert.equal((await state(id)).state, "Queued");
+      started.length = 0;
+      await run(new Date(NOW.getTime() + 60_000));
+      assert.deepEqual(started.map((e) => e.ITEM_ID), kept ? [id] : [], kept ? "claimed again at once" : "a wait of its own begins");
+      const claimed = await db.pool.query("select payload->'headWait' as w from event where item_id = $1 and payload->>'event' = 'claimed' order by at", [id]);
+      assert.deepEqual(claimed.rows.map((r) => r.w), Array(kept ? 2 : 1).fill({ sha: "h1", since: since.toISOString() }));
+    });
+  }
+
   test("a held item's PR isn't read (#596)", async (t) => {
     await atAddress("Queued", { open: true, merged: false }, "held = true");
     const reads = t.mock.method(repoHost, "prState");

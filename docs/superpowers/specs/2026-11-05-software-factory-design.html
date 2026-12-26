@@ -8066,6 +8066,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     the transition or answer that let it be claimed, or its stage's recorded wait, for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
 
     A claim handed back before it did any work keeps the wait it was in, so its transition doesn't restart the limit on the same head.
+    So does a claim past the limit that ends before an attempt gets past that wait, as when its cell fails to start, a restart ends it or its lease runs out.
 
     While a run a person cancelled on the commit address waited on still reads cancelled, and that commit is still the head, the cancelled run's own hour holds the item instead, even when a required check never reported.
 

@@ -11,31 +11,76 @@ export const RED_END_LINE = "worker: Red passes only on its own red verdict for 
 // Code can hold a `?` that asks nothing, as a regex or a URL's query does, and so can a quoted scenario name, step or page
 // text, so both are read as blank. A quote opens after a non-word character and closes before one, on the same line, so
 // an apostrophe opens none.
-const prose = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ")
-  .replace(/(?<!\w)"[^"\n]*"(?!\w)|“[^”\n]*”|«[^»\n]*»|(?<!\w)'(?=\S)[^\n]*?(?<=\S)'(?!\w)|‘[^\n]*?’(?!\w)/g, " ");
+// Each is blanked at its own length, so a match's index in the prose is its index in the message too.
+const blank = (m: string) => " ".repeat(m.length);
+const unquoted = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, blank)
+  .replace(/(?<!\w)"[^"\n]*"(?!\w)|“[^”\n]*”|«[^»\n]*»|(?<!\w)'(?=\S)[^\n]*?(?<=\S)'(?!\w)|‘[^\n]*?’(?!\w)/g, blank);
+const prose = (text: string) => unquoted(text.replace(/```[\s\S]*?(```|$)/g, blank).replace(/`[^`\n]*`/g, blank));
 
-/** Whether a message asks something: a `?` that ends a sentence, on any line of it, outside code and quoted text. */
-export const asks = (text: string): boolean => /\?(?=[\s*_)"'»”’]|$)/.test(prose(text));
+// A request put as a plain sentence: "let me know how …", "tell me whether …". It must open a clause or follow "please"
+// or "you to", so "the results tell me which scenarios fail" asks nothing. "Let me know if …" is mostly a polite close, so
+// it counts only as "if I should".
+const REQUEST = new RegExp(String.raw`(?:(?:^|[.!?:;,—–]\s|\n)[\s*_>\d.)-]*(?:(?:and|so|then|or|but|just)\s+)*|\b(?:please|you\s+to)\s+(?:just\s+)?)`
+  + String.raw`(?:(?:let\s+(?:me|us)\s+know|tell\s+(?:me|us))\s+(?:how|whether|which|what|if\s+(?:I|we)\s+should))\b|\bplease\s+(?:advise|(?:confirm|decide|choose|say)\s+(?:how|whether|which|what|if\s+(?:I|we)\s+should))\b`, "i");
 
-const CANNOT = String.raw`(?:couldn['’]t|could not|can['’]t|cannot|can not|(?:(?:was|were|am|are|is|been)\s+)?(?:still\s+)?unable to|(?:(?:wasn|weren|haven|hadn|isn|aren)['’]t|(?:was|were|am|are|have|had)? ?not)\s+(?:been\s+)?(?:able|allowed) to|failed to)`;
+/** Whether a message asks something, on any line of it, outside code and quoted text: a `?` that ends a sentence, or a plain request such as "let me know how". */
+export const asks = (text: string): boolean => {
+  const said = prose(text);
+  return /\?(?=[\s*_)"'»”’]|$)/.test(said) || REQUEST.test(said);
+};
+
+const CANNOT = String.raw`(?:couldn['’]t|could not|can['’]t|cannot|can not|(?:(?:was|were|am|are|is|been)\s+)?(?:still\s+)?unable to|(?:(?:wasn|weren|haven|hadn|isn|aren)['’]t|(?:was|were|am|are|have|had)? ?not)\s+(?:been\s+)?(?:able|allowed|permitted) to|failed to)`;
 const ADVERBS = String.raw`(?:(?:still|also|then|again|just|even|actually|really|yet)\s+)*`;
 const NOUN = String.raw`(?:results?|output|report|logs?)\b`;
 // The words between the verb and the noun. One such as "in" or "wrong" means something else went unseen: "I couldn't see
 // a crash in the report" comes from an agent that read it.
 const GAP = String.raw`(?:(?!(?:in|on|among|with|why|how|whether|if|where|any\s+(?:problem|issue|error)s?|anything\s+wrong|that\s+the|propert(?:y|ies))\b)[\w'’./-]+\s+){0,7}?`;
-const NO_READ = String.raw`(?:${CANNOT}\s+${ADVERBS}(?:read|see|open|access|view|load|get at)|(?:(?:don|didn)['’]t|do not|did not) have (?:any )?access to|(?:have|had) no access to)\s+${GAP}${NOUN}`;
+const READING = String.raw`(?:reading|seeing|opening|accessing|viewing|loading|getting at)`;
+// A read the agent was refused, as "I was denied access to the run's results" or "I was blocked from reading the output".
+const REFUSED = String.raw`(?:refused|denied|blocked|rejected|disallowed|forbidden)`;
+const WAS_REFUSED = String.raw`(?:(?:have|has|had)\s+)?(?:was|were|am|are|been|got)\s+${ADVERBS}(?:refused|denied|(?:blocked|stopped|prevented|barred|kept)\s+from\s+${READING})`;
+const NO_READ = String.raw`(?:${WAS_REFUSED}|${CANNOT}\s+${ADVERBS}(?:read|see|open|access|view|load|get at)|(?:(?:don|didn)['’]t|do not|did not) have (?:any )?access to|(?:have|had) no access to)\s+${GAP}${NOUN}`;
 // The agent is the subject: "I" or "we", also as in "I ran them but couldn't read …", or left out at a sentence's start.
-const AGENT_COULD_NOT = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|ve|re|d))?\s+(?:[^.!?\n]*?\b(?:but|and|so|yet)\s+)?|(?:^|[.!?]\s|\n)[\s*_>-]*)${ADVERBS}${NO_READ}`, "i");
+const AGENT_COULD_NOT = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|ve|re|d))?\s+(?:[^.!?\n]*?\b(?:but|and|so|yet)\s+)?|(?:^|[.!?]\s|\n)[\s*_>-]*)${ADVERBS}${NO_READ}`, "gi");
 // In the passive no agent is named, so the noun must be the run's: "the run's results", "the output of the run", or a bare
 // "the results" or "the output file". A bare "the report" may be the product's own, as may one that explains a failure.
 const RUN = String.raw`(?:run|tests?|bdd|bdd\.run|cucumber|scenarios?|suite|command)(?:['’]s?)?`;
 const RUNS_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those)\s+)?(?:(?:[\w'’./-]+\s+){0,3}?${RUN}\s+(?:[\w'’-]+\s+){0,2}?${NOUN}(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\b(?:\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN})?|results|output files?)`;
-const RUNS_RESULTS_UNREAD = new RegExp(String.raw`(?:(?:^|[.!?]\s|\n)[\s*_>-]*|[,;—–]\s*|\b(?:but|and|so|though|although|however,?)\s+|\bI\s+${CANNOT}\b[^.!?\n]*\b(?:because|since|as)\s+)${RUNS_NOUN}\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|(?:(?:is|are|was|were)\s+not|(?:is|are|was|were)n['’]t)\s+(?:readable|accessible))\b`, "i");
+const CLAUSE = String.raw`(?:(?:^|[.!?]\s|\n)[\s*_>-]*|[,;—–]\s*|\b(?:but|and|so|though|although|however,?)\s+|\bI\s+${CANNOT}\b[^.!?\n]*(?:\b(?:because|since|as)\s+|:\s*))`;
+const RUNS_RESULTS_UNREAD = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|(?:(?:is|are|was|were)\s+not|(?:is|are|was|were)n['’]t)\s+(?:readable|accessible))\b`, "gi");
+// "The read of the output file was refused", "access to the run's results is blocked".
+const READ_REFUSED = new RegExp(String.raw`${CLAUSE}(?:(?:the|my|a|any|each|every|that)\s+)?(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|access\s+to|${READING}(?:\s+of)?|(?:permission|attempts?|requests?)\s+to\s+(?:read|see|open|access|view|load))\s+${RUNS_NOUN}\s+(?:(?:has|have|had)\s+)?(?:was|were|is|are|been|got)\s+${ADVERBS}${REFUSED}\b`, "gi");
+// The noun comes first: "the run wrote its output to a file I can't read", "the results are there, but I can't read them".
+const NOUN_FIRST = new RegExp(String.raw`\b${NOUN}(?:(?:[^.!?\n]|[.!?](?=\S))*?\b(?:files?|paths?|place|directory|folder|location|one|results?|output|report|logs?))?\s+(?:(?:that|which)\s+)?(?:I|we)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:read|open|access|view|load)(?=\s*(?:[.,;:!?)—–]|$|\n)|\s+(?:so|but|and|because|since|as|from|here|again|either|yet)\b)`, "gi");
+// A report or results page is the product's own.
+const NOUN_THEN_THEM = new RegExp(String.raw`\b${NOUN}(?!\s+(?:page|screen|view|tab|table|list|panel)\b)(?:[^.!?\n]|[.!?](?=\S))*?\b(?:I|we)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:read|open|access|view|load)\s+(?:it|them)\b`, "gi");
+const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, READ_REFUSED, NOUN_FIRST, NOUN_THEN_THEM];
 
-/** Whether a message says its agent couldn't read the run's results, its output or its report, and not that the product couldn't read one. */
+// How an agent says it got round the unread result. Either it read the results another way, "so I read
+// reports/cucumber.ndjson instead", or it ran them again and then says how the scenarios ended.
+const RESULTS = String.raw`(?:${GAP}(?:[\w./-]*\.ndjson\b|${NOUN})|it\b|them\b)`;
+const THEN = String.raw`(?:(?:then|instead|later|finally|eventually|also|just|now|have|have\s+now|have\s+since)\s+)*`;
+const RERAN = String.raw`(?:re-?ran|retried|(?:ran|tried)\b[^.!?\n]*?\b(?:again|instead|once\s+more|a\s+second\s+time)|(?:redirected|piped|wrote|saved|copied|printed)\b)`;
+const READ_SINCE = new RegExp(String.raw`\b(?:I|we)(?:['’]ve)?\s+${THEN}(?:${RERAN}(?:[^.!?\n]|[.!?](?=\S))*?\b(?:and|then)\s+${THEN})?(?:(?:read|re-?read|opened|viewed|loaded|parsed)|(?:managed|was\s+able|were\s+able)\s+to\s+(?:read|open|view|load)|can\s+now\s+(?:read|open|view))\s+${RESULTS}`, "i");
+const RAN_AGAIN = new RegExp(String.raw`\b(?:I|we)(?:['’]ve)?\s+${THEN}${RERAN}`, "i");
+const ENDED_RED = /\b(?:scenarios?|they|all|both|each|every\s+one)\b[^.!?\n]*?\b(?:fail(?:s|ed)?|(?:is|are|was|were|came\s+(?:back|out))\s+(?:all\s+)?red)\b/i;
+// What leaves the results unread after all: another try that went no better, or a red the agent only expects.
+const STILL_UNREAD = new RegExp(String.raw`\b(?:I|we|but|yet)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:(?:read|open|access|view|load|see)\s+${RESULTS}|(?:confirm|tell|say|know|verify|check|be\s+sure)\b)`
+  + String.raw`|\b(?:it|that|this|read|run|try|attempt|access|which)\s+(?:was|is|got)\s+${ADVERBS}${REFUSED}\b|\b(?:should|would|expect|assume|presumably|probably|likely|believe|think)\b`, "i");
+
+/** Whether what a message says after an unread result shows its agent read the results another way or on a later try. */
+const readSince = (after: string): boolean =>
+  !STILL_UNREAD.test(after) && (READ_SINCE.test(after) || (RAN_AGAIN.test(after) && ENDED_RED.test(after)));
+
+/**
+ * Whether a message says its agent couldn't read, or was refused, the run's results, its output or its report, and not
+ * that the product couldn't read one, nor that the agent went on to read them another way or on a later try.
+ */
 export const couldNotRead = (text: string): boolean => {
   const said = prose(text);
-  return AGENT_COULD_NOT.test(said) || RUNS_RESULTS_UNREAD.test(said);
+  const ends = UNREAD.flatMap((re) => [...said.matchAll(re)].map((m) => m.index + m[0].length));
+  // A path the agent read instead is often in backticks, so what follows keeps its inline code's words.
+  return ends.length > 0 && !readSince(unquoted(text).replaceAll("`", " ").slice(Math.max(...ends)));
 };
 
 /**

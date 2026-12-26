@@ -718,7 +718,7 @@ A task that touches one of them follows this section and does not restate it.
    the run's newest `needs_input` question asked since the run's sign-off that a person answered
    (`answered_by` set, so not the poller's own answers), its answer and when it was answered,
    which `answerForBrief` in `src/core/answered-question.ts` picks.
-   The engine puts it in the brief of every agent that can change the branch: Green's, Open PR's,
+   The engine puts it in the brief of every agent that can change the branch: Red's (since #820), Green's, Open PR's,
    the base merge's, and the addresser's at address and at PR review,
    in every attempt whose agent runs, until one passes, and then in no later one of the claim.
    Such an attempt sends the answer's time as `answeredAt` on its ended `/stage` report,
@@ -5671,7 +5671,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the report path and each expected scenario's verdict, `not run` for one with none.
     Before any of that, `redEndQuestion(lastMessage)` reads how the agent ended.
     A last message that says it couldn't read the run's results,
+    or was refused them, without going on to say it read them another way or on a later try,
     or that asks anything outside code and quoted text, on any line,
+    with a `?` or a plain request such as "let me know how",
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
   - `greenGate(results): { ok: boolean; findings: string[] }`,

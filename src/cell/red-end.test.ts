@@ -67,6 +67,72 @@ test("a red failure in which the product can't read a result, output or report a
   ]) assert.equal(redEndQuestion(said), null, said);
 });
 
+test("an agent that got round an unread result and read it asks nothing", () => {
+  for (const said of [
+    "I couldn't read the output of `npm run bdd`, so I read reports/cucumber.ndjson instead: every scenario is red.",
+    "I couldn't read the output of `npm run bdd`, so I read `reports/cucumber.ndjson` instead: every scenario is red.",
+    "At first I couldn't read the output file, so I ran it again into the workspace. All three scenarios fail on their Then.",
+    "The read of the output file was refused, so I ran it again into the workspace and read it there. All three fail on their Then.",
+    "I was denied access to the output file. I then read the report, and every scenario fails because the page can't open it.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+});
+
+test("another way that didn't get the agent the results still leaves them unread", () => {
+  for (const said of [
+    "I couldn't read the output file, so I ran it again and still couldn't read it. All three scenarios fail, I believe.",
+    "I couldn't read the output file, so I ran it again, but the read was refused.",
+    "I couldn't read the output file. I ran it again, so all three scenarios should fail on their Then.",
+    "I couldn't read the output file, so I read the step definitions instead. All three scenarios fail on their Then.",
+    "I couldn't read the output file. If you allow it, I can read the output and confirm the scenarios fail.",
+    "I couldn't read the output file. Open it and read it to see that the scenarios fail.",
+    "I couldn't read the output, so I read the report instead. Then I couldn't open the run's logs.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
+test("a refused, denied or blocked read of the run's results is told, and so is one whose noun comes first", () => {
+  for (const said of [
+    "The read of the output file was refused, so I can't confirm the scenarios fail.",
+    "I was denied access to the run's results.",
+    "I've been refused access to the run's output.",
+    "I was blocked from reading the output file.",
+    "Access to the run's results was blocked.",
+    "Steps are written, but reading the output file was denied.",
+    "I can't confirm the scenarios fail: the read of the output file was refused.",
+    "The run wrote its output to a file I can't read, so I can't confirm the scenarios fail.",
+    "The run's results are in /tmp/run.txt, which is a file that I couldn't open.",
+    "The run's results are there, but I can't read them.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
+test("a read the product was refused asks nothing", () => {
+  for (const said of [
+    "The scenarios fail because the page was denied access to the report.",
+    "All three scenarios fail on their Then: access to the report was denied, as expected.",
+    "The report page shows the refund, and I can't access it without a stub, so all three fail.",
+    "The scenario fails because the export was blocked from reading the results.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+});
+
+test("a request to the owner in a plain sentence asks, outside code and quoted text", () => {
+  for (const said of [
+    "Let me know how you'd like to go on.",
+    "Please tell me how to go on.",
+    "Tell me whether to stub the totals service or leave it for Green.",
+    "The step definitions are written. Please let me know which one you want.",
+    "The totals service has no stub, so let me know whether to add one.",
+    "- **Tell me which** service to stub.",
+    "I need you to tell me how to go on.",
+    "Please advise.",
+  ]) assert.match(redEndQuestion(said) ?? "", /asked how to go on/, said);
+  for (const said of [
+    "The run's results tell me which scenarios fail: all three.",
+    "I added a step to confirm which total shows, and say what failed. All three are red.",
+    'The step "Tell me whether it shipped" fails on its Then.',
+    "The step `let me know how it went` fails on its Then.",
+    "All three scenarios fail on their Then. Let me know if anything needs changing.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });

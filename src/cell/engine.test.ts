@@ -2022,6 +2022,16 @@ describe("runCell", () => {
   // #1102: Open PR and the base merge can change the branch too, so each is briefed with an unused answer.
   const answeredCtx = { answered: { question: "Which total?", answer: "ANSWER-MARKER", at: "2026-12-20T12:30:00.000Z" } };
   const openPrWriter = (a: { stage: string; mode: string; agent?: string; prompt: string }) => a.stage === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done");
+  test("a claim resumed at Red after an answer briefs Red's agent with it, and Red's pass uses it (#820)", async () => {
+    const h = harness({ nextStage: "red", ctx: answeredCtx });
+    await h.run();
+    const reds = h.agentCalls.filter((a) => a.stage === "red");
+    assert.ok(reds.length >= 1, "red's agent ran");
+    assert.ok(reds[0]!.prompt.includes("Which total?") && reds[0]!.prompt.includes("ANSWER-MARKER"), "red's brief holds the question and the answer");
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "red" && c.body.status === "passed" && c.body.answeredAt), "the passed attempt names the answer");
+    assert.ok(!h.agentCalls.some((a) => a.stage !== "red" && a.prompt.includes("ANSWER-MARKER")), "no agent after the pass is briefed with it");
+  });
+
   test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
     const h = harness({ nextStage: "open-pr", ctx: answeredCtx });
     await h.run();

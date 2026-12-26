@@ -1837,11 +1837,14 @@ A task that touches one of them follows this section and does not restate it.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
     - **A rate-limited push waits for the reset (#1320).**
-      `push` in `src/cell/engine.ts` catches the first `RateLimitedCall` from `git.push` and calls `waitForReset`, which sleeps on the cell's clock until the refusal's `resetAt`, or `RESET_WAIT_CAP_MS` (an hour) from then if that comes first, at most `RENEW_MS` (a minute) at a time.
-      After each sleep it calls `lease` and sends the attempt's `started` report again, as the meter's progress reports do, so the lease is renewed and the stall check reads progress.
-      A `stop` answer, or the renewal loop's abort with a `Stop`, throws `StoppedWaiting`, which `finish` takes before any other stop: the attempt ends `stopped` with nothing pushed, not through `wrapUp`.
+      `afterReset` in `src/cell/engine.ts` catches a push's first `RateLimitedCall` and calls `waitForReset`, which sleeps on the cell's clock until the refusal's `resetAt`, or `RESET_WAIT_CAP_MS` (an hour) from then if that comes first, at most `RENEW_MS` (a minute) at a time.
+      `push` uses it, and so does `pushWorkInProgress` for Green's work before the base question.
+      After each sleep it calls `lease` and sends the attempt's `started` report again, as the meter's progress reports do, so the lease is renewed and the stall check reads progress. A report that fails is logged, and the wait goes on.
+      A `stop` answer, the renewal loop's abort with a `Stop`, or a stop the `guard` after the wait finds throws `StoppedWaiting`, which `finish` takes before any other stop: the attempt ends `stopped` with nothing pushed, not through `wrapUp`.
+      Its message starts with `PUSH_WAIT_STOPPED` from `src/core/push-wait.ts`, and `resumable` in `src/control/cell-api.ts` turns down an attempt with that message, so the next claim starts the stage afresh.
       A lost lease throws `LeaseLost`, which pushes nothing either.
-      After the wait `push` checks the lease with `guard` and runs `git.push` once more; a second `RateLimitedCall` goes through to `finish` as #1167 has it.
+      After the wait `afterReset` checks the lease with `guard` and pushes once more; a second `RateLimitedCall` goes through to `finish` as #1167 has it.
+      A `StoppedWaiting` or `RateLimitedCall` thrown inside `finish`, as by a feature change's push, goes back to `finish` once, so the attempt still ends stopped.
       The worker prints the line in `src/worker/start-lines/1320.ts` as it starts.
     - **Cells pace their GitHub calls through the one tracker (#1166).**
       `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/rate-limit.ts`.

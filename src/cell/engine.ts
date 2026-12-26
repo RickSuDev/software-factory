@@ -1744,11 +1744,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     pushedTip = head;
     return head;
   };
-  // #1320: waits on the cell's clock until the reset `e` names, or RESET_WAIT_CAP_MS from now if that comes first. Each
-  // minute it renews the lease and reports the attempt's progress, so the lease never runs out and the stall check
-  // doesn't fail the attempt. It asks for no token meanwhile. A stop ends the wait at once with StoppedWaiting, and a
-  // lost lease with LeaseLost, so nothing is pushed.
-  // `onWait` runs as the wait begins, so a caller can tell an error from after the wait from one before it.
+  // #1320: makes a push, and when it's still refused for GitHub's rate limit after its tries, waits for the reset, checks
+  // the lease and makes it once more. `onWait` runs as the wait begins, so a caller can tell an error from after the wait
+  // from one before it.
   const afterReset = (once: () => Promise<void>, onWait?: () => void): Promise<void> => once().catch(async (e: unknown) => {
     if (!(e instanceof RateLimitedCall)) throw e;
     onWait?.();
@@ -1757,6 +1755,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await guard().catch((x: unknown) => { throw x instanceof Stop ? new StoppedWaiting(PUSH_WAIT_STOPPED) : x; });
     await once();
   });
+  // #1320: waits on the cell's clock until the reset `e` names, or RESET_WAIT_CAP_MS from now if that comes first. Each
+  // minute it renews the lease and reports the attempt's progress, so the lease never runs out and the stall check
+  // doesn't fail the attempt. It asks for no token meanwhile. A stop ends the wait at once with StoppedWaiting, and a
+  // lost lease with LeaseLost, so nothing is pushed.
   const waitForReset = async (e: RateLimitedCall): Promise<void> => {
     const until = Math.min(e.resetAt.getTime(), d.now().getTime() + RESET_WAIT_CAP_MS);
     console.error(`cell: a push was refused because ${e.what} reached GitHub's rate limit, which resets at ${e.resetAt.toISOString()}; waiting until ${new Date(until).toISOString()} to push the same commit again (#1320)`);

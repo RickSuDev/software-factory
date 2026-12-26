@@ -166,7 +166,9 @@ When(/^the command's time limit passes once (?:both|all of them) are running$/, 
     const file = join(c.command!.cwd, name);
     await waitFor(`the ${name} has written its pid`, () => pidIn(file) !== undefined);
     const pid = pidIn(file)!;
-    c.procs.push({ name, pid, started: startTime(pid) });
+    const started = startTime(pid);
+    assert.ok(started, `the ${name} (${pid}) ended before the time limit passed: it has no start time to read`);
+    c.procs.push({ name, pid, started });
   }
   for (const p of c.procs) assert.ok(alive(p), `the ${p.name} (${p.pid}) ended before the time limit passed`);
   passLimit();

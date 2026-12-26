@@ -116,6 +116,11 @@ export type StageReport = {
    */
   supersededBy?: string;
   /**
+   * #701: why a stopped attempt ended its claim, "CI pending" on one with `ciPending`: open-pr's check before its
+   * session found CI queued or in progress, its session's CI status tool answered pending, or a stage's CI read did.
+   */
+  reason?: string;
+  /**
    * PBI 515: set on a stopped attempt that ends its claim because CI on the commit it pushed is still running: that
    * commit, and when the stage began waiting on it. The report ends the claim without charging the attempt, and the
    * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,
@@ -123,11 +128,12 @@ export type StageReport = {
    * PBI 853: `capMinutes` is the `ci_pending_minutes` the cell waited under, from the run's pinned config, which the
    * scheduler then holds the item by, so both sides use one cap.
    * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
+   * #701: `sessionAgain` marks open-pr's stop before its summary was done, so the next claim runs its session again.
    * #1040: `cancelledAt` is set when a person cancelled the run on `sha` while the branch still pointed at it: when it was
    * cancelled, an ISO time, so the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed,
    * or the hour from the earlier of `since` and this has passed.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun };
+  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true };
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
@@ -167,9 +173,10 @@ export type TransitionBody = {
    * `pendingCi` (#941) marks the pending-CI question of PBI 234: the stage that waited, the commit CI stayed pending on,
    * and for address the threads its wait names as `fixed` and `seen` (#808). The first claim after the question is
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
+   * #701: `sessionAgain` marks a question open-pr asked before its summary was done, so that claim runs its session.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];
@@ -194,15 +201,17 @@ export type CellApi = {
   transition(b: TransitionBody): Promise<void>;
   policyResults(b: PolicyResults): Promise<void>;
   pr(b: { prNumber: number; prUrl: string }): Promise<void>;
-  checks(sha: string): Promise<CheckAnswer>;
+  /** #701: `once` tries the read a single time, for the CI status tool, which answers at once: a failed read is its error. */
+  checks(sha: string, opts?: { once?: boolean }): Promise<CheckAnswer>;
   /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending past the repo's `ci_pending_minutes`. */
   pendingChecks?(sha: string): Promise<string[]>;
   /**
    * The checks CI named on one of the run's own commits, or null when none has reported there (PBI 229). A cell API
    * without it judges every dod.md line by its command or the judge, as before. With `on: "base"` it reads a commit on
-   * the base branch instead, as PBI 292 does to tell a CI failure the base shares from the item's own.
+   * the base branch instead, as PBI 292 does to tell a CI failure the base shares from the item's own. `once` is as
+   * for `checks` (#701).
    */
-  ciChecks?(sha: string, on?: "base"): Promise<CiCheck[] | null>;
+  ciChecks?(sha: string, on?: "base", opts?: { once?: boolean }): Promise<CiCheck[] | null>;
   /**
    * PBI 233: asks the repo host to re-run the named checks that failed on `sha`, one of the run's own commits. It
    * rejects when the repo host re-ran none of them. When it re-ran some, it answers which, and which it refused and
@@ -350,8 +359,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       return a?.hold ?? null;
     },
     reportRateLimit: async (answer) => void (await call("POST", "/rate-limit", answer)),
-    checks: async (sha) => {
-      const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`);
+    checks: async (sha, opts) => {
+      const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`, undefined, opts);
       return { status: a.status, failedChecks: Array.isArray(a.failedChecks) ? a.failedChecks : [] };
     },
     pendingChecks: async (sha) => (await call("GET", `/pending-checks?sha=${encodeURIComponent(sha)}`)).checks,
@@ -365,7 +374,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       const a = await call("POST", "/flaky", { sha, reruns: reruns.map((r) => ({ check: r.check, firstRunUrl: r.firstRunUrl, tests: r.tests })) });
       return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
-    ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
+    ciChecks: async (sha, on, opts) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`, undefined, opts)).checks,
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });
       const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });

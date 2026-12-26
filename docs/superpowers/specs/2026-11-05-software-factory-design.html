@@ -3101,6 +3101,24 @@ stateDiagram-v2
 
       and the freed WIP slot starts the next item.
 
+      Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
+
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
+
+      CI on the head that has finished starts the agent as before.
+
+      The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
+
+      An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
+
+      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+
+      So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
+
+      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again, unless a <code>dod.md</code> line names a <code>ci:</code> check, when Open PR's agent runs again (PBI 807).
+
+      At Open PR, a check that failed while another still runs counts as CI still running, in the read before its agent runs and in the agent's own reads.
+
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.

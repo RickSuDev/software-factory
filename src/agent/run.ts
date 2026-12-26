@@ -30,6 +30,12 @@ export type AgentResult = {
    * turn had ended, so the call returned without waiting on it. Absent when it stopped none.
    */
   stoppedTasks?: string[];
+  /**
+   * #1247: the command of each background command the cell stopped BACKGROUND_WAIT_MS after the agent's turn ended
+   * when the call then ended the agent's process, as when a stop failed or didn't settle, so the agent may not have
+   * heard of it. The cell tells it with BACKGROUND_STOPPED as it resumes the session. Absent when there is none.
+   */
+  backgroundStopped?: string[];
 };
 
 /** PBI 545: one tool call the agent was denied, by its tool and the input it gave. */
@@ -663,8 +669,9 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
   const close = () => input?.close();
   // #1247: a call that isn't interrupted waits on the background commands its agent left once its turn ended, for up to
   // BACKGROUND_WAIT_MS, and tells the cell meanwhile that it waits.
+  const unheard: string[] = [];
   const waited = waitOnBackground(ending, q as TaskControls, a, input ? input.send : null,
-    () => endAgent(spawned, (q as TaskControls).close?.bind(q), limits).then(() => {}));
+    () => endAgent(spawned, (q as TaskControls).close?.bind(q), limits).then(() => {}), limits, unheard);
   const msgs = input ? watched(waited, (m) => { if (done(m)) close(); }, close) : waited;
   const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
   // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
@@ -674,7 +681,8 @@ export async function runAgent(a: AgentArgs, send: Send = query, limits: Interru
     r.ok = false;
     r.text = `the cell interrupted the call, and ended its agent when its turn hadn't ended ${limits.turnMs / 1000} s later`;
   }
-  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}) };
+  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}),
+    ...(unheard.length ? { backgroundStopped: unheard } : {}) };
 }
 
 /** #1173's live evidence: the worker prints it as it starts, since a call the cell interrupts past a left task is rare. */
@@ -701,12 +709,15 @@ type Interrupted = {
  * wait starts and every WAIT_BEAT_MS of either. A background command still running BACKGROUND_WAIT_MS after the turn
  * ended is stopped: the agent first hears which commands the cell stopped and that its stage goes on, through `send`,
  * which starts its next turn in the same session, and then each is stopped with `stopTask`, so the call returns once
- * that turn ends. A stop that fails, or a session the message can't reach, ends the agent's process instead (`end`).
+ * that turn ends. A stop that fails or doesn't settle within `limits.stopMs`, a stopped command still running
+ * `limits.stopMs` after its stop, or a session the message can't reach, ends the agent's process instead (`end`), and
+ * the commands it named go into `unheard`, so the cell tells the agent as it resumes the session. Once the commands are
+ * stopped the call no longer tells `onWaiting` of the background wait, so its reports keep to the 30 minutes.
  * The 30 minutes count again from the end of each later turn. A call the cell has interrupted is left to
  * untilInterruptedTurnEnds, which stops its commands at once.
  */
 async function* waitOnBackground(msgs: AsyncIterable<SDKMessage>, q: TaskControls, a: AgentArgs, send: ((text: string) => boolean) | null,
-  end: () => Promise<void>): AsyncGenerator<SDKMessage> {
+  end: () => Promise<void>, limits: InterruptLimits, unheard: string[]): AsyncGenerator<SDKMessage> {
   const sleep = a.sleep ?? ((ms: number) => new Promise<void>((res) => { setTimeout(res, ms).unref(); }));
   const it = msgs[Symbol.asyncIterator]();
   // The command of each Bash tool call by its id, and of each task by its id; the background tasks running; the tool
@@ -722,18 +733,31 @@ async function* waitOnBackground(msgs: AsyncIterable<SDKMessage>, q: TaskControl
   let waitedMs = 0;
   let stopped = false;
   let pending: Promise<IteratorResult<SDKMessage>> | null = null;
+  // The tasks the cell stopped, and when the time for their notifications runs out; whether the process was ended.
+  let stoppedIds: string[] = [];
+  let late: Promise<"late"> | null = null;
+  let ended = false;
   const nextBeat = () => sleep(WAIT_BEAT_MS).then(() => "beat" as const);
+  const endNow = async (named: string[]) => {
+    ended = true;
+    late = null;
+    for (const n of named) if (!unheard.includes(n)) unheard.push(n);
+    await end();
+  };
   const stopLeft = async () => {
     stopped = true;
     const left = [...running];
+    stoppedIds = left;
     const named = left.map((id) => taskCommands.get(id) ?? id);
     console.error(`stopping the background ${named.length === 1 ? "command" : "commands"} still running ${BACKGROUND_WAIT_MS / 60_000} minutes after the agent's turn ended: ${named.join(", ")}`);
     const told = send?.(BACKGROUND_STOPPED(named)) ?? false;
-    const ok = await Promise.all(left.map((id) => q.stopTask ? q.stopTask(id).then(() => true, (e) => {
+    const stops = Promise.all(left.map((id) => q.stopTask ? q.stopTask(id).then(() => true, (e) => {
       console.error(`stopping the background task ${id} failed:`, e);
       return false;
     }) : Promise.resolve(false)));
-    if (!told || ok.includes(false)) await end();
+    const ok = await Promise.race([stops, sleep(limits.stopMs).then(() => [false])]);
+    if (!told || ok.includes(false)) { await endNow(named); return; }
+    late = sleep(limits.stopMs).then(() => "late" as const);
   };
   try {
     for (;;) {
@@ -744,11 +768,21 @@ async function* waitOnBackground(msgs: AsyncIterable<SDKMessage>, q: TaskControl
         if (now === "background") { waitedMs = 0; stopped = false; a.onWaiting?.(); }
       }
       pending ??= it.next();
-      const next = await (beat ? Promise.race([pending, beat]) : pending);
+      const next = await Promise.race<IteratorResult<SDKMessage> | "beat" | "late">([pending, ...(beat ? [beat] : []), ...(late ? [late] : [])]);
+      if (next === "late") {
+        late = null;
+        const still = stoppedIds.filter((id) => running.has(id));
+        if (still.length && !ended) {
+          console.error(`the background ${still.length === 1 ? "command" : "commands"} the cell stopped still ran ${limits.stopMs / 1000} s later, so the cell ends the agent's process`);
+          await endNow(still.map((id) => taskCommands.get(id) ?? id));
+        }
+        continue;
+      }
       if (next === "beat") {
         beat = nextBeat();
+        if (waitingOn === "background" && stopped) continue;
         a.onWaiting?.();
-        if (waitingOn === "background" && !stopped && (waitedMs += WAIT_BEAT_MS) >= BACKGROUND_WAIT_MS) await stopLeft();
+        if (waitingOn === "background" && !ended && (waitedMs += WAIT_BEAT_MS) >= BACKGROUND_WAIT_MS) await stopLeft();
         continue;
       }
       pending = null;

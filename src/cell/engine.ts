@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
-import { backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type DeniedCall } from "../agent/run.ts";
+import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type DeniedCall } from "../agent/run.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -1573,7 +1573,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 739: the attempt's progress goes to the cell API as its `started` report again, which the cell API reads as
   // progress, so the stall check never fails an attempt whose agent is writing.
   let startedReport: StageReport | null = null;
-  const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api, async (s) => {
+  // #1247: a call waits on its agent's background commands on the cell's clock, so the 30 minutes run on it too.
+  const meter = stageMeter((a) => { assertNamed(a); return d.agent({ sleep: graceSleep, ...a }); }, api, async (s) => {
     if (startedReport && current && current.stageId === s.stageId && current.attempt === s.attempt) await api.stage(startedReport);
   }, () => d.now().getTime());
   // #1166: a GitHub call the cell makes may wait out a rate-limit hold, a write however long it lasts, so each one is the
@@ -1864,13 +1865,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw e;
       }
       denied.push(...tookOver(r.deniedTools));
-      if (!runs.length) return { ...r, deniedTools: denied };
+      // #1247: background commands the cell stopped 30 minutes after the agent's turn ended, when the call then ended the
+      // agent's process, so it may not have heard: it hears now, as the session resumes, and the stage goes on.
+      const unheard = r.backgroundStopped?.length ? [BACKGROUND_STOPPED(r.backgroundStopped)] : [];
+      if (!runs.length && !unheard.length) return { ...r, deniedTools: denied };
       // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
       // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
       const interrupted = interrupt.signal.aborted && !r.ok;
       // #1173: it also hears which background commands it left running the cell stopped, so its call could return.
       const stopped = r.stoppedTasks?.length ? [stoppedTasksNote(r.stoppedTasks)] : [];
-      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...stopped, ...await Promise.all(runs)].join("\n\n");
+      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...stopped, ...unheard, ...await Promise.all(runs)].join("\n\n");
       // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
       settle(r);
       session = r.sessionId ?? session;

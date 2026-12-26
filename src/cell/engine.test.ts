@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { BACKGROUND_STOPPED } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
@@ -5338,6 +5339,20 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.ok(next.prompt.startsWith(`${interruptedNote(1)}\n\n${stoppedTasksNote(["tail -f test.log", "while true; do sleep 10; done"])}\n\n`), next.prompt);
     assert.equal(next.resume, "s-green");
     assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("a call whose agent's process the cell ended past a background command it stopped resumes the session naming it, and the stage goes on (#1247)", async () => {
+    let first = true;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !first) return;
+      first = false;
+      return { ok: true, text: "I'll wait for the build.", sessionId: "s-green", backgroundStopped: ["tail -f build.log"] };
+    } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.equal(next.prompt, BACKGROUND_STOPPED(["tail -f build.log"]));
+    assert.equal(next.resume, "s-green");
   });
 
   test("stoppedTasksNote says the cell stopped each command, in one paragraph (#1173)", () => {

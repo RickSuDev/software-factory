@@ -159,3 +159,40 @@ test("a call waiting on an open tool call tells the cell every WAIT_BEAT_MS, and
   release();
   assert.equal((await call).text, "done");
 });
+
+/**
+ * A first turn that starts `tail -f build.log` in the background and ends, then a session that stays open until `close`,
+ * with `stopTask` as given. What the agent hears in its input goes into `heard`.
+ */
+function stuck(stopTask: (id: string) => Promise<void>, heard: string[]): Send {
+  return ({ prompt }) => {
+    let end = () => {};
+    void (async () => { for await (const m of prompt as AsyncIterable<{ message: { content: string } }>) heard.push(m.message.content); })();
+    return Object.assign((async function* () {
+      yield bash("t1", "tail -f build.log");
+      yield sys("task_started", { task_id: "b1", tool_use_id: "t1", description: "d", is_backgrounded: true });
+      yield result("I'll wait for the build.");
+      await new Promise<void>((res) => { end = res; });
+    })(), { stopTask, close: () => end() }) as never;
+  };
+}
+
+for (const [how, stopTask] of [
+  ["rejects", () => Promise.reject(new Error("stop failed"))],
+  ["is answered but no notification comes", () => Promise.resolve()],
+  ["never settles", () => new Promise<void>(() => {})],
+] as const) {
+  test(`a stop that ${how} ends the agent's process, and the call returns naming the command as stopped, with no report after the 30 minutes`, async () => {
+    const c = clock();
+    const heard: string[] = [];
+    let beats = 0;
+    let r = null as Awaited<ReturnType<typeof runAgent>> | null;
+    void runAgent({ ...base, sleep: c.sleep, onWaiting: () => { beats++; } }, stuck(stopTask, heard)).then((x) => { r = x; });
+    await c.advance(BACKGROUND_WAIT_MS);
+    const at30 = beats;
+    await c.advance(60 * WAIT_BEAT_MS);
+    assert.ok(r, "the call returned");
+    assert.deepEqual(r!.backgroundStopped, ["tail -f build.log"]);
+    assert.equal(beats, at30, "no progress report once the cell has stopped the command");
+  });
+}

@@ -450,7 +450,8 @@ function agent(x: Ctx, c: CellCtx, m: RunCtx) {
       void (first ? playFirst(x, c, q, options) : playNext(x, q)).catch((e) => q.end(e instanceof Error ? e : new Error(String(e))));
       return q;
     };
-    const out = await runAgent({ ...a, sleep: a.sleep ?? ((t: number) => x.clock.sleep(t)) }, send as any);
+    // The call gets only what the engine passes, so the scenarios show the engine gives it the cell's clock.
+    const out = await runAgent(a, send as any);
     call.returnedAt = x.clock.now;
     call.returnSeq = tick(x);
     call.returned = out;
@@ -545,7 +546,11 @@ async function run(world: object): Promise<void> {
       const now = `${x.clock.stir}/${c.agentCalls.length}/${ioRuns}`;
       if (now !== sig) { sig = now; workedAt = quietSince = Date.now(); continue; }
       if (c.calls.length !== apiCalls || x.clock.busy > 0 || inFlight.size > 0) { apiCalls = c.calls.length; quietSince = Date.now(); }
-      else if (Date.now() - quietSince >= QUIET_MS && x.clock.next()) continue;
+      else if (Date.now() - quietSince >= QUIET_MS) {
+        if (x.clock.next()) continue;
+        // An agent silent by design, with nothing in flight and no timer left, ends the run without waiting out IDLE_MS.
+        if (x.silentMs !== null && x.clock.now >= greenStartClock(c) + x.silentMs) break;
+      }
       if (Date.now() - workedAt >= IDLE_MS) break;
     }
   } finally {

@@ -23,6 +23,7 @@ import { App } from "@octokit/app";
 import { Octokit } from "@octokit/core";
 import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
 import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
+import type { GitHubRequestCounts } from "./request-counts.ts";
 import { RateLimitedCall, Stop } from "../../cell/retry.ts";
 import { LeaseLost } from "../../cell/api-client.ts";
 
@@ -138,6 +139,8 @@ export class GitHubRateLimits {
   readonly now: () => Date;
   readonly log: (line: string) => void;
   readonly sleep: (ms: number) => Promise<void>;
+  /** #1318: where this process counts its GitHub requests by route, or null when it doesn't. */
+  readonly counts: GitHubRequestCounts | null;
   private readonly budgets = new Map<string, Budget>();
   /** The end of the last hold logged for each installation, so each hold is logged once. */
   private readonly logged = new Map<string, number>();
@@ -149,13 +152,15 @@ export class GitHubRateLimits {
 
   /**
    * `now` is the tracker's clock, the real one by default; `log` is where it says it holds an installation back; `sleep`
-   * is how `hold` waits; `store`, when set, shares each refusal's hold with the factory's other processes.
+   * is how `hold` waits; `store`, when set, shares each refusal's hold with the factory's other processes; `counts`, when
+   * set, counts the requests githubOctokit sends on this tracker by route (#1318).
    */
-  constructor(opts: { now?: () => Date; log?: (line: string) => void; sleep?: (ms: number) => Promise<void>; store?: HoldStore } = {}) {
+  constructor(opts: { now?: () => Date; log?: (line: string) => void; sleep?: (ms: number) => Promise<void>; store?: HoldStore; counts?: GitHubRequestCounts } = {}) {
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((line) => console.log(line));
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.store = opts.store ?? null;
+    this.counts = opts.counts ?? null;
   }
 
   private budget(key: string): Budget {

@@ -129,6 +129,8 @@ export type WorkerDeps = {
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
   retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
+  /** #1019: where the scheduler files a flaky-test issue for a main check that failed and passed on its re-run. */
+  flakyTracker?: FlakyTracker;
   /**
    * #1137: the issue host the poller files flaky-test issues through, for a CI re-run it asked for on a PR in review or
    * on a merge check that passed. Unset, nothing is filed.
@@ -612,6 +614,7 @@ function jobs(
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
+        ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
         ...(d.setupCache ? { cacheVolumeFor: (repo: string) => d.setupCache!.volumeFor(repo) } : {}),
         ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation, boards: boardTokens } } : {}),
       });
@@ -811,7 +814,10 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // a request before then is still counted, since a count ends the hour under way itself.
   const stopCounting = counts.start();
   const started = startWorker({
-    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }),
+    // #1019: a main check that passes on its re-run files its tests as flaky through the same paced installation.
+    ...(installationId === null ? {} : { flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>) }),
+    launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.

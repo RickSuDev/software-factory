@@ -5,7 +5,7 @@ import { cellClient, rateLimited, type CellPacing } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -531,7 +531,8 @@ export function refusedReason(e: unknown, request: string): string {
  * every failed job of the run, which are the checks the cell names, since it names each check that failed. A check from
  * another app is re-requested from that app. Each re-run is asked for apart, so one refused leaves the others started;
  * the answer says which checks were re-run and which were refused, and it rejects only when none was re-run. A rate-limit
- * refusal (#826) is thrown as it is while nothing has been re-run, and after that is one more refused check.
+ * refusal (#826) is thrown as it is while nothing has been re-run, and after that is one more refused check. A check
+ * GitHub failed on, or its rate limit refused, carries `askAgain` (#1019), since GitHub never turned its re-run down.
  */
 async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, names: string[]): Promise<RerunAnswer> {
   // ponytail: one page of 100 check runs, as checksOn reads. GitHub refusing this read refuses every re-run, with its
@@ -548,7 +549,9 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   const missing = names.filter((n) => !failed.some((c) => c.name === n));
   if (missing.length) throw new Error(`no failed check named ${missing.join(", ")} on ${sha}`);
   const rerun = new Set<string>();
-  const refused = new Map<string, string>();
+  const refused = new Map<string, Omit<RefusedCheck, "check">>();
+  const refusal = (e: unknown, request: string): Omit<RefusedCheck, "check"> =>
+    ({ reason: refusedReason(e, request), ...(githubFailed(e) || rateLimited(e) ? { askAgain: true as const } : {}) });
   const byWorkflowRun = new Map<number, string[]>();
   for (const c of failed.filter((x) => names.includes(x.name))) {
     let request = JOB;
@@ -565,7 +568,7 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
       // #826: a rate-limit refusal is thrown only while nothing has been re-run, so a started re-run is never lost to
       // the caller; after one, the limited check counts as refused and the partial answer stands.
       if (rateLimited(e) && !rerun.size) throw e;
-      refused.set(c.name, refusedReason(e, request));
+      refused.set(c.name, refusal(e, request));
     }
   }
   for (const [runId, checks] of byWorkflowRun) {
@@ -574,12 +577,12 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
       for (const x of checks) rerun.add(x);
     } catch (e) {
       if (rateLimited(e) && !rerun.size) throw e;
-      for (const x of checks) refused.set(x, refusedReason(e, RERUN_FAILED_JOBS));
+      for (const x of checks) refused.set(x, refusal(e, RERUN_FAILED_JOBS));
     }
   }
   // A name two check runs share counts as re-run when either was.
   for (const x of rerun) refused.delete(x);
-  const answer = { rerun: [...rerun], refused: [...refused].map(([check, reason]) => ({ check, reason })) };
+  const answer = { rerun: [...rerun], refused: [...refused].map(([check, why]) => ({ check, ...why })) };
   if (!rerun.size) throw answer.refused.length ? new RerunRefused(answer.refused) : new Error(`nothing to re-run on ${sha}`);
   return answer;
 }

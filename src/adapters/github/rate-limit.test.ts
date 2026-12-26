@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { githubFailed } from "./errors.ts";
-import { boardKey, GitHubRateLimits, githubOctokit, holdOf, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, SHARED_REFRESH_MS, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
+import { boardKey, GitHubRateLimits, githubOctokit, holdOf, jwtApp, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, SHARED_REFRESH_MS, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
 
 const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
 const epoch = (d: Date) => String(Math.floor(d.getTime() / 1000));
@@ -327,4 +327,11 @@ test("#1166: a hold kept from another process holds background reads and the cel
   assert.equal(limits.limitReached("acme")?.until.toISOString(), at("14:25").toISOString());
   t.now = at("14:25");
   assert.equal(limits.limitReached("acme"), null);
+});
+
+test("#1168: the JWT-only App refuses to hand out an installation's client, which would keep to no hold", async () => {
+  const app = jwtApp("1", "not a key");
+  await assert.rejects(app.getInstallationOctokit(1), /only signs as the App itself/);
+  const Kit = (app.octokit as unknown as { constructor: new (o: unknown) => unknown }).constructor;
+  assert.throws(() => new Kit({ auth: { appId: "1", privateKey: "x", installationId: 1 } }), /only signs as the App itself/);
 });

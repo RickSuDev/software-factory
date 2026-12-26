@@ -1557,6 +1557,30 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.heldBodyFindings, held);
   });
 
+  test("context hands a claim what the factory last wrote the PR's description from (#1202)", async () => {
+    const cell = await claimed("open-pr");
+    const report = (stageId: string, attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId, attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const from = (summary: string) => ({ summary, tier: "Medium", reasons: ["small change"], selfReviewRounds: 1, scenarios: [["Orders are saved", "failed", "passed"]] });
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, undefined);
+    await report("open-pr", 1, "started");
+    assert.equal((await report("open-pr", 1, "passed", { prWrittenFrom: from("## Problem\n\nfirst") })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, from("## Problem\n\nfirst"));
+    // A later attempt that wrote no description leaves the one before it standing; one that wrote it takes over, failed or not.
+    await report("address", 1, "started");
+    await report("address", 1, "failed");
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, from("## Problem\n\nfirst"));
+    await report("address", 2, "started");
+    assert.equal((await report("address", 2, "failed", { prWrittenFrom: from("## Problem\n\nsecond") })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, from("## Problem\n\nsecond"));
+    await report("address", 3, "started");
+    assert.equal((await report("address", 3, "failed", { prWrittenFrom: { summary: 1 } })).status, 400);
+    // A person's summary keeps its mark across claims, so a later write keeps it too.
+    await report("address", 4, "started");
+    assert.equal((await report("address", 4, "failed", { prWrittenFrom: { ...from("## Problem\n\ntheirs"), byPerson: true } })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.prWrittenFrom, { ...from("## Problem\n\ntheirs"), byPerson: true });
+  });
+
   test("context hands a claim at open-pr green's carry when a pass back to green ended its claim at a failed attempt (PBI 393)", async () => {
     const cell = await claimed("open-pr");
     const carry = { tried: 2, findings: ["totals include VAT fails"] };

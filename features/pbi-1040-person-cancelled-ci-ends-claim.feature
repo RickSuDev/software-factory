@@ -8,13 +8,16 @@ Feature: A CI run a person cancelled ends the claim as pending CI does, instead 
   The cell waits inside its claim, polling CI, for up to the 60-minute cap, holding the slot and doing
   nothing, and only then asks the owner the cancelled-run question.
   With this item, a person's cancelled run ends the claim as pending CI does: the attempt isn't charged and the
-  item goes back to Queued at the same stage. Its next claim reads CI on the same commit, so a re-run that
-  passed goes on as after any pass. A run that was cancelled long ago, more than the cap, asks the owner the
-  cancelled-run question on the cell's first read of CI, without waiting inside the claim. A run a later push
-  cancelled ends the wait as it does today.
+  item goes back to Queued at the same stage. The scheduler doesn't claim it again until CI on the commit is
+  re-run and finishes, a person pushes a newer commit to the item's branch, or 60 minutes have passed since the
+  cancellation. Its next claim reads CI on the same commit, so a re-run that passed goes on as after any pass. The
+  hour counts from the earlier of two times: when the stage began waiting on the commit, and when the run was
+  cancelled. Once that hour has passed, the cell asks the owner the cancelled-run question on its first read of CI,
+  without waiting inside the claim. A run a later push cancelled ends the wait as it does today.
   An attempt "charged" is one that counts against its stage's retries. These scenarios run the cell engine
   against a fake control plane, a fake agent, a fake repo host and a fake clock, so cells run them all. "Waited
-  inside its claim" means the cell paused between reads of CI on the fake clock.
+  inside its claim" means the cell paused between reads of CI on the fake clock. The scheduler's scenarios are in
+  "pbi-1040-scheduler-holds-item-on-cancelled-run.feature".
 
   Background:
     Given a run for item 482 whose scenarios were signed off
@@ -182,6 +185,29 @@ Feature: A CI run a person cancelled ends the claim as pending CI does, instead 
       Then the item moves to NeedsInput, with the cancelled-run question about "m3rge01"
       And Green ran 0 times
       And the cell didn't wait inside its claim for CI on "m3rge01"
+
+    @ac-3 @regression
+    Scenario: The hour counts from when the stage began waiting, when that came before the cancellation
+      Given open-pr began waiting on CI for the PR's first head "c0ffee1" 70 minutes ago and ended its claim while CI on it was still running
+      And a person cancelled the check "ci" on "c0ffee1" 5 minutes ago
+      And nothing was pushed to the item's branch after "c0ffee1"
+      When the next claim's cell runs from open-pr
+      Then the item moves to NeedsInput, with the cancelled-run question about "c0ffee1"
+      And the cell didn't wait inside its claim for CI on "c0ffee1"
+      And no attempt in the run says CI failed on "c0ffee1"
+
+    @ac-3
+    Scenario: With no re-run and no push, the first claim more than 60 minutes after the cancellation asks the cancelled-run question
+      Given open-pr pushes the PR's first head "c0ffee1"
+      And a person cancelled the check "ci" on "c0ffee1" 5 minutes before open-pr reads CI on it
+      And nothing was pushed to the item's branch after "c0ffee1"
+      When the cell runs
+      And no one re-runs CI on "c0ffee1" or pushes to the item's branch
+      And the next claim's cell runs from open-pr 61 minutes after the run was cancelled
+      Then the item's run resumed from "open-pr" after the first claim
+      And the owner was asked no question in the first claim
+      And in the next claim the item moves to NeedsInput, with the cancelled-run question about "c0ffee1"
+      And the cell didn't wait inside its next claim for CI on "c0ffee1"
 
   Rule: A run a later push to the branch cancelled ends the wait without a charge, and the next claim starts from the branch's newest commit, as today
 

@@ -5137,6 +5137,16 @@ Feature: Export invoices to CSV
 
     On GitHub Actions, whose runners have more memory than a cell, the run reports that without failing.
 
+    #661's practice run of every scenario that starts a nested run, all together in a cell's 2 workers, took one of CI's test jobs over 10 minutes,
+
+    so it's tagged <code>@local</code> and the owner runs it (#1285).
+
+    CI runs a practice run of a named sample of them in its place, the four with the highest memory peaks when each runs alone,
+
+    and checks that each reports a result, that no process was killed for running out of memory, and that the peak is below 4 GiB.
+
+    The unit tests fail on a name on the sample list that no scenario of the suite has, and give the name.
+
     A run never hangs silently (#649).
 
     It has an idle window, <code>BDD_IDLE_SECONDS</code> seconds, 600 when unset,

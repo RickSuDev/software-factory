@@ -2169,6 +2169,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   A run under its budget says its peak and the budget.
   `NESTED_RUN_SCENARIOS` in `src/bdd/memory.ts` lists the suite's scenarios that start a nested run of the suite's own scenarios or of the factory's workers,
   and `src/bdd/memory.test.ts` checks each is a scenario of the suite.
+  `NESTED_RUN_SAMPLE` beside it is the sample list (#1285): the four of those scenarios with the highest memory peaks, each measured alone (its comment gives the figures and how),
+  which #1285's @ac-3 runs together in a practice run in 2 workers, as CI runs it.
+  #661's @ac-1 practice run of every listed scenario took one of CI's test jobs over 10 minutes, so it's tagged `@local` and the owner runs it.
+  `src/bdd/memory.test.ts` fails on a name on the sample list that no scenario has, giving the name, and on one not on `NESTED_RUN_SCENARIOS` or a list of more than four.
   PBI 390's, PBI 419's, PBI 468's and PBI 486's nested runs, of small practice projects of their own, aren't listed.
   #661's scenarios that ask for a practice run of the same suite scenarios, as its @ac-2, @ac-3 and @ac-4 runs of PBI 157's standby takeover do,
   share one run per test process, kept in a file named for the process.

@@ -117,19 +117,21 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
 
 /**
  * #850: what stopped an attempt a later claim resumes, from the overrides that stood when it ended, newest first, and
- * whether a restart's lease_expired ended its claim or its message says its lease ran out: a restart, then a drain or a
- * pause, each with the operator's reason, then an operator's stop of the item's run, then a lost lease. Undefined when
- * none of them shows.
+ * whether a restart's lease_expired ended its claim or its message says its lease ran out: a restart that ended its
+ * claim, then a lost lease, whatever override stood, since the cell never wrapped up for one and may have pushed
+ * nothing. Then a restart, a drain or a pause, the last two with the operator's reason, then an operator's stop of the
+ * item's run. Undefined when none of them shows.
  */
 export function resumeStopOf(overrides: { scope: string; kind: string; reason: string }[], o: { restarted: boolean; leaseRanOut: boolean }): ResumeStop | undefined {
   const find = (kind: string) => overrides.find((x) => x.kind === kind);
-  if (o.restarted || find("restart")) return { cause: "restart" };
+  if (o.restarted) return { cause: "restart" };
+  if (o.leaseRanOut) return { cause: "lease-lost" };
+  if (find("restart")) return { cause: "restart" };
   for (const kind of ["drain", "pause"] as const) {
     const x = find(kind);
     if (x) return { cause: kind, ...(x.reason.trim() ? { reason: Array.from(x.reason.trim()).slice(0, 500).join("") } : {}) };
   }
   if (find("stop_run")) return { cause: "operator" };
-  if (o.leaseRanOut) return { cause: "lease-lost" };
   return undefined;
 }
 
@@ -844,7 +846,9 @@ const routes: Record<string, Route> = {
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
     // cut that one short and it may have pushed nothing, or a broken half-commit, so the next cell starts that stage
-    // fresh, as it did when such an attempt stayed started. A lease-message attempt resumes only when the lease_expired
+    // fresh, as it did when such an attempt stayed started. #850: Green is the one exception: its next claim gets
+    // `resume` with the stop `lease-lost`, whose brief says the attempt may have pushed nothing (resumeNote). At any
+    // other stage, a lease-message attempt resumes only when the lease_expired
     // that ended its own claim, the first one at or after the attempt started, was a restart's: endClaimForWrapUp's, or
     // that of an older factory's wrap-up, which stopped the cells still running once it ran out (PBI 300 took that stop
     // away).
@@ -861,8 +865,8 @@ const routes: Record<string, Route> = {
     // stage began waiting on it, so the pending-CI cap runs from then.
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null; ended_at: Date }>(
-      `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
+    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null; ended_at: Date }>(
+      `select s.stage_id, s.attempt, s.status, s.message, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
@@ -879,8 +883,8 @@ const routes: Record<string, Route> = {
        from stage_run s where s.run_id = $1 and s.stage_id = $2 order by s.attempt desc limit 1`,
       [run.run_id, stageId, run.item_id],
     );
-    const resumable = (x: { status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
+    const resumable = (x: { stage_id: string; status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
+      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted || x.stage_id === "green");
     const l = (await lastAt(run.next_stage)).rows[0];
     // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
     const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(

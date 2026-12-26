@@ -25,7 +25,8 @@
 // - The next claim's `stageAttempts` count Red's one attempt and each earlier Green attempt. Its `resume`, when the
 //   stopped attempt's work in progress was pushed, names green and that attempt, with `stop` (#850): what stopped it,
 //   as the control plane recorded it, a cause of `drain`, `restart`, `pause`, `operator` or `lease-lost`, and the
-//   operator's reason for a drain or a pause when the scenario gives one.
+//   operator's reason for a drain or a pause when the scenario gives one. After a lost lease the cell API hands it on
+//   whether or not the work was pushed, since it can't tell (cell-api.test.ts covers that through `/context`).
 // - "<cmd> exits 1 at <c>, printing <text>": the fake npm prints <text> and exits 1 when it runs <cmd> at <c>.
 //
 // "The next claim's cell runs from green" is a fresh clone of the item's branch, from green, with that context. The
@@ -342,7 +343,7 @@ async function runNext(world: object): Promise<void> {
     return g ? [{ ...g, attempt: Number(x.body.attempt) }] : [];
   });
   const stop = m.stop!;
-  const resume = stop.pushed ? { stageId: "green", attempt: stop.attempt, stop: { cause: stop.cause, ...(stop.reason === undefined ? {} : { reason: stop.reason }) } } : null;
+  const resume = stop.pushed || stop.cause === "lease-lost" ? { stageId: "green", attempt: stop.attempt, stop: { cause: stop.cause, ...(stop.reason === undefined ? {} : { reason: stop.reason }) } } : null;
   Object.assign(c, {
     dir, nextStage: "green", decision: null, calls: [], agentCalls: [], stage: "", prBodies: [], result: null, error: null,
     earlierCalls: earlier, startHead: head, leaseAnswers: [],

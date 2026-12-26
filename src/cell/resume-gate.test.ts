@@ -44,6 +44,14 @@ test("resumeNote names the factory as the source of the stop, with its reason, a
   for (const w of ["[Request interrupted by user]", "you asked", "as you requested", "your request", "you stopped"]) assert.ok(!n.toLowerCase().includes(w.toLowerCase()), w);
 });
 
+test("resumeNote after a lost lease doesn't claim the earlier work is on the branch", () => {
+  const n = resumeNote("main", { cause: "lease-lost" });
+  assert.match(n, /may have pushed all of its work, part of it or none/);
+  assert.match(n, /commits since `origin\/main`/);
+  assert.match(n, /Carry on without waiting for a go-ahead/);
+  assert.doesNotMatch(n, /already on the branch/);
+});
+
 test("resumeNote gives each cause, and a general one when the control plane recorded none", () => {
   assert.match(resumeNote("main", { cause: "restart" }), /because of a restart of the factory\./);
   assert.match(resumeNote("main", { cause: "pause", reason: "quiet hour" }), /a pause of the factory, for "quiet hour"/);

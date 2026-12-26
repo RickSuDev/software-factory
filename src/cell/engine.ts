@@ -100,7 +100,8 @@ export type CellContext = {
   ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; answeredAt?: string };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
-   * attempt pushed (PBI 140). Absent or null when the stage starts fresh. `stop` (#850) is what stopped that attempt, as
+   * attempt pushed (PBI 140), or a Green attempt whose cell lost its lease, which may have pushed nothing (#850).
+   * Absent or null when the stage starts fresh. `stop` (#850) is what stopped that attempt, as
    * the control plane recorded it, so the resume brief can name the factory as the source of the stop, with its reason.
    */
   resume?: { stageId: string; attempt: number; stop?: ResumeStop } | null;
@@ -1118,7 +1119,8 @@ export function stopCause(stop: ResumeStop | undefined): string {
 /**
  * PBI 140, #850: the brief section of a stage whose last attempt a stop cut short. It names the factory as the source of
  * the stop, with its reason, and tells the agent to carry on without waiting for a go-ahead, so an agent doesn't read
- * the stop as its reader's and wait.
+ * the stop as its reader's and wait. A cell that lost its lease never wrapped up, so its attempt may have pushed nothing
+ * or a half-finished commit (PBI 239), and the brief says so rather than that the work is on the branch.
  */
 export function resumeNote(base: string, stop: ResumeStop | undefined): string {
   return [
@@ -1126,8 +1128,13 @@ export function resumeNote(base: string, stop: ResumeStop | undefined): string {
     [
       `The factory stopped the earlier attempt at this stage before it finished, because of ${stopCause(stop)}.`,
       "That stop is over, and it was the factory's own scheduling, not part of your task.",
-      `The earlier attempt's work in progress is already on the branch, in the commits since \`origin/${base}\`, the last one of which may be \`work in progress, stopped\`.`,
-      "Read it and carry on from it instead of starting over. Don't reset or discard it.",
+      ...(stop?.cause === "lease-lost" ? [
+        "Its cell ended without wrapping up, so the attempt may have pushed all of its work, part of it or none.",
+        `Read the commits since \`origin/${base}\` to see what the branch holds. Carry on from any of that attempt's work you find there, which may be half-finished, and do the rest of the stage. Don't reset or discard those commits.`,
+      ] : [
+        `The earlier attempt's work in progress is already on the branch, in the commits since \`origin/${base}\`, the last one of which may be \`work in progress, stopped\`.`,
+        "Read it and carry on from it instead of starting over. Don't reset or discard it.",
+      ]),
       "Carry on without waiting for a go-ahead: nobody needs to confirm anything before you go on.",
     ].join(" "),
   ].join("\n\n");

@@ -9326,7 +9326,7 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The next cell resumes that stage on the branch at that commit and is told to carry on from the work there instead of starting over.
 
-    Its brief says the factory stopped the earlier attempt and why, such as a drain, a restart, a pause, an operator's stop or a lost lease, and tells the agent to carry on now without waiting for a go-ahead, so the agent never takes the stop as a request from the person it is talking to.
+    Its brief says the factory stopped the earlier attempt and why, such as a drain, a restart, a pause or an operator's stop, and tells the agent to carry on now without waiting for a go-ahead, so the agent never takes the stop as a request from the person it is talking to.
 
     A cell the launcher stopped resumes the same way,
 
@@ -9336,7 +9336,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     and the next cell starts that stage over,
 
-    unless the claim it ended was a restart's (PBI 239).
+    unless the claim it ended was a restart's (PBI 239) or the stage is Green (#850).
+
+    That cell never wrapped up, so its attempt may have pushed all of its work, part of it or none.
+
+    The next Green brief names the lost lease and says so, and tells the agent to read the branch's commits and carry on from any of that work it finds there.
 
     Nor is one a withdrawal closed (PBI 574).</li>
 

@@ -523,7 +523,7 @@ A task that touches one of them follows this section and does not restate it.
      The cell then carries on from the work in progress that attempt pushed.
      An attempt the factory closed as `stopped` because its cell's lease ran out,
      whose message is `LEASE_RAN_OUT` (PBI 239),
-     gets no `resume`:
+     gets no `resume` at any stage but green:
      no stop cut it short and it may have pushed nothing,
      or a half-finished commit,
      so the next cell starts that stage fresh,
@@ -531,7 +531,9 @@ A task that touches one of them follows this section and does not restate it.
      An attempt a withdrawal closed,
      whose message is `ITEM_WITHDRAWN`,
      gets no `resume` either (PBI 574).
-     The exception is a claim a restart ended,
+     A green attempt whose lease ran out does get one,
+     with the `stop` cause `lease-lost` (#850).
+     The other exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
      the scheduler's stop at the end of the wrap-up:
@@ -549,13 +551,17 @@ A task that touches one of them follows this section and does not restate it.
      so the next claim at that stage starts it afresh.
      Since #850, `resume` also carries `stop`, what stopped the attempt, as `{ cause, reason? }`.
      `resumeStopOf` reads it from the overrides that stood when the attempt ended, and from its claim's `lease_expired`:
-     `restart` first, then `drain` or `pause` with the operator's reason, then `operator` for an item's `stop_run`,
-     then `lease-lost` for an attempt whose message says its lease ran out.
+     `restart` when a restart's `lease_expired` ended the claim,
+     then `lease-lost` for a green attempt whose message says its lease ran out, whatever override stood,
+     then `restart`, `drain` or `pause`, the last two with the operator's reason, then `operator` for an item's `stop_run`.
      With none of them, `stop` is absent.
      The resume brief, `resumeNote`, says the factory stopped the earlier attempt and names that cause,
      such as `a drain of the factory, for "upgrading Docker"`,
      and tells the agent to carry on without waiting for a go-ahead.
      It has no wording that presents the stop as a request from its reader.
+     For `lease-lost`, it doesn't say the earlier work is on the branch:
+     it says the attempt may have pushed all of its work, part of it or none,
+     and tells the agent to read the commits since the base and carry on from any of that work it finds.
    - `retry`,
      which is `{ stageId, tried, findings }` when the last attempt at `nextStage` is `failed` with a `retry_carry`,
      or, since PBI 550, `stopped` with a `ci_wait` and a `retry_carry`,

@@ -8,7 +8,8 @@ import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
-import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
+import { resumeNote } from "../cell/engine.ts";
+import { claimNext, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
 import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
@@ -1603,18 +1604,35 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.resume, null);
   });
 
-  test("context offers no resume for an attempt closed because its cell's lease ran out, so the next cell starts the stage fresh (PBI 239)", async () => {
-    const cell = await claimed("green");
-    await db.pool.query(
-      "insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 1, 'passed', null), ($1, 'green', 1, 'stopped', $2)",
-      [cell.runId, LEASE_RAN_OUT],
-    );
+  test("context offers no resume for an attempt at a stage other than Green closed because its cell's lease ran out, so the next cell starts the stage fresh (PBI 239)", async () => {
+    const cell = await claimed("red");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 1, 'stopped', $2)", [cell.runId, LEASE_RAN_OUT]);
     const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
     assert.equal(body.resume, null);
-    assert.equal(body.stageAttempts.green, 1);
-    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 2, 'stopped', 'work in progress')", [cell.runId]);
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 2 });
+    assert.equal(body.stageAttempts.red, 1);
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'red', 2, 'stopped', 'work in progress')", [cell.runId]);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "red", attempt: 2 });
   });
+
+  for (const [how, exit] of [["with no exit seen", undefined], ["with its dead cell's exit code and output (PBI 719)", { code: 1, output: "boom\n" }]] as const) {
+    test(`context names the lost lease to the claim after a Green attempt whose lease ran out, ${how} (#850)`, async () => {
+      const cell = await claimed("green");
+      // A drain that stood then didn't end the attempt: its cell never wrapped up for it.
+      await db.pool.query("insert into override (scope, kind, reason, created_at, cleared_at) values ('factory', 'drain', 'upgrading Docker', $1, $2)",
+        [new Date(at.getTime() - 60_000), new Date(at.getTime() + 2 * 3_600_000)]);
+      assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started", model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0 })).status, 200);
+      const later = new Date(at.getTime() + 3_600_000);
+      assert.deepEqual(await withTx(db.pool, (c) => expireLeases(c, later, new Map(exit ? [[cell.itemId, exit]] : []))), [cell.itemId]);
+      await db.pool.query("update override set cleared_at = $1", [later]);
+      const again = await withTx(db.pool, (c) => claimNext(c, "cell-b", later));
+      assert.ok(again);
+      const { resume } = (await send(again.runId, runToken(secret, again.runId, again.generation), "GET", "/context")).body;
+      const note = resumeNote("main", resume.stop);
+      assert.deepEqual(resume, { stageId: "green", attempt: 1, stop: { cause: "lease-lost" } });
+      assert.match(note, /The factory stopped the earlier attempt at this stage before it finished, because of the cell's lease being lost\./);
+      assert.doesNotMatch(note, /already on the branch/);
+    });
+  }
 
   test("context offers no resume for an attempt a withdrawal stopped, which no stop cut short at a boundary (PBI 574)", async () => {
     const cell = await claimed("pr-review");
@@ -1622,13 +1640,6 @@ describe("cell API", dbTest, () => {
     const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
     assert.equal(body.resume, null);
     assert.equal(body.stageAttempts["pr-review"], 1);
-  });
-
-  test("context offers no resume for an attempt closed with its dead cell's exit code and output either (PBI 719)", async () => {
-    const cell = await claimed("green");
-    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 1, 'stopped', $2)",
-      [cell.runId, deadCellMessage({ code: 1, output: "boom\n" })]);
-    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.resume, null);
   });
 
   test("context offers no resume for an attempt an unlock stopped, whose work was for the scenarios it threw away (PBI 358)", async () => {
@@ -1689,7 +1700,7 @@ describe("cell API", dbTest, () => {
       { stageId: "green", attempt: 1, stop: { cause: "drain", reason: "upgrading Docker" } });
   });
 
-  test("context offers no resume for a dead cell's attempt when a later claim's restart sent the item back (PBI 239)", async () => {
+  test("context names a lost lease, not a restart, for a dead cell's Green attempt when a later claim's restart sent the item back (PBI 239, #850)", async () => {
     const cell = await claimed("green");
     const item = (await runRow(cell.runId)).item_id;
     const expired = (reason?: string) => db.pool.query(
@@ -1702,7 +1713,7 @@ describe("cell API", dbTest, () => {
     // The attempt's cell died, then the next claim opened only a merge attempt and a restart stopped it.
     await expired();
     await expired("restart");
-    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.resume, null);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1, stop: { cause: "lease-lost" } });
   });
 
   test("lease says stop while the kill switch's env flag is on", async () => {
@@ -2114,7 +2125,7 @@ test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and reje
   assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
 });
 
-test("resumeStopOf names a restart first, then a drain or a pause with its reason, then an operator's stop, then a lost lease (#850)", () => {
+test("resumeStopOf names a restart first, then a drain or a pause with its reason, then an operator's stop, and a lost lease whatever stood (#850)", () => {
   const o = (kind: string, reason = "r", scope = "factory") => ({ scope, kind, reason });
   const none = { restarted: false, leaseRanOut: false };
   assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("restart")], none), { cause: "restart" });
@@ -2123,5 +2134,6 @@ test("resumeStopOf names a restart first, then a drain or a pause with its reaso
   assert.deepEqual(resumeStopOf([o("pause", "quiet hour", "backlog")], none), { cause: "pause", reason: "quiet hour" });
   assert.deepEqual(resumeStopOf([o("stop_run", "x", "item")], none), { cause: "operator" });
   assert.deepEqual(resumeStopOf([], { restarted: false, leaseRanOut: true }), { cause: "lease-lost" });
+  assert.deepEqual(resumeStopOf([o("drain"), o("restart")], { restarted: false, leaseRanOut: true }), { cause: "lease-lost" });
   assert.equal(resumeStopOf([], none), undefined);
 });

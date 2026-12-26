@@ -2982,7 +2982,31 @@ stateDiagram-v2
 
       each commit CI failed on,
 
-      and how many times Green tried.
+      and how many times Green tried,
+
+      counting every CI failure a Green attempt was sent to fix across the run's claims,
+
+      and none that only the PR addresser was sent to fix in its own retries (#1292).
+
+      An attempt the stall check fails hands its retry the stall's message, then the findings its own brief held,
+
+      such as the CI failure Green was fixing or its last attempt's lint failure,
+
+      so no later claim, merge or start stage loses them (#1292).
+
+      The cell API keeps at most 50 such findings for an attempt, each whole up to 40,000 characters, and leaves out a longer one rather than cut it,
+
+      since a cut CI log would lose the last lines that name the error and leave its fenced block open;
+
+      a report whose findings aren't all text is refused, and nothing from it is stored (#1292).
+
+      A claim at Green that starts on a commit an earlier claim saw CI fail on,
+
+      with no owner's answer given since that failure was recorded, or with Green's retry carrying that commit's CI failure,
+
+      briefs Green with that failure,
+
+      and asks that question when Green leaves the commit unchanged (#1292).
 
       It also carries what the stage noted about re-running that commit's checks,
 

@@ -7,7 +7,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
-import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
+import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
@@ -114,6 +114,28 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
   return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
+}
+
+/**
+ * #1292: the most characters one briefed finding keeps, CI_LOGS_CHARS in `src/cell/engine.ts`: the size a CI failure's
+ * log finding is built to stay under, so the stall check hands Green's retry that finding whole.
+ */
+export const BRIEFED_FINDING_CHARS = 40_000;
+
+/**
+ * #1292: a `started` report's `briefedFindings`, the findings the attempt's brief holds, at most 50, so the stall check
+ * can hand them to the attempt's retry. Each is kept whole: a CI failure's log finding ends in its log's last lines,
+ * which name the error, inside fenced blocks, and a cut copy would lose that tail and leave a fence open, so the rest of
+ * the retry's brief would read as CI output (PBI 232). A finding longer than BRIEFED_FINDING_CHARS is left out rather
+ * than cut. Each NUL or unpaired surrogate is replaced by U+FFFD. Null on any other report, or when the brief holds none.
+ */
+export function briefedFindingsOf(status: string, v: unknown): string[] | null {
+  if (v === undefined || status !== "started") return null;
+  if (!Array.isArray(v) || !v.every((f) => typeof f === "string")) throw new BadRequest("briefedFindings must be a list of strings");
+  // Postgres refuses NUL and unpaired surrogates in jsonb, as half an emoji left where a CI log was cut, so each becomes
+  // U+FFFD before the finding is measured: one such finding never fails the whole `started` report with a 500.
+  const kept = (v as string[]).map((f) => withoutNul(f.toWellFormed())).filter((f) => Array.from(f).length <= BRIEFED_FINDING_CHARS).slice(0, 50);
+  return kept.length ? kept : null;
 }
 
 /**
@@ -796,13 +818,24 @@ const routes: Record<string, Route> = {
     // PBI 315: each head CI failed on in the run's earlier claims, oldest first, so the next claim neither reads CI on
     // it again nor charges an attempt for it. Any stage's row counts: open-pr, address and pr-review report the failure
     // they found on their failed attempt, which a claim ending before Green starts would otherwise lose.
-    const failed = await c.query<{ ci_failure: CiFailure }>(
-      `select ci_failure from stage_run where run_id = $1 and ci_failure is not null
+    // #1292: a head a green row names, since Green's `started` report names the failure it was sent to fix, is marked
+    // `green`, so the question counts only the failures Green tried. One the owner answered a question after, since its
+    // failure was first recorded, is marked `answeredSince`, so a claim at green runs on the answer instead.
+    const failed = await c.query<{ ci_failure: CiFailure; stage_id: string; at: Date }>(
+      `select ci_failure, stage_id, coalesce(ended_at, started_at) as at from stage_run where run_id = $1 and ci_failure is not null
        order by started_at, attempt`,
       [run.run_id],
     );
-    const failedCiHeads: CiFailure[] = [];
-    for (const r of failed.rows) if (!failedCiHeads.some((f) => f.sha === r.ci_failure.sha)) failedCiHeads.push(r.ci_failure);
+    const answers = decided.rows.filter((r) => r.decision === "answer" && r.answered_at).map((r) => r.answered_at!.getTime());
+    const failedCiHeads: (CiFailure & { green?: true; answeredSince?: true })[] = [];
+    for (const r of failed.rows) {
+      let f = failedCiHeads.find((g) => g.sha === r.ci_failure.sha);
+      if (!f) {
+        f = { ...r.ci_failure, ...(answers.some((t) => t > r.at.getTime()) ? { answeredSince: true as const } : {}) };
+        failedCiHeads.push(f);
+      }
+      if (r.stage_id === "green") f.green = true;
+    }
     // PBI 680: each gate run a passed attempt reported, oldest first, so a self-review claim after a hand-back can tell
     // its reviewer where the full suite passed at the commit under review.
     const gateRuns = (await c.query<{ gate_run: GateRun }>(
@@ -1192,6 +1225,8 @@ const routes: Record<string, Route> = {
     if (body.finished !== undefined && typeof body.finished !== "boolean") throw new BadRequest("finished must be true or false");
     const finished = body.finished === undefined ? null : body.finished;
     const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
+    // #1292: read before anything is written, so a malformed list changes nothing.
+    const briefed = briefedFindingsOf(status, body.briefedFindings);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
       body.effort, gateRun,
@@ -1201,21 +1236,21 @@ const routes: Record<string, Route> = {
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
-      bodyFindings, finished, deniedTools, prWrittenFrom];
+      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
          answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
-         pr_written_from = coalesce($24::jsonb, pr_written_from)
+         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, pr_written_from)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb)`,
         values,
       );
     }

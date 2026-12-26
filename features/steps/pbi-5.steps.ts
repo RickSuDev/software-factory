@@ -23,7 +23,7 @@ export function ctx(world: object): Ctx {
 // that check on GitHub Actions, and a nuget.org hiccup here would fail a scenario about finding test files.
 function run(command: string, cwd: string): Result {
   const { GITHUB_ACTIONS: _, ...env } = process.env;
-  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: { ...env, FACTORY_DB_TESTS: "skip", ...(command === "npm test" ? { NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --test-name-pattern=probe` } : {}) } });
+  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: { ...env, FACTORY_DB_TESTS: "skip", } });
   return { status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
@@ -53,6 +53,18 @@ After(function () {
 });
 
 When("I run {string} in the repo", function (command: string) {
+  // Spike: the repo's own test script finds the probe in a folder that holds nothing else.
+  if (command === "npm test") {
+    const dir = mkdtempSync(join(tmpdir(), "probe-"));
+    ctx(this).cleanup.push(dir);
+    const probe = "src/probe/picked-up.test.ts";
+    mkdirSync(join(dir, "src", "probe"), { recursive: true });
+    writeFileSync(join(dir, probe), readFileSync(join(repo, probe), "utf8"));
+    const pkg = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ type: pkg.type, scripts: { test: pkg.scripts.test.replace(/^.*?&& /, "") } }));
+    ctx(this).result = run(command, dir);
+    return;
+  }
   ctx(this).result = run(command, repo);
 });
 

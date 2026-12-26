@@ -62,6 +62,10 @@ test("#1209's guard reading: a date or a compared reading is no deadline, an una
   // #1312: a limit the file imports is set elsewhere, so the pause beside it is no limit.
   assert.deepEqual(guard(`import { WAIT_LIMIT_MS } from "./limits.ts";\nawait waitUntil(() => done, WAIT_LIMIT_MS, 50);`), []);
   assert.deepEqual(guard(`import { LIMIT as WAIT_LIMIT_MS } from "./limits.ts";\nawait waitUntil(() => done, { limitMs: WAIT_LIMIT_MS, intervalMs: 50 });`), []);
+  // An imported name the helper waits on, or a pause after a written limit, isn't the limit: the written one still counts.
+  assert.deepEqual(guard(`import { isReady } from "./x.ts";\nawait waitFor(isReady, 10_000);`), ["2:10000"]);
+  assert.deepEqual(guard(`import { pollMs } from "./x.ts";\nawait waitFor(ok, 10_000, pollMs);`), ["2:10000"]);
+  assert.deepEqual(guard(`import { ok } from "./x.ts";\nawait waitFor(ok, { timeoutMs: 10_000 });`), ["2:10000"]);
   // Without the guard reading, #1211's check reads these as it did.
   assert.deepEqual(kinds(`const at = new Date(Date.now() + 1000);`), ["gives-up-early@1"]);
 });

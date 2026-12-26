@@ -96,6 +96,25 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (!found.has(key)) found.set(key, { kind, line, text: (lines[line - 1] ?? "").trim(), ...(guard && ms && ms.hi === ms.lo ? { ms: ms.hi } : {}) });
   };
   const value = (r: Range) => evaluate(toks, match, r, consts);
+  const isImported = (r: Range) => r.to - r.from === 1 && imported.has(toks[r.from].v);
+  // A call to a wait helper at `i` whose limit is an imported name: a limit option set to one, or a positional argument
+  // after the first, which is what the helper waits on, that comes before any number written in the call, as in
+  // `waitUntil(ok, WAIT_LIMIT_MS, 50)`. An imported name the helper waits on, `waitFor(isReady, 10_000)`, or a pause
+  // after a written limit, `waitFor(ok, 10_000, pollMs)`, isn't its limit (#1312).
+  const importedLimit = (i: number): boolean => {
+    let written = false;
+    for (const [n, arg] of args(toks, match, i + 1).entries()) {
+      if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
+        for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
+          if (!p.key.startsWith("fake") && LIMIT_KEY.test(p.key) && isImported(p.value)) return true;
+        }
+      } else if (n > 0 && !isFunction(toks, match, arg)) {
+        if (!written && isImported(arg)) return true;
+        if (value(arg) !== undefined) written = true;
+      }
+    }
+    return false;
+  };
   const short = (r: Range) => {
     const v = value(r);
     return v !== undefined && v.hi < LEAST_LIMIT_MS;
@@ -127,8 +146,8 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
       // With `guard`, the call's limit is the largest number it's given: a pause between checks beside it, such as the
       // 50 in `waitFor(ok, 90_000, 50)`, is no limit. A largest number under COUNT_BELOW is a count, not a time.
       // A limit kept in an imported name is set elsewhere: the check can't tell it, so it names none (#1312).
+      if (importedLimit(i)) continue;
       const ranges = limitRanges(toks, match, i);
-      if (ranges.some((r) => r.to - r.from === 1 && imported.has(toks[r.from].v))) continue;
       let limit: { at: number; v: Interval } | undefined;
       for (const r of ranges) {
         const v = value(r);
@@ -382,7 +401,6 @@ function termEnd(toks: Tok[], match: number[], i: number): number {
   return i;
 }
 
-/** The file's constants, `const NAME = ...`, by name, each the tokens it's set to. A name declared twice is left out. */
 /** The names an `import` statement binds: `import a, { b, c as d } from "..."` binds a, b and d. */
 function importedNames(toks: Tok[], match: number[]): Set<string> {
   const out = new Set<string>();
@@ -400,6 +418,7 @@ function importedNames(toks: Tok[], match: number[]): Set<string> {
   return out;
 }
 
+/** The file's constants, `const NAME = ...`, by name, each the tokens it's set to. A name declared twice is left out. */
 function constants(toks: Tok[], match: number[]): Map<string, Range> {
   const out = new Map<string, Range>();
   const twice = new Set<string>();

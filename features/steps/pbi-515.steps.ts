@@ -131,7 +131,7 @@ function stillRunning(world: object, r: Running): Map<string, string> {
 }
 
 /** #701: whether an open-pr agent session, the stage's own prompted call, has started in any claim of the run. */
-function openPrSessionStarted(world: object): boolean {
+export function openPrSessionStarted(world: object): boolean {
   return cell(world).agentCalls.some((a) => a.stage === "open-pr" && a.mode === "cell" && !a.prompt.startsWith("# Definition of Done"));
 }
 

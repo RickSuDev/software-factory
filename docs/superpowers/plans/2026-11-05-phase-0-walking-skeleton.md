@@ -606,7 +606,8 @@ A task that touches one of them follows this section and does not restate it.
    the commit, when the stage began waiting on it,
    and the `ci_pending_minutes` it waits under, from the run's pinned config (PBI 853).
    The next claim's `GET /context` hands it back as `ciWait: { stageId, sha, since }`,
-   and the stage goes on from that read without its agent running again:
+   and the stage goes on from that read without its agent running again,
+   except after an open-pr stop before its summary was done (#701, below):
    open-pr opens no PR,
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
@@ -630,6 +631,15 @@ A task that touches one of them follows this section and does not restate it.
    The session gets `ciStatus` in its `AgentArgs`, served as the `ci_status` tool of an in-process MCP server,
    which reads `/checks` once and answers at once.
    A session told `pending` ends the claim the same way, whatever it replied.
+   A read there that fails on every try counts as `pending` too, as the later read's does (#1150).
+   Once the wait on that head has passed `ci_pending_minutes`, or with `holdClaimOnPendingCi`, the session starts as before.
+   Both stops come before open-pr's summary is done,
+   so their `ciPending` carries `sessionAgain: true`, and the next claim's `ciWait` hands it back.
+   A `ciWait` with `sessionAgain` doesn't take the shortcut above, even with the PR open:
+   the next claim runs open-pr's agent session, its Definition of Done check and the PR body update again,
+   since none of them has run on that head yet.
+   The read after that session keeps the wait's `since`, so the cap counts from when open-pr began waiting.
+   A wait open-pr ended on its read after the session has no `sessionAgain` and takes the shortcut as before.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.
    A pass holds for that commit alone:

@@ -3098,6 +3098,10 @@ stateDiagram-v2
 
       A session told CI is pending ends the claim with the reason "CI pending" too, and the attempt isn't failed.
 
+      Either stop comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+
+      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again.
+
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.

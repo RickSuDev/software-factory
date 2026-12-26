@@ -22,6 +22,51 @@ test("a message saying its agent couldn't read the run's results is told, in its
   assert.equal(couldNotRead("The scenarios fail on their Then, as the run's results show."), false);
 });
 
+test("a ? inside quoted text asks nothing, and one outside it still asks", () => {
+  for (const said of [
+    'The scenario "Who approved it?" fails on its Then.',
+    "The scenario “Who approved it?” fails on its Then.",
+    "The scenario 'Who's the approver?' fails on its Then.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+  assert.equal(asks('The scenario "Who approved it?" fails. Should I go on?'), true);
+  assert.equal(asks('Should I also stub "Who approved it"?'), true);
+  assert.equal(asks("The run's output isn't there. Don't you want the scenarios' stubs?"), true);
+});
+
+test("an agent that couldn't read the results is told in the passive and with other verbs", () => {
+  for (const said of [
+    "The run's results couldn't be read.",
+    "The results of the test run could not be opened.",
+    "The output of `npm run bdd` can't be read.",
+    "Steps are written, but the output file couldn't be read.",
+    "I can't confirm the scenarios fail because the run's results couldn't be read.",
+    "I couldn't see the run's results, so I can't confirm.",
+    "I couldn't open the output file.",
+    "I could not access the report.",
+    "I wasn't able to view the run's output.",
+    "I was not able to view the run's output.",
+    "I ran the scenarios but couldn't read their results.",
+    "I've been unable to read the results.",
+    "I'm unable to read the run's results.",
+    "Couldn't read the run's results.",
+    "I don't have access to the run's output.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
+test("a red failure in which the product can't read a result, output or report asks nothing", () => {
+  for (const said of [
+    "All three scenarios fail on their Then with TypeError: Cannot read properties of undefined (reading 'results').",
+    "TypeError: Cannot read properties of undefined (reading 'results')",
+    "The scenario fails because the export cannot read the report yet, as expected.",
+    "The scenarios fail in their Then: the page failed to read the output.",
+    "I ran the scenarios and they fail because the page can't open the report.",
+    "The scenarios fail on their Then. The report can't be opened yet, as expected.",
+    "The search results can't be seen yet, so the Then fails.",
+    'The step "I cannot read the report" fails on its Then.',
+    "I read the report and couldn't see a crash in the results.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });

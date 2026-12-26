@@ -4546,7 +4546,9 @@ Feature: Export invoices to CSV
 
     and pushes the attempt's work first.
 
-    A <code>?</code> inside code asks nothing.
+    A <code>?</code> inside code or quoted text asks nothing,
+
+    and nor does a failure in which the product, not the agent, couldn't read something.
 
     Each Red attempt keeps red evidence on its record:
 
@@ -5452,6 +5454,22 @@ Feature: Export invoices to CSV
     so Red fails every expected scenario as not run,
 
     and Green fails too (<a href="https://github.com/cucumber/messages/blob/main/jsonschema/messages.md" target="_blank" rel="noopener">schema</a>).
+
+    Red passes only on verdicts the factory read itself from the report <code>bdd.run</code> wrote in that attempt,
+
+    with a red verdict for every scenario Red expects,
+
+    and never on what the agent says about the run.
+
+    An attempt whose agent ends by saying it couldn't read the run's results,
+
+    or by asking how to go on,
+
+    never passes Red:
+
+    the stage goes to Needs input with the agent's question.
+
+    The red evidence kept for the Increment names the report it was read from and each expected scenario's verdict.
 
     cucumber-js writes <code>testRunStarted</code> first and <code>testRunFinished</code> last,
 

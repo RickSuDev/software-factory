@@ -5671,7 +5671,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     the report path and each expected scenario's verdict, `not run` for one with none.
     Before any of that, `redEndQuestion(lastMessage)` reads how the agent ended.
     A last message that says it couldn't read the run's results,
-    or that asks anything outside code, on any line,
+    or that asks anything outside code and quoted text, on any line,
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
   - `greenGate(results): { ok: boolean; findings: string[] }`,

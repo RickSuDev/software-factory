@@ -8,15 +8,35 @@ import type { Results } from "../bdd/messages.ts";
 /** #820's live evidence, printed once as the worker starts: the change acts only when a Red attempt ends. */
 export const RED_END_LINE = "worker: Red passes only on its own red verdict for every expected scenario from a report written during the attempt, and an agent that couldn't read the run's results or asks how to go on moves the item to Needs input (#820)";
 
-// Code can hold a `?` that asks nothing, as a regex or a URL's query does, so code is read as blank.
-const prose = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ");
+// Code can hold a `?` that asks nothing, as a regex or a URL's query does, and so can a quoted scenario name, step or page
+// text, so both are read as blank. A quote opens after a non-word character and closes before one, on the same line, so
+// an apostrophe opens none.
+const prose = (text: string) => text.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ")
+  .replace(/(?<!\w)"[^"\n]*"(?!\w)|“[^”\n]*”|«[^»\n]*»|(?<!\w)'(?=\S)[^\n]*?(?<=\S)'(?!\w)|‘[^\n]*?’(?!\w)/g, " ");
 
-/** Whether a message asks something: a `?` that ends a sentence, on any line of it, outside code. */
+/** Whether a message asks something: a `?` that ends a sentence, on any line of it, outside code and quoted text. */
 export const asks = (text: string): boolean => /\?(?=[\s*_)"'»”’]|$)/.test(prose(text));
 
-/** Whether a message says its agent couldn't read the run's results, its output or its report. */
-export const couldNotRead = (text: string): boolean =>
-  /\b(?:couldn['’]t|could not|can['’]t|cannot|can not|unable to|wasn['’]t able to|was not able to|failed to)\s+(?:\w+\s+){0,2}?read\b[^.!?\n]*\b(?:results?|output|report)\b/i.test(prose(text));
+const CANNOT = String.raw`(?:couldn['’]t|could not|can['’]t|cannot|can not|(?:(?:was|were|am|are|is|been)\s+)?(?:still\s+)?unable to|(?:(?:wasn|weren|haven|hadn|isn|aren)['’]t|(?:was|were|am|are|have|had)? ?not)\s+(?:been\s+)?(?:able|allowed) to|failed to)`;
+const ADVERBS = String.raw`(?:(?:still|also|then|again|just|even|actually|really|yet)\s+)*`;
+const NOUN = String.raw`(?:results?|output|report|logs?)\b`;
+// The words between the verb and the noun. One such as "in" or "wrong" means something else went unseen: "I couldn't see
+// a crash in the report" comes from an agent that read it.
+const GAP = String.raw`(?:(?!(?:in|on|among|with|why|how|whether|if|where|any\s+(?:problem|issue|error)s?|anything\s+wrong|that\s+the|propert(?:y|ies))\b)[\w'’./-]+\s+){0,7}?`;
+const NO_READ = String.raw`(?:${CANNOT}\s+${ADVERBS}(?:read|see|open|access|view|load|get at)|(?:(?:don|didn)['’]t|do not|did not) have (?:any )?access to|(?:have|had) no access to)\s+${GAP}${NOUN}`;
+// The agent is the subject: "I" or "we", also as in "I ran them but couldn't read …", or left out at a sentence's start.
+const AGENT_COULD_NOT = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|ve|re|d))?\s+(?:[^.!?\n]*?\b(?:but|and|so|yet)\s+)?|(?:^|[.!?]\s|\n)[\s*_>-]*)${ADVERBS}${NO_READ}`, "i");
+// In the passive no agent is named, so the noun must be the run's: "the run's results", "the output of the run", or a bare
+// "the results" or "the output file". A bare "the report" may be the product's own, as may one that explains a failure.
+const RUN = String.raw`(?:run|tests?|bdd|bdd\.run|cucumber|scenarios?|suite|command)(?:['’]s?)?`;
+const RUNS_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those)\s+)?(?:(?:[\w'’./-]+\s+){0,3}?${RUN}\s+(?:[\w'’-]+\s+){0,2}?${NOUN}(?:\s+files?)?|${NOUN}(?:\s+files?)?\s+(?:of|from)\b(?:\s+(?:the|that|this|my)\s+(?:\w+\s+)?${RUN})?|results|output files?)`;
+const RUNS_RESULTS_UNREAD = new RegExp(String.raw`(?:(?:^|[.!?]\s|\n)[\s*_>-]*|[,;—–]\s*|\b(?:but|and|so|though|although|however,?)\s+|\bI\s+${CANNOT}\b[^.!?\n]*\b(?:because|since|as)\s+)${RUNS_NOUN}\s+${ADVERBS}(?:${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)|(?:(?:is|are|was|were)\s+not|(?:is|are|was|were)n['’]t)\s+(?:readable|accessible))\b`, "i");
+
+/** Whether a message says its agent couldn't read the run's results, its output or its report, and not that the product couldn't read one. */
+export const couldNotRead = (text: string): boolean => {
+  const said = prose(text);
+  return AGENT_COULD_NOT.test(said) || RUNS_RESULTS_UNREAD.test(said);
+};
 
 /**
  * The Needs input question for how Red's agent ended, or null when its last message neither says it couldn't read the

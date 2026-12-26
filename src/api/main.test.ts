@@ -5,6 +5,8 @@ import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { exportJWK, exportPKCS8, generateKeyPair, SignJWT, type CryptoKey } from "jose";
+import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { sop } from "../sources.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { apiApp, cleanPath, main, MAX_JSON, MAX_WEBHOOK, SIGNAL_LINE, startApi, viewerApi, type Api } from "./main.ts";
 
@@ -21,6 +23,15 @@ describe("the API at startup", () => {
   test("refuses to start without PORT in an environment that names the cell API's address", async () => {
     const env = { FACTORY_DB_URI: "postgres://x@127.0.0.1:1/x", FACTORY_BLOB: "b", OIDC_ISSUER: "http://i", API_AUDIENCE: "a", GITHUB_WEBHOOK_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", CELL_CONTROL_URL: "http://localhost:7401" };
     await assert.rejects(main(env), /PORT is not set, and the API doesn't take its port from CELL_CONTROL_URL/);
+  });
+
+  test("stops reading the shared rate-limit holds when its start fails (#1184)", async (t) => {
+    const stop = t.mock.fn();
+    const share = t.mock.method(GitHubRateLimits.prototype, "share", () => stop);
+    const env = { FACTORY_DB_URI: "postgres://x@127.0.0.1:1/x", FACTORY_BLOB: "b", OIDC_ISSUER: "http://i", API_AUDIENCE: "a", GITHUB_WEBHOOK_SECRET: "s", GITHUB_APP_ID: "1", GITHUB_APP_KEY: "k", PORT: "7401" };
+    await assert.rejects(main(env));
+    assert.equal(share.mock.callCount(), 1);
+    assert.equal(stop.mock.callCount(), 1);
   });
 });
 
@@ -119,7 +130,7 @@ describe("the API", dbTest, () => {
   });
 
   test("viewerApi answers a GET with no token as a viewer, a BFF path as /v1, and refuses blobs and events", async () => {
-    const ask = viewerApi({ pool: db.pool, readBlob: async () => "a transcript", env: { GITHUB_APP_KEY: "app-key-canary" } });
+    const ask = viewerApi({ pool: db.pool, readBlob: async () => "a transcript", env: { GITHUB_APP_KEY: "app-key-canary" }, sop });
     const floor = await ask("/v1/floor");
     assert.equal(floor.status, 200);
     assert.equal(JSON.parse(floor.body).canOperate, false);
@@ -127,12 +138,15 @@ describe("the API", dbTest, () => {
     const config = await ask("/v1/configuration");
     assert.equal(config.status, 200);
     assert.doesNotMatch(config.body, /app-key-canary/);
+    // #1404: the worker's copy has the SOP, so while no coding model is set its answer shows the SOP's.
+    const row = JSON.parse(config.body).runtime.find((s: { key: string }) => s.key === "coding_model");
+    assert.deepEqual({ value: row.value, fromSop: row.fromSop }, { value: sop.models.coding, fromSop: true });
     for (const path of ["/v1/blobs/transcripts/x.jsonl", "/v1/events"]) assert.equal((await ask(path)).status, 403, path);
     assert.equal((await ask("/webhooks/github")).status, 404);
   });
 
   test("viewerApi refuses a path whose dot segments or escapes would reach blobs or events", async () => {
-    const ask = viewerApi({ pool: db.pool, readBlob: async () => "a transcript", env: {} });
+    const ask = viewerApi({ pool: db.pool, readBlob: async () => "a transcript", env: {}, sop });
     for (const path of [
       "/v1/x/../blobs/transcripts/x.jsonl", "/bff/v1/a/../blobs/transcripts/x.jsonl", "/v1/x/../events", "/v1/./events",
       "/v1/%62lobs/transcripts/x.jsonl", "/v1/x/%2e%2e/blobs/x.jsonl", "/v1/x%2f..%2fblobs/x.jsonl", "/v1/x/%2E%2E/events",

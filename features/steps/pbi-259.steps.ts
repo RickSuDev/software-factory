@@ -34,10 +34,10 @@ const BRANCH = "factory/pbi-482-r1";
 const START = Date.parse("2026-11-14T10:00:00Z");
 const NETWORK = /network or GitHub error/i;
 
-type Answer = { status: number; body?: unknown } | { fault: "refused" | "reset" | "timeout" };
-type Plan = { tries: (Answer | null)[]; every?: Answer; forMs?: { ms: number; answer: Answer } };
+export type Answer = { status: number; body?: unknown } | { fault: "refused" | "reset" | "timeout" };
+export type Plan = { tries: (Answer | null)[]; every?: Answer; forMs?: { ms: number; answer: Answer } };
 /** `stage` is the stage the cell had last reported started when it made the try. */
-type Try = { call: string; at: number; seq: number; url: string; body: string; status: number | null; stage: string };
+export type Try = { call: string; at: number; seq: number; url: string; body: string; status: number | null; stage: string };
 type GitFault = "resolve" | "refused" | "reset" | "proxy502" | "proxy503" | "proxy504" | "timeout" | "rejected";
 type GitPlan = { tries: (GitFault | null)[]; every?: GitFault };
 type GitTry = { op: "push" | "fetch"; at: number; seq: number; ok: boolean };
@@ -90,7 +90,8 @@ function cell(world: object): Pbi18 {
   return c;
 }
 
-const clock = (c: Ctx) => ({
+/** The scenario's clock: `sleep` moves it on at once. #1167 reuses it. */
+export const clock = (c: Ctx) => ({
   now: () => new Date(c.t),
   sleep: async (ms: number) => {
     c.t += Math.max(0, ms);
@@ -124,7 +125,8 @@ function answerFor(c: Ctx, call: string, n: number): Answer | null {
   return p.every ?? null;
 }
 
-function fakeCellApi(c: Ctx, cellCtx: Pbi18): typeof fetch {
+/** The fake cell API, as the cell's fetch. #1167 reuses it. */
+export function fakeCellApi(c: Ctx, cellCtx: Pbi18): typeof fetch {
   const record = (route: string, body: Record<string, any> = {}) => cellCtx.calls.push({ route, body });
   return (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
@@ -218,7 +220,10 @@ const gitOf = (phrase: string): GitFault => {
 
 // ---- Given: the run ----
 
-Given("a run for item {int} at green", function (_item: number) {
+Given("a run for item {int} at green", { timeout: 60_000 }, function (_item: number) {
+  // #962's @db scenarios run green against the real cell API, as PBI 634's do.
+  const own = (this as { pbi962?: { runAtGreen?: () => Promise<void> } }).pbi962?.runAtGreen;
+  if (own) return own();
   const r = setUp(this, "green", true);
   const c = ctx(this);
   c.pbi18 = r;
@@ -380,7 +385,14 @@ function lastFailed(world: object): Record<string, any> {
   return f;
 }
 
-const messageOf = (world: object) => String(lastFailed(world).message ?? "");
+/** The last attempt that ended failed, or since #1150 stopped through ci_pending on a read of CI that kept failing. */
+function lastEnded(world: object): Record<string, any> {
+  const s = stageReports(cell(world)).filter((x) => x.status === "failed" || (x.status === "stopped" && x.ciPending)).at(-1);
+  assert.ok(s, `no attempt ended failed or through ci_pending; the cell ended ${cell(world).result ?? `with ${String(cell(world).error)}`}`);
+  return s;
+}
+
+const messageOf = (world: object) => String(lastEnded(world).message ?? "");
 
 Then("the cell asked for checks on that commit twice", function () {
   assert.equal(firstAsk(ctx(this), "GET /checks").length, 2);
@@ -463,6 +475,30 @@ Then("only then did the green attempt end failed", function () {
   const last = Math.max(...c.tries.filter((t) => t.call === "GET /checks").map((t) => t.seq), ...c.gitTries.map((t) => t.seq));
   assert.ok(reports.length && reports.at(-1)!.seq > last, "the attempt ended failed before the cell's last try");
   assert.equal(stageReports(r).at(-1)!.status, "failed");
+});
+
+// #1150: a read of CI that still fails after its tries counts as CI still running, so the attempt that made it ends
+// stopped through ci_pending, after the last try, and charges nothing.
+const endedThroughCiPending = (world: object) => {
+  const r = cell(world);
+  const last = stageReports(r).at(-1);
+  assert.equal(last?.status, "stopped", `the cell's last attempt ended ${String(last?.status)}, not stopped`);
+  assert.ok(last!.ciPending, "the stopped attempt carries no ciPending");
+  assert.equal(last!.stageId, "green");
+  assert.deepEqual(stageReports(r, "failed").map((x) => `${x.stageId}-${x.attempt}`), [], "an attempt ended failed");
+  assert.equal(r.result, "stopped");
+};
+
+Then("only then did the green attempt end, stopped through ci_pending as #1150 has it", function () {
+  const c = ctx(this);
+  endedThroughCiPending(this);
+  const reports = c.tries.filter((t) => t.call === "POST /stage" && normal(t));
+  const last = Math.max(...c.tries.filter((t) => t.call === "GET /checks").map((t) => t.seq));
+  assert.ok(reports.length && reports.at(-1)!.seq > last, "the attempt ended before the cell's last try");
+});
+
+Then("the green attempt ends stopped through ci_pending, as a read of CI that keeps failing does since #1150", function () {
+  endedThroughCiPending(this);
 });
 
 Then("the green attempt ends failed", function () {
@@ -634,15 +670,20 @@ function failGitHub(world: object): void {
 }
 
 Given("item {string}'s run has open PR {int} and a commit on its branch", long, async function (_name: string, pr: number) {
-  const d = db(this);
-  const first = p16ctx(this).first;
+  await prWithCommit(this, pr);
+});
+
+/** The claimed run's open PR `pr`, with a commit on its branch whose CI passed. #826 reuses it. */
+export async function prWithCommit(world: object, pr: number): Promise<void> {
+  const d = db(world);
+  const first = p16ctx(world).first;
   assert.ok(first, "no run was claimed");
   // At address, so GET /context reads the PR's review comments from GitHub.
   await need().pool.query("update run set pr_number = $2, next_stage = 'address' where id = $1", [first.runId, pr]);
   const row = (await need().pool.query<{ branch: string | null; run_number: number; external_id: string }>(
     "select r.branch, r.run_number, i.external_id from run r join item i on i.id = r.item_id where r.id = $1", [first.runId])).rows[0];
   const branch = row.branch ?? `factory/pbi-${row.external_id}-r${row.run_number}`;
-  const host = p222ctx(this).repoHost ??= p222deps(this).repoHost;
+  const host = p222ctx(world).repoHost ??= p222deps(world).repoHost;
   d.sha = "5c3a1f0e9d8b7a6c5d4e3f2a1b0c9d8e7f6a5b4c";
   host.branches.set(`${REPO}@${branch}`, [d.sha]);
   host.checks.set(`${REPO}@${d.sha}`, "success");
@@ -651,7 +692,7 @@ Given("item {string}'s run has open PR {int} and a commit on its branch", long, 
     number: pr, repo: REPO, branch, base: "main", title: "Cell API", body: "", headSha: d.sha, open: true, merged: false,
     mergeSha: null, mergeable: true, reviewers: [], comments: [], reviews: [],
   });
-});
+}
 
 Given("GitHub answers {int} to every question the cell API asks it", function (status: number) {
   db(this).every = githubAnswers(status);
@@ -680,8 +721,13 @@ async function serving(world: object): Promise<string> {
 }
 
 When("the cell makes the call {string} with its token", long, async function (call: string) {
-  const d = db(this);
-  const first = p16ctx(this).first;
+  await cellCall(this, call);
+});
+
+/** The cell's call `call` to the cell API with its run token, its answer recorded. #826 reuses it. */
+export async function cellCall(world: object, call: string): Promise<void> {
+  const d = db(world);
+  const first = p16ctx(world).first;
   assert.ok(first, "no run was claimed");
   const paths: Record<string, [string, string, unknown?]> = {
     "GET /checks": ["GET", `/checks?sha=${d.sha}`],
@@ -692,7 +738,7 @@ When("the cell makes the call {string} with its token", long, async function (ca
   const found = paths[call];
   assert.ok(found, `unknown call ${call}`);
   const [method, path, body] = found;
-  const base = await serving(this);
+  const base = await serving(world);
   const r = await fetch(`${base}/internal/cells/${first.runId}${path}`, {
     method,
     headers: { authorization: `Bearer ${first.token}`, "content-type": "application/json" },
@@ -700,8 +746,8 @@ When("the cell makes the call {string} with its token", long, async function (ca
   });
   d.bodies.push(await r.text());
   d.statuses.push(r.status);
-  p16ctx(this).statuses.push(r.status);
-});
+  p16ctx(world).statuses.push(r.status);
+}
 
 When("the cell asks the cell API for checks on that commit", long, async function () {
   const c = ctx(this);

@@ -17,10 +17,14 @@
 // Each improvement handled is recorded in retro_filing, by its place in the Retro, so a Retro handled twice files and
 // comments once. Filing that a repo refuses, or a writer reply that can't be read, leaves that improvement unhandled:
 // the others go ahead, and the Retro's filing is tried again later with the Retro's backoff (retryDelayMs). After
-// MAX_TRIES failed sweeps, as when a repo has issues turned off, the filing is given up and the log says so. Each issue
+// MAX_TRIES failed sweeps, as when a repo has issues turned off, the filing is given up and the log says so. Since
+// #1167 a sweep whose every failure was GitHub's rate limit refusing a call counts no try: the filing is due again at
+// the reset the refusal named. Each issue
 // the factory files holds a marker naming its Retro and improvement, so an issue filed on the repo but not recorded, as
 // when the worker stops between the two, is found on the next try instead of filed again. A comment made but not
-// recorded that way is made again.
+// recorded that way is made again. Since #666 the retro PBIs a Retro filed for its earlier improvements are among the
+// issues weighed for a later one, so a later improvement with the same problem comments on that retro PBI, naming its
+// own stage and record, when the coverage call says that retro PBI covers it.
 //
 // Since PBI 752 the request to write a retro PBI for the factory's repo carries the factory's rules as `main` holds
 // them now: the spec, each section's text as the readiness check reads it (src/gate/rule-changes.ts), and each policy
@@ -31,7 +35,9 @@
 // PBI 917: a retro PBI or comment about the item's feature files or code quotes the part of the item's merged diff the
 // problem names, so a reader can see it on `main`. The diff is read once per Retro, through `mergedDiff`, and a process
 // problem quotes none of it.
+import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
+import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import type { CloseReason } from "../adapters/types.ts";
@@ -40,6 +46,7 @@ import { issueUrl } from "../core/links.ts";
 import type { FileSplitDeps } from "../gate/file-split.ts";
 import { parseRuleChanges, RULES_HEADING, SPEC_PATH, specSections } from "../gate/rule-changes.ts";
 import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.ts";
+import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort } from "../store/effort.ts";
 import { repoName } from "../store/runs.ts";
 import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
@@ -50,6 +57,12 @@ import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement }
  * cucumber's dry run, keeps a clean stdout.
  */
 export const RETRO_NOT_PLANNED_LINE = "worker: the Retro's filing comments on the newest covering closed retro issue when it was closed as not planned (#1028)";
+
+/**
+ * #666: two improvements of one Retro with the same problem are rare, so the worker prints this line as it starts
+ * (src/worker/start-lines/666.ts), to show the factory it runs weighs the Retro's own earlier filings.
+ */
+export const RETRO_OWN_FILINGS_LINE = "worker: the Retro's filing weighs the retro PBIs it filed for its earlier improvements, so one Retro files one problem once (#666)";
 
 /** The label every retro PBI carries, and that makes a closed issue count when the factory looks for one covering a problem. */
 export const RETRO_LABEL = "retro";
@@ -121,7 +134,7 @@ export type RetroFilingDeps = {
   boardFor: (repo: string) => Promise<RetroBoard | null>;
   /** The agent that writes a retro PBI against the Definition of Ready of `repo`, the repo it is filed in. */
   writer: (a: AgentArgs, repo: string) => Promise<AgentResult>;
-  /** The model the writer runs on. */
+  /** The SOP's coding model, which the writer runs on while no coding model is set (#1404). */
   model: string;
   /** Of `candidates`, the numbers of the issues that cover the improvement's problem. */
   covering: (improvement: RetroImprovement, candidates: RetroIssue[]) => Promise<number[]>;
@@ -464,7 +477,7 @@ export function agentCovering(agent: (a: AgentArgs) => Promise<AgentResult>, mod
     if (candidates.length === 0) return [];
     const effort = await currentEffort(pool);
     const r = await agent({
-      prompt: coveringPrompt(imp, candidates), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
+      prompt: coveringPrompt(imp, candidates), model: codingModelInUse(await currentCodingModel(pool), { models: { coding: model } }), effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
     });
     const numbers = r.ok ? parseCovering(r.text, candidates) : null;
     if (!numbers) throw new Error(`the coverage check ${r.ok ? "replied with something that isn't a list of issues" : `failed: ${r.text}`}`);
@@ -532,6 +545,10 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
   )).rows.map((x) => x.improvement));
   const source: RetroSource = { title: r.title, repo: r.repo, externalId: r.external_id };
   const failures: string[] = [];
+  // #1167: the latest reset GitHub's rate limit named, when it refused an improvement's calls, and how many failures
+  // were refusals of that kind. A refusal is a reason to wait, not a failed try.
+  let resetAt: Date | null = null;
+  let refusals = 0;
   const improvements = r.body.canBeImproved ?? [];
   // PBI 917: the item's merged diff, read once, and only when a code problem names a part of it to quote.
   let merged: Promise<string | null> | undefined;
@@ -549,11 +566,22 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
       );
     } catch (e) {
       failures.push(`improvement ${i + 1}: ${e instanceof Error ? e.message : String(e)}`);
+      if (rateLimited(e)) {
+        refusals++;
+        if (!resetAt || e.hold.until > resetAt) resetAt = e.hold.until;
+      }
     }
   }
   const endedAt = d.now();
   if (failures.length === 0) {
     await d.pool.query("update retro set filed_at = $2, filing_due_at = null where id = $1", [r.id, endedAt]);
+    return;
+  }
+  // #1167: a filing whose every failure was GitHub's rate limit refusing it keeps its count of tries, so it is never
+  // given up for the hour, and is due again once the reset has passed.
+  if (resetAt && refusals === failures.length) {
+    await d.pool.query("update retro set filing_due_at = $2 where id = $1", [r.id, resetAt]);
+    console.log(`The retro PBIs of the Retro on item ${r.item_id} wait for GitHub's rate limit, which resets at ${resetAt.toISOString()}, and are filed again then: ${failures.join("; ")}.`);
     return;
   }
   const tries = r.filing_tries + 1;
@@ -562,7 +590,9 @@ async function fileOne(d: RetroFilingDeps, r: Due): Promise<void> {
     console.log(`The retro PBIs of the Retro on item ${r.item_id} are given up after ${tries} tries: ${failures.join("; ")}.`);
     return;
   }
-  const dueAt = new Date(endedAt.getTime() + retryDelayMs(tries));
+  // #1167: a refusal for the rate limit beside another failure still waits for the reset.
+  const backoff = new Date(endedAt.getTime() + retryDelayMs(tries));
+  const dueAt = resetAt && resetAt > backoff ? resetAt : backoff;
   await d.pool.query("update retro set filing_tries = $2, filing_due_at = $3 where id = $1", [r.id, tries, dueAt]);
   console.log(`The retro PBIs of the Retro on item ${r.item_id} are tried again at ${dueAt.toISOString()}: ${failures.join("; ")}.`);
 }
@@ -601,23 +631,23 @@ async function fileImprovement(
     await board?.add(repo, mine.number);
     return { repo, action: "filed", number: mine.number };
   }
-  // Each improvement of one Retro gets its own retro PBI, so one this Retro filed for another improvement doesn't count.
-  // Nor does the issue of the item the Retro is on, which stays open when the item closes Not Done: a comment there would
-  // file nothing, and the improvement would never become work.
-  const others = candidates.filter((i) => !i.body.includes(`<!-- factory-retro ${retroId}#`)
-    && !(i.repo === source.repo && String(i.number) === source.externalId));
+  // #666: a retro PBI this Retro filed for an earlier improvement counts like any other issue, so a later improvement with
+  // the same problem comments on it instead of filing that problem twice. The issue of the item the Retro is on never
+  // counts: it stays open when the item closes Not Done, a comment there would file nothing, and the improvement would
+  // never become work.
+  const others = candidates.filter((i) => !(i.repo === source.repo && String(i.number) === source.externalId));
   const covering = new Set(others.length ? await d.covering(imp, others) : []);
   const covered = others.filter((i) => covering.has(i.number)).sort((a, b) => b.number - a.number);
   const open = covered.find((i) => i.open);
   if (open) {
-    await d.tracker.comment(repo, open.number, retroComment({ imp, source, marker, diff }));
+    await d.tracker.comment(repo, open.number, removeCredentials(retroComment({ imp, source, marker, diff })));
     return { repo, action: "commented", number: open.number };
   }
   // PBI 1028: the owner closed the newest covering retro issue as not planned, so it gets the comment, stays closed, and
   // nothing is filed. A higher number is a later issue. Closed as completed, or with no recorded reason, files as before.
   const newestClosed = covered.find((i) => !i.open && i.labels.includes(RETRO_LABEL));
   if (newestClosed?.closedAs === "not_planned") {
-    await d.tracker.comment(repo, newestClosed.number, retroComment({ imp, source, marker, diff }));
+    await d.tracker.comment(repo, newestClosed.number, removeCredentials(retroComment({ imp, source, marker, diff })));
     // This line holds the Retro's title and the issue's number, so no PR names it as live evidence: the worker never
     // prints it word for word ahead of time. RETRO_NOT_PLANNED_LINE, printed as main() starts, is the one check.
     console.log(`The Retro on ${JSON.stringify(source.title)} commented on ${repo}#${newestClosed.number}, closed as not planned, and filed nothing.`);
@@ -630,7 +660,7 @@ async function fileImprovement(
   const rules = repo === d.factoryRepo ? await readFactoryRules(d.tracker, repo) : undefined;
   const effort = await currentEffort(d.pool);
   const result = await d.writer({
-    prompt: writerPrompt({ source, imp, repo, dor, closed, rules }), model: d.model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
+    prompt: writerPrompt({ source, imp, repo, dor, closed, rules }), model: codingModelInUse(await currentCodingModel(d.pool), { models: { coding: d.model } }), effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
     signal: AbortSignal.timeout(FILING_CALL_TIMEOUT_MS),
   }, repo);
   const written = result.ok ? parseWrittenPbi(result.text) : null;
@@ -638,7 +668,8 @@ async function fileImprovement(
   if (holdsPlaceholder(written)) throw new Error(`the writer's PBI holds a "${PLACEHOLDER}" placeholder`);
   if (!(await d.tracker.label(repo, RETRO_LABEL))) await d.tracker.createLabel(repo, { ...RETRO_LABEL_DEF });
   const number = await d.tracker.fileIssue(repo, {
-    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker, diff }), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
+    // #1052: the Retro's records hold agents' commands, so a credential is taken out before a repo that may be public holds it.
+    title: removeCredentials(written.title), body: removeCredentials(retroPbiBody({ written, imp, source, closed, marker, diff })), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
   });
   if (!board) console.warn(`No backlog board maps ${repo}, so retro PBI ${repo}#${number} is on no board and the factory won't pick it up.`);
   // An add that fails leaves the improvement unhandled: the next try finds the issue by its marker and adds it then.

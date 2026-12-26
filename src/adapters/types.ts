@@ -60,8 +60,13 @@ export interface BacklogAdapter {
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;
-  release(externalId: string): Promise<void>;
-  comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
+  /** Clears the in-progress marker. Given the issue's `repo`, it goes straight to the issue, as `comment` does (PBI 583). */
+  release(externalId: string, repo?: string | null): Promise<void>;
+  /**
+   * Posts `body` on the item's issue once per `dedupeKey`. Given the issue's `repo`, it goes straight to the issue
+   * without finding it on the board, so an item taken off the board can be asked a question (PBI 583).
+   */
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -124,7 +129,12 @@ export type ChangeCause =
   | { kind: "thread_comment"; threadId: string; author: string; body: string; submittedAt: string }
   | { kind: "not_mergeable" }
   /** PBI 235: CI failed on `sha`, the head of the PR, with each failed check, its URL and the tests it names as failing. */
-  | { kind: "ci_failed"; sha: string; checks: { name: string; url: string; failingTests: string[] }[] };
+  | { kind: "ci_failed"; sha: string; checks: { name: string; url: string; failingTests: string[] }[] }
+  /**
+   * #1073: the merge check `check` failed twice on `sha`, GitHub's merge of the PR's head `headSha` into `baseSha`, the
+   * tip of `base`, with `output`. The item goes back to Queued at green, and its next claim merges the base.
+   */
+  | { kind: "merge_check_failed"; check: string; sha: string; headSha: string; baseSha: string; base: string; output: string };
 
 /** The newest of `causes` by `submittedAt`. On a tie a thread comment wins, since it holds the text the review asked with. */
 export function newestCause<T extends { kind: string; submittedAt: string }>(causes: T[]): T | null {
@@ -194,6 +204,12 @@ export const FAILED_LOG_LINE_CHARS = 500;
 export const FAILED_LOG_CHARS = 20_000;
 
 /**
+ * #1249: `text` with each NUL character (U+0000) as U+FFFD, the replacement character. Postgres stores no NUL in text
+ * or jsonb, so a check's log that holds one would make whatever stores it fail: a send-back at every poll, a failed attempt's report.
+ */
+export const withoutNul = (text: string): string => text.replaceAll("\u0000", "\uFFFD");
+
+/**
  * The last FAILED_LOG_LINES lines of `log`, joined by "\n", with a trailing newline and CRLFs dropped. A line longer
  * than FAILED_LOG_LINE_CHARS is cut to that many and ends in "…", and when the tail is still longer than
  * FAILED_LOG_CHARS its oldest characters go, from the start of a line, so a failing test that dumps a large blob can't
@@ -231,6 +247,11 @@ export type CiCheck = {
   /** PBI 292: the tests a failed check names as failing, when its run reports them. Empty or absent when it names none. */
   failingTests?: string[];
   /**
+   * #1065: a failed check whose log the factory couldn't read, because the host refused it or the check isn't one
+   * whose log the factory reads, so its naming no failing test says nothing about whether one failed.
+   */
+  logUnread?: true;
+  /**
    * PBI 233: when the check's run finished, as an ISO time, when the host says. A check another app re-runs on request
    * may finish again under the same run and URL, so only this tells its re-run apart from the run before.
    */
@@ -249,6 +270,8 @@ export type MergeView = {
   body: string;
   /** Each reviewer whose latest review that isn't a plain comment approves the PR. */
   approvedBy: string[];
+  /** #1132: the PR's title, which GitHub's squash commit's subject carries. */
+  title?: string;
 };
 
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
@@ -269,6 +292,8 @@ export class RerunRefused extends Error {
 
 export interface RepoHost {
   cellToken(repo: string): Promise<{ token: string; expiresAt: string }>;
+  /** PBI 1076: a token for one repo that can only read its contents, for a cache fill's clone, which never pushes. */
+  readToken?(repo: string): Promise<{ token: string; expiresAt: string }>;
   /**
    * Each permission the factory needs on the repo that its App's installation hasn't been granted, by GitHub's name,
    * such as "issues: write" (PBI 264). Empty when every one is granted. Only the owner can grant one.
@@ -291,6 +316,16 @@ export interface RepoHost {
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;
   /**
+   * #759: the names of the checks the repo requires to pass on a commit before it merges into `branch`, by its branch
+   * protection or rulesets. Empty when it requires none. A host without it is taken to require none.
+   */
+  requiredChecks?(repo: string, branch: string): Promise<string[]>;
+  /**
+   * #759: the name of each check that has reported on `sha` in any state: each check run's name and each commit
+   * status's context, since a required check can be either. A host without it is read through `ciChecksOnSha`'s names.
+   */
+  reportedChecksOnSha?(repo: string, sha: string): Promise<string[]>;
+  /**
    * PBI 233: re-runs the named checks that failed on `sha`, once, so a flaky check gets a second go before a red CI is
    * charged. Rejects when a named check didn't fail on `sha`, or when the host started no re-run at all. When it started
    * some, it answers which checks it re-ran and which it refused, and why, so a partial re-run is still a re-run.
@@ -304,6 +339,14 @@ export interface RepoHost {
    * when `sha` is the head, or isn't on the branch at all.
    */
   commitsAfter(repo: string, branch: string, sha: string): Promise<string[]>;
+  /**
+   * #1052: the commits `branch` holds that the repo's default branch doesn't, oldest first, on the branch's first-parent
+   * line, each with its subject, its committer time, and whether it merged the default branch into `branch`. Read from
+   * PR `prNumber` when it's set, since GitHub deletes a merged PR's branch, and from the branch when it isn't or GitHub
+   * no longer knows the PR. Null when neither can be read, as when the branch is gone and no PR lists its commits.
+   * Unset, the Retro's records list no commit.
+   */
+  branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
   /**
@@ -318,6 +361,8 @@ export interface RepoHost {
     headSha?: string | null;
     /** What `lastChangesRequestedAt` dates: the review summary or the thread comment (PBI 258). */
     lastChangesRequested?: ChangeCause | null;
+    /** #1202: the PR's description as GitHub holds it, a person's edits included, so a rewrite can keep their summary. */
+    body?: string | null;
   }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   readFile(repo: string, ref: string, path: string): Promise<string | null>;
@@ -328,6 +373,11 @@ export interface RepoHost {
    */
   commitFiles(p: { repo: string; branch: string; message: string; files: { path: string; text: string }[] }): Promise<string>;
   defaultBranchSha(repo: string): Promise<string>;
+  /**
+   * PBI 1076: the paths of the files that differ between commits `from` and `to`, in any folder. `complete` is false
+   * when the host lists only part of a large diff, so a path may be missing from `paths`.
+   */
+  changedPaths?(repo: string, from: string, to: string): Promise<{ paths: string[]; complete: boolean }>;
   /** Every comment in the PR's unresolved review threads, then the review summaries that still stand. */
   openReviewComments(repo: string, prNumber: number): Promise<ReviewComment[]>;
   /**
@@ -356,14 +406,39 @@ export interface RepoHost {
   resolveThread(repo: string, threadId: string): Promise<void>;
   /** What decides a factory merge: GitHub's merge state, the head, the body and the approvers (PBI 181). */
   mergeView(repo: string, prNumber: number): Promise<MergeView>;
-  /** Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. */
-  mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null }): Promise<MergeResult>;
+  /**
+   * #1132: each of the PR's commits' messages, oldest first, which GitHub's squash commit's body carries. Apart from
+   * mergeView, so only a merge about to happen reads them.
+   */
+  prCommitMessages(repo: string, prNumber: number): Promise<string[]>;
+  /**
+   * Squash-merges the PR at `headSha`. GitHub refusing, a moved head for one, comes back as `merged: false`. With
+   * `commitTitle` or `commitMessage` (#1132), the squash commit takes that subject or body in place of GitHub's own.
+   */
+  mergePr(repo: string, prNumber: number, p: { method: "squash"; headSha: string | null; commitTitle?: string; commitMessage?: string }): Promise<MergeResult>;
   /** PBI 255: each check run that reported on `sha`, with its outcome and its page. A cancelled run is reported as `cancelled`, since it proves nothing either way. Empty when none has. */
   checkRuns(repo: string, sha: string): Promise<CheckRun[]>;
   /** PBI 255: the log of the check run named `check` on `sha`, or null when the host keeps none. */
   checkLog(repo: string, sha: string, check: string): Promise<string | null>;
   /** PBI 255: the commit's first parent, which for a merge onto `main` is the main commit it was merged onto. Null for a root commit. */
   firstParent(repo: string, sha: string): Promise<string | null>;
+  /** #1073: whether commit `sha` holds commit `ancestor` in its history. A commit holds itself. */
+  holdsCommit?(repo: string, sha: string, ancestor: string): Promise<boolean>;
+  /**
+   * #1073: points `branch` at `baseSha`, creating it when it doesn't exist, then merges `headSha` into it through the
+   * host's API, and answers the merge commit, whose parents are `baseSha` and `headSha` even when the base already holds
+   * the head. Only `branch` moves: the branch `headSha` came from is left as it is.
+   */
+  mergeIntoBranch?(p: { repo: string; branch: string; baseSha: string; headSha: string }): Promise<string>;
+  /**
+   * #1073: the tip of `branch` and, when that tip is a merge, the base and the head it merged, with the two null for a
+   * tip that is no merge. Null when the branch doesn't exist.
+   */
+  branchMerge?(repo: string, branch: string): Promise<{ sha: string; baseSha: string | null; headSha: string | null } | null>;
+  /** #1073: deletes `branch`. Deleting one that doesn't exist changes nothing. */
+  deleteBranch?(repo: string, branch: string): Promise<void>;
+  /** #1073: how many times the check named `check` has run on `sha`, its re-runs included. 0 when it never reported. */
+  checkAttempts?(repo: string, sha: string, check: string): Promise<number>;
 }
 
 /**

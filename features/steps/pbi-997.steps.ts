@@ -24,8 +24,8 @@ import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { DEADLOCK } from "../../src/bdd/deadlock.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
-import { inNestedSlot } from "../support/nested-runs.ts";
-import { cleanEnv, run } from "./pbi-390.steps.ts";
+import { nestedRun } from "../../src/bdd/nested-run.ts";
+import { cleanEnv } from "./pbi-390.steps.ts";
 import type { Outcome } from "./pbi-649.steps.ts";
 
 const repo = process.cwd();
@@ -163,21 +163,9 @@ function readVerdicts(report: string): Verdict[] {
 async function runCi(history: History): Promise<CiRun> {
   const dir = scratchClone(history);
   try {
-    const report = join(dir, "reports", "pbi997.ndjson");
-    const bin = join(dir, "node_modules", "@cucumber", "cucumber", "bin", "cucumber.js");
-    const args = [
-      bin,
-      "--import", "features/support/**/*.ts",
-      "--import", "features/steps/**/*.ts",
-      "--format", `message:${report}`,
-      "--format", "progress",
-      "--parallel", "2",
-      "--force-exit",
-      "--tags", "not @local",
-      FEATURE_990,
-    ];
-    const out = await inNestedSlot(() => run(process.execPath, args, dir, cleanEnv(null), RUN_LIMIT_MS));
-    const verdicts = readVerdicts(existsSync(report) ? readFileSync(report, "utf8") : "");
+    // The shared helper (#681) loads the step files #990's scenarios need and takes one of the suite's nested-run slots.
+    const out = await nestedRun({ cwd: dir, paths: [FEATURE_990], args: ["--parallel", "2", "--tags", "not @local"], env: cleanEnv(null), timeoutMs: RUN_LIMIT_MS });
+    const verdicts = readVerdicts(out.report);
     console.log(`[pbi-997] ${JSON.stringify(history)}: ${out.stopped ? "killed at its time limit" : `exit ${out.status}`}`);
     for (const v of verdicts) console.log(`[pbi-997]   ${v.status}: ${v.name}${v.failure ? ` (${v.failure.split("\n")[0]})` : ""}`);
     return { out, verdicts };

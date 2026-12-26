@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { describe, test } from "node:test";
 import { promisify } from "node:util";
 import type { OutputLine } from "../scheduler/live-evidence.ts";
-import { processFactory, teeLines } from "./running-factory.ts";
+import { OUTPUT_FIRST, OUTPUT_MAX, processFactory, teeLines } from "./running-factory.ts";
 
 const run = promisify(execFile);
 
@@ -13,12 +13,37 @@ describe("teeLines", () => {
     const stream = { write: (c: string) => { written.push(c); return true; } } as unknown as NodeJS.WriteStream;
     const lines: OutputLine[] = [];
     const at = new Date("2026-12-19T10:00:00Z");
-    teeLines(stream, lines, () => at, 2);
+    teeLines(stream, lines, () => at, 2, 0);
     stream.write("one\ntw");
     stream.write("o\nthree\n");
     assert.deepEqual(written, ["one\ntw", "o\nthree\n"]);
     assert.deepEqual(lines.map((l) => l.text), ["two", "three"]);
     assert.equal(lines[0]!.at, at);
+  });
+
+  test("keeps the first lines written as well as the newest max, oldest first, with no line twice", () => {
+    const stream = { write: () => true } as unknown as NodeJS.WriteStream;
+    const lines: OutputLine[] = [];
+    teeLines(stream, lines, () => new Date(), 3, 2);
+    for (let i = 1; i <= 4; i++) stream.write(`line ${i}\n`);
+    assert.deepEqual(lines.map((l) => l.text), ["line 1", "line 2", "line 3", "line 4"]);
+    for (let i = 5; i <= 10; i++) stream.write(`line ${i}\n`);
+    assert.deepEqual(lines.map((l) => l.text), ["line 1", "line 2", "line 8", "line 9", "line 10"]);
+  });
+
+  test("counts the first lines across every stream keeping into one list", () => {
+    const out = { write: () => true } as unknown as NodeJS.WriteStream;
+    const err = { write: () => true } as unknown as NodeJS.WriteStream;
+    const lines: OutputLine[] = [];
+    teeLines(out, lines, () => new Date(), 2, 2);
+    teeLines(err, lines, () => new Date(), 2, 2);
+    for (let i = 1; i <= 8; i++) (i % 2 ? out : err).write(`line ${i}\nline ${i}b\n`);
+    assert.deepEqual(lines.map((l) => l.text), ["line 1", "line 1b", "line 8", "line 8b"]);
+  });
+
+  test("keeps the first 2,000 lines and the newest 20,000 by default", () => {
+    assert.equal(OUTPUT_FIRST, 2_000);
+    assert.equal(OUTPUT_MAX, 20_000);
   });
 });
 

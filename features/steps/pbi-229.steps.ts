@@ -12,7 +12,7 @@
 // repo's own .factory/dod.md through loadPolicy and its CI workflow.
 //
 // PBI 389's and PBI 382's features share some of these steps' words, for any line number. In a @pbi-389 or @pbi-382
-// scenario the step hands over to that item's steps, which run the whole cell. Here only line 1 has a meaning. PBI 420's
+// scenario the step hands over to that item's steps, which run the whole cell, as it does in a #980 scenario. Here only line 1 has a meaning. PBI 420's
 // cell API scenarios share "CI reports the check ... failed on ... at ...", which hands over to PBI 420's steps there.
 // PBI 680's scenarios share both "CI reports the check ... on ... at ..." steps, which hand over to PBI 680's steps there.
 import { After, Given, Then, When } from "@cucumber/cucumber";
@@ -30,6 +30,8 @@ import { pbi399 } from "./pbi-399.steps.ts";
 import { pbi420 } from "./pbi-420.steps.ts";
 import { pbi680 } from "./pbi-680.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
+import { pbi1074 } from "./pbi-1074.steps.ts";
+import { pbi980 } from "./pbi-980.steps.ts";
 
 const repo = process.cwd();
 const long = { timeout: 60_000 };
@@ -92,6 +94,11 @@ Given(/^the repo's Definition of Done line (\d+) is "(.*)"$/, function (num: str
   const n = Number(num);
   const line = quoted.replace(/\\"/g, '"');
   if (pbi389.active(this)) return pbi389.setLine(this, n, line);
+  if (pbi1074.active(this)) return pbi1074.setLine(this, n, line);
+  if (pbi980.active(this)) return pbi980.setLine(this, n, line);
+  // #962's Green scenario sets line 2 on #152's run.
+  const own = (this as { pbi962?: { setLine?: (n: number, line: string) => void } }).pbi962?.setLine;
+  if (own) return own(n, line);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
   c.lineText = line;
@@ -108,6 +115,7 @@ Given("line 1's command fails in the checkout", function () {
 Given("line {int}'s command fails in the checkout with exit code {int}", function (n: number, code: number) {
   if (pbi382.active(this)) return pbi382.lineCode(this, n, code);
   if (pbi389.active(this)) return pbi389.lineFails(this, n, code);
+  if (pbi1074.active(this)) return pbi1074.lineFails(this, n, code);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
   c.exitCode = code;
@@ -117,6 +125,7 @@ Given("line {int}'s command fails in the checkout with exit code {int}", functio
 Given("line {int}'s command passes in the checkout", function (n: number) {
   if (pbi807.active(this)) return pbi807.linePasses(this, n);
   if (pbi382.active(this)) return pbi382.lineCode(this, n, 0);
+  if (pbi980.active(this)) return pbi980.linePasses(this, n);
   assert.equal(n, 1, "PBI 229's steps set only line 1");
   const c = mine(this);
   c.exitCode = 0;
@@ -137,6 +146,7 @@ Given("no PR exists for the item", function () {
 });
 
 Given("CI reports the check {string} passed on {string} at {string}", function (name: string, sha: string, url: string) {
+  if (pbi1074.active(this)) return pbi1074.ciReported(this, name, sha, url, "success");
   if (pbi807.active(this)) return pbi807.ciReported(this, name, sha, url, "passed");
   if (pbi680.active(this)) return pbi680.reported(this, name, sha, url, "success");
   report(mine(this), sha, { name, conclusion: "success", url });

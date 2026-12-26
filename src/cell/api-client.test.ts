@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { httpCellApi, LeaseLost, Rejected, rejectedReport } from "./api-client.ts";
-import { NetworkError } from "./retry.ts";
+import { NetworkError, RateLimitedCall } from "./retry.ts";
 
 const cfg = { controlUrl: "http://cell-api.test", runId: "r1", runToken: "t", generation: 1 };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -78,12 +78,14 @@ const REPORTS: { method: string; route: string; send: (api: ReturnType<typeof ht
   { method: "policyResults", route: "POST /policy-results", send: (api) => api.policyResults({ file: "dod", source: "repo", stageId: "green", attempt: 1, checkedSha: "c0ffee1", verdicts: [] }) },
   { method: "pr", route: "POST /pr", send: (api) => api.pr({ prNumber: 7, prUrl: "https://github.com/acme/app/pull/7" }) },
   { method: "release", route: "POST /release", send: (api) => api.release() },
+  { method: "handBack", route: "POST /hand-back", send: (api) => api.handBack({ call: "GET /context", status: 502, error: "Bad Gateway", resetAt: null, message: "GET /context failed" }) },
   { method: "moveSop", route: "POST /sop-move", send: (api) => api.moveSop({ from: "0.1.0", to: "0.2.0" }) },
   { method: "upload", route: "POST /upload-url", send: (api) => api.upload({ kind: "report", stageId: "red", attempt: 1, body: "{}" }) },
+  { method: "reportRateLimit", route: "POST /rate-limit", send: (api) => api.reportRateLimit({ status: 429, headers: { "retry-after": "300" } }) },
 ];
 
 // The client's methods that read, or ask the cell API to act, rather than report. Any other method needs an entry above.
-const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks"]);
+const NOT_REPORTS = new Set(["lease", "context", "githubToken", "checks", "pendingChecks", "ciChecks", "rerunFailedChecks", "fileFlaky", "rateLimitHold"]);
 test("every report method of the client has a 4xx test through the shared rejected-report handler (#806)", () => {
   const methods = Object.keys(httpCellApi(cfg)).filter((m) => !NOT_REPORTS.has(m)).sort();
   assert.deepEqual(methods, REPORTS.map((r) => r.method).sort(), "a report method of the client has no entry in REPORTS");
@@ -114,6 +116,19 @@ for (const r of REPORTS) {
   });
 }
 
+test("fileFlaky posts the commit and its re-runs to /flaky and answers what became of each test (#1065)", async () => {
+  const sent: { url: string; body: unknown }[] = [];
+  const fetch = (async (url: string, init?: RequestInit) => {
+    sent.push({ url, body: JSON.parse(String(init?.body)) });
+    return json(200, { outcomes: [{ test: "t", issue: 1001, action: "filed" }] });
+  }) as unknown as typeof globalThis.fetch;
+  const rerun = { check: "ci", sha: "c0ffee1", firstRunUrl: "u1", rerunUrl: "u2", tests: ["t"] };
+  assert.deepEqual(await httpCellApi(cfg, { fetch }).fileFlaky!("c0ffee1", [rerun]), [{ test: "t", issue: 1001, action: "filed" }]);
+  assert.ok(sent[0].url.endsWith("/flaky"), sent[0].url);
+  // The control plane reads the re-run's URL from the repo host, so the cell doesn't send one.
+  assert.deepEqual(sent[0].body, { sha: "c0ffee1", reruns: [{ check: "ci", firstRunUrl: "u1", tests: ["t"] }] });
+});
+
 test("a 409 after a 503 is LeaseLost at once", async () => {
   const s = scripted([503, 409]);
   await assert.rejects(s.api.checks("abc"), LeaseLost);
@@ -135,4 +150,17 @@ test("lease passes on restarting from the cell API's reply, so the cell ends at 
 test("lease passes on mainRed from the cell API's reply, so the cell ends its claim before asking for sign-off (PBI 562)", async () => {
   const fetch = (async () => json(200, { ok: true, stop: false, restarting: true, mainRed: true })) as unknown as typeof globalThis.fetch;
   assert.deepEqual(await httpCellApi(cfg, { fetch }).lease(), { stop: false, restarting: true, mainRed: true });
+});
+
+test("#1167: the cell API's 503 for GitHub's rate limit on every try ends with RateLimitedCall naming the reset", async () => {
+  const resetAt = "2026-11-14T14:30:00.000Z";
+  const fetch = (async () => json(503, { error: `GitHub's rate limit was reached for installation 1; it resets at ${resetAt}`, resetAt })) as typeof globalThis.fetch;
+  const api = httpCellApi(cfg, { fetch, sleep: async () => {}, log: () => {} });
+  await assert.rejects(api.checks("abc"), (e: unknown) => e instanceof RateLimitedCall && e.what === "GET /checks" && e.resetAt.toISOString() === resetAt);
+});
+
+test("#1167: a 503 with a resetAt that isn't a time is a plain GitHub error", async () => {
+  const fetch = (async () => json(503, { error: "down", resetAt: "soon" })) as typeof globalThis.fetch;
+  const api = httpCellApi(cfg, { fetch, sleep: async () => {}, log: () => {} });
+  await assert.rejects(api.checks("abc"), (e: unknown) => e instanceof NetworkError);
 });

@@ -5,6 +5,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { RULES_HEADING, SPEC_PATH } from "../gate/rule-changes.ts";
 import type { Policy } from "../policy/policy.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import type { RetroImprovement } from "./retro.ts";
 import { MAX_TRIES, RETRY_BASE_MS } from "./retro.ts";
 import {
@@ -281,6 +282,19 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(d.writes.length, 3);
   });
 
+  test("a credential in an improvement is taken out of the retro PBI and the comment before they're filed (#1052)", async () => {
+    const token = `ghs_${"A1b2".repeat(9)}`;
+    await recorded([{ ...imp, text: `It ran curl -H "Authorization: Bearer ${token}"` }, { ...imp, text: `Again ${token}`, about: "process" }]);
+    const t = fake();
+    t.issues.push({ repo: "acme/factory", number: 300, title: "Other", body: "b", open: true, labels: [RETRO_LABEL], comments: [] });
+    await fileDueRetros(deps(t, [300], at, {}, `Why: ${token}`));
+    const filed = t.issues.find((i) => i.repo === "acme/shop")!;
+    const comment = t.issues.find((i) => i.number === 300)!.comments.join("\n");
+    for (const text of [filed.title, filed.body, comment]) assert.ok(!text.includes(token), text);
+    assert.match(filed.body, /\[removed\]/);
+    assert.match(comment, /\[removed\]/);
+  });
+
   test("the item page's Retro: pending while open or waiting, then both sections with the PBI each improvement went to (PBI 453)", async () => {
     const open = (await db.pool.query<{ id: string }>(
       "insert into item (source_id, external_id, title, state) values ($1, '121', 'Open', 'InProgress') returning id", [sourceId],
@@ -517,6 +531,26 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(t.issues.length, 2, "a retro PBI is filed");
   });
 
+  test("a later improvement with the same problem as one this Retro filed comments on that retro PBI, and files nothing (#666)", async () => {
+    const later: RetroImprovement = { ...imp, text: "Self Review let a lint break through", stage: "Self Review", record: "Self Review round 1 findings" };
+    const id = await recorded([imp, later]);
+    await db.pool.query("update item set final_stage = 'Done' where id = $1", [id]);
+    const t = fake();
+    const seen: number[][] = [];
+    const d = deps(t, [1000]);
+    await fileDueRetros({ ...d, covering: async (i, c) => (seen.push(c.map((x) => x.number)), d.covering(i, c)) });
+    assert.deepEqual(seen, [[1000]], "the first improvement weighs nothing, and the second weighs the first's retro PBI");
+    assert.equal(t.issues.length, 1);
+    assert.equal(t.issues[0].comments.length, 1);
+    for (const s of [later.text, "Self Review stage", later.record]) assert.ok(t.issues[0].comments[0].includes(s), s);
+    const view = await retroView(db.pool, id);
+    assert.ok(view.state === "recorded");
+    assert.deepEqual(view.canBeImproved.map((x) => x.pbi && [x.pbi.action, x.pbi.number]), [["filed", 1000], ["commented", 1000]]);
+    await fileRetro(d, id);
+    assert.equal(t.issues.length, 1);
+    assert.equal(t.issues[0].comments.length, 1, "handled again, it comments nothing new");
+  });
+
   test("the coverage check asks about every candidate in one call, however many there are (PBI 547)", async () => {
     const candidates = Array.from({ length: 201 }, (_, n) => ({ ...issue(n + 1), labels: [] }));
     const calls: AgentArgs[] = [];
@@ -527,6 +561,27 @@ describe("filing a Retro", dbTest, () => {
     }, "m", db.pool);
     assert.deepEqual(await covering(imp, candidates), [1, 101, 201]);
     assert.equal(calls.length, 1);
+  });
+
+  test("#1404: the writer and the coverage check name the coding model set on the page, and the SOP's once it's cleared", async () => {
+    await recorded([imp]);
+    const calls: AgentArgs[] = [];
+    const covering = agentCovering(async (a) => {
+      calls.push(a);
+      return { ok: true, text: JSON.stringify({ covering: [] }), model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null };
+    }, "m", db.pool);
+    await db.pool.query("update wip_policy set coding_model = 'claude-opus-5-6'");
+    try {
+      const d = deps(fake());
+      await fileDueRetros(d);
+      await covering(imp, [{ ...issue(1), labels: [] }]);
+      assert.equal(d.writes[0]!.model, "claude-opus-5-6");
+      assert.equal(calls[0]!.model, "claude-opus-5-6");
+    } finally {
+      await db.pool.query("update wip_policy set coding_model = default");
+    }
+    await covering(imp, [{ ...issue(1), labels: [] }]);
+    assert.equal(calls[1]!.model, "m");
   });
 
   test("a refused filing is tried again after the backoff, and files nothing twice", async () => {
@@ -541,6 +596,39 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(t.issues.length, 1, "not due yet");
     await fileDueRetros(deps(t, [], new Date(at.getTime() + RETRY_BASE_MS)));
     assert.equal(t.issues.length, 2);
+  });
+
+  test("#1167: a filing GitHub's rate limit refuses keeps its count of tries and is due again at the reset", async () => {
+    const id = await recorded([imp]);
+    const t = fake();
+    const reset = new Date(at.getTime() + 10 * 60_000);
+    const fileIssue = t.fileIssue;
+    t.fileIssue = async () => { throw new RateLimited({ installation: "1", until: reset, remaining: 0, limit: 5000 }); };
+    await db.pool.query("update retro set filing_tries = $2 where item_id = $1", [id, MAX_TRIES - 1]);
+    await fileDueRetros(deps(t));
+    const { rows } = await db.pool.query<{ filing_tries: number; filing_due_at: Date; filing_given_up_at: Date | null }>(
+      "select filing_tries, filing_due_at, filing_given_up_at from retro where item_id = $1", [id]);
+    assert.deepEqual(rows[0], { filing_tries: MAX_TRIES - 1, filing_due_at: reset, filing_given_up_at: null });
+    t.fileIssue = fileIssue;
+    await fileDueRetros(deps(t, [], new Date(reset.getTime() - 1)));
+    assert.equal(t.issues.length, 0, "not due before the reset");
+    await fileDueRetros(deps(t, [], reset));
+    assert.equal(t.issues.length, 1);
+  });
+
+  test("#1167: a refusal for the rate limit beside another failure counts the try, and waits for the later of the backoff and the reset", async () => {
+    const id = await recorded([imp, { ...imp, about: "process" }]);
+    const t = fake();
+    const reset = new Date(at.getTime() + 24 * 3600_000);
+    const fileIssue = t.fileIssue;
+    t.fileIssue = async (repo, p) => {
+      if (repo === "acme/shop") throw new RateLimited({ installation: "1", until: reset, remaining: 0, limit: 5000 });
+      throw new Error("502");
+    };
+    await fileDueRetros(deps(t));
+    t.fileIssue = fileIssue;
+    const { rows } = await db.pool.query<{ filing_tries: number; filing_due_at: Date }>("select filing_tries, filing_due_at from retro where item_id = $1", [id]);
+    assert.deepEqual(rows[0], { filing_tries: 1, filing_due_at: reset });
   });
 
   test("a filing the repo always refuses is given up after MAX_TRIES sweeps, and the writer isn't called again", async () => {

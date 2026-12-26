@@ -369,6 +369,77 @@ test("an agent stopped until the owner answers asks", () => {
   ]) assert.equal(redEndQuestion(said), null, said);
 });
 
+test("a request to unblock the agent's read, or a stated need for permission or access, asks", () => {
+  for (const said of [
+    "Please allow the read of the output file.",
+    "Please grant me access to the output file so I can check the scenarios.",
+    "Please let me read the output file.",
+    "Please approve the command.",
+    "I need you to allow the read of the output file.",
+    "I need you to give me access to the output file.",
+    "I need permission to read the output file.",
+    "I need access to the output file.",
+    "I need to be allowed to read the output file.",
+    "The read of the output file needs your approval.",
+    "Reading the output file requires your permission.",
+    "The command needs your approval.",
+    "The read of the output file needs approval.",
+    "Your approval is needed to read the output file.",
+    "Allow the read of the output file.",
+  ]) assert.match(redEndQuestion(`Step definitions are written. ${said}`) ?? "", /asked how to go on/, said);
+  for (const said of [
+    "The refund needs your approval on the page, so the Then finds no button.",
+    "The stub lets the page allow the refund.",
+    "The deploy command needs approval, which the stub never gives.",
+    "I don't need permission to read anything else.",
+    'The page has no "Please allow the read of the output file." yet.',
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+});
+
+test("an agent that never saw the results, or isn't certain how the scenarios ended, hasn't read them", () => {
+  for (const said of [
+    "Step definitions are written, but I haven't seen the run's results.",
+    "Step definitions are written, but I haven't read the run's results.",
+    "Step definitions are written, but I have not yet seen the results.",
+    "I've not seen the run's output.",
+    "I have yet to see the run's results.",
+    "I didn't read the run's results.",
+    "The run's results are in the output file, but I haven't read them.",
+    "Step definitions are written, but I could only see part of the output, so I can't be certain the scenarios fail.",
+    "I'm not certain the scenarios fail.",
+    "I'm not sure whether all three scenarios fail.",
+    "I can't vouch for the run's results.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+  for (const said of [
+    "I haven't seen a crash in the results.",
+    "I haven't read the report service's code.",
+    "I'm not sure why they fail so slowly.",
+    "I'm not sure whether other items' scenarios pass.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+  assert.equal(redEndQuestion("I hadn't seen the results at first, so I read reports/cucumber.ndjson: all three fail."), null);
+});
+
+test("saying what the results don't hold isn't saying they went unread", () => {
+  const F = "All three scenarios fail on their Then.";
+  for (const said of [
+    "I did not get any results with an undefined step.",
+    "I did not see any output from the hook in the results, which is expected.",
+    "I haven't seen any results with a crash.",
+    "I couldn't see any results with an undefined step.",
+    "I did not see any output that names a crash.",
+    "I did not get any results other than red.",
+    "I never saw any results without a red verdict.",
+  ]) assert.equal(redEndQuestion(`${F} ${said}`), null, said);
+  for (const said of [
+    "I did not get any results.",
+    "I did not get any output from the run.",
+    "I did not see any output from the command.",
+    "I did not see any output from `npm run bdd`.",
+    "I did not get any output in the terminal.",
+    "I did not get any results for the scenarios.",
+  ]) assert.match(redEndQuestion(`${F} ${said}`) ?? "", /couldn't read the run's results/, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });

@@ -4563,6 +4563,8 @@ Feature: Export invoices to CSV
 
     So does saying the work is stopped until the owner answers, such as "I won't go on without your go-ahead".
 
+    So does asking the owner to allow a read, or saying the agent needs permission or access.
+
     An attempt that also edited a locked feature file still moves to Needs input,
 
     with the file restored and the question saying so.
@@ -4570,6 +4572,10 @@ Feature: Export invoices to CSV
     An agent refused the results couldn't read them,
 
     but one that says it then read them another way, or on a later try, did.
+
+    An agent that says it hasn't seen the results, or isn't certain the scenarios fail, didn't read them either.
+
+    Saying what the results don't hold, such as "I did not get any results with an undefined step", shows it did.
 
     Each Red attempt keeps red evidence on its record:
 

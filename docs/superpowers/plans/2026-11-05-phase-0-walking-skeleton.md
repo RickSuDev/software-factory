@@ -5686,6 +5686,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
     Saying the work is stopped until the owner answers, such as "waiting for your go-ahead", asks too.
+    So does asking the owner to unblock a read, such as "please allow the read of the output file",
+    and saying the agent needs permission or access, such as "I need permission to read the output file".
+    Never having seen the results, such as "I haven't seen the run's results", is an unread result,
+    and so is not being certain the scenarios fail.
+    Saying what the results don't hold, such as "I did not get any results with an undefined step", is not.
     The ending is read after `keepLock` restores any locked feature file the agent edited,
     and before that edit fails the attempt, so the question isn't lost and says the edit was undone.
     A report service, a results component or a logs table is the product's, not the run's results.

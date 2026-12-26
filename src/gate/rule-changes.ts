@@ -211,15 +211,38 @@ const squash = (s: string) => s.replace(/\s+/g, " ").trim();
  * quote lines, joined into one line. A part the entry doesn't give is null.
  */
 export function parseRuleChanges(body: string): RuleChange[] {
+  const joined = (p: string[] | null) => (p === null ? null : squash(p.join(" ")) || null);
+  return ruleEntries(body).map((e) => ({ place: e.place, before: joined(e.before), after: joined(e.after) }));
+}
+
+/** One "###" entry of the rules section as written: its heading's text, its place, and its Before and After quote lines. */
+type RawEntry = { heading: string; place: RulePlace; before: string[] | null; after: string[] | null };
+
+/**
+ * #638: each entry's After as the item writes it, in the section's order, one per "###" heading as parseRuleChanges
+ * reads them: its quote lines with only the "> " marker taken off, joined with line breaks and with blank lines at
+ * either end dropped, and its heading's text without code marks. The After is null where parseRuleChanges' is.
+ */
+export function ruleChangeAfters(body: string): { heading: string; after: string | null }[] {
+  return ruleEntries(body).map((e) => {
+    const lines = e.after ?? [];
+    let start = 0;
+    let end = lines.length;
+    while (start < end && !lines[start]!.trim()) start++;
+    while (end > start && !lines[end - 1]!.trim()) end--;
+    const text = lines.slice(start, end).map((l) => l.replace(/\s+$/, "")).join("\n");
+    return { heading: e.heading, after: text.trim() ? text : null };
+  });
+}
+
+function ruleEntries(body: string): RawEntry[] {
   const lines = rulesSection(body);
   if (!lines) return [];
-  const out: RuleChange[] = [];
-  let cur: { place: RulePlace; before: string[] | null; after: string[] | null } | null = null;
+  const out: RawEntry[] = [];
+  let cur: RawEntry | null = null;
   let part: "before" | "after" | null = null;
   const flush = () => {
-    if (!cur) return;
-    const joined = (p: string[] | null) => (p === null ? null : squash(p.join(" ")) || null);
-    out.push({ place: cur.place, before: joined(cur.before), after: joined(cur.after) });
+    if (cur) out.push(cur);
   };
   for (const line of lines) {
     const h = /^###\s+(.+?)\s*#*\s*$/.exec(line);
@@ -229,7 +252,7 @@ export function parseRuleChanges(body: string): RuleChange[] {
       const spec = /^spec\s+§\s*(\d+)/i.exec(name);
       // A policy heading names its file by its first word, so a description may follow it, as one may follow "Spec §N".
       const path = name.split(/\s+/)[0].replace(/[,:;.]+$/, "");
-      cur = { place: spec ? { kind: "spec", section: `§${Number(spec[1])}` } : { kind: "policy", path }, before: null, after: null };
+      cur = { heading: name, place: spec ? { kind: "spec", section: `§${Number(spec[1])}` } : { kind: "policy", path }, before: null, after: null };
       part = null;
       continue;
     }
@@ -308,13 +331,26 @@ function quotes(text: string, quote: string): boolean {
 
 /**
  * #638: true when the rule's place in `source` (as ruleText reads it) holds `quote` word for word, as an After is held to
- * the run's branch. Markdown emphasis and code marks in the quote don't count, nor does markup in the source.
+ * the run's branch. Markdown emphasis and code marks in the quote don't count, nor does markup in the source, nor line
+ * breaks, with one exception for a policy file: a line of a quote of several lines that opens a Markdown block, such as
+ * a `- [ ]` criterion, a list item or a heading, has to open a line of the file too, so a criterion run onto the line
+ * before it doesn't hold.
  */
 export function placeHolds(source: string, place: RulePlace, quote: string): boolean {
   // A policy file is Markdown too, so its single-`*` emphasis is stripped as the quote's is: an After written with emphasis holds.
   const text = place.kind === "policy" ? comparable(plainEmphasis(source)) : ruleText(source, place);
-  return text !== null && quotes(text, comparable(plainEmphasis(quote)));
+  // A quote is held as written too, so a `*` that isn't emphasis, as in two globs such as `src/*.ts` and `test/*.ts`, can match the spec's.
+  const held = text !== null && (quotes(text, comparable(quote)) || quotes(text, comparable(plainEmphasis(quote))));
+  if (!held || place.kind !== "policy" || !quote.includes("\n")) return held;
+  const starts = source.split(/\r?\n/).map((l) => comparable(plainEmphasis(l)));
+  return quote.split(/\r?\n/).filter((l) => BLOCK_START.test(l)).every((l) => {
+    const line = comparable(plainEmphasis(l));
+    return starts.some((s) => s.startsWith(line) && !wordChar(s[line.length]));
+  });
 }
+
+/** A Markdown line that opens a block of its own: a list item, a checkbox, a numbered item or a heading. */
+const BLOCK_START = /^\s*(?:[-*+]\s|\d+[.)]\s|#{1,6}\s)/;
 
 /** Markdown text without its single-`*` emphasis marks: "*five*" reads "five"; a list bullet or a lone `*` is kept. */
 function plainEmphasis(s: string): string {

@@ -25,7 +25,7 @@ test("a body without the rules section, or with none, gets no approved-text bloc
 });
 
 test("the word-for-word instruction names owner-approved text, rewording and reporting", () => {
-  assert.match(WORD_FOR_WORD, /owner-approved text.*word for word, never reworded/);
+  assert.match(WORD_FOR_WORD, /owner-approved text.*word for word, never reworded, shortened, split or merged with your own words, and add no sentence of your own inside it/);
   assert.match(WORD_FOR_WORD, /owner-approved text can't be used as written.*report it/);
 });
 
@@ -56,6 +56,15 @@ test("the missing-text block names each text, asks the reviewer for a finding an
   const r = missingTextBlock([{ label: "Spec §10", text: "Twice." }]);
   assert.ok(r.startsWith(`${MISSING_TEXT_HEADING}\n`) && r.endsWith("### Spec §10\n\nTwice."));
   assert.match(r, /finding/);
-  assert.match(r, /`main` changed the same sentence after the approval, the branch keeps `main`'s newer words/);
+  assert.match(r, /`main` changed the same sentence after the approval, the branch keeps `main`'s newer words there and adds what the After adds/);
   assert.doesNotMatch(missingTextBlock([{ label: "Spec §10", text: "Twice." }], "addresser"), /finding/);
+});
+
+test("an After of several lines reaches the block with its lines as written, and is missing from a file that runs them together", async () => {
+  const after = "- [ ] The item fits one Sprint.\n- [ ] The item names its owner.";
+  const b = ["## Changes the factory's rules", "", "### .factory/dor.md", "", "**Before**", "", "> - [ ] The item fits one Sprint.", "", "**After**", "", after.replace(/^/gm, "> "), ""].join("\n");
+  assert.ok(approvedTextBlock(b).endsWith(`### .factory/dor.md\n\n${after}`));
+  assert.deepEqual(await missingApprovedText(b, reader({ ".factory/dor.md": `# DoR\n\n${after}\n` })), []);
+  assert.deepEqual(await missingApprovedText(b, reader({ ".factory/dor.md": "# DoR\n\n- [ ] The item fits one Sprint. - [ ] The item names its owner.\n" })),
+    [{ label: ".factory/dor.md", text: after }]);
 });

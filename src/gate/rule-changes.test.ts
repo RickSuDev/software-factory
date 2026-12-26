@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeHolds, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, withoutRulesSection, wordDiff,
+  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeHolds, placeName, ruleChangeAfters, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, withoutRulesSection, wordDiff,
 } from "./rule-changes.ts";
 
 const section = (s: string) => `Lead.\n\n## Acceptance criteria\n\n- One\n\n${s}\n`;
@@ -162,6 +162,27 @@ test("#638: a policy file holding an emphasised After as written holds it, as do
   assert.equal(placeHolds("- [ ] A lease lasts five minutes.\n", place, after), true);
   assert.equal(placeHolds("* A lease lasts *five* minutes.\n* Another rule.\n", place, "A lease lasts five minutes."), true);
   assert.equal(placeHolds("- [ ] A lease lasts *ten* minutes.\n", place, after), false);
+});
+
+test("#638: a spec After with two globs holds where the spec holds it as written", () => {
+  const html = '<section><h2><span class="n">06</span> S</h2><p>The guard reads <code>src/*.ts</code> and <code>test/*.ts</code> files.</p></section>';
+  assert.equal(placeHolds(html, { kind: "spec", section: "§6" }, "The guard reads `src/*.ts` and `test/*.ts` files."), true);
+  assert.equal(placeHolds(html, { kind: "spec", section: "§6" }, "The guard reads `src/*.ts` and `lib/*.ts` files."), false);
+});
+
+test("#638: each line of a policy After that opens a list item has to open a line of the file", () => {
+  const place = { kind: "policy" as const, path: ".factory/dor.md" };
+  const after = "- [ ] The item fits one Sprint.\n- [ ] The item names its owner.";
+  assert.equal(placeHolds("# DoR\n\n- [ ] The item fits one Sprint.\n- [ ] The item names its owner.\n", place, after), true);
+  assert.equal(placeHolds("# DoR\n\n- [ ] The item fits one Sprint. - [ ] The item names its owner.\n", place, after), false);
+  // A wrapped sentence, its second line opening no block, holds however the file breaks it.
+  assert.equal(placeHolds("- [ ] The item fits one Sprint and\n  names its owner.\n", place, "- [ ] The item fits one Sprint\nand names its owner."), true);
+});
+
+test("#638: ruleChangeAfters keeps each After's quote lines as written, and parseRuleChanges still joins them", () => {
+  const body = ["## Changes the factory's rules", "", "### `.factory/dor.md`", "**Before**", "> - [ ] One.", "", "**After**", ">", "> - [ ] One.", "> - [ ] Two.  ", ">", "", "### Spec §6", "**Before**", "> a", ""].join("\n");
+  assert.deepEqual(ruleChangeAfters(body), [{ heading: ".factory/dor.md", after: "- [ ] One.\n- [ ] Two." }, { heading: "Spec §6", after: null }]);
+  assert.equal(parseRuleChanges(body)[0]!.after, "- [ ] One. - [ ] Two.");
 });
 
 test("a body without its rules section loses the section's entries too (PBI 687)", () => {

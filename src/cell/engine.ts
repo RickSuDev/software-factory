@@ -143,10 +143,10 @@ export type CellContext = {
    */
   answered?: AnsweredQuestion | null;
   /**
-   * #638: the item's body, as GET /context reads it from the board item. An edit to its rules section ends the run, so
-   * the section a run sees is the one the owner approved. Its "## Changes the factory's rules" section gives the After
+   * #638: the item's body, as GET /context reads it from the board item, handed over only while its rules section is
+   * the one the owner last approved, so the section a run sees is the approved one. Its "## Changes the factory's rules" section gives the After
    * texts Green's and the PR addresser's briefs carry, and self-review checks the branch for (src/cell/approved-text.ts).
-   * Absent when the item's body is empty.
+   * Absent when the item's body is empty or its rules section isn't the approved one.
    */
   itemBody?: string;
 };

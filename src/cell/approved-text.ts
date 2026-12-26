@@ -3,7 +3,8 @@
 //
 // - Green's brief and the PR addresser's brief hold an approved-text block: a line that is APPROVED_TEXT_HEADING, then
 //   one entry per heading of the section, in its order. An entry is a line `### <label>`, the heading's own text, such
-//   as `### Spec §6` or `### .factory/dor.md`, followed by that heading's After text exactly as the item gives it. The
+//   as `### Spec §6` or `### .factory/dor.md`, followed by that heading's After text exactly as the item gives it, its
+//   quote lines kept with only the `> ` marker taken off. The
 //   block runs to the next heading of level one or two, or the brief's end. An item with no such section gets no block.
 // - Every Green and PR addresser brief says owner-approved text is used word for word, not reworded, and is reported
 //   when it can't be used as written (WORD_FOR_WORD), under WORD_FOR_WORD_HEADING, which also ends the blocks above it.
@@ -11,9 +12,9 @@
 //   MISSING_TEXT_HEADING followed by entries in the same shape, for each After text the branch's design spec section,
 //   or the policy file its heading names, doesn't hold when read as prose. The block asks for a finding on each (or,
 //   for the addresser, a fix), and says the branch keeps `main`'s newer words where `main` changed the same sentence
-//   after the approval. With nothing missing there is no block. The block only informs: self-review still passes or
+//   after the approval, and adds what the After adds. With nothing missing there is no block. The block only informs: self-review still passes or
 //   fails on the reviewer's own answer.
-import { isRulesFile, parseRuleChanges, placeHolds, rulesSection, SPEC_PATH } from "../gate/rule-changes.ts";
+import { isRulesFile, parseRuleChanges, placeHolds, ruleChangeAfters, SPEC_PATH } from "../gate/rule-changes.ts";
 
 /** The line that opens the approved-text block in Green's and the PR addresser's briefs. */
 export const APPROVED_TEXT_HEADING = "## Owner-approved text";
@@ -26,7 +27,7 @@ export const WORD_FOR_WORD_HEADING = "## Using approved wording";
 
 /** The instruction every Green and PR addresser brief carries. */
 export const WORD_FOR_WORD =
-  "Use owner-approved text, such as the After quotes of an item's `## Changes the factory's rules` section, word for word, never reworded, shortened or merged with your own words. "
+  "Use owner-approved text, such as the After quotes of an item's `## Changes the factory's rules` section, word for word, never reworded, shortened, split or merged with your own words, and add no sentence of your own inside it. "
   + "If owner-approved text can't be used as written, as when it no longer fits the sentence around it, report it in your last message, naming the text and why, rather than writing your own version.";
 
 /** The word-for-word section of a Green or PR addresser brief. */
@@ -40,14 +41,13 @@ type Entry = ApprovedText & { change: ReturnType<typeof parseRuleChanges>[number
 /** Each entry of the body's rules section that gives an After, with its heading's label, in the section's order. */
 function approvedEntries(body: string | undefined): Entry[] {
   if (!body) return [];
-  const lines = rulesSection(body);
-  if (!lines) return [];
-  // parseRuleChanges makes one change per `###` heading, in order, so the labels line up with its changes by index.
-  const labels = lines.map((l) => /^###\s+(.+?)\s*#*\s*$/.exec(l)).filter((h) => h !== null).map((h) => h[1]!.replace(/`/g, "").trim());
-  const changes = parseRuleChanges(body);
+  // Both read one entry per `###` heading, in order, so they line up by index. The briefs carry the After as written,
+  // its quote lines kept; the comparison, and the approval's hash, use parseRuleChanges' joined form.
+  const written = ruleChangeAfters(body);
   const out: Entry[] = [];
-  changes.forEach((change, i) => {
-    if (change.after !== null && labels[i]) out.push({ label: labels[i], text: change.after, change });
+  parseRuleChanges(body).forEach((change, i) => {
+    const w = written[i];
+    if (change.after !== null && w?.heading && w.after !== null) out.push({ label: w.heading, text: w.after, change });
   });
   return out;
 }
@@ -94,7 +94,7 @@ export function missingTextBlock(missing: ApprovedText[], who: "reviewer" | "add
   return [
     MISSING_TEXT_HEADING,
     `The owner approved the After text under each heading below, and the branch doesn't hold it where the heading points: the design spec's section, or the policy file the heading names, read as prose. ${ask}`,
-    "Where `main` changed the same sentence after the approval, the branch keeps `main`'s newer words there, and that sentence needs no change.",
+    "Where `main` changed the same sentence after the approval, the branch keeps `main`'s newer words there and adds what the After adds.",
     entryLines(missing),
   ].join("\n\n");
 }

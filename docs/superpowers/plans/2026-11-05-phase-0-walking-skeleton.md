@@ -5245,14 +5245,14 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 closes its open PR, then ends its open run with outcome `rules_edited` and closes its open questions in the move's transaction,
     and step 2 doesn't merge the PR of an item whose rules section no longer reads as approved,
     so nothing built from the edited section ships.
-    #638: `GET /internal/cells/:runId/context` hands the cell the item's body as `itemBody`, read from the board item,
+    #638: `GET /internal/cells/:runId/context` hands the cell the item's body as `itemBody`, read from the board item, only while its rules section's hash is the one the owner last approved,
     and `src/cell/approved-text.ts` gives Green's and the PR addresser's briefs an `## Owner-approved text` block,
-    one `### <label>` entry per heading with its After exactly as the item gives it,
-    and a `## Using approved wording` section that says owner-approved text is used word for word and reported when it can't be used as written.
+    one `### <label>` entry per heading with its After exactly as the item gives it, its quote lines kept (`ruleChangeAfters`),
+    and a `## Using approved wording` section that says owner-approved text is used word for word, never split or added to, and reported when it can't be used as written.
     `missingApprovedText` holds each After to the spec section or policy file in the cell's work tree with `placeHolds`,
     read as a Before is read,
     and `missingTextBlock` puts each one the branch lacks under `## Owner-approved text the branch lacks` in the self-reviewer's and the PR addresser's briefs,
-    asking for a finding or a fix and saying the branch keeps `main`'s newer words where `main` changed the same sentence after the approval.
+    asking for a finding or a fix and saying the branch keeps `main`'s newer words where `main` changed the same sentence after the approval and adds what the After adds.
     The block doesn't change how self-review passes.
     Holding the section's Before to `main` and holding an item that changes the rules for the owner are engine rules,
     so PBI 395 raised `READINESS_VERSION` to 4.

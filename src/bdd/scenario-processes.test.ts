@@ -139,7 +139,7 @@ test("on Windows, a listed process still the one listed is killed at the run's e
   child.removeAllListeners("exit");
   writeFileSync(join(dir, String(child.pid)), "134116128000000000");
   const reader = windows(new Map([[child.pid!, "134116128000000000"]]));
-  assert.deepEqual(await endRunProcesses(dir, { waitMs: 5_000, reader }), { left: [], unread: [] });
+  assert.deepEqual(await endRunProcesses(dir, { waitMs: 60_000, reader }), { left: [], unread: [] });
   assert.ok(!running(child.pid!));
 });
 

@@ -5868,7 +5868,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     naming each command still running and saying the stage goes on, which starts the agent's next turn in the same session,
     and then stops each with `stopTask`.
     The call returns once that turn ends and the CLI reports `idle`.
-    A stop that fails, or a session whose input has closed, ends the agent's process with `endAgent` instead.
+    Once it has asked for the stop, the call no longer tells `onWaiting` of the background wait.
+    A stop that fails or doesn't settle within `stopMs`, a stopped task with no notification `stopMs` after its stop,
+    or a session whose input has closed, ends the agent's process with `endAgent` instead.
+    The call then returns the commands as `backgroundStopped`,
+    and `ask` resumes the session with `BACKGROUND_STOPPED` naming them, so the agent hears and the stage goes on.
     The worker prints `BACKGROUND_WAIT_LINE` from `src/agent/run.ts` as it starts, as #1247's live evidence.
     The worker prints `LEFT_TASKS_LINE` from `src/agent/run.ts` as it starts, as #1173's live evidence.
     The hook passes the agent's `cwd` to `backgroundRun`,

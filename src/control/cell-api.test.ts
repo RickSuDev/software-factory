@@ -8,7 +8,7 @@ import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
-import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
+import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
 import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
@@ -1640,6 +1640,14 @@ describe("cell API", dbTest, () => {
     const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
     assert.equal(body.resume, null);
     assert.equal(body.stageAttempts["pr-review"], 1);
+  });
+
+  test("context offers no resume for an attempt stopped when its item was taken off the board (PBI 583)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 1, 'stopped', $2)", [cell.runId, ITEM_TAKEN_OFF_BOARD]);
+    const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(body.resume, null);
+    assert.equal(body.stageAttempts.green, 1);
   });
 
   test("context offers no resume for an attempt closed with its dead cell's exit code and output either (PBI 719)", async () => {

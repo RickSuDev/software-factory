@@ -530,7 +530,9 @@ A task that touches one of them follows this section and does not restate it.
      as it did when such an attempt stayed `started`.
      An attempt a withdrawal closed,
      whose message is `ITEM_WITHDRAWN`,
-     gets no `resume` either (PBI 574).
+     gets no `resume` either (PBI 574),
+     nor does one closed when its item was taken off the board,
+     whose message is `ITEM_TAKEN_OFF_BOARD` (PBI 583).
      The exception is a claim a restart ended,
      through `endClaimForWrapUp` or,
      before PBI 300,
@@ -845,6 +847,11 @@ A task that touches one of them follows this section and does not restate it.
      null or empty.
      A parent moves to Split once,
      so its board status is set once and a status the owner sets after stands (PBI 227).
+     A move through `taken_off_board`, or any move of an item whose `off_board_from` is set when the row runs, writes no status,
+     since a person took the issue off the project and `setStatus` can't find it there:
+     the row would fail on each retry and hold up the item's later board rows (PBI 583).
+     Such a move passes the item's stored `repo` to `release` and to the waiting comment,
+     so they reach the issue without finding it on the board.
    - It calls `claim` on every move into InProgress,
      which is idempotent,
      so a revived item gets its marker back.
@@ -2806,7 +2813,7 @@ Azure comes in Task 19.
 **Interfaces:**
 - Produces:
   - `type ItemState = "Eligible" | "NotReady" | "Queued" | "InProgress" | "SignOff" | "NeedsInput" | "InReview" | "Accepted" | "Done" | "Failed" | "Abandoned" | "Split" | "FeatureChangeRequest"`
-  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished"`.
+  - `type ItemEvent = "readiness_failed" | "item_edited" | "ready" | "claimed" | "scenarios_written" | "blocked" | "pr_opened" | "changes_requested" | "merged" | "approvals_met" | "dod_verified" | "dod_failed" | "retries_exhausted" | "timed_out" | "lease_expired" | "usage_limited" | "policy_changed" | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn" | "returned" | "split_filed" | "children_done" | "rechecked" | "rule_change_approved" | "rules_edited" | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged" | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished" | "taken_off_board" | "back_on_board"`.
     `approvals_met` is reserved for Phase 1.
     In Phase 0 a merge is `merged`,
     whether a person made it or the factory did once a person approved (PBI 181).
@@ -2864,6 +2871,8 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["NeedsInput", "ci_finished", "Queued"],
   ["InProgress", "cell_died", "Failed"],
   ["InProgress", "stalled", "Queued"],
+  ["Queued", "taken_off_board", "NeedsInput"], ["InProgress", "taken_off_board", "NeedsInput"],
+  ["InReview", "taken_off_board", "NeedsInput"], ["NeedsInput", "back_on_board", "InReview"],
   ["Failed", "requeued", "Queued"], ["Abandoned", "requeued", "Queued"],
   ["Abandoned", "reopened_signoff", "SignOff"], ["Abandoned", "reopened_question", "NeedsInput"],
   ...(["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as const).flatMap((s) => [
@@ -3429,6 +3438,9 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     `backlog_source.full_count` and `backlog_source.short_cursor`,
     added by `033_short_read_cursor.sql`,
     hold the count of the last read in full and the cursor from before the first short read since it (PBI 578).
+    `item.board_missed_at` and `item.off_board_from`,
+    added by `033_item_board_miss.sql`,
+    hold an item's first board miss and the state a second miss moved it to NeedsInput from (PBI 583).
   - `wip_policy` starts with one row,
     `mode = 'fixed'` and `current_wip = 1`,
     which Task 13 reads.
@@ -3573,6 +3585,12 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     "The item was withdrawn while this attempt ran, so the factory stopped it."
     The attempts end at the transition's `at`, or the database's clock when it has none.
     A lease expiry still writes `LEASE_RAN_OUT`.
+  - **Taken off the board (PBI 583).**
+    `transitionItem` moving an InProgress item to NeedsInput through `taken_off_board`
+    calls `closeStartedAttempts` the same way with the message `ITEM_TAKEN_OFF_BOARD`,
+    "The item was taken off the board while this attempt ran, so the factory stopped it."
+    Its cell was fenced mid-attempt, so the item's next claim starts that stage fresh
+    instead of failing the attempt as stalled.
   - **A cell that keeps dying (PBI 549).**
     Each expiry also counts a death on the item's open run,
     in `run.cell_deaths` and `run.cell_death_stage` (migration `031_run_cell_deaths.sql`):
@@ -3743,8 +3761,8 @@ export interface BacklogAdapter {
   getItem(externalId: string): Promise<FactoryItem | null>;
   readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), and whether it was deleted (PBI 579)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
-  claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
-  comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
+  claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -4239,6 +4257,31 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     because `listEligible` can't see an item that lost its label or closed.
     An item the poll's read left out is looked up by `readIssue` instead,
     and one whose issue can't be read stays put until the next poll (PBI 520).
+    A Queued, InProgress or InReview item left out while its issue is open and labelled has a first miss recorded in `item.board_missed_at` (PBI 583).
+    The next poll that leaves it out again posts `offBoardQuestion` on the issue,
+    through `comment` with the item's repo and a key on the miss,
+    then moves the item to NeedsInput through `taken_off_board`,
+    asks the same question there and records the state it left in `item.off_board_from`.
+    Leaving InProgress fences the cell, and the PR stays open.
+    The move closes the item's started attempts as stopped with `ITEM_TAKEN_OFF_BOARD`,
+    so the next claim starts that stage fresh rather than resuming it.
+    A read that holds the item clears both columns.
+    An item waiting off the board has its question answered with `BACK_ON_BOARD`, `answered_by` left null,
+    and goes back to InReview through `back_on_board` when it came from there,
+    or waits answered in NeedsInput for `claimNext` at its run's next stage.
+    While `off_board_from` is set the item isn't answered for `claimNext`, whoever answered its question,
+    and keeps no WIP slot of its own as PR work (PBI 711), though its PR still counts toward review capacity.
+    Closing its issue or removing its label withdraws it on the next poll, as for any item.
+    Timing out to Abandoned keeps `off_board_from`,
+    and so does `reopened_question`, the move back to NeedsInput with the question open again and its clock reset.
+    A re-queue makes that move, and so does a late answer on an item that timed out off the board:
+    `decide` leaves the question open, resets its `asked_at` and `reminders_sent`,
+    and its announcement says the item waits until it's back on the board.
+    So no cell claims the item, and a read that holds it again answers the question as above.
+    An answer while the item waits off the board is recorded,
+    but the next poll that still leaves it out asks the question again (`askAgain`),
+    so it stays under Waiting on you with a fresh 5-day limit.
+    Any other move out of NeedsInput or Abandoned, or to a state other than Queued, InProgress, InReview or NeedsInput, clears both columns.
     A Split parent's child therefore closes only on its own issue's word;
   - writes `openDependencies` into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
@@ -6090,6 +6133,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and doesn't make `mirror` throw (PBI 362).
   The waiting comment is keyed `waiting:<event id>`,
   and quotes the question from the transition's payload.
+  A move through `taken_off_board` gets no waiting comment (`waitingNote` in `src/control/board.ts`),
+  since the poller posts the off-board question on the issue itself before the move (PBI 583).
   The cell API's `scenarios_written` and `blocked` carry it,
   the scheduler's `reopened_signoff` and `reopened_question` carry the body of the open question they revive,
   and an override into SignOff or NeedsInput carries the item's open question of that kind,
@@ -6670,7 +6715,12 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     - `pr_opened` calls `linkPr`;
     - Done closes the item;
     - SignOff,
-      NeedsInput and Failed also post a comment that names what the item is waiting for.
+      NeedsInput and Failed also post a comment that names what the item is waiting for;
+    - a move to NeedsInput through `taken_off_board` writes no status and posts no waiting comment,
+      since the issue is off the project and the poller already posted the off-board question on it (PBI 583),
+      while a move to NeedsInput through any other event still does both;
+    - a move of an item whose `off_board_from` is set writes no status,
+      and its `release` and waiting comment take the item's stored repo (PBI 583).
 - [ ] **Step 2:
   Run the tests.**
   Expected:
@@ -9956,6 +10006,7 @@ from spec §6 rows 1 to 7:
     The last agent message is the newest non-empty `stage_run.message` on the item's open run that an agent sent.
     The factory's `LEASE_RAN_OUT` note on an attempt it closed isn't one,
     nor is its `ITEM_WITHDRAWN` note on an attempt a withdrawal stopped (PBI 574),
+    nor its `ITEM_TAKEN_OFF_BOARD` note on an attempt stopped when its item was taken off the board (PBI 583),
     so Floor skips them,
     and Run detail still shows each on its attempt (PBI 239).
     The Cost cell shows that sum through the same `cost()` formatter Run detail uses,

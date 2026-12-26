@@ -27,7 +27,7 @@ import { checkStalls, STALL_TIMEOUT_MS } from "./stall.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, causeStandsComment, compareWithParent, failedOnlyOnMerge, type FailedCheck } from "./main-break.ts";
-import { askRerun, fileFlakyReruns, rerunNotShown, rerunPending, rerunsOf, settleReruns } from "./main-rerun.ts";
+import { askRerun, fileFlakyReruns, parentRerunOpen, rerunNotShown, rerunPending, rerunsOf, settleReruns } from "./main-rerun.ts";
 import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
@@ -690,6 +690,8 @@ async function verdictOn(d: MergedCiDeps, status: Status, row: MergeRow): Promis
   // No check failed on the merge: its only unpassed runs were cancelled, as when a later merge's push cancelled them
   // under `cancel-in-progress`. It broke nothing, so it isn't charged and no break is recorded.
   if (cmp.verdict === "cancelled") return { kind: "wait", why: "cancelled" };
+  // #1019: a first parent whose own re-run is due or running may still turn green, so it isn't main already red yet.
+  if (parent && await parentRerunOpen(d, { repo_id: row.repo_id, merge_sha: parent }, parentRuns)) return { kind: "not yet" };
   if (cmp.verdict === "already red") {
     // The bug item of a standing break is the fix for main. Its merge leaving main red fails it, rather than parking
     // the one item that can make main green behind itself. No new break is recorded, so no second bug item is filed.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { RerunRefused, type CheckRun, type RepoHost } from "../adapters/types.ts";
-import type { FlakyTracker } from "../control/flaky-filing.ts";
+import { MAX_FLAKY_TESTS, type FlakyTracker } from "../control/flaky-filing.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { askRerun, fileFlakyReruns, MAIN_RERUN_DEADLINE_MS, rerunNotShown, rerunsOf, type MainRerun } from "./main-rerun.ts";
 
@@ -79,6 +79,31 @@ describe("re-running a failed main check and filing its flaky tests (#1019)", db
     assert.deepEqual(await rerunsOf(db.pool, commit()), []);
   });
 
+  for (const [what, error] of [
+    ["GitHub failing", Object.assign(new Error("bad gateway"), { name: "HttpError", status: 502 })],
+    ["GitHub's rate limit refusing", Object.assign(new Error("rate limited"), { name: "RateLimited", hold: {} })],
+  ] as const) {
+    test(`${what} the read of the first run's log throws before the re-run is asked for, so the next pass names its tests (#1019)`, async () => {
+      const { h, asked } = host(async (_r, _s, checks) => ({ rerun: checks, refused: [] }));
+      const checkLog = h.checkLog;
+      h.checkLog = async () => { throw error; };
+      await assert.rejects(askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901")]), error);
+      assert.deepEqual(asked, []);
+      assert.deepEqual(await rerunsOf(db.pool, commit()), []);
+      h.checkLog = checkLog;
+      assert.equal(await askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901")]), true);
+      assert.deepEqual((await rerunsOf(db.pool, commit()))[0].tests, ["test parses the config"]);
+    });
+  }
+
+  test("a log the App may not read leaves the tests unnamed and the re-run is still asked for (#1019)", async () => {
+    const { h, asked } = host(async (_r, _s, checks) => ({ rerun: checks, refused: [] }));
+    h.checkLog = async () => { throw Object.assign(new Error("forbidden"), { name: "HttpError", status: 403 }); };
+    assert.equal(await askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901")]), true);
+    assert.deepEqual(asked, [["test"]]);
+    assert.deepEqual((await rerunsOf(db.pool, commit()))[0].tests, []);
+  });
+
   test("a refusal that was GitHub failing throws and records only the checks it turned down (#1019)", async () => {
     const { h } = host(async () => { throw new RerunRefused([{ check: "test", reason: "502", askAgain: true }, { check: "bdd", reason: "403" }]); });
     await assert.rejects(askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901"), run("bdd", "failure", "u/902")]), RerunRefused);
@@ -113,5 +138,22 @@ describe("re-running a failed main check and filing its flaky tests (#1019)", db
     assert.match(filed[0].body, /u\/901/);
     assert.match(filed[0].body, /u\/911/);
     assert.match(filed[0].body, /m3rg001/);
+  });
+
+  test("files at most MAX_FLAKY_TESTS tests of a check and logs each one left out (#1019)", async (t) => {
+    const { h } = host(async (_r, _s, checks) => ({ rerun: checks, refused: [] }));
+    h.checkLog = async () => Array.from({ length: MAX_FLAKY_TESTS + 5 }, (_, i) => `not ok ${i + 1} - case ${i + 1}\n`).join("");
+    await askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901")]);
+    let filed = 0;
+    const tracker = {
+      issuesWithLabel: async () => [], label: async () => true, createLabel: async () => {}, comment: async () => {}, comments: async () => [],
+      fileIssue: async () => 1000 + ++filed,
+    } as unknown as FlakyTracker;
+    const errors = t.mock.method(console, "error", () => {});
+    await fileFlakyReruns({ pool: db.pool, repoHost: h, flakyTracker: tracker, now }, commit(), REPO, "#482", [run("test", "success", "u/911")]);
+    assert.equal(filed, MAX_FLAKY_TESTS);
+    const lines = errors.mock.calls.map((c) => String(c.arguments[0]));
+    assert.equal(lines.length, 5);
+    assert.match(lines[0], /"case 21".*at most 20 tests per check run/);
   });
 });

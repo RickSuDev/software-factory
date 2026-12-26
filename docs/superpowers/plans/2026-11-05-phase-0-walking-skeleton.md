@@ -7910,10 +7910,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     The row keeps a later read, and a restarted control plane, from re-running the check again.
     While the re-run runs, or still shows the first run's URL less than `MAIN_RERUN_DEADLINE_MS` (30 minutes) after the ask, the item stays Accepted, nothing is charged and no break is recorded.
     A re-run still running holds the verdict for up to `MAIN_RERUN_PENDING_MS` (an hour) after the ask, even when the merge is more than an hour old.
+    A merge whose first parent is itself waiting for such a re-run, one due, not yet shown or still running, isn't judged until that settles (`parentRerunOpen`).
     A check the host refuses to re-run, or GitHub refusing the ask with an error other than a failure or the rate limit, leaves its first run standing as it failed.
     GitHub failing the ask, or its rate limit refusing it, deletes the rows, so the next pass asks again.
+    GitHub failing the read of a first run's log, or its rate limit refusing it, stops the ask before any row is written, since the re-run replaces that log.
     The GitHub adapter marks a check whose re-run request failed so with `askAgain`, so a partly failed ask keeps only the rows of the checks GitHub re-ran or turned down.
     When the re-run passes, `fileFlakyReruns` files each test its first run named through #1065's `fileFlaky`, with the tick's `flakyTracker`, in the item's repo,
+    at most `MAX_FLAKY_TESTS` (20) for each check, logging the rest,
     and sets `flaky_filed_at` so the tests are filed once,
     before the item moves on as after a passing CI,
     or waits on main because its other failed checks failed on the first parent too,

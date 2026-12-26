@@ -11,7 +11,7 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
 import { RerunRefused, type CheckRun, type RefusedCheck, type RepoHost } from "../adapters/types.ts";
 import { failingTests } from "../core/failing-tests.ts";
-import { fileFlaky, type FlakyRerun, type FlakyTracker } from "../control/flaky-filing.ts";
+import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "../control/flaky-filing.ts";
 import { withTx } from "../store/db.ts";
 
 /** A re-run of a main check is rare, so the worker prints this line as it starts, as the item's live evidence. */
@@ -50,13 +50,16 @@ type AskDeps = { pool: pg.Pool; repoHost: RepoHost; now: Date };
  * recorded first, with its first run's URL and the tests its log names, so no later read asks again. Answers whether any
  * re-run started: a check the host refused, or a host that can't re-run, leaves the first run standing as it failed.
  * A check GitHub failed on, or whose ask its rate limit refused, keeps no record, so a later pass asks again; when no
- * re-run started, that failure is thrown, so nothing is charged on this pass.
+ * re-run started, that failure is thrown, so nothing is charged on this pass. GitHub failing the read of a first run's
+ * log, or its rate limit refusing it, is thrown before anything is recorded or asked for: the re-run replaces that log,
+ * so the next pass must read it first. Any other failed read leaves the check's tests unnamed.
  */
 export async function askRerun(d: AskDeps, c: Commit, repo: string, checks: CheckRun[]): Promise<boolean> {
   if (!d.repoHost.rerunChecksOnSha || !checks.length) return false;
   const rows: { name: string; url: string; tests: string[] }[] = [];
   for (const run of checks) {
     const log = await d.repoHost.checkLog(repo, c.merge_sha, run.name).catch((e) => {
+      if (githubFailed(e) || rateLimited(e)) throw e;
       console.error(`scheduler: reading the log of ${run.name} on ${c.merge_sha} before its re-run failed, so its tests go unnamed:`, e);
       return null;
     });
@@ -112,6 +115,26 @@ export function rerunPending(reruns: MainRerun[], runs: CheckRun[], now: Date): 
 }
 
 /**
+ * Whether `parent`, the first parent of a merge being judged, may still turn green by a re-run, so a merge that failed
+ * the same checks can't be told yet from one that broke main itself: one of its re-runs is running or hasn't shown yet,
+ * or one is still due. A re-run is due while the parent is itself a merge whose verdict is still out, with a failed check
+ * never asked for, as when GitHub failed the ask or the parent's own first parent is undecided. `runs` are its check runs.
+ */
+export async function parentRerunOpen(d: AskDeps, parent: Commit, runs: CheckRun[]): Promise<boolean> {
+  const failed = runs.filter((r) => r.status === "failure");
+  const reruns = await rerunsOf(d.pool, parent);
+  if (rerunPending(reruns, runs, d.now) || rerunNotShown(reruns, failed, d.now)) return true;
+  if (!d.repoHost.rerunChecksOnSha || failed.every((f) => reruns.some((r) => r.check === f.name))) return false;
+  // The merges settleMerges still has to judge.
+  const open = await d.pool.query(
+    `select 1 from item i join run r on r.item_id = i.id and r.ended_at is null
+     where r.repo_id = $1 and r.merge_sha = $2 and i.state = 'Accepted' and r.waits_on_branch is null and r.live_evidence is null limit 1`,
+    [parent.repo_id, parent.merge_sha],
+  );
+  return open.rowCount! > 0;
+}
+
+/**
  * Settles, as the merge is charged, each of its re-run checks that `runs` doesn't show passed. Its re-run failed again,
  * or never ended in time, so a pass someone's later re-run gets isn't the factory's re-run passing.
  */
@@ -125,23 +148,28 @@ type FlakyDeps = { pool: pg.Pool; repoHost: RepoHost; flakyTracker?: FlakyTracke
 /**
  * Files the tests of each check re-run on the merge commit that passed there, not yet filed or settled, as flaky in `repo`, the
  * item's repo, with `item` as `#<n>`. `runs` are the commit's check runs, read here when not given. A filing GitHub
- * refuses is logged; GitHub failing throws, so the next pass tries again, and fileFlaky's markers file nothing twice.
+ * refuses is logged, as is each test past the first MAX_FLAKY_TESTS of a check, which isn't filed; GitHub failing throws, so the next pass tries again, and fileFlaky's markers file nothing twice.
  */
 export async function fileFlakyReruns(d: FlakyDeps, c: Commit, repo: string, item: string, runs?: CheckRun[]): Promise<void> {
   if (!d.flakyTracker) return;
   const due = (await rerunsOf(d.pool, c)).filter((r) => !r.refused && !r.flakyFiled && !r.settled);
   if (!due.length) return;
   runs ??= await d.repoHost.checkRuns(repo, c.merge_sha);
+  const over: { test: string; error: string }[] = [];
   const passed: FlakyRerun[] = due.flatMap((r) => {
     const run = runs!.find((x) => x.name === r.check && x.status === "success");
-    return run ? [{ check: r.check, sha: c.merge_sha, firstRunUrl: r.firstUrl, rerunUrl: run.url, tests: r.tests }] : [];
+    if (!run) return [];
+    for (const test of r.tests.slice(MAX_FLAKY_TESTS)) over.push({ test, error: `the factory files at most ${MAX_FLAKY_TESTS} tests per check run, and the check "${r.check}" named ${r.tests.length}` });
+    return [{ check: r.check, sha: c.merge_sha, firstRunUrl: r.firstUrl, rerunUrl: run.url, tests: r.tests.slice(0, MAX_FLAKY_TESTS) }];
   });
   if (!passed.length) return;
+  // A test past the cap of one check that another check names within its own is filed with that one.
+  const dropped = [...new Map(over.filter((o) => !passed.some((p) => p.tests.includes(o.test))).map((o) => [o.test, o])).values()];
   const tracker = d.flakyTracker;
   await withTx(d.pool, async (tx) => {
     // The cell API files flaky tests under the same lock, so the two never file one test twice at once.
     await tx.query("select pg_advisory_xact_lock(1065, hashtext($1))", [repo]);
-    for (const o of await fileFlaky(tracker, repo, item, passed)) {
+    for (const o of [...await fileFlaky(tracker, repo, item, passed), ...dropped]) {
       if ("error" in o) console.error(`scheduler: the flaky issue for the test "${o.test}" on ${c.merge_sha} couldn't be filed in ${repo}: ${o.error}`);
     }
     await tx.query("update main_rerun set flaky_filed_at = $4 where repo_id = $1 and merge_sha = $2 and check_name = any($3)",

@@ -1043,6 +1043,8 @@ describe("scheduler", dbTest, () => {
   });
 
   test("a merge found broken after a later merge recorded main red at it uncharged takes that break over and files its bug item (PBI 255)", async () => {
+    // A host that can't re-run a check leaves the first merge's failure standing, so the second reads main as red (#1019).
+    repoHost.rerunChecksOnSha = undefined;
     const first = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "pending")]);
     const second = await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "failure")], 50_000);
     repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2"]);
@@ -1061,6 +1063,8 @@ describe("scheduler", dbTest, () => {
   });
 
   test("a merge found broken after the uncharged break recorded at it cleared takes it over and files no bug item (PBI 255)", async () => {
+    // A host that can't re-run a check leaves the first merge's failure standing, so the second reads main as red (#1019).
+    repoHost.rerunChecksOnSha = undefined;
     const first = await redMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "pending")]);
     await redMerge("2", "m2", "m1", [check("test", "failure")], [check("test", "failure")], 50_000);
     repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2"]);
@@ -1130,6 +1134,68 @@ describe("scheduler", dbTest, () => {
     now(...rerun.map((n, i) => at(n, "pending", 911 + i)));
     return { id, poll, now, filed: flaky.filed, failures: flaky.failures };
   }
+
+  /** Two merges in a row, both failing `test`, on a parent that passed it. */
+  async function twoMerges() {
+    const first = await redMerge("1", "m1", "p1", [at("test", "failure", 901)], [at("test", "success", 1)], 10 * MIN);
+    const second = await redMerge("2", "m2", "m1", [at("test", "failure", 902)], [at("test", "failure", 901)], 5 * MIN);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1", "m2"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const asked: string[] = [];
+    const failures: Error[] = [];
+    repoHost.rerunChecksOnSha = async (_repo, sha, checks) => {
+      const failure = failures.shift();
+      if (failure) throw failure;
+      asked.push(sha);
+      return { rerun: checks, refused: [] };
+    };
+    const undecided = async () => {
+      assert.deepEqual(await breaks(), []);
+      for (const id of [first, second]) {
+        assert.equal((await state(id)).state, "Accepted");
+        assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [id])).rows[0].waits_on_branch, null);
+      }
+    };
+    return { first, second, asked, failures, undecided };
+  }
+
+  test("a merge onto one whose re-run is due, not shown or running waits, then has its own check re-run once that one passes (#1019)", async () => {
+    const m = await twoMerges();
+    m.failures.push(Object.assign(new Error("bad gateway"), { name: "HttpError", status: 502 }));
+    await run(later(0));
+    assert.deepEqual(m.asked, []);
+    await m.undecided();
+    await run(later(MIN));
+    assert.deepEqual(m.asked, ["m1"]);
+    await m.undecided();
+    repoHost.runs.set(`${REPO}@m1`, [at("test", "pending", 911)]);
+    // More than an hour after the second merge, a check still running on its parent would count as passed there.
+    await run(later(56 * MIN));
+    assert.deepEqual(m.asked, ["m1"]);
+    await m.undecided();
+    repoHost.runs.set(`${REPO}@m1`, [at("test", "success", 911)]);
+    repoHost.checks.set(`${REPO}@m1`, "success");
+    await run(later(59 * MIN));
+    assert.equal((await state(m.first)).state, "Done");
+    assert.deepEqual(m.asked, ["m1", "m2"]);
+    repoHost.runs.set(`${REPO}@m2`, [at("test", "failure", 912)]);
+    await run(later(60 * MIN));
+    assert.equal((await state(m.second)).state, "Failed");
+    assert.deepEqual(await breaks(), [{ merge_sha: "m2", item_id: m.second }]);
+  });
+
+  test("a merge onto one whose re-run failed again waits on main, and the first merge alone is charged (#1019)", async () => {
+    const m = await twoMerges();
+    await run(later(0));
+    await m.undecided();
+    repoHost.runs.set(`${REPO}@m1`, [at("test", "failure", 911)]);
+    await run(later(MIN));
+    assert.equal((await state(m.first)).state, "Failed");
+    assert.equal((await state(m.second)).state, "Accepted");
+    assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [m.second])).rows[0].waits_on_branch, "main");
+    assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: m.first }]);
+    assert.deepEqual(m.asked, ["m1"]);
+  });
 
   test("a re-run still running past an hour after the merge isn't read as main already red, and its second failure is charged (#1019)", async () => {
     const m = await rerunning(["test"], ["lint"]);

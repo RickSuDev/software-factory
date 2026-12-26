@@ -7,12 +7,39 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { branchCommitLine } from "../adapters/github/repo-host.ts";
 import { BRIEF_TYPE } from "../agent/brief.ts";
+import { removeCredentials, REMOVED } from "../core/credentials.ts";
 import { gitBranchCommits } from "./retro-commits.ts";
 import {
   digestLimits, digestSize, retroPrompt, transcriptDigest, transcriptEntries, trimDigest, RETRO_DIGESTS_LIMIT, TRANSCRIPT_DIGEST_LIMIT,
 } from "./retro.ts";
 
 const assistant = (content: object[], timestamp?: string) => JSON.stringify({ type: "assistant", ...(timestamp ? { timestamp } : {}), message: { id: "m", content } });
+
+describe("removeCredentials", () => {
+  test("takes each known credential shape out, and leaves ordinary text and a commit sha alone", () => {
+    const uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const hex = "ab".repeat(32);
+    const cases = [
+      `ghs_${"A1b2".repeat(9)}`, `ghp_${"x".repeat(36)}`, `github_pat_${"A_1".repeat(20)}`, `sk-ant-api03-${"k".repeat(40)}`,
+      `${uuid}.3.${hex}`, hex,
+    ];
+    for (const c of cases) assert.equal(removeCredentials(`token=${c} next`), `token=${REMOVED} next`, c);
+    assert.equal(removeCredentials("DefaultEndpointsProtocol=https;AccountName=a;AccountKey=abc+/=xyz==;EndpointSuffix=x"), `DefaultEndpointsProtocol=https;AccountName=a;AccountKey=${REMOVED};EndpointSuffix=x`);
+    assert.equal(removeCredentials('curl -H "Authorization: token abcdef123456" x'), `curl -H "Authorization: token ${REMOVED}" x`);
+    assert.equal(removeCredentials("Bearer eyJhbGciOi.payload.sig"), `Bearer ${REMOVED}`);
+    assert.equal(removeCredentials("git clone https://x-access-token:s3cret@github.com/o/r"), `git clone https://${REMOVED}@github.com/o/r`);
+    const plain = `Ran the token generation tests on ${"a".repeat(40)} at https://github.com/o/r`;
+    assert.equal(removeCredentials(plain), plain);
+  });
+
+  test("a token in a command stays out of the Retro's prompt", () => {
+    const token = `ghs_${"A1b2".repeat(9)}`;
+    const line = assistant([{ type: "tool_use", id: "t", name: "Bash", input: { command: `curl -H "Authorization: Bearer ${token}" https://api.github.com/user` } }], "2026-12-20T10:00:00Z");
+    const prompt = retroPrompt("Checkout", [{ stage: "green", record: "green attempt 1 transcript", digest: transcriptDigest(line).entries }]);
+    assert.ok(!prompt.includes(token), prompt.split("\n").find((l) => l.includes(token)) ?? "");
+    assert.match(prompt, /Never quote a credential/);
+  });
+});
 
 describe("transcriptDigest", () => {
   test("holds each agent message's text and each tool call's command, in order, each with its time", () => {

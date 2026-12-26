@@ -90,6 +90,9 @@ export function hunkRanges(path: string, patch: string): DiffRange[] {
   return out;
 }
 
+/** GitHub lists at most this many of a PR's commits. */
+const PR_COMMITS = 250;
+
 /** GitHub's compare lists at most this many files, so a diff that reaches it may be cut short. */
 const COMPARE_FILES = 300;
 
@@ -645,9 +648,23 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       }
     },
 
-    async branchCommits(repo, branch) {
+    async branchCommits(repo, branch, prNumber) {
       const gh = await client();
       const r = split(repo);
+      // GitHub deletes a merged PR's branch, but its PR still lists every commit it held, base merges included, up to 250.
+      if (prNumber !== null) {
+        try {
+          const commits: ComparedCommit[] = [];
+          for (let page = 1; ; page++) {
+            const data = (await gh.request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...r, pull_number: prNumber, per_page: 100, page })).data as ComparedCommit[];
+            commits.push(...data);
+            if (data.length < 100 || commits.length >= PR_COMMITS) break;
+          }
+          return branchCommitLine(commits);
+        } catch (e) {
+          if (!notFound(e)) throw e; // a PR GitHub no longer knows: the branch may still be there
+        }
+      }
       try {
         const base = (await gh.request("GET /repos/{owner}/{repo}", r)).data.default_branch;
         const compare = async (page?: number) =>
@@ -661,7 +678,7 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
         }
         return branchCommitLine(commits);
       } catch (e) {
-        if (notFound(e)) return [];
+        if (notFound(e)) return null; // the branch is gone and no PR lists its commits
         throw e;
       }
     },

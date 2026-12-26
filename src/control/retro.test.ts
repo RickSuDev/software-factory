@@ -460,15 +460,49 @@ describe("the Retro queue", dbTest, () => {
     const asked: string[] = [];
     const sources = retroSources({ pool: db.pool, readBlob: async (ref) => `blob ${ref}`, branchCommits: async (repo, branch) => { asked.push(`${repo} ${branch}`); return []; } });
     assert.deepEqual(await sources.branchCommits!(id, "factory/pbi-9-r1"), []);
-    assert.deepEqual(await sources.branchCommits!(id, "factory/other"), []);
+    assert.equal(await sources.branchCommits!(id, "factory/other"), null);
     assert.deepEqual(asked, ["acme/shop factory/pbi-9-r1"]);
     assert.equal(await sources.transcript!("transcripts/x"), "blob transcripts/x");
   });
 
-  test("stageRecords lists no commit when the branch can't be read, and still lists every attempt (#1052)", async () => {
+  test("stageRecords throws when the branch's commits can't be read, so the Retro sends nothing and is tried again (#1052)", async () => {
     const id = await item("Done");
-    const records = await stageRecords(db.pool, id, { branchCommits: async () => { throw new Error("gone"); } });
-    assert.deepEqual(records.map((r) => r.record), ["green attempt 1 transcript"]);
+    await db.pool.query("update run set branch = 'factory/pbi-9-r1' where item_id = $1", [id]);
+    await assert.rejects(stageRecords(db.pool, id, { branchCommits: async () => { throw new Error("rate limited"); } }), /rate limited/);
+  });
+
+  test("stageRecords says the commits are unknown when neither the branch nor a PR lists them, and still lists every attempt (#1052)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("update run set branch = 'factory/pbi-9-r1' where item_id = $1 returning id", [id])).rows[0].id;
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, started_at, ended_at) values
+       ($1, 'self-review', 1, 'passed', '2026-12-05T09:00:00Z', '2026-12-05T09:30:00Z'),
+       ($1, 'self-review', 2, 'passed', '2026-12-05T10:30:00Z', '2026-12-05T11:00:00Z'),
+       ($1, 'self-review', 3, 'passed', '2026-12-05T11:30:00Z', '2026-12-05T12:00:00Z')`, [run],
+    );
+    const records = await stageRecords(db.pool, id, { branchCommits: async () => null });
+    assert.deepEqual(records.map((r) => r.record), [
+      "self-review attempt 1 transcript", "Commits of factory/pbi-9-r1", "self-review attempt 2 transcript", "self-review attempt 3 transcript",
+    ]);
+    assert.match(records[1].detail ?? "", /couldn't be read/);
+    assert.match(records[1].detail ?? "", /unknown, not none/);
+  });
+
+  test("stageRecords throws when a stored transcript can't be read, instead of saying none was stored (#1052)", async () => {
+    const id = await item("Done");
+    await db.pool.query("update stage_run set transcript_ref = 'transcripts/r/green-1.jsonl' where run_id in (select id from run where item_id = $1)", [id]);
+    const busy = Object.assign(new Error("Server busy"), { statusCode: 503 });
+    await assert.rejects(stageRecords(db.pool, id, { transcript: async () => { throw busy; } }), /Server busy/);
+  });
+
+  test("retroSources reads a run's commits from its PR, since GitHub deletes a merged branch (#1052)", async () => {
+    const id = await item("Done");
+    await db.pool.query("update item set repo = 'acme/shop' where id = $1", [id]);
+    await db.pool.query("update run set branch = 'factory/pbi-9-r1', pr_number = 44 where item_id = $1", [id]);
+    const asked: unknown[] = [];
+    const sources = retroSources({ pool: db.pool, readBlob: async () => null, branchCommits: async (repo, branch, pr) => { asked.push([repo, branch, pr]); return null; } });
+    assert.equal(await sources.branchCommits!(id, "factory/pbi-9-r1"), null);
+    assert.deepEqual(asked, [["acme/shop", "factory/pbi-9-r1", 44]]);
   });
 
   test("stageRecords lists each review round's findings after its attempt, from the message it ended with (PBI 917)", async () => {

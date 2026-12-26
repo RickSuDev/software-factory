@@ -10644,10 +10644,15 @@ from spec §6 rows 1 to 7:
   Every digest of an item shares `RETRO_DIGESTS_LIMIT` (160,000 characters), so an item with many attempts still gets a prompt within the model's context window: `digestLimits` keeps a digest that needs no more than an equal share whole and splits the rest equally among the larger ones, each up to `TRANSCRIPT_DIGEST_LIMIT` (40,000).
   `trimDigest` first shortens each entry to fit in half its digest's limit, so the first and last entries always fit, and the detail says when it shortened any.
   An attempt with no `transcript_ref`, or none in the store, says "No transcript was stored" and otherwise reads as before.
+  A stored transcript that can't be read throws, as records that can't be read do, so the Retro sends nothing and its claim running out tries it again.
+  `transcriptEntries` takes each credential shape (`removeCredentials` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
+  The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.
   `sources.branchCommits(itemId, branch)` lists each run's branch commits once, oldest first, on the first-parent line, and the commits made after one attempt's end and no later than the next one's start in the same run go in a record "Commits before <stage> attempt <n>", whose `commits` give each sha, subject and `mergedBase`.
   `gitBranchCommits(dir, branch, base)` in `src/control/retro-commits.ts` reads them from a git repo, and a commit merged the base when one of its other parents is a commit the base holds.
-  The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits` in the repo of the item's run, a GitHub compare of the default branch with the item's branch, where a merge whose other parent the compare doesn't list merged the base (`branchCommitLine`).
-  A branch that can't be read lists no commit and logs why.
+  The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits(repo, branch, prNumber)` in the repo of the item's run.
+  With the run's `pr_number` it reads the PR's commits, paged, up to GitHub's 250, since GitHub deletes a merged PR's branch; with none, or a PR GitHub doesn't know, it compares the default branch with the item's branch.
+  Either way a merge whose other parent the list doesn't hold merged the base (`branchCommitLine`).
+  When neither lists them it answers null, and the log and a record "Commits of <branch>", before the run's second attempt, say the commits are unknown, not none. Any other failure throws.
   The prompt lists each digest entry under its record, and says that a finding about what an attempt did must agree with that attempt's transcript digest.
   The worker prints `RETRO_READS_TRANSCRIPTS_LINE` once as it starts, from `src/worker/start-lines/1052.ts`, as #1052's live evidence.
   Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.

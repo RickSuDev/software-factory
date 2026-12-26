@@ -1928,6 +1928,10 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
+
+    each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
+
     each CI failure an attempt was sent back to fix,
 
     each question with its answer,
@@ -1942,21 +1946,15 @@ stateDiagram-v2
 
     since only an approved one changed the feature files that merged (PBI 917).
 
-    An attempt whose transcript is stored also gets a digest of it,
-
-    each agent message's text and each tool call's command, in order, each with its time,
-
-    cut to 40,000 characters between them, keeping the transcript's first and last entries,
+    One attempt's digest is cut to 40,000 characters, keeping the transcript's first and last entries,
 
     and every digest of the item shares 160,000 characters, so an item with many attempts still fits the model's context,
 
     and an attempt with no stored transcript says so (#1052).
 
-    Each commit the item's branch gained between one attempt's end and the next one's start is listed with its subject,
+    A merged item's commits are read from its PR, since its branch is deleted on merge,
 
-    in a record before the later attempt,
-
-    and a commit that merged the base is called a base merge, judged by what it merged and not by its subject.
+    and when neither the PR nor the branch lists them, the records say they're unknown.
 
     The call is told that a finding about what an attempt did must agree with that attempt's transcript digest.
 

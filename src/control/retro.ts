@@ -39,6 +39,7 @@
 // stage_run row, has nothing to look back on: it still closes at its final stage, but no Retro is queued for it. A Retro
 // queued for such an item before this rule is settled by the next sweep with no agent call: recorded as done with no
 // body and marked filed, so nothing is filed or commented on, and the item page shows its Retro as none.
+import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
@@ -95,34 +96,40 @@ export type BranchCommit = { sha: string; subject: string; at: Date; mergedBase:
 
 /**
  * #1052: where stageRecords reads what the database doesn't hold. `transcript` reads a stored transcript by its blob
- * path, or null when none is stored there. `branchCommits` lists the commits the item's branch holds that its base
- * doesn't, oldest first, following the branch's first parents.
+ * path, or null when none is stored there, and throws when it can't be read. `branchCommits` lists the commits the
+ * item's branch holds that its base doesn't, oldest first, following the branch's first parents, or null when they
+ * can't be read at all, as when the branch is gone and no PR lists them. It throws on any other failure.
  */
 export type RecordSources = {
   transcript?: (ref: string) => Promise<string | null>;
-  branchCommits?: (itemId: string, branch: string) => Promise<BranchCommit[]>;
+  branchCommits?: (itemId: string, branch: string) => Promise<BranchCommit[] | null>;
 };
 
 /**
  * #1052: the worker's record sources: stored transcripts from the blob store, and the branch's commits from the repo
- * host, in the repo the item's newest run with that branch ran in, or the item's own repo.
+ * host, in the repo the item's newest run with that branch ran in, or the item's own repo, from that run's PR when it
+ * has one, since GitHub deletes a merged PR's branch.
  */
 export function retroSources(d: {
   pool: pg.Pool;
   readBlob: (path: string) => Promise<string | null>;
-  branchCommits?: (repo: string, branch: string) => Promise<BranchCommit[]>;
+  branchCommits?: (repo: string, branch: string, prNumber: number | null) => Promise<BranchCommit[] | null>;
 }): RecordSources {
   const read = d.branchCommits;
   return {
     transcript: d.readBlob,
     ...(read ? {
       branchCommits: async (itemId: string, branch: string) => {
-        const r = (await d.pool.query<{ url: string | null; repo: string | null }>(
-          `select repo.url, i.repo from run r join item i on i.id = r.item_id left join repo on repo.id = r.repo_id
+        const r = (await d.pool.query<{ url: string | null; repo: string | null; pr_number: number | null }>(
+          `select repo.url, i.repo, r.pr_number from run r join item i on i.id = r.item_id left join repo on repo.id = r.repo_id
            where r.item_id = $1 and r.branch = $2 order by r.run_number desc limit 1`, [itemId, branch],
         )).rows[0];
         const repo = r ? (r.url ? repoName(r.url) : r.repo) : null;
-        return repo ? read(repo, branch) : [];
+        if (!repo) {
+          console.error(`The Retro on item ${itemId} found no repo for ${branch}, so its records say its commits couldn't be read`);
+          return null;
+        }
+        return read(repo, branch, r.pr_number);
       },
     } : {}),
   };
@@ -352,7 +359,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  *   stored the record says so. The digests share RETRO_DIGESTS_LIMIT (digestLimits), each up to TRANSCRIPT_DIGEST_LIMIT.
  * - (#1052) Each commit the run's branch gained between one stage attempt's end and the next one's start, from
  *   `sources.branchCommits`, in a record of its own before the later attempt, with its subject and whether it merged
- *   the base.
+ *   the base. When they can't be read at all, one record per run says they're unknown, before its second attempt.
  * - (PBI 917) Each review round's findings, after its self-review or pr-review attempt, from the message it ended with,
  *   which is where the factory keeps them. A round is its attempt's number.
  * - Each CI failure an attempt was sent back to fix, under that attempt's stage, with its commit and failed checks.
@@ -383,19 +390,18 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
        s.started_at, s.ended_at, s.ci_failure, s.transcript_ref, r.branch
      from stage_run s join run r on r.id = s.run_id where r.item_id = $1 order by r.run_number, s.started_at, s.attempt`, [itemId],
   )).rows;
-  // #1052: each run's branch commits, read once per run. A branch that can't be read lists no commit, and says why in the log.
-  const commitsOf = new Map<number, BranchCommit[]>();
+  // #1052: each run's branch commits, read once per run. A failed read throws, so the Retro sends nothing and is tried
+  // again; commits that can't be read at all (null) are said to be unknown, in the log and in the records.
+  const commitsOf = new Map<number, BranchCommit[] | null>();
   if (sources.branchCommits) {
     for (const r of rows) {
       if (commitsOf.has(r.run_number) || !r.branch) continue;
-      try {
-        commitsOf.set(r.run_number, await sources.branchCommits(itemId, r.branch));
-      } catch (e) {
-        console.error(`The Retro on item ${itemId} couldn't read the commits of ${r.branch}, so its records list none:`, e);
-        commitsOf.set(r.run_number, []);
-      }
+      const commits = await sources.branchCommits(itemId, r.branch);
+      if (commits === null) console.error(`The Retro on item ${itemId} couldn't read the commits of ${r.branch}, so its records say they're unknown`);
+      commitsOf.set(r.run_number, commits);
     }
   }
+  const unknownSaid = new Set<number>();
   const runs = new Set(rows.map((r) => r.run_number)).size;
   const prefix = (n: number | null) => (runs > 1 && n !== null ? `Run ${n} ` : "");
   const asked = (await c.query<{ at: Date; payload: { featureChange?: FeatureChangeFile[] } }>(
@@ -422,7 +428,15 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
     changesBefore(s.started_at);
     const name = `${prefix(s.run_number)}${s.stage_id} attempt ${s.attempt}`;
     const before = rows[i - 1];
-    if (before && before.run_number === s.run_number) {
+    if (before && before.run_number === s.run_number && commitsOf.get(s.run_number) === null) {
+      if (!unknownSaid.has(s.run_number)) {
+        unknownSaid.add(s.run_number);
+        out.push({
+          stage: s.stage_id, record: `${prefix(s.run_number)}Commits of ${s.branch}`,
+          detail: `the commits ${s.branch} gained couldn't be read, as when the branch is gone and no PR lists them. So no record says which commits it gained between attempts, and that's unknown, not none`,
+        });
+      }
+    } else if (before && before.run_number === s.run_number) {
       const commits = commitsBetween(commitsOf.get(s.run_number) ?? [], before.ended_at ?? before.started_at, s.started_at);
       const beforeName = `${prefix(before.run_number)}${before.stage_id} attempt ${before.attempt}`;
       if (commits.length) out.push(commitsRecord(s.stage_id, `${prefix(s.run_number)}Commits before ${s.stage_id} attempt ${s.attempt}`, s.branch ?? "the branch", beforeName, commits));
@@ -430,7 +444,8 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
     const time = `, started ${iso(s.started_at)}${s.ended_at ? `, ended ${iso(s.ended_at)}` : ", not ended"}`;
     const spent = s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`;
     const said = s.message ? `. Its last message: ${clip(s.message)}` : "";
-    const stored = s.transcript_ref && sources.transcript ? await readTranscript(sources.transcript, s.transcript_ref) : null;
+    // #1052: a transcript that can't be read throws, so the Retro sends nothing and is tried again, instead of being told none was stored.
+    const stored = s.transcript_ref && sources.transcript ? await sources.transcript(s.transcript_ref) : null;
     const record: RetroRecord = { stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${stored === null ? ". No transcript was stored" : ""}${said}` };
     out.push(record);
     if (stored !== null) transcripts.push({ record, entries: transcriptEntries(stored), head: `${s.status}${time}${spent}`, said });
@@ -487,16 +502,6 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
 /** #1052: the longest any one digest entry's text is kept, so one long tool call can't fill a digest. */
 const ENTRY_MAX = 2_000;
 
-/** #1052: a stored transcript, or null when none is stored there or it can't be read, which the log says. */
-async function readTranscript(read: (ref: string) => Promise<string | null>, ref: string): Promise<string | null> {
-  try {
-    return await read(ref);
-  } catch (e) {
-    console.error(`The Retro couldn't read the stored transcript ${ref}, so its record says none was stored:`, e);
-    return null;
-  }
-}
-
 /**
  * #1052: a stored transcript's digest: each agent message's text and each tool call's command, in order, each with its
  * time, from runAgent's JSON Lines, cut to `limit` characters by trimDigest.
@@ -508,8 +513,8 @@ export function transcriptDigest(jsonl: string, limit = TRANSCRIPT_DIGEST_LIMIT)
 
 /**
  * #1052: every entry of a stored transcript's digest, uncut: each agent message's text and each tool call's command, in
- * order, each with its time. A Bash call is its command, and any other tool call its name and input. Each text is cut
- * to ENTRY_MAX characters.
+ * order, each with its time. A Bash call is its command, and any other tool call its name and input. Each text has its
+ * credentials removed (removeCredentials), and is then cut to ENTRY_MAX characters.
  */
 export function transcriptEntries(jsonl: string): DigestEntry[] {
   const all: DigestEntry[] = [];
@@ -525,11 +530,11 @@ export function transcriptEntries(jsonl: string): DigestEntry[] {
     const at = typeof m.timestamp === "string" && !Number.isNaN(Date.parse(m.timestamp)) ? new Date(m.timestamp).toISOString() : null;
     for (const b of m.message.content as { type?: unknown; text?: unknown; name?: unknown; input?: unknown }[]) {
       if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
-        all.push({ kind: "agent message", text: clip(b.text, ENTRY_MAX), at });
+        all.push({ kind: "agent message", text: clip(removeCredentials(b.text), ENTRY_MAX), at });
       } else if (b?.type === "tool_use") {
         const input = (b.input ?? {}) as { command?: unknown };
         const text = b.name === "Bash" && typeof input.command === "string" ? input.command : `${String(b.name)} ${JSON.stringify(b.input ?? {})}`;
-        all.push({ kind: "tool call", text: clip(text, ENTRY_MAX), at });
+        all.push({ kind: "tool call", text: clip(removeCredentials(text), ENTRY_MAX), at });
       }
     }
   }
@@ -668,9 +673,10 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "Leave out any such problem a later record shows fixed, since its retro PBI would ask for work main doesn't need.",
     "Still list a problem in the factory's process, such as a stage that cost a retry, even when a later record shows the item's code fixed.",
     "",
-    "A stage attempt's record holds its transcript digest when its transcript was stored: what the agent said and each command it ran, in order, each with its time.",
+    "A stage attempt's record holds its transcript digest when its transcript was stored: what the agent said and the commands it ran, in order, each with its time. When the record says entries were left out of the middle, the attempt did more than its digest shows, so never say it skipped something because the digest doesn't show it.",
     "A finding about what an attempt did must agree with that attempt's transcript digest, so never say an attempt ran or skipped a command its digest shows otherwise.",
     "A record of the commits the branch gained between two attempts says which of them merged the base. Never call a base merge a fix, or a fix a base merge.",
+    "Never quote a credential, such as a token, key or password, from a record. Where a record shows [removed], a credential was taken out.",
     "",
     "Reply with one JSON object and nothing else, in this shape:",
     `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "code", "part": "src/...", "lines": "12-18"}]}`,

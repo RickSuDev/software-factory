@@ -95,9 +95,11 @@ export type CellContext = {
    * the tier the body shows, without classifying. `rerun` is the re-run of failed checks the stage asked for just
    * before it ended its claim (#974), which this claim waits on and asks for again nowhere. `answeredAt` (#1102) is when
    * the owner answered the question the attempt that pushed the waited commit was briefed with, so the attempt that
-   * takes the wait up and passes uses that answer, as the cell API counts it.
+   * takes the wait up and passes uses that answer, as the cell API counts it. `notOnBranch` (#858) says the claim
+   * ended on the cell API's 400 that the branch didn't hold `sha` yet, though the cell's own push of it had succeeded,
+   * so this claim takes that 400 for `sha` as CI still running too, under the cap from `since`.
    */
-  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; answeredAt?: string };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; answeredAt?: string; notOnBranch?: boolean };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -335,9 +337,13 @@ class CiRunning extends Error {
   readonly capMinutes: number;
   /** #1150: the last answer of a read of CI on `sha` that failed after all its tries, which counts as CI still running. */
   readonly failedRead?: string;
+  /** #858: the run's branch, when the cell API answered 400 that it didn't hold `sha` yet, though the cell had pushed it. */
+  readonly notOnBranch?: string;
   /** #974: the checks the stage just asked the repo host to re-run on `sha`, when that re-run is what still runs. */
-  constructor(sha: string, since: Date, capMinutes: number, rerun?: string[], failedRead?: string) {
-    super(failedRead !== undefined
+  constructor(sha: string, since: Date, capMinutes: number, rerun?: string[], failedRead?: string, notOnBranch?: string) {
+    super(notOnBranch !== undefined
+      ? `GitHub didn't yet show ${sha} on ${notOnBranch}, the run's branch, though the cell's own push of it there succeeded: the cell API answered 400${failedRead ? `, "${failedRead}"` : ""}. A commit the cell pushed that GitHub doesn't show on the branch yet counts as CI still running on it, so the cell ended its claim instead of failing the attempt, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim reads CI on ${sha} again, going on from that read once GitHub shows the commit and CI finishes, or asking about it ${capMinutes} minutes after the stage began waiting on ${sha}.`
+      : failedRead !== undefined
       ? `The cell's read of CI on ${sha} failed on every try: ${failedRead}. A read of CI that GitHub keeps failing counts as CI still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim reads CI on ${sha} again, going on from that read once CI finishes, or asking about it ${capMinutes} minutes after the stage began waiting on ${sha}.`
       : rerun?.length
       ? `The factory re-ran ${rerun.map((n) => `"${n}"`).join(", ")} on ${sha} once, and the re-run is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from what the re-run left once it finishes, without a second re-run, or reads CI once more and asks about it ${capMinutes} minutes after the re-run was asked for.`
@@ -346,7 +352,16 @@ class CiRunning extends Error {
     this.since = since;
     this.capMinutes = capMinutes;
     if (failedRead !== undefined) this.failedRead = failedRead;
+    if (notOnBranch !== undefined) this.notOnBranch = notOnBranch;
   }
+}
+
+/**
+ * #858: whether `e` is the cell API's 400 to `GET /checks` saying the run's branch doesn't hold `sha`, in its words
+ * "<sha> isn't on <branch>" (the control plane's notOwnCommit). GitHub can take a while to show a commit just pushed.
+ */
+export function notOnBranchYet(e: unknown, sha: string): boolean {
+  return e instanceof Rejected && e.status === 400 && e.why.startsWith(`${sha} isn't on `);
 }
 
 /**
@@ -1497,6 +1512,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // each of its own pushes. An agent's `git fetch` moves the checkout's remote-tracking ref, so that ref would count a
   // person's commit as the engine's own; this record never does.
   let pushedTip = await git.pushedTip();
+  // #858: the commits this claim's own pushes put on the branch, each with a push that succeeded, and the one an earlier
+  // claim's wait ended on when GitHub didn't show it on the branch yet. The cell API's 400 that the branch doesn't hold
+  // one of them counts as CI still running on it, since GitHub can take a while to show a pushed commit.
+  const pushedHere = new Set<string>(ctx.ciWait?.notOnBranch && ctx.ciWait.stageId === ctx.nextStage ? [ctx.ciWait.sha] : []);
 
   // The lease renewal loop. stop:true aborts the agent, and a 409 or 3 failed renewals in a row end the run.
   // `restarting` holds the latest lease answer's word on a restart being prepared. It never cuts a stage short: the
@@ -1589,7 +1608,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; notOnBranch?: boolean };
     /** #1167: the reset GitHub's rate limit named, when a call was still refused for it after all of the cell's tries. */
     rateLimitedUntil?: string;
     /** #1167: whether the work so far reached the branch before that stopped report, so the next claim may resume it. */
@@ -1693,6 +1712,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     await git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
       throw e === checked || fence.signal.aborted || e instanceof RateLimitedCall ? e : new PushFailed(e);
     });
+    if (head !== pushedTip) pushedHere.add(head);
     pushedTip = head;
     return head;
   };
@@ -2284,6 +2304,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // running, whatever the last try got: a 5xx from the cell API or GitHub behind it, or no answer at all. Its
       // NetworkError names the call, the commit and the last answer. A 400, a 409 and a rate-limit refusal aren't one.
       let failedRead: string | undefined;
+      // #858: the cell API's 400 that the run's branch doesn't hold yet a commit the cell pushed with a push that
+      // succeeded, in this claim or before the wait an earlier claim ended on that same 400. It counts as CI still
+      // running on the commit, as a failed read does. A 400 for any other commit fails the attempt as before.
+      let notShown: string | undefined;
       const s = await api.checks(sha).catch(async (e: unknown) => {
         // A fenced cell makes no further calls: the lease moved on, so the refusal isn't about the commit.
         if (e instanceof LeaseLost) throw e;
@@ -2291,17 +2315,32 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           failedRead = e.message;
           return null;
         }
+        const pushedNotShown = () => {
+          if (!(failing && notOnBranchYet(e, sha) && pushedHere.has(sha))) throw e;
+          notShown = (e as Rejected).why;
+          return null;
+        };
         const n = opened?.number ?? ctx.prNumber;
-        if (n === null) throw e;
+        if (n === null) return pushedNotShown();
         // A PR state that can't be read leaves the refusal itself as the attempt's message.
         const state = await Promise.resolve().then(() => d.repoHost.prState(ctx.repo, n, [])).catch(() => null);
-        if (!state) throw e;
+        if (!state) return pushedNotShown();
         if (state.merged) {
           throw new AlreadyMerged(`PR #${n} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""} while the factory waited for CI on ${sha}, so the stage stops here.`);
         }
         if (!state.open) throw new ClosedUnmerged(`PR #${n} for \`${ctx.branch}\` was closed without a merge while the factory waited for CI on ${sha}, so the stage stops here.`);
-        throw e;
+        return pushedNotShown();
       });
+      if (!s && notShown !== undefined) {
+        const since = failing!.since.getTime();
+        const why = `GitHub didn't yet show ${sha} on \`${ctx.branch}\`, though the cell's own push of it there succeeded: the cell API answered 400, "${notShown}"`;
+        const question = await pendingCiQuestion(api, sha, d.now().getTime() - since, ciCapMs, why);
+        if (question) throw new PendingCi([question, ...(rerunSaid.get(sha) ?? [])].join(" "), sha, true);
+        if (failing!.endClaim) throw new CiRunning(sha, new Date(since), ciCapMinutes, undefined, notShown, ctx.branch);
+        await meter.working(() => sleep(CHECKS_POLL_MS));
+        if (abort.signal.aborted) throw abort.signal.reason instanceof Error ? abort.signal.reason : new Stop("stopped");
+        continue;
+      }
       if (!s) {
         // The read that failed was the last read: a second one at the cap would only make the same tries again.
         const since = failing!.since.getTime();
@@ -4093,12 +4132,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       current.message = e.message;
       // #1150: a failed read's message names the call, the commit and the last answer, so it goes ahead of the notes,
       // which could push the answer past what the cell API keeps.
-      if (e.failedRead !== undefined) current.messageFirst = true;
+      if (e.failedRead !== undefined || e.notOnBranch !== undefined) current.messageFirst = true;
       const pr = carriedPr();
       const rerun = rerunWaits.get(e.sha);
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
-        ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}) };
+        ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}), ...(e.notOnBranch !== undefined ? { notOnBranch: true } : {}) };
       await end("stopped");
       return "stopped";
     }

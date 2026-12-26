@@ -815,6 +815,26 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "open-pr", sha: "f1x0001", since, rerun });
   });
 
+  test("a ciPending that ended on the 400 for a commit not on the branch yet comes back in the next claim's wait as notOnBranch (#858)", async () => {
+    const cell = await claimed("green");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "started" })).status, 200);
+    const since = "2026-11-06T09:55:00.000Z";
+    assert.equal((await post("/stage", { stageId: "green", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since, notOnBranch: true }, message: "GitHub didn't yet show f1x0001" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "green", sha: "f1x0001", since, notOnBranch: true });
+  });
+
+  test("a ciPending whose notOnBranch isn't true or false is turned down (#858)", async () => {
+    const cell = await claimed("open-pr");
+    const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", notOnBranch: "yes" } });
+    assert.equal(r.status, 400);
+  });
+
   test("a ciPending whose re-run names no checks, or a malformed old run or note, is turned down (#974)", async () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);

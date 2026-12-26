@@ -113,8 +113,10 @@ export type StageReport = {
    * PBI 853: `capMinutes` is the `ci_pending_minutes` the cell waited under, from the run's pinned config, which the
    * scheduler then holds the item by, so both sides use one cap.
    * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
+   * #858: `notOnBranch` says the claim ended on the cell API's 400 that the branch didn't hold `sha` yet, though the
+   * cell's own push of it had succeeded, so the next claim takes that 400 for `sha` as CI still running too.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; notOnBranch?: boolean };
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without

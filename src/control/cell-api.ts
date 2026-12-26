@@ -164,9 +164,11 @@ export function gateRunOf(v: unknown): GateRun {
  * run's pinned config itself (pinnedCiCapMinutes).
  * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, which the next claim
  * waits on without asking again (carriedRerunOf).
+ * #858: `notOnBranch`, when true, says the claim ended on this API's 400 that the run's branch didn't hold `sha` yet,
+ * though the cell's own push of it had succeeded. The next claim's ciWait carries it, so that 400 waits there too.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun } {
-  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; notOnBranch?: true } {
+  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown; notOnBranch?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -177,7 +179,9 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
   }
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const rerun = r.rerun === undefined ? {} : { rerun: carriedRerunOf(r.rerun) };
-  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun };
+  if (!(r.notOnBranch === undefined || typeof r.notOnBranch === "boolean")) throw new BadRequest("ciPending.notOnBranch must be true or false");
+  const notOnBranch = r.notOnBranch === true ? { notOnBranch: true as const } : {};
+  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun, ...notOnBranch };
 }
 
 /** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
@@ -838,9 +842,9 @@ const routes: Record<string, Route> = {
     // stage began waiting on it, so the pending-CI cap runs from then.
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null; notOnBranch: boolean | null } | null; answered_at: Date | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'notOnBranch', e.payload->'notOnBranch') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -877,7 +881,8 @@ const routes: Record<string, Route> = {
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
-        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}),
+        ...(l.ci_wait.notOnBranch === true ? { notOnBranch: true } : {}) } : await answeredWait(c, run);
     // #1102: the answer an attempt that stopped on the waited commit was briefed with, so the claim that takes the wait
     // up and passes counts it used, as answerForBrief does. Found by commit, so it holds both for a wait a CI-only claim
     // handed on and for one taken up again after the answer to the pending-CI question.

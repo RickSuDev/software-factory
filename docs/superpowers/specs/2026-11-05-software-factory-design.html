@@ -9991,7 +9991,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     That attempt is recorded as stopped too.
 
-    A 400 for a commit the branch doesn't hold and a 409 for a lost lease are handled as before.
+    A 409 for a lost lease is handled as before.
+
+    When the 400 for a commit the branch doesn't hold names a commit the cell pushed in its own claim, with a push that succeeded, the cell does not fail the attempt (#858),
+
+    since GitHub can take longer than the cell API's 30 seconds to show a commit that was just pushed.
+
+    It ends its claim as for CI still running on that commit, through <code>ci_pending</code>, charging no retry, and the item goes back to Queued at that stage.
+
+    The attempt is recorded as stopped, and its message names the commit and the branch and says GitHub didn't yet show the commit on the branch.
+
+    The next claim reads CI on that commit again without running the stage's agent, and a 400 for it there waits the same way.
+
+    Once the repo's <code>ci_pending_minutes</code> have passed since the stage began waiting on the commit, a claim that still gets the 400 asks the pending-CI question.
+
+    A 400 for any other commit, one the cell didn't push in its own claim or whose push failed, still fails the attempt as before.
 
     When that call is the fetch of the claim's opening base merge,
 

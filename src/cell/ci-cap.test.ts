@@ -107,3 +107,12 @@ describe("FAILED_CI_READ_LINE", () => {
     assert.equal(line(), FAILED_CI_READ_LINE);
   });
 });
+
+describe("NOT_ON_BRANCH_YET_LINE", () => {
+  test("is one worker line naming #858, printed from its startup line file", async () => {
+    const { NOT_ON_BRANCH_YET_LINE } = await import("./ci-cap.ts");
+    const { line } = await import("../worker/start-lines/858.ts");
+    assert.match(NOT_ON_BRANCH_YET_LINE, /^worker: .*\(#858\)$/);
+    assert.equal(line(), NOT_ON_BRANCH_YET_LINE);
+  });
+});

@@ -15,7 +15,7 @@ import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, notOnBranchYet, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
@@ -1858,6 +1858,82 @@ describe("runCell", () => {
     const last = stopReport(h, "open-pr");
     assert.equal(last.status, "failed");
     assert.equal(last.ciPending, undefined);
+  });
+
+  // #858: the 400 that the run's branch doesn't hold a commit the cell pushed in its own claim counts as CI still running.
+  const notOnBranch = (h: ReturnType<typeof harness>) => {
+    h.deps.api.checks = async (sha) => {
+      h.calls.push({ route: "/checks", body: { sha } });
+      throw new Rejected("GET /checks", 400, `${sha} isn't on ${BRANCH}`);
+    };
+  };
+
+  test("the 400 for a commit open-pr just pushed ends the claim through ci_pending, naming the commit and the branch (#858)", async () => {
+    const t0 = Date.parse("2026-12-06T09:00:00Z");
+    const h = harness({ nextStage: "open-pr", deps: { now: () => new Date(t0) } });
+    // Work the branch on GitHub doesn't hold yet, so open-pr's push puts a new commit there.
+    commitWork(h.dir, "app.ts", "console.log(1);\n");
+    notOnBranch(h);
+    assert.equal(await h.run(), "stopped");
+    const last = stopReport(h, "open-pr");
+    const head = git(h.origin, "rev-parse", BRANCH);
+    assert.equal(last.status, "stopped");
+    assert.deepEqual([last.ciPending.sha, last.ciPending.since, last.ciPending.notOnBranch], [head, "2026-12-06T09:00:00.000Z", true]);
+    assert.ok(last.message.startsWith(`GitHub didn't yet show ${head} on ${BRANCH}`), last.message);
+    assert.match(last.message, /counts against no retries/);
+    assert.doesNotMatch(last.message, /attempt failed/);
+    assert.deepEqual(h.transitions(), []);
+  });
+
+  test("a next claim whose wait ended on that 400 ends through ci_pending again on the same 400 before the cap (#858)", async () => {
+    const since = new Date(Date.now() - 40 * 60_000).toISOString();
+    const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since, notOnBranch: true } } });
+    const sha = waitOnHead(h);
+    notOnBranch(h);
+    assert.equal(await h.run(), "stopped");
+    const last = stopReport(h, "open-pr");
+    assert.deepEqual([last.status, last.ciPending.sha, last.ciPending.since, last.ciPending.notOnBranch], ["stopped", sha, since, true]);
+  });
+
+  test("a next claim past the cap that still gets that 400 asks the pending-CI question, with its attempt stopped (#858)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since, notOnBranch: true } } });
+    const sha = waitOnHead(h);
+    notOnBranch(h);
+    assert.equal(await h.run(), "waiting");
+    const [blocked] = h.transitions();
+    assert.equal(blocked.event, "blocked");
+    assert.match(blocked.question.body, /stayed pending for 60 minutes/);
+    assert.ok(blocked.question.body.includes(`GitHub didn't yet show ${sha}`), blocked.question.body);
+    assert.equal(stopReport(h, "open-pr").status, "stopped");
+  });
+
+  test("the 400 for a commit open-pr didn't push in its own claim still fails the attempt (#858)", async () => {
+    const h = harness({ nextStage: "open-pr" });
+    notOnBranch(h);
+    await h.run().catch(() => {});
+    const last = stopReport(h, "open-pr");
+    assert.equal(last.status, "failed");
+    assert.equal(last.ciPending, undefined);
+  });
+
+  test("the 400 for a commit an earlier claim pushed, after an ordinary CI wait, still fails the attempt (#858)", async () => {
+    const since = new Date(Date.now() - 20 * 60_000).toISOString();
+    const h = harness({ nextStage: "open-pr", ctx: { ciWait: { stageId: "open-pr", sha: "abc1234", since } } });
+    waitOnHead(h);
+    notOnBranch(h);
+    await h.run().catch(() => {});
+    const last = stopReport(h, "open-pr");
+    assert.equal(last.status, "failed");
+    assert.equal(last.ciPending, undefined);
+  });
+
+  test("notOnBranchYet is the cell API's 400 naming the commit as not on the branch, and nothing else (#858)", () => {
+    assert.equal(notOnBranchYet(new Rejected("GET /checks", 400, `abc1234 isn't on ${BRANCH}`), "abc1234"), true);
+    assert.equal(notOnBranchYet(new Rejected("GET /checks", 400, `def5678 isn't on ${BRANCH}`), "abc1234"), false);
+    assert.equal(notOnBranchYet(new Rejected("GET /checks", 400, `abc1234 is on main, not only on ${BRANCH}`), "abc1234"), false);
+    assert.equal(notOnBranchYet(new Rejected("GET /checks", 403, `abc1234 isn't on ${BRANCH}`), "abc1234"), false);
+    assert.equal(notOnBranchYet(new Error(`abc1234 isn't on ${BRANCH}`), "abc1234"), false);
   });
 
   // #974: a re-run still running once CI is read again ends the claim as a first CI wait does, and the next claim acts

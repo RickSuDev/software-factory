@@ -11,6 +11,9 @@ export { PENDING_CI_CAP_MS };
 /** #1150: the worker prints this as it starts, the live evidence that a CI read GitHub keeps failing counts as CI still running. */
 export const FAILED_CI_READ_LINE = "worker: a read of CI that GitHub keeps failing past the cell's tries counts as CI still running, so the attempt ends stopped through ci_pending and spends no retry (#1150)";
 
+/** #858: the worker prints this as it starts, the live evidence that the 400 for a commit the cell just pushed waits on CI. */
+export const NOT_ON_BRANCH_YET_LINE = "worker: a 400 saying the run's branch doesn't hold a commit the cell pushed in its own claim, with a push that succeeded, counts as CI still running, so the attempt ends stopped through ci_pending and spends no retry (#858)";
+
 /**
  * Called each time CI answers pending on `sha`, `waitedMs` after the cell began waiting on that commit. Returns null
  * while the cell should go on waiting, and once CI has been pending for `capMs`, the repo's `ci_pending_minutes`

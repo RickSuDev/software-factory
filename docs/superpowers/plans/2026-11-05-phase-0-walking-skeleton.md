@@ -1619,6 +1619,19 @@ A task that touches one of them follows this section and does not restate it.
       and `GET /context` gives no `resume` to a claim it hands a CI wait.
       A 400, a 409, a rate-limit refusal (#1167),
       and a `NetworkError` from any other call go on as before.
+    - **A pushed commit GitHub doesn't show on the branch yet (#858).**
+      `push` adds each commit it puts on the branch to `pushedHere`.
+      In `waitForChecks`, on a first wait, a 400 from `api.checks` whose reason is `<sha> isn't on <branch>`
+      (`notOnBranchYet`) for a commit in `pushedHere` counts as CI still running,
+      after the check for a merged or closed PR.
+      Before the cap it throws `CiRunning` with `notOnBranch`, the branch,
+      so the attempt ends `stopped` with `ciPending.notOnBranch` set, charging nothing,
+      and its message, sent first, says GitHub didn't yet show the commit on the branch.
+      `POST /stage` keeps `notOnBranch` in the `ci_pending` event, and `GET /context` hands it back in the next claim's `ciWait`,
+      whose commit then starts in `pushedHere`, so a 400 for it there waits the same way.
+      Past the cap from the wait's `since`, `pendingCiQuestion` asks the pending-CI question,
+      and its `PendingCi` carries `readFailed`, so the attempt is reported `stopped`.
+      A 400 for any other commit fails the attempt as before.
     - **Cell API calls.**
       `httpCellApi` retries every call on a 5xx answer or a fetch that rejects,
       which covers a refused or reset connection and a try with no answer within `CALL_TIMEOUT_MS`,

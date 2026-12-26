@@ -393,7 +393,8 @@ export async function runNextClaim(world: object, stage: string, answered?: Answ
   const ciWait = answered ? answeredWait(first.calls, stage, answered.at) : waited ? { stageId: String(waited.body.stageId), sha: String(waited.body.ciPending.sha), since: String(waited.body.ciPending.since),
     ...(waited.body.ciPending.fixed ? { fixed: waited.body.ciPending.fixed } : {}),
     ...(waited.body.ciPending.seen ? { seen: waited.body.ciPending.seen } : {}),
-    ...(waited.body.ciPending.rerun !== undefined ? { rerun: waited.body.ciPending.rerun } : {}) } : undefined;
+    ...(waited.body.ciPending.rerun !== undefined ? { rerun: waited.body.ciPending.rerun } : {}),
+    ...(waited.body.ciPending.notOnBranch ? { notOnBranch: true } : {}) } : undefined;
   run.context = { ...run.context, stageAttempts: attempts, failedCiHeads, ...(ciWait ? { ciWait } : {}), ...commentsNow(world, stage) };
   m.claim = 2;
   m.startedOn = null;

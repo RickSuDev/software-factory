@@ -42,6 +42,8 @@ export type WaitFinding = { kind: "gives-up-early" | "own-helper" | "waits-witho
  * - a date built from a clock reading, or a reading compared with a time, `ended.getTime() <= Date.now() + slack`, is
  *   no deadline, and a call to a wait helper that nothing awaits or returns waits for nothing;
  * - a call to a wait helper gives up after the largest number it's given, and one whose largest is under 50 is a count;
+ *   one given a name the file imports as a limit gives up at that name's limit, which the check can't tell, so its
+ *   pause between checks, such as the 50 in `waitUntil(ok, WAIT_LIMIT_MS, 50)`, is no limit (#1312);
  * - a timer called on an object in a race, such as a fake clock's `clock.sleep(5_000)`, is no real sleep;
  * - a finding of a wait that gives up early holds `ms`, how long the wait gives up after, when it is known.
  */
@@ -86,6 +88,7 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
   const toks = tokenize(strip(source));
   const match = brackets(toks);
   const consts = constants(toks, match);
+  const imported = guard ? importedNames(toks, match) : new Set<string>();
   const found = new Map<string, WaitFinding>();
   const report = (kind: WaitFinding["kind"], at: number, ms?: Interval) => {
     const line = toks[at]?.line ?? 1;
@@ -123,8 +126,11 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (guard) {
       // With `guard`, the call's limit is the largest number it's given: a pause between checks beside it, such as the
       // 50 in `waitFor(ok, 90_000, 50)`, is no limit. A largest number under COUNT_BELOW is a count, not a time.
+      // A limit kept in an imported name is set elsewhere: the check can't tell it, so it names none (#1312).
+      const ranges = limitRanges(toks, match, i);
+      if (ranges.some((r) => r.to - r.from === 1 && imported.has(toks[r.from].v))) continue;
       let limit: { at: number; v: Interval } | undefined;
-      for (const r of limitRanges(toks, match, i)) {
+      for (const r of ranges) {
         const v = value(r);
         if (v !== undefined && (!limit || v.hi > limit.v.hi)) limit = { at: r.from, v };
       }
@@ -377,6 +383,23 @@ function termEnd(toks: Tok[], match: number[], i: number): number {
 }
 
 /** The file's constants, `const NAME = ...`, by name, each the tokens it's set to. A name declared twice is left out. */
+/** The names an `import` statement binds: `import a, { b, c as d } from "..."` binds a, b and d. */
+function importedNames(toks: Tok[], match: number[]): Set<string> {
+  const out = new Set<string>();
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i].v !== "import" || (toks[i - 1] && toks[i - 1].v !== ";" && toks[i - 1].line === toks[i].line)) continue;
+    for (let k = i + 1; k < toks.length && toks[k].v !== "from" && toks[k].k !== "str"; k++) {
+      if (toks[k].v === "{" && match[k] !== undefined) {
+        for (let j = k + 1; j < match[k]; j++) {
+          if (toks[j].k === "id" && (toks[j + 1]?.v === "," || toks[j + 1]?.v === "}" || j + 1 === match[k]) && toks[j].v !== "type") out.add(toks[j].v);
+        }
+        k = match[k];
+      } else if (toks[k].k === "id" && toks[k].v !== "type" && toks[k].v !== "as" && toks[k + 1]?.v !== "as") out.add(toks[k].v);
+    }
+  }
+  return out;
+}
+
 function constants(toks: Tok[], match: number[]): Map<string, Range> {
   const out = new Map<string, Range>();
   const twice = new Set<string>();

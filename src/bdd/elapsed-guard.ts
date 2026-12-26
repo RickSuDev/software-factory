@@ -24,16 +24,20 @@
 //   sleeps. A date built from `Date.now()` is no wait, and a wait on a fake clock is none.
 // - A step definition sleeps before an assertion when it sleeps for a fixed real time and then asserts something in
 //   the same block: `sleep`, `delay` or a name the file imports `node:timers/promises`'s `setTimeout` under, or a
-//   `setTimeout` that resolves an awaited promise, in its statement or its block. A sleep that is the body of a
+//   `setTimeout` that resolves an awaited promise, in its statement or its block, its callback written bare or as a
+//   block, `() => { resolve(); }` (#1312). A sleep that is the body of a
 //   polling loop, bare or straight in its block, isn't one, nor is a timer in a `Promise.race`.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
 // Each such break of the rule is a finding naming the file and its line, with what to use in its place.
 //
 // The allowlist, ALLOWLIST_FILE in the repo, is a JSON object from a file's repo-relative path to the number of breaks
-// of the rule, of every kind together, it held before the guard read it, and the written reason they read the real clock:
+// of the rule, of every kind together, it holds, and the written reason they read the real clock:
 // `{ "features/pbi-123-x.feature": { "checks": 2, "reason": "..." } }`. An entry without a reason is an error. A file
-// on it may hold up to that many. One that holds more is a finding naming the file, saying how many it holds and how
-// many its allowlist lets it hold. A file not on it may hold none. A repo without the file has an empty allowlist.
+// on it must hold just that many, so the allowlist can only shrink (#1312). One that holds more is a finding naming the
+// file, saying how many it holds and how many its allowlist lets it hold. One that holds fewer is a finding that says
+// the number to write as its entry, and one that holds none, or a file the guard doesn't read, such as one that's gone,
+// is a finding that says to remove its entry. A file not on it may hold none. A repo without the file has an empty
+// allowlist.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -392,8 +396,11 @@ function args(text: string, open: number): { text: string; at: number }[] {
  * a test sets up, such as a fake server that drops its socket, so it isn't read as one.
  */
 const GIVES_UP = /\breject\b|\bthrow\b/;
-/** A timer's callback that only resolves a promise: a name, or an arrow that calls one with nothing. */
-const RESOLVES = new RegExp(String.raw`^\s*(?:${ID}|\(\s*\)\s*${ID}\s*\([^()]*\))\s*$`);
+/**
+ * A timer's callback that only resolves a promise: a name, or an arrow that calls one with nothing, bare or as the one
+ * statement of its block, `() => resolve()` or `() => { resolve(); }` (#1312).
+ */
+const RESOLVES = new RegExp(String.raw`^\s*(?:${ID}|\(\s*\)\s*(?:${ID}\s*\([^()]*\)|\{\s*${ID}\s*\([^()]*\)\s*;?\s*\}))\s*$`);
 /** An `import { setTimeout as pause } from "node:timers/promises"`: the names the file sleeps under. */
 const TIMERS_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?timers\/promises["']/g;
 
@@ -679,18 +686,24 @@ export function elapsedGuard(root: string): GuardResult {
     for (const p of walk(join(root, dir), (n) => n.endsWith(".test.ts")).sort()) files.push({ file: rel(root, p), breaks: codeBreaks(read(p)) });
   }
   const findings: ElapsedFinding[] = [];
+  const readFiles = new Set(files.map((f) => f.file));
   for (const f of files) {
-    if (f.breaks.length === 0) continue;
     const breaks = f.breaks.sort((a, b) => a.line - b.line);
     const may = allow.get(f.file)?.checks;
+    const where = breaks.length === 1 ? `1 break of the rule, on line ${breaks[0]?.line}` : `${breaks.length} breaks of the rule, on lines ${breaks.map((b) => b.line).join(", ")}`;
     if (may === undefined) {
       for (const b of breaks) findings.push({ file: f.file, line: b.line, message: b.message });
+    } else if (breaks.length === 0) {
+      findings.push({ file: f.file, message: `holds no break of the rule: remove its allowlist entry from ${ALLOWLIST_FILE}` });
     } else if (breaks.length > may) {
-      findings.push({
-        file: f.file,
-        message: `holds ${breaks.length} breaks of the rule, on lines ${breaks.map((b) => b.line).join(", ")}, where its allowlist lets it hold ${may}: ${ALTERNATIVE}`,
-      });
+      findings.push({ file: f.file, message: `holds ${where}, where its allowlist lets it hold ${may}: ${ALTERNATIVE}` });
+    } else if (breaks.length < may) {
+      findings.push({ file: f.file, message: `holds ${where}, where its allowlist lets it hold ${may}: write ${breaks.length} as its allowlist entry in ${ALLOWLIST_FILE}` });
     }
+  }
+  // #1312: an entry for a file the guard doesn't read, gone or never a test, covers nothing.
+  for (const file of [...allow.keys()].filter((k) => !readFiles.has(k)).sort()) {
+    findings.push({ file, message: `is no file the guard reads, so it holds no break of the rule: remove its allowlist entry from ${ALLOWLIST_FILE}` });
   }
   const report = findings.length === 0
     ? "no test's result depends on how busy the machine is, beyond the allowlist"

@@ -59,6 +59,9 @@ test("#1209's guard reading: a date or a compared reading is no deadline, an una
   assert.deepEqual(guard(`await waitForCalls(2);`), []);
   assert.deepEqual(guard(`await Promise.race([answer, clock.sleep(5_000)]);`), []);
   assert.deepEqual(guard(`await waitFor(() => done, 10_000, 50);`), ["1:10000"]);
+  // #1312: a limit the file imports is set elsewhere, so the pause beside it is no limit.
+  assert.deepEqual(guard(`import { WAIT_LIMIT_MS } from "./limits.ts";\nawait waitUntil(() => done, WAIT_LIMIT_MS, 50);`), []);
+  assert.deepEqual(guard(`import { LIMIT as WAIT_LIMIT_MS } from "./limits.ts";\nawait waitUntil(() => done, { limitMs: WAIT_LIMIT_MS, intervalMs: 50 });`), []);
   // Without the guard reading, #1211's check reads these as it did.
   assert.deepEqual(kinds(`const at = new Date(Date.now() + 1000);`), ["gives-up-early@1"]);
 });

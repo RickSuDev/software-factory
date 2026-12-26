@@ -5674,8 +5674,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     one with no evidence or with a `not run` or `crash` verdict in it, and blocks the item instead.
     Before any of that, `redEndQuestion(lastMessage, titles)` reads how the agent ended.
     `sop/prompts/red.md` asks for a line that starts `QUESTION:`
-    from an agent that couldn't read the run's results or needs an answer, and that line always counts.
-    The rest of the check is for a message without one.
+    from an agent that couldn't read the run's results or needs an answer,
+    and that line counts whatever the rest of the message says.
+    It asks nothing when it is empty, when all it says is "none", "nothing", "no question", "no questions" or "N/A",
+    or when it sits inside a code block.
+    The rest of the check is for a message without a line that counts.
     A last message that says it couldn't read the run's results,
     or was refused them, without going on to say it read them another way or on a later try,
     or that asks anything outside code, tables, quoted text and the names in `titles`, the item's own scenarios, on any line,
@@ -5684,7 +5687,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     whatever the report holds.
     An open-ended offer, such as "let me know if you'd like me to change anything", asks nothing,
     and not being able to confirm a later pass, or one of other items' scenarios or the full suite's tests, isn't an unread result.
-    A refused read that names no "me" or "my" is the product's when the message says outright that the scenarios fail.
+    When the message says outright that the scenarios fail,
+    a sentence that names what refused a read, such as "the hook denies reading the output file", is about the product,
+    unless it names "me", "my", "us" or "our", says the agent's own Read or Bash tool was refused, or names the run's results, output, report or logs as the run's.
+    So "The Read tool was denied on the output file. All three scenarios fail on their Then." still goes to Needs input.
   - `greenGate(results): { ok: boolean; findings: string[] }`,
     which is ok only when every scenario in the suite is green.
   - `traceability(results, criteriaCount: number, pbiTag: string): string[]`,

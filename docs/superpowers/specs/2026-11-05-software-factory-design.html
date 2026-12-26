@@ -4549,9 +4549,11 @@ Feature: Export invoices to CSV
 
     Red's prompt asks an agent that couldn't read the results, or needs an answer, for a line that starts <code>QUESTION:</code>,
 
-    and that line always counts.
+    and that line counts whatever the rest of the message says,
 
-    A message without one is read for what it says.
+    unless it is empty, says only that there is no question, such as "none" or "N/A", or sits inside a code block.
+
+    A message without a line that counts is read for what it says.
 
     A <code>?</code> inside code, a table, quoted text or the name of one of the item's scenarios asks nothing,
 

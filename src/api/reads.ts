@@ -264,7 +264,8 @@ export async function activity(pool: pg.Pool): Promise<ActivityRow[]> {
   const rows = (await pool.query<Omit<ActivityRow, "repo"> & { item_id: string | null }>(
     `select e.at, i.id as item_id, i.external_id, i.title, e.kind, e.payload->>'from' as "from", e.payload->>'to' as "to", e.payload->>'event' as event,
        coalesce(u.github_login, e.actor_id) as actor, e.payload->>'setting' as setting,
-       case when e.kind = 'setting' then e.payload->>'reason' end as reason
+       case when e.kind = 'setting' then e.payload->>'reason' end as reason,
+       e.kind = 'setting' and coalesce(e.payload->>'cleared', '') = 'true' as cleared
      from event e left join item i on i.id = e.item_id
        ${actorJoin("e.kind = 'setting'")}
      order by e.at desc, e.id desc limit 100`,

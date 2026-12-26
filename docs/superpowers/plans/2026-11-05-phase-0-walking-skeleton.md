@@ -110,9 +110,8 @@ as revised on this plan's branch with the 14 flow-review fixes.
   Each gets a stand-in for its run and sends model calls to the control plane's model gateway,
   which swaps in the real token (issue #33).
   Cells never run with `--bare`.
-- Model IDs live in the SOP file only:
-  `coding: claude-opus-5-5`,
-  `triage: claude-haiku-5-5`.
+- The triage model's ID lives in the SOP file only: `triage: claude-haiku-5-5`.
+  The SOP's `coding: claude-opus-5-5` is used while no coding model is set on the Configuration page (#1404).
 - Phase 0 dogfoods:
   the target repo is this repo,
   `RickSuDev/software-factory`,
@@ -5370,7 +5369,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so re-gating text it already split doesn't call the coding model again.
     That map lives only in memory,
     so a filing's split is also kept in the database (see "Filing a split").
-    `main.ts` builds one `split: { sop, agent: runAgent, seen: new Map(), effort }` and passes it to every poll.
+    `main.ts` builds one `split: { sop, agent: runAgent, seen: new Map(), effort, codingModel }` and passes it to every poll.
+    `codingModel` reads the coding model setting with `currentCodingModel` before each split or rewrite call,
+    and the call names it, or the SOP's `models.coding` while none is set (#1404).
     `effort` reads the effort setting with `currentEffort` before each split or rewrite call,
     so each runs at the setting as it is then (PBI 319).
     One that can't be read sends nothing,
@@ -9917,6 +9918,33 @@ from spec §6 rows 1 to 7:
       the default those rows ran at.
       A stage attempt with a null model shows "model not recorded" in its Model cell,
       in the SSR page and the SPA alike, in place of a blank cell.
+      The coding model (#1404) is `wip_policy.coding_model`,
+      which `039_coding_model.sql` adds as a nullable column,
+      listed as `coding_model` right after the effort.
+      `src/store/coding-model.ts` holds `currentCodingModel`,
+      `isModelId` and `withCodingModel`.
+      `GET /v1/configuration` shows the model in use with `codingModelShown`:
+      the one set,
+      or `ApiDeps.sop`'s `models.coding` while it's null,
+      marked `fromSop`,
+      and the SPA then adds "· from the SOP" to its value.
+      `checkChange` takes a model ID,
+      `claude-` and then only lowercase letters, digits and hyphens,
+      and turns anything else down with `MODEL_ID_RULE`.
+      An empty value clears a set one,
+      and with none set it's turned down with "There's no coding model set to clear.".
+      Its `setting` event names the models in use before and after,
+      the SOP's for a null,
+      and a clear adds `cleared: true`,
+      which Activity shows as "octo cleared coding model from claude-opus-5-6, back to claude-opus-5-5 because …".
+      The cell API's `/context` carries `codingModel`,
+      read as the cell starts and null while none is set,
+      and the engine runs on `withCodingModel(sop, ctx.codingModel)`,
+      so every call and stage report of the cell names it until it ends.
+      `SplitDeps.codingModel` reads it before each split or rewrite call (`codingModelOf`),
+      and `runDueRetros` and the retro filing's writer and coverage check read it before each call,
+      each falling back to the SOP's `models.coding`.
+      The readiness judge keeps `models.triage`.
       The activity log shows that event under the user's GitHub login,
       as "octo changed review capacity from 3 to 5 because Two more reviewers are in.".
       A change that's taken answers 303 to `/configuration?changed=<key>`.

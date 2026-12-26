@@ -191,7 +191,7 @@ const COMMAND_TIMEOUT_MS = DEFAULT_COMMAND_TIMEOUT_MINUTES * 60_000;
 /** The longest delay a Node timer holds. A longer one fires at once, so a limit is capped here, about 24 days. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 /** How long a command the cell stops has to end after SIGTERM before its process group gets SIGKILL. */
-const STOP_GRACE_MS = 10_000;
+export const STOP_GRACE_MS = 10_000;
 const MAX_OUTPUT = 64 * 1024 * 1024;
 const WALL_CLOCK_MS = 8 * 3_600_000;
 const SOP_DIR = join(import.meta.dirname, "..", "..");

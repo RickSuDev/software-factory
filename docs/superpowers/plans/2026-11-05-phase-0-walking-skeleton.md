@@ -2020,6 +2020,18 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and a file that holds more than its count fails the guard.
   The briefs of Specify, Red and Green, from `sop/prompts/specify.md`, `red.md` and `tdd.md`, state the rule and say to use a fake clock or a count of the work in flight in place of a time check,
   and the factory's checks in the self-review and PR review briefs make a test whose result depends on how busy the machine is a finding (#1209).
+  #1210 takes the files the guard first found in #280, #290, #334, #396, #503, #634, #649, #944, #993 and #1073's names-ambiguous-steps,
+  and the unit tests `src/store/ci-wait.test.ts`, `src/adapters/github/timed.test.ts`, `src/bdd/scenario-processes.test.ts`,
+  `src/bdd/run.test.ts`, `src/cell/engine.test.ts` and `src/bff/app.test.ts`, off the allowlist:
+  each now checks what the code did, by a fake clock it moves, by holding work open until all of it has started, by a count of polls or real pauses,
+  or by keeping what a cell left open running until after the check,
+  and a wait for an outcome gives up only after 60 seconds or more.
+  `features/steps/pbi-1210.steps.ts` breaks the code each changed check guards with a stand-in,
+  `features/fixtures/pbi-1210/stand-in-hook.ts` loaded through `NODE_OPTIONS` that edits one source file as it loads,
+  and runs the check in a nested run or `node --test` to show it fails.
+  For this, `timedOctokit` in `src/adapters/github/rate-limit.ts` builds an Octokit as `TimedOctokit` is with the limit's signal and the fetch a test hands it,
+  and the worker prints `GITHUB_REQUEST_LIMIT_LINE` as it starts (`src/worker/start-lines/1210.ts`);
+  `waitUntilGone` in `src/bdd/scenario-processes.ts` takes optional hooks for its asks and pauses, so a test counts them.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,

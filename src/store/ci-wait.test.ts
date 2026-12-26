@@ -141,12 +141,15 @@ describe("capsOf and withinCap", () => {
 describe("a wait on a run a person cancelled (#1040)", () => {
   const branch = "factory/pbi-482-r1";
   const cancelledWait = (itemId: string, sha: string, since: Date, cancelledAt: Date): CiWait => ({ ...wait(itemId, sha, since), cancelledAt, branch });
-  const withBranch = (host: ReturnType<typeof fakeHost>, after: Record<string, string[] | Error>) => ({
+  const withBranch = (host: ReturnType<typeof fakeHost>, after: Record<string, string[] | Error>, gone = new Set<string>()) => ({
     ...host,
     async commitsAfter(repo: string, b: string, sha: string) {
       const v = after[`${repo}:${b}@${sha}`] ?? [];
       if (v instanceof Error) throw v;
       return v;
+    },
+    async onBranch(repo: string, b: string, sha: string) {
+      return !gone.has(`${repo}:${b}@${sha}`);
     },
   });
 
@@ -160,6 +163,11 @@ describe("a wait on a run a person cancelled (#1040)", () => {
     assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5))], pushed, NOW)], []);
     const passed = withBranch(fakeHost({ "acme/shop@c1": "success" }), {});
     assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5))], passed, NOW)], []);
+  });
+
+  it("frees the item once a force-push leaves the commit off the branch, though no commit comes after it there", async () => {
+    const host = withBranch(fakeHost({ "acme/shop@c1": "cancelled" }), {}, new Set([`acme/shop:${branch}@c1`]));
+    assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5))], host, NOW)], []);
   });
 
   it("holds the item while a re-run still runs", async () => {

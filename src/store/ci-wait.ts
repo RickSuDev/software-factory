@@ -82,7 +82,7 @@ export function withinCap(waits: CiWait[], caps: Map<string, number>, now: Date)
     : now.getTime() - w.since.getTime() < (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS));
 }
 
-type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "commitsAfter">>;
+type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "commitsAfter" | "onBranch">>;
 type CiCheck = NonNullable<Awaited<ReturnType<RepoHost["ciChecksOnSha"]>>>[number];
 
 /**
@@ -151,11 +151,15 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
 /**
  * #1040: whether the run's branch still points at the commit a person cancelled CI on, so nothing newer was pushed. A
  * host that can't read the branch, or a read that fails, frees the item: its claim reads the branch itself.
+ * `commitsAfter` is empty both when the commit is the branch's head and when it isn't on the branch at all, as after a
+ * force-push, so `onBranch` tells the two apart: a commit the branch no longer holds frees the item, as the cell would
+ * find its run superseded.
  */
 async function branchStill(repoHost: CiReader, w: CiWait): Promise<boolean> {
-  if (!repoHost.commitsAfter || !w.branch) return false;
+  if (!repoHost.commitsAfter || !repoHost.onBranch || !w.branch) return false;
   try {
-    return (await repoHost.commitsAfter(w.repo, w.branch, w.sha)).length === 0;
+    if ((await repoHost.commitsAfter(w.repo, w.branch, w.sha)).length) return false;
+    return await repoHost.onBranch(w.repo, w.branch, w.sha);
   } catch (e) {
     if (rateLimited(e)) return true;
     console.error(`reading ${w.branch} after ${w.sha} for item ${w.itemId} failed, so it isn't held back on its cancelled run:`, e);

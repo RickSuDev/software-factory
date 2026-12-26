@@ -5,7 +5,8 @@
 //   claude       its Claude Code process, a child of the cell's process, still running;
 //   test-run     a test run, started through a shell as Claude Code's Bash tool does, whose server keeps running and
 //                holds the run's output open.
-// Each process it starts writes its pid to PBI503_PIDS, so the scenario can stop it once it ends.
+// Each process it starts writes its pid to PBI503_PIDS, so the scenario can stop it once it ends. What it leaves in the
+// cell's process it adds to preload.ts's list, which notes as the cell exits whether each is still open (#1210).
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -33,10 +34,15 @@ export async function runAgent(a: Args) {
   // The addresser ends with the address stage's completion result, as a finished one does (PBI 545).
   if (a.agent === "factory-pr-addresser") text = "Replied on each thread.\nADDRESS DONE";
 
-  if (leave.has("server")) createServer().listen(0, "127.0.0.1");
+  const left = (globalThis as { pbi503Left?: { name: string; open: () => boolean }[] }).pbi503Left ?? [];
+  if (leave.has("server")) {
+    const server = createServer().listen(0, "127.0.0.1");
+    left.push({ name: "agent server", open: () => server.listening });
+  }
   if (leave.has("claude")) {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["pipe", "pipe", "pipe"] });
     track(child.pid);
+    left.push({ name: "Claude Code process", open: () => child.exitCode === null && child.signalCode === null });
   }
   if (leave.has("test-run")) {
     const server = join(a.cwd, "tools", "server.mjs");

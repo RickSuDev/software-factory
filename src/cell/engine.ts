@@ -40,7 +40,8 @@ import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refuse
 import { commitRulesNote } from "./commit-rules.ts";
 import { BackgroundRuns, type Owner } from "./background-runs.ts";
 import type { Git } from "./git.ts";
-import { RateLimitedCall, Stop, withRetries } from "./retry.ts";
+import { keepReviewed, pushBranch, PushFailure, type PushEvent } from "./push.ts";
+import { RateLimitedCall, type RetryFence, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { approvedTextBlock, missingApprovedText, missingTextBlock, wordForWordNote } from "./approved-text.ts";
 import { isRulesFile } from "../gate/rule-changes.ts";
@@ -72,6 +73,12 @@ export type CellContext = {
   codingModel?: string | null;
   /** The last passed self-review's scenario notes, for a PR body written in a later claim (PBI 152). */
   scenarioNotes?: string[];
+  /**
+   * #713: the review of the run's last self-review attempt whose reviewer answered APPROVED but which didn't pass, as
+   * when its push failed, as that attempt reported it with `passedReview`. A retry at the same commit reuses it and asks
+   * the self-reviewer nothing, once, and only as the first stage of its claim. Absent or null when no such attempt stands.
+   */
+  passedReview?: PassedReview | null;
   trustedComments: ReviewComment[];
   /** Each open thread's comment count at the claim, every author's, so address can tell a comment that came later (PBI 258). */
   threadCommentCounts?: Record<string, number>;
@@ -168,6 +175,13 @@ export type CellContext = {
   itemBody?: string;
 };
 
+/**
+ * #713: a self-review whose reviewer answered APPROVED: the attempt it was in, the commit reviewed, its scenario notes,
+ * and `ref`, the side ref on GitHub that attempt kept the commit on once its push failed. Each claim clones the run's
+ * branch afresh, so the retry fetches the commit from there.
+ */
+export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string };
+
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
 export type RetryCarry = { stageId: string; tried: number; findings: string[] };
 
@@ -200,6 +214,13 @@ export type CellDeps = {
    * before PBI 515. The factory's cells never set it. PBI 234's scenarios, which tell the cap within one claim, do.
    */
   holdClaimOnPendingCi?: boolean;
+  /** #713: told each push and integration attempt the shared push step makes, in order. Tests pass one to watch it. */
+  onPush?: (e: PushEvent) => void;
+  /**
+   * #713: false turns off the shared push step's integration of a moved remote branch, so each push is made once, as
+   * the cell did for #680. Defaults to on. The factory's cells never set it; the replay of #680 does.
+   */
+  pushIntegration?: boolean;
   /**
    * PBI 1076: where the cell's read-only cache volume is mounted, from FACTORY_SETUP_CACHE, or undefined when the cell
    * has none. A repo that sets `commands.setup_cache` gets the cache copied into that folder before setup runs.
@@ -1156,6 +1177,9 @@ export type { CiCheck };
 /** #1074: how many times one attempt hands the PR addresser a Definition of Done line its commit failed before a push. */
 export const PRE_PUSH_RETURNS = 2;
 
+/** #713: how many times one Open PR attempt checks again a head that moved on GitHub during its Definition of Done check. */
+export const OPEN_PR_RECHECKS = 2;
+
 // #1074: a hand-back runs the addresser again with the same reply file, so a thread may hold a line from each call. Only
 // the last line for each thread is posted and counted, so one round answers a thread once.
 export const lastPerThread = <T extends { threadId: string }>(lines: T[]): T[] => [...new Map(lines.map((x) => [x.threadId, x])).values()];
@@ -1604,6 +1628,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // each of its own pushes. An agent's `git fetch` moves the checkout's remote-tracking ref, so that ref would count a
   // person's commit as the engine's own; this record never does.
   let pushedTip = await git.pushedTip();
+  // #713: the branch head this claim cloned, and the review an earlier claim's self-review handed on. Only a claim that
+  // starts at self-review may reuse it, and only once: after any other stage the branch holds work it never covered.
+  const clonedTip = pushedTip;
+  let handedReview = ctx.nextStage === "self-review" ? ctx.passedReview ?? null : null;
 
   // The lease renewal loop. stop:true aborts the agent, and a 409 or 3 failed renewals in a row end the run.
   // `restarting` holds the latest lease answer's word on a restart being prepared. It never cuts a stage short: the
@@ -1675,6 +1703,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // The stage attempt in flight: its report and its message. The meter holds what its agent calls cost.
   let current: {
     stageId: Recorded; attempt: number; report: string | null; message?: string; scenarioNotes?: string[];
+    /** #713: a self-review attempt's review once the self-reviewer answered APPROVED, its own or a reused one. Its
+     *  reports carry it, so a retry after a failed push reuses it. */
+    passedReview?: PassedReview;
     /** PBI 190: each restate the PR reviewer was asked for in this attempt, by round, with why its answer couldn't be read. */
     restates?: { round: number; reason: string }[];
     /** Notes the factory adds, such as a missing CI check (PBI 229). They go before the message, since the cell API
@@ -1780,8 +1811,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // push stays one command however long the retries run (PBI 259).
   // PBI 741: a push only adds commits to the branch head on GitHub, as the engine last pushed it or cloned it. A local
   // branch whose history lost that head is never pushed.
+  // #713: every push the cell makes goes through the shared push step, src/cell/push.ts. It returns the commit the
+  // branch on GitHub points at afterwards, which is HEAD, or the merge of HEAD and the branch's new commits on GitHub.
+  const sharedPush = (f: RetryFence) => pushBranch({ git, branch: ctx.branch, fence: f, integrate: d.pushIntegration !== false, onEvent: d.onPush });
   // #1132: the commits it adds lose any skip-CI marker in their messages first, so CI runs on them, and it returns the
-  // commit it pushed, whose SHA then differs from the head the caller read before.
+  // commit GitHub's branch points at afterwards, whose SHA then differs from the head the caller read before.
   const push = async (): Promise<string> => {
     await guard();
     if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
@@ -1802,14 +1836,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // isn't a failure, so its RateLimitedCall goes through as it is and the attempt stops.
     let checked: unknown;
     const beforeRetry = () => guard().catch((e: unknown) => { checked = e; throw e; });
-    const once = () => git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
+    // #713: through the shared push step, which takes in a branch on GitHub that moved on once before it pushes again.
+    let tip = head;
+    const once = () => sharedPush({ signal: fence.signal, beforeRetry }).then((t) => { tip = t; }, (e: unknown) => {
       throw e === checked || fence.signal.aborted || e instanceof RateLimitedCall ? e : new PushFailed(e);
     });
     // #1320: a push still refused for GitHub's rate limit after all its tries waits for the reset, an hour at most,
     // and is made once more with the same commit, so the stage's work isn't lost. Refused again, it stops as #1167 does.
     await afterReset(once);
-    pushedTip = head;
-    return head;
+    pushedTip = tip;
+    // #713: a commit the push step took in may have edited a locked feature file, and no keepLock ran since. The file is
+    // put back in a commit of its own, as keepLock does, and pushed, so no push leaves such an edit at the branch's head.
+    while (tip !== head && ctx.lockSha) {
+      const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
+      if (!restored.length) break;
+      await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+      restoredNote(restored, []);
+      await guard();
+      await afterReset(once);
+      pushedTip = tip;
+    }
+    return tip;
   };
   // #1320: makes a push, and when it's still refused for GitHub's rate limit after its tries, waits for the reset, checks
   // the lease and makes it once more. `onWait` runs as the wait begins, so a caller can tell an error from after the wait
@@ -1926,6 +1973,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       costUsd: m.costUsd, ...(c.message === undefined && !notes?.length ? {} : { message: (c.messageFirst ? [c.message, ...(notes ?? [])] : [...(notes ?? []), c.message]).filter(Boolean).join("\n\n") }),
       ...(c.answeredAt ? { answeredAt: c.answeredAt } : {}),
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
+      ...(c.passedReview && status !== "stopped" ? { passedReview: c.passedReview } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
@@ -3137,6 +3185,51 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       + "- A test whose result depends on how busy the machine is counts as a finding: a step that says something ends within a time, a step definition or unit test that compares a `Date.now()` or `performance.now()` difference with an upper limit or gives up waiting after less than 60 real seconds, or a step definition that sleeps for a fixed time and then asserts that something has happened. Its fix is a fake clock, or a count of the work in flight, in place of the time check, or a wait that gives up after 60 seconds or more.",
   );
 
+  /**
+   * #713: after self-review's push failed, keeps the commit its reviewer approved on a side ref on GitHub, through the
+   * shared push step's file, since the retry is a new claim in a fresh clone of the branch. A push the cell refused for
+   * rewriting the branch's history (PBI 741) keeps nothing, nor does a fenced-off cell: no retry may push that work. When
+   * the side ref can't be pushed, the review isn't handed on, and the retry reviews again.
+   */
+  const keepForRetry = async (e: unknown, review: PassedReview) => {
+    // Nor is a commit whose integration clashed kept: the retry couldn't take it in without a new review. Only the push
+    // step can say so: after its other failures the branch on GitHub may be at a commit this checkout never fetched, and
+    // takeReviewed asks whether that one merges, in the retry's fresh clone.
+    const clash = e instanceof PushFailed && e.error instanceof PushFailure && e.error.clash;
+    const keep = e instanceof PushFailed && !(e.error instanceof HistoryRewritten) && !clash && !fence.signal.aborted;
+    if (keep) {
+      review.ref = await guard()
+        .then(() => keepReviewed({ git, branch: ctx.branch, attempt: review.attempt, sha: review.sha, fence: { signal: fence.signal, beforeRetry: guard } }))
+        .catch((again: unknown) => { console.error("keeping self-review's reviewed commit for its retry failed, so the retry reviews again:", again); return undefined; });
+    }
+    if (!review.ref && current) delete current.passedReview;
+  };
+  /**
+   * #713: brings the commit an earlier attempt's reviewer approved into this claim's checkout, a fresh clone of the
+   * branch on GitHub. True when HEAD is then that commit, or that commit merged with the branch's commits on GitHub
+   * since, as the shared push step's integration would merge them. False, so the stage reviews again, when the attempt
+   * kept no side ref, the ref is gone or moved, the checkout holds work of its own, uncommitted or as commits beyond
+   * the branch head the claim cloned, or the merge would clash.
+   */
+  const takeReviewed = async (r: PassedReview): Promise<boolean> => {
+    if (r.sha === await git.head()) return true;
+    if (!r.ref) return false;
+    if ((await git.head()) !== clonedTip || (await git.uncommitted()).length) return false;
+    const at = await git.fetchRef(r.ref, { signal: fence.signal }).catch((e: unknown) => {
+      if (fence.signal.aborted) throw e;
+      console.error(`fetching attempt ${r.attempt}'s reviewed commit from ${r.ref} failed, so self-review reviews again:`, e);
+      return null;
+    });
+    if (at === null) return false;
+    if (at !== r.sha || !await git.mergesCleanly(at)) {
+      console.log(`self-review's side ref ${r.ref} is at ${at.slice(0, 7)}, not attempt ${r.attempt}'s reviewed ${r.sha.slice(0, 7)}, or clashes with the branch, so self-review reviews again`);
+      return false;
+    }
+    // A fast-forward when the branch on GitHub didn't move since, else a merge of its new commits.
+    const left = await git.mergeAt(r.ref, at);
+    if (left.length) throw new Error(`Taking in attempt ${r.attempt}'s reviewed commit from ${r.ref} left paths in conflict: ${left.join(", ")}`);
+    return true;
+  };
   const selfReview = async () => {
     const pr = policies.prReview;
     const rubric = rubricOf(true);
@@ -3148,7 +3241,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 365: findings carried to this stage, such as the note of a feature change request the Product Owner turned down.
     // #1292: the attempt's `started` report names them, so a stall hands them to its retry.
     const carriedFindings = carriedOver("self-review").findings;
-    await begin("self-review", carriedFindings);
+    const attempt = await begin("self-review", carriedFindings);
+    // #713: an earlier attempt of the run whose reviewer answered APPROVED at this very commit, and which failed after,
+    // as on its push, stands. Its review is reused, the self-reviewer is asked nothing, and only the push runs again.
+    // It's spent here, so a self-review after this claim goes back to Green reviews Green's new commits.
+    const reused = handedReview;
+    handedReview = null;
+    if (reused && await takeReviewed(reused)) {
+      console.log(`self-review attempt ${attempt} reuses attempt ${reused.attempt}'s passed review at ${reused.sha.slice(0, 7)}, so it asks the self-reviewer nothing and pushes again`);
+      scenarioNotes = reused.scenarioNotes;
+      if (current) Object.assign(current, { scenarioNotes, passedReview: reused });
+      await push();
+      await end("passed");
+      return;
+    }
     const carriedNote = retryNote(carriedFindings);
     // Every earlier round goes back to the reviewer, so it can see a finding rebutted twice and answer DEADLOCK.
     let history = "";
@@ -3184,9 +3290,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // `OPEN: 0` says the same as APPROVED: no finding is open. A reviewer wrote it for five clean rounds on PBI 105.
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
         scenarioNotes = [...r.text.matchAll(/^\s*SCENARIO NOTE:\s*(.+)$/gm)].map((m) => m[1]!.trim());
-        if (current) current.scenarioNotes = scenarioNotes;
         await keepLock("self-review", `self-review(${tag}): fixes`, r.text);
-        await push();
+        // #713: the review is recorded before the push, so a failed push's report hands it to the retry, with the side
+        // ref that keeps the reviewed commit on GitHub.
+        const review: PassedReview = { attempt, sha: await git.head(), scenarioNotes };
+        if (current) Object.assign(current, { scenarioNotes, passedReview: review });
+        await push().catch(async (e: unknown) => {
+          await keepForRetry(e, review);
+          throw e;
+        });
         await end("passed");
         return;
       }
@@ -3480,47 +3592,63 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if ("body" in clean) {
         text = clean.body;
         prSummary = text;
-        const head = await git.head();
-        if (branchHeld === head) {
-          await checkDod("open-pr", attempt, aboutBody);
-        } else {
-          // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
-          // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at,
-          // and the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI
-          // 515), and the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the
-          // check's line, as at Green, and goes back to Green with the failed checks.
-          // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
-          await push();
-          if (gateChecks.length) {
-            const pushed = await git.head();
-            // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
-            keptNote(pushed);
-            if (!(ci && ciReadAt === pushed)) ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
-            ciReadAt = pushed;
-            if (ci.status === "failure") {
-              await checkDod("open-pr", attempt);
-              const { branch, body } = splitFindings();
-              heldBodyFindings = body;
-              holdBody(body);
-              // The failed line goes first in the attempt's message, before the CI failure's findings.
-              if (current) current.notes = [...(current.notes ?? []), ...branch];
-              return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
+        // #713: a commit that lands on the branch while the check runs is taken in by the push after it, and that head has
+        // been judged by nothing. The check then runs again there, after CI is read, before the PR opens. A branch that
+        // keeps moving fails the attempt as a failed push, which ends the claim.
+        let bodyFailed: string[] = [];
+        for (let rechecks = 0; ; rechecks++) {
+          const head = await git.head();
+          if (branchHeld === head) {
+            await checkDod("open-pr", attempt, aboutBody);
+          } else {
+            // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
+            // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at,
+            // and the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI
+            // 515), and the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the
+            // check's line, as at Green, and goes back to Green with the failed checks.
+            // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
+            await push();
+            if (gateChecks.length) {
+              const pushed = await git.head();
+              // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
+              keptNote(pushed);
+              if (!(ci && ciReadAt === pushed)) ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
+              ciReadAt = pushed;
+              if (ci.status === "failure") {
+                await checkDod("open-pr", attempt);
+                const { branch, body } = splitFindings();
+                heldBodyFindings = body;
+                holdBody(body);
+                // The failed line goes first in the attempt's message, before the CI failure's findings.
+                if (current) current.notes = [...(current.notes ?? []), ...branch];
+                return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
+              }
             }
+            // After the summary's commit, so the checklist always names the head the PR is opened at.
+            await freshDod("open-pr", attempt);
           }
-          // After the summary's commit, so the checklist always names the head the PR is opened at.
-          await freshDod("open-pr", attempt);
+          const { branch, body } = splitFindings();
+          holdBody(body);
+          if (branch.length) {
+            heldBodyFindings = body;
+            return failOn(branch);
+          }
+          const moved = await dodHeadHeld();
+          if (moved.length) return failOn(moved);
+          if (body.length) {
+            branchHeld = dodSha;
+            bodyFailed = body;
+            break;
+          }
+          const judged = dodSha;
+          const tip = await push();
+          if (tip === judged) break;
+          const movedOn = `${ctx.branch} moved from ${judged?.slice(0, 7)} to ${tip.slice(0, 7)} on GitHub during the Definition of Done check`;
+          if (rechecks >= OPEN_PR_RECHECKS) throw new PushFailed(new Error(`${movedOn}, after ${OPEN_PR_RECHECKS} checks again for the same reason, so the factory opened no PR at a commit it hasn't checked.`));
+          note(`${movedOn}, so the check runs again there before the PR opens.`);
         }
-        const { branch, body } = splitFindings();
-        holdBody(body);
-        if (branch.length) {
-          heldBodyFindings = body;
-          return failOn(branch);
-        }
-        const moved = await dodHeadHeld();
-        if (moved.length) return failOn(moved);
-        if (!body.length) break;
-        branchHeld = head;
-        failed = body;
+        if (!bodyFailed.length) break;
+        failed = bodyFailed;
         if (current) current.failure = { findings: failed, ...current.failure };
       } else {
         failed = [clean.finding];
@@ -3545,7 +3673,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const parse = await bdd("parse");
       for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
     }
-    await push();
     const head = await git.head();
     const risk = await shadowTier();
     const pr = await writeDescription(text, risk);
@@ -4590,18 +4717,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
     // A retry checks the lease again, and a lease lost meanwhile ends the retries, as before the first try.
     const leased = async () => { await api.lease(); };
-    const head = await git.dropSkipMarkers(pushedTip).catch((e: unknown) => {
+    await git.dropSkipMarkers(pushedTip).catch((e: unknown) => {
       console.error("taking skip-CI markers out of the work in progress failed, so it's pushed as it is:", e);
-      return git.head();
     });
-    const once = () => git.push({ signal: fence.signal, beforeRetry: leased });
+    let tip: string | null = null;
+    const once = () => sharedPush({ signal: fence.signal, beforeRetry: leased }).then((t) => { tip = t; });
     let waited = false;
     const pushed = await (waits ? afterReset(once, () => { waited = true; }) : once()).then(() => true, (e: unknown) => {
       if (waited && (e instanceof Stop || e instanceof LeaseLost || e instanceof RateLimitedCall || fence.signal.aborted)) throw e;
       console.error("pushing the work in progress failed:", e);
       return false;
     });
-    if (pushed) pushedTip = head;
+    if (pushed && tip !== null) pushedTip = tip;
     return { leased: true, pushed };
   }
 

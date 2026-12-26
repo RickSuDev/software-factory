@@ -60,8 +60,13 @@ export interface BacklogAdapter {
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;
-  release(externalId: string): Promise<void>;
-  comment(externalId: string, body: string, dedupeKey: string): Promise<void>;
+  /** Clears the in-progress marker. Given the issue's `repo`, it goes straight to the issue, as `comment` does (PBI 583). */
+  release(externalId: string, repo?: string | null): Promise<void>;
+  /**
+   * Posts `body` on the item's issue once per `dedupeKey`. Given the issue's `repo`, it goes straight to the issue
+   * without finding it on the board, so an item taken off the board can be asked a question (PBI 583).
+   */
+  comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
   close(externalId: string): Promise<void>;
@@ -324,6 +329,14 @@ export interface RepoHost {
    * when `sha` is the head, or isn't on the branch at all.
    */
   commitsAfter(repo: string, branch: string, sha: string): Promise<string[]>;
+  /**
+   * #1052: the commits `branch` holds that the repo's default branch doesn't, oldest first, on the branch's first-parent
+   * line, each with its subject, its committer time, and whether it merged the default branch into `branch`. Read from
+   * PR `prNumber` when it's set, since GitHub deletes a merged PR's branch, and from the branch when it isn't or GitHub
+   * no longer knows the PR. Null when neither can be read, as when the branch is gone and no PR lists its commits.
+   * Unset, the Retro's records list no commit.
+   */
+  branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
   /**
@@ -338,6 +351,8 @@ export interface RepoHost {
     headSha?: string | null;
     /** What `lastChangesRequestedAt` dates: the review summary or the thread comment (PBI 258). */
     lastChangesRequested?: ChangeCause | null;
+    /** #1202: the PR's description as GitHub holds it, a person's edits included, so a rewrite can keep their summary. */
+    body?: string | null;
   }>;
   closePr(repo: string, prNumber: number, comment: string): Promise<void>;
   /** PBI 838: a PR's title and body as the repo host has them now, word for word, with an empty body as "". */

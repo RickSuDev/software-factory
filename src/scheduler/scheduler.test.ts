@@ -403,6 +403,23 @@ describe("scheduler", dbTest, () => {
     assert.equal((await db.pool.query("select reminders_sent from question where item_id = $1", [id])).rows[0].reminders_sent, 2);
   });
 
+  test("a reminder on an item off the board goes straight to its issue in its stored repo (PBI 583)", async () => {
+    const id = await item("131", "NeedsInput", `repo = '${REPO}', off_board_from = 'InProgress'`);
+    await openRun(id);
+    await db.pool.query("insert into question (item_id, kind, body, asked_at) values ($1, 'needs_input', 'q', $2)", [id, ago(2 * DAY + 1)]);
+    // The issue is off the board, so a comment that has to find it there fails, as GitHub's adapter's would.
+    const repos: (string | null | undefined)[] = [];
+    const offBoard = { ...backlog.adapter, comment: async (ext: string, body: string, key: string, repo?: string | null) => {
+      repos.push(repo);
+      if (!repo) throw new Error(`no issue #${ext} on project 7`);
+      return backlog.adapter.comment(ext, body, key);
+    } };
+    await tick({ pool: db.pool, launcher, now: NOW, killFlag: false, repoHost, backlogFor: () => offBoard, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1" });
+    assert.deepEqual(repos, [REPO]);
+    assert.equal((await backlog.comments("131")).length, 1);
+    assert.equal((await db.pool.query("select reminders_sent from question where item_id = $1", [id])).rows[0].reminders_sent, 1);
+  });
+
   /** An item moved to FeatureChangeRequest `waited` before NOW, as PBI 364's cell API moves it. */
   async function inFeatureChange(externalId: string, waited: number): Promise<{ id: string; runId: string }> {
     const id = await item(externalId, "FeatureChangeRequest");

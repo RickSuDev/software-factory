@@ -115,7 +115,7 @@ describe("githubRepoHost", () => {
     }, () => ({ repository: { pullRequest: { reviewThreads: { nodes: [] }, reviews: { nodes: [] } } } }));
     // The head comes back too, so the poller reads CI on it with no second read of the PR (PBI 235).
     assert.deepEqual(await host.prState("o/r", 3, ["owner"]), {
-      merged: false, mergeSha: null, open: true, mergeable: true, headSha: "h1", lastChangesRequestedAt: "2026-11-06T01:00:00Z",
+      merged: false, mergeSha: null, open: true, mergeable: true, headSha: "h1", body: null, lastChangesRequestedAt: "2026-11-06T01:00:00Z",
       lastChangesRequested: { kind: "review", author: "Owner", body: "Split it", submittedAt: "2026-11-06T01:00:00Z" },
     });
     assert.equal((await host.prState("o/r", 3, [])).lastChangesRequestedAt, null);
@@ -202,7 +202,7 @@ describe("githubRepoHost", () => {
       "GET /repos/{owner}/{repo}/pulls/{pull_number}": () => ({ merged: true, merge_commit_sha: "m1", state: "closed", mergeable: null }),
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => [],
     }, () => { throw new Error("502 Bad Gateway"); });
-    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), { merged: true, mergeSha: "m1", open: false, mergeable: null, headSha: null, lastChangesRequestedAt: null, lastChangesRequested: null });
+    assert.deepEqual(await host.prState("o/r", 3, ["owner"]), { merged: true, mergeSha: "m1", open: false, mergeable: null, headSha: null, body: null, lastChangesRequestedAt: null, lastChangesRequested: null });
   });
 
   test("openReviewComments returns every comment in unresolved threads and none from resolved ones", async () => {
@@ -844,6 +844,49 @@ describe("githubRepoHost", () => {
     assert.equal(got.length, 200);
     assert.equal(got.at(-1), "c300");
     assert.deepEqual(calls.map((c) => c.params.page).filter(Boolean).sort(), [2, 3]);
+  });
+
+  // #1052: a compared or PR commit with its subject and committer time.
+  const dated = (sha: string, subject: string, at: string, ...parents: string[]) => ({ ...commit(sha, ...parents), commit: { message: `${subject}\n\nbody`, committer: { date: at } } });
+
+  test("branchCommits reads a merged item's commits from its PR once GitHub deleted its branch, base merges named (#1052)", async () => {
+    const prCommits = [dated("a", "Write it", "2026-12-20T09:20:00Z", "m0"), dated("b", "Merge branch 'main'", "2026-12-20T10:00:00Z", "a", "m1"), dated("c", "Fix rounding", "2026-12-20T10:10:00Z", "b")];
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }),
+      "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": (p) => (p.page === 1 ? prCommits : []),
+    });
+    const got = await host.branchCommits!("o/r", "factory/pbi-9-r1", 12);
+    assert.deepEqual(got?.map((k) => [k.sha, k.subject, k.mergedBase]), [["a", "Write it", false], ["b", "Merge branch 'main'", true], ["c", "Fix rounding", false]]);
+    assert.equal(got?.[1].at.toISOString(), "2026-12-20T10:00:00.000Z");
+    assert.ok(calls.every((c) => !c.route.includes("compare")), "the deleted branch isn't compared");
+    assert.equal(calls.find((c) => c.route.includes("pulls"))?.params.pull_number, 12);
+  });
+
+  test("branchCommits pages through a PR's commits (#1052)", async () => {
+    const all = Array.from({ length: 150 }, (_, i) => dated(`c${i + 1}`, `Commit ${i + 1}`, "2026-12-20T09:00:00Z", `c${i}`));
+    const { calls, host } = stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": (p) => all.slice((p.page - 1) * p.per_page, p.page * p.per_page) });
+    const got = await host.branchCommits!("o/r", "factory/pbi-9-r1", 12);
+    assert.equal(got?.length, 150);
+    assert.equal(got?.at(-1)?.sha, "c150");
+    assert.deepEqual(calls.map((c) => c.params.page), [1, 2]);
+  });
+
+  test("branchCommits compares the branch when the run has no PR, and is null when the branch is gone too (#1052)", async () => {
+    const commits = [dated("a", "Write it", "2026-12-20T09:20:00Z", "m0")];
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }),
+      "GET /repos/{owner}/{repo}/compare/{basehead}": (p) => { assert.equal(p.basehead, "main...factory/pbi-9-r1"); return { status: "ahead", total_commits: 1, commits }; },
+    });
+    assert.deepEqual((await host.branchCommits!("o/r", "factory/pbi-9-r1", null))?.map((k) => k.sha), ["a"]);
+    // A PR GitHub no longer knows falls back to the branch.
+    assert.deepEqual((await host.branchCommits!("o/r", "factory/pbi-9-r1", 12))?.map((k) => k.sha), ["a"]);
+    const gone = stubGitHub({ "GET /repos/{owner}/{repo}": () => ({ default_branch: "main" }) });
+    assert.equal(await gone.host.branchCommits!("o/r", "factory/pbi-9-r1", null), null);
+  });
+
+  test("branchCommits throws when GitHub fails another way, so it isn't read as no commits (#1052)", async () => {
+    const { host } = stubGitHub({ "GET /repos/{owner}/{repo}/pulls/{pull_number}/commits": () => { throw Object.assign(new Error("busy"), { status: 503 }); } });
+    await assert.rejects(host.branchCommits!("o/r", "factory/pbi-9-r1", 12), /busy/);
   });
 
   test("fakeRepoHost's commitsAfter lists the commits after the sha on its branch, and none for a sha off it", async () => {

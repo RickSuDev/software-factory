@@ -2032,6 +2032,23 @@ describe("runCell", () => {
     assert.ok(!h.agentCalls.some((a) => a.stage !== "red" && a.prompt.includes("ANSWER-MARKER")), "no agent after the pass is briefed with it");
   });
 
+  test("a red agent that asks and also edited a locked feature file has the file restored and its question put to the owner (#820)", async () => {
+    const asked = "Step definitions are written. Should I also stub the totals service, or leave that for Green?";
+    const h = harness({ nextStage: "red", script: (a, stage) => {
+      if (stage !== "red") return;
+      appendFileSync(join(a.cwd, FEATURE), "# edited\n");
+      return { text: asked };
+    } });
+    await h.run();
+    assert.equal(h.agentCalls.filter((a) => a.stage === "red").length, 1, "red retried");
+    const q = h.transitions().at(-1)!.question!;
+    assert.equal(q.kind, "needs_input");
+    assert.ok(q.body.includes(asked), q.body);
+    assert.match(q.body, /undid an edit to features\/pbi-482\.feature/);
+    const pushed = git(h.root, "--git-dir", h.origin, "rev-parse", BRANCH);
+    assert.equal(git(h.dir, "show", `${pushed}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
+  });
+
   test("open-pr's brief holds the owner's answer, and its pass uses it (#1102)", async () => {
     const h = harness({ nextStage: "open-pr", ctx: answeredCtx });
     await h.run();

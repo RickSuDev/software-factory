@@ -5685,8 +5685,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     with a `?` or a plain request such as "let me know how",
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
+    Saying the work is stopped until the owner answers, such as "waiting for your go-ahead", asks too.
+    The ending is read after `keepLock` restores any locked feature file the agent edited,
+    and before that edit fails the attempt, so the question isn't lost and says the edit was undone.
+    A report service, a results component or a logs table is the product's, not the run's results.
+    A run summary with a failed count, such as "3 scenarios (3 failed)", shows the agent read the run wherever it sits in the message,
+    unless the message goes on to a later run it couldn't read.
     An open-ended offer, such as "let me know if you'd like me to change anything", asks nothing,
     and not being able to confirm a later pass, or one of other items' scenarios or the full suite's tests, isn't an unread result.
+    "Other scenarios" are other items' when the message says all the item's own fail, or names the full suite earlier in the sentence.
     When the message says outright that the scenarios fail,
     a sentence that names what refused a read, such as "the hook denies reading the output file", is about the product,
     unless it names "me", "my", "us" or "our", says the agent's own Read or Bash tool was refused, or names the run's results, output, report or logs as the run's.

@@ -295,6 +295,80 @@ test("a ? in a table, a code block of any kind, a compiler error or a scenario's
   assert.match(redEndQuestion(`${F}\n\n- Who approved it? fails on its Then\n\nShould I go on?`, titles) ?? "", /asked how to go on/);
 });
 
+test("results the agent couldn't get, find or retrieve, or that weren't available to it, are unread", () => {
+  for (const said of [
+    "Step definitions are written, but I couldn't get the run's results.",
+    "I was unable to get the run's results.",
+    "I didn't manage to read the run's results.",
+    "I never managed to get the run's results.",
+    "I couldn't retrieve the run's output.",
+    "I couldn't obtain the results.",
+    "I couldn't find the run's report.",
+    "I couldn't get the output of `npm run bdd`.",
+    "I couldn't fetch the output file.",
+    "I didn't get the run's results.",
+    "Steps are written, but the run's results were not available to me.",
+    "The results weren't available to me.",
+    "The run's output was unavailable.",
+    "The run's results could not be retrieved.",
+    "I couldn't get the run's results, so I ran it again and still couldn't get them.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+  for (const said of [
+    "I couldn't get the page to list results without a stub, so all three scenarios fail on their Then.",
+    "I couldn't find a report service, so I stubbed it. All three scenarios fail on their Then.",
+    "I couldn't get the report to show a refund, so all three scenarios fail on their Then.",
+    "The results aren't available yet, so all three scenarios fail on their Then.",
+    "I couldn't get the output at first, so I got the results from the report: all three fail on their Then.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+});
+
+test("a product object named after results, a report or logs isn't the run's, and a run summary counts wherever it sits", () => {
+  for (const said of [
+    "All three scenarios fail on their Then. I couldn't access the report service, so I stubbed it.",
+    "All three scenarios fail on their Then. I couldn't load the results component in the test, so I stubbed it.",
+    "All three scenarios fail on their Then. I didn't have access to the logs table, so the stub returns an empty list.",
+    "All three scenarios fail on their Then. The report service needs a key I can't access.",
+    "I ran `npm run bdd`: 3 scenarios (3 failed). At first I couldn't read the output because of a pipe.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+  for (const said of [
+    "The first run gave 3 scenarios (3 failed). I changed the steps, ran it again and couldn't read the output.",
+    "I expect 3 scenarios (3 failed). I couldn't read the output.",
+    "I couldn't read the run's results. I stubbed the report service.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
+test("not knowing how scenarios Red never runs end is a caveat when the item's own fail or the full suite is named", () => {
+  for (const said of [
+    "All three scenarios fail on their Then. I didn't run the full suite, so I can't tell whether other scenarios fail.",
+    "All three scenarios fail on their Then. I can't tell whether other scenarios fail.",
+    "I didn't run the full suite, so I can't tell whether other scenarios pass or fail.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+  for (const said of [
+    "The first scenario fails. I can't tell whether the other scenarios fail.",
+    "All three scenarios should fail on their Then. I can't tell whether the other scenarios fail.",
+    "Both scenarios fail on their Then. I can't tell whether the other two scenarios fail.",
+    "I didn't run the full suite, so I can't tell whether my scenarios fail.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
+test("an agent stopped until the owner answers asks", () => {
+  for (const said of [
+    "I won't go on without your go-ahead.",
+    "I'm not going to try another way in without your go-ahead.",
+    "I can't stub the service without your approval.",
+    "Waiting for your go-ahead.",
+    "- **Waiting for your answer.**",
+    "Stopped, awaiting your approval.",
+    "I've stopped and am waiting for your decision.",
+    "I'm stopped until you approve.",
+  ]) assert.match(redEndQuestion(`Step definitions are written. ${said}`) ?? "", /asked how to go on/, said);
+  for (const said of [
+    "The page is waiting for your answer, and the Then fails.",
+    'The Then looks for "Waiting for your approval" and fails.',
+    "The order stays pending until you approve it, so the Then fails.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });

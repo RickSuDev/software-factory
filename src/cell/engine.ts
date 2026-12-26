@@ -2827,15 +2827,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
       const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
       const undone = await keepLock("red", `red(${tag}): step definitions`, said.text);
-      if (undone.length) return undone;
       // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
       // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
+      // That holds for one that also edited a locked file, so its ending is read first, and the question says the edit was undone.
       const titles = [...(await features(dir)).values()].filter((text) => featureTags(text).includes(tag)).flatMap(scenarioTitles);
       const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "", titles);
       if (asked) {
         await push();
-        throw new Blocked(asked);
+        throw new Blocked([asked, ...undone].join("\n\n"));
       }
+      if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
       const listed = [...classify(parse.report).values()].filter((r) => r.tags.includes(tag)).length;

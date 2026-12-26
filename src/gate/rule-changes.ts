@@ -164,9 +164,14 @@ function quotes(text: string, quote: string): boolean {
  * the run's branch. Markdown emphasis and code marks in the quote don't count, nor does markup in the source.
  */
 export function placeHolds(source: string, place: RulePlace, quote: string): boolean {
-  const text = ruleText(source, place);
-  const plainQuote = comparable(quote.replace(/(^|[^\p{L}\p{N}*])\*(?!\s)([^*]*?[^\s*])\*(?![\p{L}\p{N}*])/gu, "$1$2"));
-  return text !== null && quotes(text, plainQuote);
+  // A policy file is Markdown too, so its single-`*` emphasis is stripped as the quote's is: an After written with emphasis holds.
+  const text = place.kind === "policy" ? comparable(plainEmphasis(source)) : ruleText(source, place);
+  return text !== null && quotes(text, comparable(plainEmphasis(quote)));
+}
+
+/** Markdown text without its single-`*` emphasis marks: "*five*" reads "five"; a list bullet or a lone `*` is kept. */
+function plainEmphasis(s: string): string {
+  return s.replace(/(^|[^\p{L}\p{N}*])\*(?!\s)([^*]*?[^\s*])\*(?![\p{L}\p{N}*])/gu, "$1$2");
 }
 
 /**

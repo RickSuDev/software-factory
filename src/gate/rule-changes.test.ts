@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkRuleChanges, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, wordDiff,
+  checkRuleChanges, judgedRules, parseRuleChanges, placeHolds, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, wordDiff,
 } from "./rule-changes.ts";
 
 const section = (s: string) => `Lead.\n\n## Acceptance criteria\n\n- One\n\n${s}\n`;
@@ -126,4 +126,13 @@ test("a .factory/ policy heading is read by its first word, so a description may
   assert.deepEqual(ch.place, { kind: "policy", path: ".factory/dor.md" });
   const [c] = await checkRuleChanges([ch], async (p) => (p === ".factory/dor.md" ? "- [ ] The item fits one Sprint.\n" : null));
   assert.equal(c.problem, undefined);
+});
+
+test("#638: a policy file holding an emphasised After as written holds it, as does one without the emphasis", () => {
+  const place = { kind: "policy" as const, path: ".factory/dor.md" };
+  const after = "A lease lasts *five* minutes.";
+  assert.equal(placeHolds("- [ ] A lease lasts *five* minutes.\n", place, after), true);
+  assert.equal(placeHolds("- [ ] A lease lasts five minutes.\n", place, after), true);
+  assert.equal(placeHolds("* A lease lasts *five* minutes.\n* Another rule.\n", place, "A lease lasts five minutes."), true);
+  assert.equal(placeHolds("- [ ] A lease lasts *ten* minutes.\n", place, after), false);
 });

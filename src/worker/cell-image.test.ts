@@ -31,6 +31,15 @@ describe("which changes need no restart", () => {
       assert.equal(needsNoRestart(p), false, p);
     }
   });
+  // PBI 884.
+  test("the Definition of Done, .factory/dod.md, needs none", () => {
+    assert.equal(needsNoRestart(".factory/dod.md"), true);
+  });
+  test("the other .factory/ files, and a dod.md elsewhere, still need one", () => {
+    for (const p of [".factory/config.yml", ".factory/dor.md", "src/.factory/dod.md", ".factory/dod.md.bak"]) {
+      assert.equal(needsNoRestart(p), false, p);
+    }
+  });
 });
 
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };

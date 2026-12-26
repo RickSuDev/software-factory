@@ -1,7 +1,8 @@
 // Keeps the cell image current with `main` while the factory runs (PBI 210). The worker builds `factory-cell:local` from
 // `main`'s fetched commit as it starts, unless `main` changes control plane or worker code compared with the checkout's
 // HEAD, the commit those processes run. Each poll fetches `main` again. When `main`'s new commits change only
-// cell-side files (sop/, policy/, cell/, src/cell/, but for SHARED_CELL_FILES), it rebuilds the image from `main`'s newest commit. The control
+// cell-side files (sop/, policy/, cell/, src/cell/, but for SHARED_CELL_FILES), files no process runs, or POLICY_FILES such as
+// .factory/dod.md (PBI 884), it rebuilds the image from `main`'s newest commit. The control
 // plane, the worker and any running cell carry on, and the next cell started runs the new image. When they also change
 // code the control plane or the worker runs, it builds nothing, and Floor says a restart is needed and names the commit a
 // restart would pick up. It builds from the fetched commit, never from the operator's checkout's working tree, branch or
@@ -64,14 +65,24 @@ export const SHARED_CELL_FILES = ["sop/default.yml", "src/cell/sop-move.ts"];
  * CI workflows and other files under .github/, which only GitHub runs.
  */
 const INERT = ["docs/", "features/", "reports/", ".github/"];
+/**
+ * The factory's own policy files the control plane and the worker read from `main` through the repo host, never from the
+ * checkout they run from, so a merge that changes one needs no restart (PBI 884). .factory/config.yml is not one: the
+ * worker reads it from its checkout as it starts.
+ */
+export const POLICY_FILES = [".factory/dod.md"];
+/** The worker prints this as it starts (#884), as live evidence that a merge changing only POLICY_FILES needs no restart. */
+export const POLICY_NO_RESTART_LINE =
+  `worker: a change to ${POLICY_FILES.join(", ")} on main needs no restart, so the cell image rebuilds from main unless the merge also changes code the control plane or the worker runs (#884)`;
 
 /**
  * Whether a change to `path` leaves the control plane and the worker as they are. Cell-side files and files no process
- * runs do, top-level Markdown and top-level dotfiles such as .gitignore included. Anything else, shared code such as
+ * runs do, top-level Markdown, top-level dotfiles such as .gitignore and POLICY_FILES included. Anything else, shared code such as
  * src/core/ and a dotfile below the top level included, is code the control plane or the worker may run.
  */
 export function needsNoRestart(path: string): boolean {
   if (SHARED_CELL_FILES.includes(path)) return false;
+  if (POLICY_FILES.includes(path)) return true;
   if (CELL_SIDE.some((p) => path.startsWith(p)) || INERT.some((p) => path.startsWith(p))) return true;
   if (!path.includes("/") && (path.endsWith(".md") || path.startsWith("."))) return true;
   return path.endsWith(".test.ts");

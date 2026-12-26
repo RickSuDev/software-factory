@@ -1,4 +1,5 @@
-// Step definitions for features/pbi-445-ci-workflow-and-dotfile-need-no-restart.feature. The scenarios reuse PBI 210's
+// Step definitions for features/pbi-445-ci-workflow-and-dotfile-need-no-restart.feature, and for PBI 884's
+// features/pbi-884-factory-policy-file-needs-no-restart.feature, which reuses them. The scenarios reuse PBI 210's
 // fake `main`, fake image builder and Floor, through the steps in pbi-210.steps.ts. The steps here add a worker start,
 // a commit that changes a table of files, and checks on what the worker's cell image loop logs.
 import { After, Before, Given, Then, type DataTable } from "@cucumber/cucumber";
@@ -9,7 +10,7 @@ import { long } from "./pbi-8.steps.ts";
 
 // PBI 156's "When the worker starts" hands the start to `workerStart` when a scenario sets one. Here the worker's start
 // is its cell image start-up: it builds from `main` unless `main` changes code the control plane or the worker runs.
-Before({ tags: "@pbi-445" }, function () {
+Before({ tags: "@pbi-445 or @pbi-884" }, function () {
   (this as { workerStart?: () => Promise<void> }).workerStart = async () => {
     const c = ctx(this);
     c.polled = true;
@@ -17,7 +18,7 @@ Before({ tags: "@pbi-445" }, function () {
   };
 });
 
-After({ tags: "@pbi-445", ...long }, async function () {
+After({ tags: "@pbi-445 or @pbi-884", ...long }, async function () {
   await endFactory(this);
 });
 

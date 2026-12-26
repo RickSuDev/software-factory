@@ -30,6 +30,7 @@ import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
 import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
+import type { FailedCheck } from "../scheduler/main-break.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
 import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
@@ -1001,6 +1002,9 @@ const routes: Record<string, Route> = {
       for (const x of all) if (x.path !== null) threadCommentCounts[x.threadId] = (threadCommentCounts[x.threadId] ?? 0) + 1;
       trustedComments = withoutFactoryThreads(all, run.trusted_bot).filter((x) => trusted.has(loginKey(x.author)));
     }
+    const redMainChecks = (await c.query<{ failed_checks: FailedCheck[] }>(
+      "select failed_checks from main_break where bug_item_id = $1 order by at desc, id desc limit 1", [run.item_id],
+    )).rows[0]?.failed_checks;
     return {
       externalId: run.external_id, title: item?.title ?? run.title, acceptanceCriteria: item?.acceptanceCriteria ?? [],
       nextStage: run.next_stage,
@@ -1036,6 +1040,10 @@ const routes: Record<string, Route> = {
       ...(item?.body && await rulesApproved(c, run.item_id, item.body) ? { itemBody: item.body } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
+      // #996: a red main's bug item's failed checks, which every stage's brief holds in the item's data. Its newest
+      // break's, cleared or not: a cleared break's bug item stays open until its own change merges. A bug item a person
+      // filed has no main_break row, so none, whatever its body says.
+      ...(redMainChecks?.length ? { redMainChecks } : {}),
     };
   },
 

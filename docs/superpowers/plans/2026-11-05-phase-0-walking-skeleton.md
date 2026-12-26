@@ -517,6 +517,15 @@ A task that touches one of them follows this section and does not restate it.
      true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
      and false otherwise,
      so the cell skips the base check of PBI 215 and PBI 292 for a standing break's bug item (PBI 564);
+   - `redMainChecks`,
+     the `failed_checks` of the newest `main_break` row that names the run's item as its `bug_item_id`,
+     cleared or not,
+     and absent for any other item,
+     so every stage's brief holds them in the item's data as `failedChecks`,
+     each check's name, URL and `failingTests`, after the acceptance criteria (#996).
+     A check lists at most `TESTS_PER_CHECK` (20) failing tests, as the item's body does,
+     and counts the rest in `moreFailingTests`.
+     The self-review and PR review briefs, which hold no item data for any other item, hold it for this one;
    - `itemBody`,
      the item's body as the board holds it,
      left out when it's empty,
@@ -8247,6 +8256,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
+  redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;

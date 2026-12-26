@@ -1142,6 +1142,21 @@ describe("cell API", dbTest, () => {
     assert.equal(await fixesBreak(), false);
   });
 
+  test("context hands a red main's bug item the failed checks its break records, and no other item any (#996)", async () => {
+    const cell = await claimed("green");
+    const ctx = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
+    await charged();
+    await standingBreak(null);
+    const checks = [{ name: "test", url: "https://github.com/acme/widgets/runs/901", tests: ["parses the config"] }];
+    await db.pool.query("update main_break set failed_checks = $1", [JSON.stringify(checks)]);
+    assert.equal("redMainChecks" in await ctx(), false);
+    await db.pool.query("update main_break set bug_item_id = $1", [cell.itemId]);
+    assert.deepEqual((await ctx()).redMainChecks, checks);
+    // A cleared break's bug item stays open until its own change merges, so its briefs still name the checks.
+    await db.pool.query("update main_break set cleared_at = $1", [at]);
+    assert.deepEqual((await ctx()).redMainChecks, checks);
+  });
+
   test("a break with no item charged, which gets no bug item, drains nothing", async () => {
     const cell = await claimed("green");
     await standingBreak(null);

@@ -241,16 +241,25 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
   const results = judged.map((r) => ({ ...r }));
   for (const c of changes) if (c.problem) results.push({ ...engine(c.problem), criterion: "rule change" });
   const covered = new Set(changes.map((c) => placeKey(c.place)));
-  // PBI 687: WIP and scheduling in spec §7 and the dashboard in §8 aren't the factory's rules, so no section covers them.
-  const missing = found.filter((f) => isFactoryRule(f.key) && !covered.has(f.key));
   const line = results.find((r) => r.index > 0 && RULES_LINE.test(r.criterion));
+  const sectionHolds = readable && changes.length > 0 && changes.every((c) => !c.problem);
+  // PBI 687: an item with no section at all whose judge named only §7 or §8 (`outside`, read from the judge's raw list,
+  // each entry naming §7 or §8 and nothing else) changes none of the factory's rules, unless the judge failed the line
+  // for a reason that names another rule.
+  const onlyOutside = found.length > 0 && found.every((f) => !isFactoryRule(f.key));
+  const outsidePass = readable && onlyOutside && outside && rulesSection(item.body) === null && !!line && (line.status === "passed" || !namesOtherRule(line.reason));
+  // WIP and scheduling in spec §7 and the dashboard in §8 aren't the factory's rules, so no section has to cover them
+  // beside a rule that is. When they're all the judge named and the engine can't pass the line on them, as when an
+  // entry or the judge's reason names another rule in words or the item has a section the engine can't read, the line
+  // asks for the section as it would for any rule, whatever the judge said of it.
+  const missing = found.filter((f) => !covered.has(f.key) && (isFactoryRule(f.key) || (onlyOutside && !outsidePass && !sectionHolds)));
   if (missing.length > 0) {
     const cover = `The item changes ${names(missing.map((m) => m.name))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
     if (line) {
       line.reason = line.status === "passed" ? cover : `${line.reason} ${cover}`;
       line.status = "failed";
     } else results.push({ ...engine(cover), criterion: "rule change" });
-  } else if (readable && changes.length > 0 && changes.every((c) => !c.problem)) {
+  } else if (sectionHolds) {
     // PBI 414: for an item with the section, the engine alone decides the rules line once every entry holds against
     // main and the section covers every rule the judge found, whatever verdict the judge gave it. A judge that reads
     // the line as "the owner hasn't approved this yet" would otherwise fail the item instead of leaving it to wait.
@@ -258,7 +267,7 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
       line.status = "passed";
       line.reason = `The engine held each entry's Before to main and found it there word for word, and the item's "${RULES_HEADING.slice(3)}" section covers every rule the judge named.`;
     }
-  } else if (readable && outside && rulesSection(item.body) === null && found.length > 0 && line && (line.status === "passed" || !namesOtherRule(line.reason))) {
+  } else if (outsidePass && line) {
     // PBI 687: an item with no section whose every judged change is to §7 or §8 changes none of the factory's rules,
     // so the engine passes the rules line, whatever the judge said of a missing section. Each entry of the judge's list
     // has to name §7 or §8 alone, and a failure whose reason names another rule, such as a §6 stage, stands.

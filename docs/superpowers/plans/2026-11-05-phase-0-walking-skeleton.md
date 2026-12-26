@@ -5147,6 +5147,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     `onlyOutsideRules` finds every entry of the judge's raw list names §7 or §8 and nothing else,
     and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
     the engine sets the rules line to passed with its own reason.
+    When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a word as a path only under `policy/` or `.factory/` or as a bare `.md` name,
+    and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
     `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
     then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
     and drops any rules section from the body it returns.

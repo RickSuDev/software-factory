@@ -759,6 +759,44 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     assert.equal(out.ready, false);
   });
 
+  test("PBI 687: an entry naming §7 beside another rule in words still asks for the section", async () => {
+    for (const rule of ["§7 and the address stage", "§7 and section 6", "§7 and the policy file format", "§7 and the state machine", "§7 leases"]) {
+      for (const verdict of [undefined, { index: 2, reason: "The item has no rules section." }]) {
+        const s = await setup(DOR, { body: "Lead.\n" });
+        const out = await gate(s.item, s.ctx(reply([rule], verdict), { factoryRules }));
+        assert.equal(out.ready, false, `${rule} ${verdict ? "failed" : "passed"}`);
+        assert.equal(out.results.find((r) => r.index === 2)?.status, "failed", rule);
+      }
+    }
+  });
+
+  test("PBI 687: a judge's reason naming a rule of dor.md's rules line in words keeps its failure", async () => {
+    for (const reason of ["The item changes the state machine and has no rules section.", "The item changes when a lease ends and has no rules section.", "The item changes approval counting and has no rules section.", "It changes the scenario lock."]) {
+      const s = await setup(DOR, { body: "Lead.\n" });
+      const out = await gate(s.item, s.ctx(reply(["§7"], { index: 2, reason }), { factoryRules }));
+      assert.equal(out.ready, false, reason);
+    }
+  });
+
+  test("PBI 687: a section the engine can't read fails the rules line on §7, whatever the judge said of it", async () => {
+    const b = body("A lease lasts ten minutes.").replace("### Spec §6", "#### Spec §6");
+    for (const verdict of [undefined, { index: 2, reason: "The item has no rules section." }]) {
+      const s = await setup(DOR, { body: b });
+      const out = await gate(s.item, s.ctx(reply(["§7"], verdict), { factoryRules }));
+      assert.equal(out.ready, false, verdict ? "failed" : "passed");
+      assert.equal(out.results.find((r) => r.index === 2)?.status, "failed");
+    }
+  });
+
+  test("PBI 687: ordinary words beside a §6 entry aren't read as rules a section has to cover", async () => {
+    for (const rule of ["§6 leases/claims", "§6 InProgress/NeedsInput transition", "§6 PR review/address stage", "§6 leases, e.g. renewal", "docs/superpowers/specs/2026-11-05-software-factory-design.html §6", "§6 and 10-minute leases"]) {
+      const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+      const out = await gate(s.item, s.ctx(reply([rule]), { factoryRules }));
+      assert.equal(out.results.find((r) => r.index === 2)?.status, "passed", rule);
+      assert.ok(out.results.every((r) => !r.reason.startsWith("The item changes")), rule);
+    }
+  });
+
   test("PBI 687: the finding names the §5 or §6 rule, not only a section number", async () => {
     for (const [rule, name] of [["§5 NotReady state", /NotReady/], ["§6 leases", /leases/]] as const) {
       const s = await setup(DOR, { body: "Lead.\n" });

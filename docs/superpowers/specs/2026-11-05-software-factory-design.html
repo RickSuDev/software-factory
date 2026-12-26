@@ -6982,7 +6982,9 @@ Feature: Export invoices to CSV
 
     and an item with no section whose every change the judge finds is to §7 or §8 passes that line.
     Each place an entry of the judge's list names counts on its own, so an entry such as <code>§7/§6</code> or <code>policy/dor.md, on WIP in §7</code> isn't §7 alone,
-    and a judge that failed the line for a reason naming another rule, such as a §6 stage or a policy file, keeps its failure.
+    and a judge that failed the line for a reason naming another rule, such as a §6 stage, the state machine, a lease or a policy file, keeps its failure.
+    Only a <code>§</code>, or a list such as <code>§§7, 6</code>, makes a number a section, and only a policy file's path is a path, so the other words of an entry such as <code>§6 leases/claims</code> name no rule of their own.
+    When every change the judge finds is to §7 or §8 and the item can't pass that line this way, as when an entry or the judge's reason names another rule in words, or the item has a section the engine can't read, the line asks for the section, whatever the judge said of it.
 
     A rewrite of an item or of a split's child that passed that line with no section isn't given the line to meet,
 

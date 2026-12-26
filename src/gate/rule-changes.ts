@@ -31,10 +31,21 @@ export function placeKey(p: RulePlace): string {
   return p.kind === "spec" ? p.section : p.path;
 }
 
-/** "§N", "§N.M", or "§§N, M" naming more than one: each spec section a run of "§" names. */
-const SECTIONS = /§+\s*(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and|or)\s*\d+(?:\.\d+)*)*)/gi;
-/** A word that reads as a file's path: one with a "/", or a name with an extension such as "dor.md". */
-const PATH_WORD = /^(?:[\w.-]*\/[\w./-]*|\.?[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{1,6})$/;
+/**
+ * "§N" or "§N.M", one section, or "§§N, M", a list naming more than one: each spec section a "§" names. A second number
+ * after a single "§", as in "§6 and 10-minute leases", isn't a section.
+ */
+const SECTIONS = /§§\s*(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and|or)\s*\d+(?:\.\d+)*)*)|§\s*(\d+(?:\.\d+)*)/gi;
+/**
+ * A word that reads as a policy file's path: one under "policy/" or ".factory/", or a bare Markdown file name such as
+ * "dor.md". Any other word with a "/" or a dot, such as "leases/claims", "e.g" or the spec's own path, isn't a place.
+ */
+const PATH_WORD = /^(?:(?:policy|\.factory)\/[\w./-]+|[\w-]+\.md)$/i;
+/**
+ * The factory's rules dor.md's rules line names in words: the state machine and its states, leases, the scenario lock,
+ * red proof, approval counting, path floors, a stage, and a policy file or its format. Text naming one names a rule.
+ */
+const RULE_WORDS = /\bstages?\b|\bstates?\b|\bstate[\s-]+machine\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
 
 /** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
 type EntryPlace = { key: string; match?: string };
@@ -49,7 +60,7 @@ function entryPlaces(entry: string): EntryPlace[] {
     if (!out.some((o) => o.key === p.key)) out.push(p);
   };
   for (const m of entry.matchAll(SECTIONS)) {
-    for (const n of m[1].split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
+    for (const n of (m[1] ?? m[2]).split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
   }
   for (const w of entry.split(/\s+/)) {
     const word = w.replace(/^[`'"(\[]+|[`'"),;:\].]+$/g, "");
@@ -96,17 +107,18 @@ export function onlyOutsideRules(raw: unknown): boolean {
   return entries.length > 0 && entries.every((r) => {
     if (typeof r !== "string" || r.search(OUTSIDE_SECTION) < 0) return false;
     const rest = r.replace(OUTSIDE_SECTION, " ");
-    return !/[§\d\/\\]/.test(rest) && !/\.[A-Za-z]/.test(rest) && !/\bstages?\b|\bpolicy\b|\.factory\b/i.test(rest);
+    return !/[§\d\/\\]/.test(rest) && !/\.[A-Za-z]/.test(rest) && !RULE_WORDS.test(rest);
   });
 }
 
 /**
  * PBI 687: true when `text`, such as the judge's reason for failing the rules line, names a rule other than §7 or §8:
- * another spec section, by "§N" or "section N", a policy file or ".factory/" path, or a stage.
+ * another spec section, by "§N" or "section N", a policy file or ".factory/" path, or a rule dor.md's rules line names
+ * in words, such as a stage, the state machine, a lease, the scenario lock or approval counting.
  */
 export function namesOtherRule(text: string): boolean {
   for (const m of text.matchAll(/(?:§+\s*|\bsection\s+)(\d+)/gi)) if (!NOT_RULES.has(`§${Number(m[1])}`)) return true;
-  return /(?:^|[\s`'"(])(?:policy|\.factory)\/|\b[\w-]+\.md\b|\bstages?\b/i.test(text);
+  return /(?:^|[\s`'"(])(?:policy|\.factory)\/|\b[\w-]+\.md\b/i.test(text) || RULE_WORDS.test(text);
 }
 
 /** A rule the judge found, by its place's key, with its name as a finding gives it. */
@@ -114,7 +126,7 @@ export type JudgedRule = { key: string; name: string };
 
 const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
 const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
-const EDGE = /^(?:[\s,:;.()\-–—]|\b(?:the|in|of|under|spec|section)\b)+|(?:[\s,:;.()\-–—]|\b(?:in|of|under|spec|section)\b)+$/gi;
+const EDGE = /^(?:[\s,:;.()\-–—]|\b(?:and|the|in|of|under|spec|section)\b)+|(?:[\s,:;.()\-–—]|\b(?:in|of|under|spec|section)\b)+$/gi;
 
 /**
  * The judge's `rules` list as judgedRules reads it, each with its name: "spec section §N", or for a stage in spec §6's

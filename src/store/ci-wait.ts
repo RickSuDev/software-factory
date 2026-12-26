@@ -113,7 +113,7 @@ export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiChec
  * one check fails, and the claim waits for every check to finish before it re-runs the failed ones.
  * #974: so is a failure on a commit whose re-run CI doesn't show yet: a wait with `rerunOld` is held while any re-run
  * check still shows its old run, by the same URL and no later finish, as its claim counts that as CI still running.
- * #759: CI that passed or was cancelled while a check the repo requires on main has no check run on the commit yet
+ * #759: CI that passed while a check the repo requires on main has no check run or commit status on the commit yet
  * counts as no checks yet, so it holds the item for NONE_AFTER_MS too. A fast check that passed first, such as lint,
  * no longer frees the item before `ci` has started. A host that can't tell the required checks, or whose read of them
  * fails, requires none.

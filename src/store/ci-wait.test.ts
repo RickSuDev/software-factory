@@ -100,7 +100,7 @@ describe("heldOnCi", () => {
   });
 });
 
-// #759: a required check with no check run on a commit that otherwise passed counts as CI not having reported yet.
+// #759: a required check with no check run or commit status on a commit that otherwise passed counts as CI not having reported yet.
 describe("heldOnCi with required checks", () => {
   const lint = [{ name: "lint", conclusion: "success", url: "" }] as CiCheck[];
   const both = [...lint, { name: "ci", conclusion: "success", url: "" }] as CiCheck[];
@@ -136,6 +136,12 @@ describe("heldOnCi with required checks", () => {
     assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], host, NOW)], []);
     const missing = Object.assign(requiring(both, ["ext/build"]), { async reportedChecksOnSha() { return ["lint", "ci"]; } });
     assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], missing, NOW)], ["1"]);
+  });
+
+  it("doesn't ask the required checks of a commit whose CI was cancelled, nor hold its item for them", async () => {
+    const host = Object.assign(requiring(lint, ["ci"]), { async checksOnSha() { return "cancelled" as const; } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], host, NOW)], []);
+    assert.deepEqual(host.asked, []);
   });
 
   it("doesn't hold an item when the required checks can't be read, or the host can't tell them", async () => {

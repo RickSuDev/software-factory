@@ -2866,7 +2866,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [finding];
   };
 
-  // #850: in a resumed Green claim, the gate pass at the branch's head an earlier attempt reported, or the Definition of
+  // #850: in a later Green claim, the gate pass at the branch's head an earlier attempt reported, or the Definition of
   // Done's CI check that passed there, stands in for Green's agent and gate. The Definition of Done is checked at that
   // head: when it passes, so does the attempt, with no agent call. Otherwise Green's agent runs, briefed with the lines
   // that failed. Null when nothing stands in at the head, and Green runs as it did before.
@@ -2920,8 +2920,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
     // takes it and reads CI there instead of running Green's agent again.
     let wait = takeWait("green");
-    // #850: a claim that resumes a Green attempt a stop cut short first looks for a gate pass at the branch's head.
-    let resumedHere = ctx.resume?.stageId === "green" && !wait && !fix && !answered;
+    // #850: a claim that starts at Green after an earlier Green attempt first looks for a gate pass at the branch's
+    // head, whether or not it resumes that attempt. One that owes Green work the gate can't judge, such as a CI failure
+    // to fix, findings an earlier attempt or stage left, or the owner's answer, runs the agent. So does one whose head CI
+    // failed on, whatever the cell's own gate said there, and one with no Green attempt yet, whose head is Red's.
+    let looksForPass = ctx.nextStage === "green" && greenTries === from.spent && (ctx.stageAttempts.green ?? 0) > 0
+      && !wait && !fix && !answered && !carried.length && !failedHeads.has(await git.head());
     const findings = await attempts("green", max, async (attempt, last) => {
       // The tries spent before this one, and the findings that brief it, which a stop on running CI hands the next claim.
       const before = greenTries;
@@ -2930,8 +2934,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       gateRun = null;
       const waited = wait;
       wait = null;
-      const earlier = resumedHere ? await passOnEarlierGate(attempt) : null;
-      resumedHere = false;
+      const earlier = looksForPass ? await passOnEarlierGate(attempt) : null;
+      looksForPass = false;
       if (earlier?.passed) return [];
       if (!waited) {
         const tree = await treeSnapshot();

@@ -24,7 +24,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Ctx as CellCtx, runTheCell } from "./pbi-18.steps.ts";
-import { pbi850 } from "./pbi-850.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 
 const repo = process.cwd();
 const SPEC = "docs/superpowers/specs/2026-11-05-software-factory-design.html";

@@ -929,7 +929,10 @@ const routes: Record<string, Route> = {
       const newest = await c.query<{ stage_id: string }>(
         "select stage_id from stage_run where run_id = $1 and stage_id <> 'merge' order by started_at desc, attempt desc limit 1", [run.run_id]);
       const p = newest.rows[0]?.stage_id === "pr-review" ? (await lastAt("pr-review")).rows[0] : undefined;
-      if (resumable(p)) resume = { stageId: "pr-review", attempt: p!.attempt };
+      if (p && resumable(p)) {
+        const stop = await stopOf(p);
+        resume = { stageId: "pr-review", attempt: p.attempt, ...(stop ? { stop } : {}) };
+      }
     }
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first

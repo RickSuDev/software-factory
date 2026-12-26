@@ -1309,7 +1309,8 @@ A task that touches one of them follows this section and does not restate it.
       The earlier gate run isn't the `gate` of `checkDefinitionOfDone`,
       so that claim's checks still run every line.
     - **A resumed Green that passes on an earlier gate pass (#850).**
-      A claim whose `resume` names green looks at `HEAD` before its first attempt runs Green's agent.
+      A claim that starts at green, in a run with an earlier green attempt,
+      looks at `HEAD` before its first attempt runs Green's agent, whether or not it has a `resume`.
       `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
       With none, it reads `/ci-checks` at `HEAD` when `dod.md` names a `ci:` check,
       and takes each such check that passed there, as `ciGate` would.
@@ -1321,7 +1322,8 @@ A task that touches one of them follows this section and does not restate it.
       and says Green's agent didn't run.
       When a line fails, the same attempt runs Green's agent,
       and its brief names the failed lines under `## The Definition of Done failed at <commit>`.
-      A claim that takes up a CI wait, fixes a CI failure or briefs an owner's answer runs Green as before.
+      A claim that takes up a CI wait, fixes a CI failure, carries findings or briefs an owner's answer runs Green as before,
+      and so does one whose `HEAD` is in `failedCiHeads`.
     - **Base failures (PBI 215).**
       A `run:` line that fails is run again,
       before the failure counts against the item,

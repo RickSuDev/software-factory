@@ -4110,6 +4110,39 @@ describe("runCell", () => {
     assert.deepEqual(h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started").map((c) => c.body.attempt), [2]);
   });
 
+  // #850: the harness's head is the lock commit, on which a gate run an earlier attempt reported passed.
+  const atPassedHead = async (ctx: Partial<CellContext>) => {
+    let commits = 0;
+    const h = harness({ nextStage: "green", script: (a, stage) => {
+      if (stage !== "green" || a.mode !== "cell") return;
+      writeFileSync(join(a.cwd, "app.txt"), `green ${++commits}\n`);
+      git(a.cwd, "commit", "-q", "-am", "green's work");
+    } });
+    const head = h.lockSha!;
+    h.deps.ctx = { ...h.deps.ctx, stageAttempts: { green: 1 }, gateRuns: [{ sha: head, commands: ["npm test"], passed: 2, failed: 0, attempt: 1 }], ...ctx };
+    if (ctx.failedCiHeads) h.deps.ctx.failedCiHeads = [{ sha: head, checks: [{ name: "ci", url: "https://ci/ci", failingTests: [] }] }];
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.prompt.startsWith("# Definition of Done"));
+    return { ran: green.length, prompts: green.map((a) => a.prompt), passed: h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")?.body };
+  };
+
+  test("a Green claim that resumes no attempt, as after a lost lease, passes on a gate run at the head without its agent (#850)", async () => {
+    const r = await atPassedHead({ resume: null });
+    assert.equal(r.ran, 0);
+    assert.match(r.passed.message, /Green attempt 1's gate run passed/);
+    assert.equal(r.passed.tokensIn, 0);
+  });
+
+  test("a gate run at the head doesn't stand in for work Green still owes: carried findings, an owner's answer, or a head CI failed on (#850)", async () => {
+    const carried = await atPassedHead({ retry: { stageId: "green", tried: 0, findings: ["rename the flag"] } });
+    assert.equal(carried.ran, 1);
+    assert.match(carried.prompts[0]!, /rename the flag/);
+    const answered = await atPassedHead({ answered: { question: "Which flag?", answer: "The short one", at: "2026-12-01T00:00:00Z" } as never });
+    assert.equal(answered.ran, 1);
+    assert.match(answered.prompts[0]!, /The short one/);
+    assert.equal((await atPassedHead({ failedCiHeads: [] })).ran, 1);
+  });
+
   // PBI 562: a cell in Open PR that a red main stopped resumes Open PR from the work in progress it pushed.
   test("open-pr resumed after a stop tells the agent its work is on the branch", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { stageAttempts: { "open-pr": 1 }, resume: { stageId: "open-pr", attempt: 1 } } });

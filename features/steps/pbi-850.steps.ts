@@ -62,6 +62,7 @@ import { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import { apiApp } from "../../src/api/main.ts";
 import type { GateRun, ResumeStop } from "../../src/cell/engine.ts";
 import { cellApi, keptGateRun, runToken } from "../../src/control/cell-api.ts";
+import { handOverTo } from "../support/pbi-850-handover.ts";
 import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer } from "../support/split-services.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { namesWord } from "./pbi-292.steps.ts";
@@ -156,8 +157,7 @@ function stopped(world: object, n: number, cause: ResumeStop["cause"], pushed: b
 
 // ---- the functions shared steps hand over to ----
 
-export const pbi850 = {
-  active: (world: object) => (world as { pbi850?: Mine }).pbi850 !== undefined,
+handOverTo({
   branchAt(world: object, label: string) {
     mine(world).branchAt = label;
   },
@@ -166,7 +166,7 @@ export const pbi850 = {
   },
   nextClaim: (world: object) => runNext(world),
   openRunDetail: (world: object) => openRunDetail(world),
-};
+});
 
 // ---- Given: the earlier claim ----
 

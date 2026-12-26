@@ -23,7 +23,7 @@ import { runPath } from "../../web/src/routes.ts";
 import { callApi, renderPage, TEST_AUDIENCE, TEST_ISSUER, testBearer, type Page } from "../support/split-services.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { recordResponse } from "./pbi-19.steps.ts";
-import { pbi850 } from "./pbi-850.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 
 export type Item = { id: string; ext: string; title: string; sourceId: string; repoId: string | null };
 export type Ctx = {

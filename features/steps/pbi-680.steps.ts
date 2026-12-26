@@ -43,7 +43,7 @@ import type { CiCheck } from "../../src/adapters/types.ts";
 import { gateNote } from "../../src/cell/engine.ts";
 import { keptGateRun } from "../../src/control/cell-api.ts";
 import { endState, resumesFrom, runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
-import { pbi850 } from "./pbi-850.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 import { commitAs, fullSuite, mine as ctx389, prepare, sentences, sha, start as start389, theBrief } from "./pbi-389.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";

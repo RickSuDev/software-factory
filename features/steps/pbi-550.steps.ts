@@ -64,7 +64,7 @@ import { pbi1065 } from "./pbi-1065.steps.ts";
 import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi1102 } from "./pbi-1102.steps.ts";
-import { pbi850 } from "./pbi-850.steps.ts";
+import { pbi850 } from "../support/pbi-850-handover.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };

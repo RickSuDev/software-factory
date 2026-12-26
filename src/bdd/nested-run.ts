@@ -228,6 +228,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     file: "features/steps/pbi-1190.steps.ts",
     reason: "It passes Node an `--import` of its own, a fixture that speeds up timers, before cucumber-js's bin, which the helper has no option for; and it loads only a fixture step file, nothing from features/steps.",
   },
+  {
+    file: "features/steps/pbi-1317.steps.ts",
+    reason: "It checks `npm run bdd`'s own memory harness over practice runs with two workers, so it starts scripts/bdd.ts itself through PBI 661's practiceRun, on this list for its own reason.",
+  },
 ];
 
 /** The arguments cucumber-js's bin gets for a nested run that loads `stepFiles`, writing its report to `report`. */

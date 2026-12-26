@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { FactoryItem } from "../adapters/types.ts";
-import { agentOptions, BACKGROUND_RUN_TAKEN, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
+import { agentOptions, BACKGROUND_RUN_TAKEN, backgroundOutputTool, foldMessages, haikuJudge, isTestRun, judgePrompt, readinessLogic, runAgent, sessionDone, SHELL_BACKGROUND_REFUSED, type AgentArgs, type AgentResult, type Send } from "./run.ts";
 import { READINESS_VERSION } from "../policy/policy.ts";
 import { BRIEF_TYPE } from "./brief.ts";
+import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
 import { pipefailed } from "../core/pipefail.ts";
 
 const ids = { uuid: "00000000-0000-0000-0000-000000000000", session_id: "s1" };
@@ -168,6 +169,157 @@ test("a call's interrupt signal interrupts the query, which still ends with its 
   assert.equal(r.costUsd, 3);
 });
 
+/**
+ * #1173: a fake query whose stream stays open while a background task it started still runs, as the SDK's does. `turn`
+ * pushes the agent's result message; `stopTask` ends a task with a task_notification; `close` ends the stream.
+ */
+function leftRunning(commands: string[]) {
+  const queue: object[] = [];
+  let waiter: (() => void) | null = null;
+  let done = false;
+  const live = new Map<string, string>();
+  const stopped: string[] = [];
+  let closed = 0;
+  const push = (m: object) => { queue.push({ ...m, ...ids }); waiter?.(); };
+  const maybeEnd = (over: boolean) => { if (over && live.size === 0) { done = true; waiter?.(); } };
+  let turnOver = false;
+  commands.forEach((c, i) => {
+    live.set(`b${i}`, c);
+    // As the CLI does: the Bash call, then its task, whose description is the call's description input, not its command.
+    push({ type: "assistant", parent_tool_use_id: null, message: { id: `msg_bg${i}`, type: "message", role: "assistant", model: "claude-opus-5-5",
+      content: [{ type: "tool_use", id: `toolu_bg${i}`, name: "Bash", input: { command: c, description: `Background step ${i}`, run_in_background: true } }] } });
+    push({ type: "system", subtype: "task_started", task_id: `b${i}`, tool_use_id: `toolu_bg${i}`, description: `Background step ${i}`, task_type: "local_bash" });
+  });
+  const end = (id: string, status: string) => {
+    if (!live.delete(id)) return;
+    push({ type: "system", subtype: "task_notification", task_id: id, status, output_file: "", summary: "" });
+    maybeEnd(turnOver);
+  };
+  const q = {
+    async *[Symbol.asyncIterator]() {
+      for (;;) {
+        if (queue.length) { yield queue.shift(); continue; }
+        if (done) return;
+        await new Promise<void>((res) => { waiter = res; });
+        waiter = null;
+      }
+    },
+    async interrupt() { turn(false); },
+    async stopTask(id: string) { stopped.push(live.get(id) ?? id); end(id, "stopped"); },
+    close() { closed++; done = true; waiter?.(); },
+  };
+  const turn = (ok: boolean) => {
+    if (turnOver) return;
+    turnOver = true;
+    push(result(ok ? "success" : "error_during_execution", !ok, { "claude-opus-5-5": usage(0.42, 12000, 800) }, ok ? {} : { errors: ["[Request interrupted by user]"] }));
+    maybeEnd(true);
+  };
+  return { q, turn, end, stopped, closed: () => closed, live };
+}
+
+const settled = () => new Promise((res) => setTimeout(res, 20));
+
+test("an interrupted call returns once its turn ends, stopping each background task its agent left running (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log", "while true; do sleep 10; done"]);
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  await settled();
+  stop.abort();
+  const r = await ran;
+  assert.deepEqual(f.stopped, ["tail -f test.log", "while true; do sleep 10; done"]);
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log", "while true; do sleep 10; done"]);
+  assert.equal(f.live.size, 0);
+  assert.equal(r.costUsd, 0.42);
+  assert.equal(r.tokensIn, 12000);
+  assert.equal(r.tokensOut, 800);
+  assert.equal(r.sessionId, "s1");
+});
+
+test("a call whose turn ended on its own, then interrupted while a task runs on, stops it and returns (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log"]);
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  f.turn(true);
+  await settled();
+  let back = false;
+  void ran.then(() => { back = true; });
+  await settled();
+  assert.equal(back, false, "the call returned while its task still ran, though no one interrupted it");
+  stop.abort();
+  const r = await ran;
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+});
+
+test("a call no one interrupted returns only once the background task its agent left has ended (#1173)", async () => {
+  const f = leftRunning(["sleep 120"]);
+  const ran = runAgent({ ...base, mode: "cell", interrupt: new AbortController().signal }, (() => f.q) as never);
+  f.turn(true);
+  let back = false;
+  void ran.then(() => { back = true; });
+  await settled();
+  assert.equal(back, false);
+  f.end("b0", "completed");
+  const r = await ran;
+  assert.equal(r.ok, true);
+  assert.deepEqual(f.stopped, []);
+  assert.equal(r.stoppedTasks, undefined);
+});
+
+test("a task that ended before the interrupt isn't stopped or named (#1173)", async () => {
+  const f = leftRunning(["sleep 1", "tail -f test.log"]);
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  f.end("b0", "completed");
+  await settled();
+  stop.abort();
+  const r = await ran;
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+});
+
+test("an interrupted call whose stopTask fails closes its query and returns (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log"]);
+  f.q.stopTask = async () => { throw new Error("no such task"); };
+  const stop = new AbortController();
+  const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => f.q) as never);
+  await settled();
+  stop.abort();
+  const r = await ran;
+  assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+  assert.equal(f.closed(), 1);
+});
+
+test("a read left waiting when a failed stop ends an interrupted call fails on close without an unhandled rejection (#1173)", async () => {
+  const f = leftRunning(["tail -f test.log"]);
+  f.q.stopTask = async () => { throw new Error("no such task"); };
+  // As the SDK's transport can: closing the query fails the read still waiting on its stream.
+  const inner = f.q[Symbol.asyncIterator]();
+  let failRead: ((e: Error) => void) | null = null;
+  const q = {
+    ...f.q,
+    [Symbol.asyncIterator]: () => ({
+      next: () => Promise.race([inner.next(), new Promise<never>((_, rej) => { failRead = rej; })]),
+    }),
+    close() { failRead?.(new Error("AbortError: the operation was aborted")); },
+  };
+  const unhandled: unknown[] = [];
+  const onUnhandled = (e: unknown) => { unhandled.push(e); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const stop = new AbortController();
+    const ran = runAgent({ ...base, mode: "cell", interrupt: stop.signal }, (() => q) as never);
+    f.turn(true);
+    await settled();
+    stop.abort();
+    const r = await ran;
+    assert.deepEqual(r.stoppedTasks, ["tail -f test.log"]);
+    await settled();
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
 test("a call's options name its model and its effort (PBI 319)", () => {
   for (const mode of ["judge", "cell"] as const) {
     const o = agentOptions({ ...base, effort: "xhigh", mode });
@@ -200,6 +352,11 @@ test("judge options carry none of the cell's settings", () => {
   assert.equal(judge.strictMcpConfig, true);
   assert.deepEqual(cell.settingSources, ["user", "project"]);
   assert.equal(cell.permissionMode, "bypassPermissions");
+});
+
+test("a cell's call hears the CLI's session state, and a judge's keeps the SDK's default environment (#842)", () => {
+  assert.equal(agentOptions({ ...base, mode: "cell" }).env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS, "1");
+  assert.equal(agentOptions({ ...base, mode: "judge" }).env, undefined);
 });
 
 test("cell mode denies each web tool the repo didn't choose", () => {
@@ -262,6 +419,9 @@ test("the judge prompt fences the item so its text can't close the fence", () =>
   // PBI 395: the last line names each factory rule the item changes, whether its rules section lists it or not.
   assert.match(p, /Add "rules":\[\.\.\.\] to that last line too/);
   assert.match(p, /## Changes the factory's rules/);
+  // PBI 687: a §6 stage is named with its stage, and §7 and §8 aren't the factory's rules.
+  assert.match(p, /"§6 address stage"/);
+  assert.match(p, /WIP and scheduling in spec §7 and the dashboard in spec §8 aren't among the factory's rules\./);
 });
 
 test("the judge prompt flags a credential, CI change or outside access only when building or testing the item needs it (PBI 433)", () => {
@@ -375,7 +535,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a test run in the agent's own shell runs with pipefail, so it ends with the suite's status (PBI 827)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const input of [{ command: "npm test 2>&1 | grep -E 'passing|failing'" }, { command: "npm test", run_in_background: false }]) {
       const out = await hook(input) as any;
       assert.equal(out.hookSpecificOutput.permissionDecision, "allow");
@@ -386,7 +546,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a background test run goes to the cell, and the agent is told the cell hands it the run's result", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     const out = await hook({ command: "npm run bdd 2>&1 | tee /tmp/bdd.log", run_in_background: true }) as any;
     assert.deepEqual(runs, ["npm run bdd 2>&1 | tee /tmp/bdd.log"]);
     assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
@@ -395,14 +555,14 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a background test run goes to the cell with the agent's working directory", async () => {
     const runs: [string, string | undefined][] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => runs.push([c, cwd]) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c, cwd) => void runs.push([c, cwd]) }));
     await hook({ command: "npm test", run_in_background: true }, "/repo/web");
     assert.deepEqual(runs, [["npm test", "/repo/web"]]);
   });
 
   test("a foreground command, or a background one that is no test run, runs as the agent asked", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     assert.deepEqual(await hook({ command: "ls" }), {});
     assert.deepEqual(await hook({ command: "npm run lint", run_in_background: false }), {});
     assert.deepEqual(await hook({ command: "npm run dev", run_in_background: true }), {});
@@ -414,7 +574,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a test run sent to the background with & or nohup is refused, and the agent told to use run_in_background", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const input of [{ command: "npm run bdd > /tmp/bdd.log 2>&1 &" }, { command: "nohup npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: false },
       { command: "npm run bdd > /tmp/bdd.log 2>&1 &", run_in_background: true }, { command: "timeout 900 npm run bdd > /tmp/bdd.log 2>&1 &" },
       { command: `(npm run bdd > /tmp/bdd.log 2>&1; echo "exit:$?" >> /tmp/bdd.log) &` }]) {
@@ -446,7 +606,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a wrapped test run sent to the background, outside or inside its quoted command, is refused with the unwrapped run's message (PBI 509)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const command of [`bash -c "npm run bdd > /tmp/bdd.log 2>&1" &`, `nohup sh -c "npm test" > /tmp/test.log 2>&1 &`,
       `bash -c "npm run bdd > /tmp/bdd.log 2>&1 &"`, `zsh -c "nohup npm test > /tmp/test.log 2>&1 &"`])
       for (const run_in_background of [false, true]) {
@@ -467,7 +627,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     for (const c of wrapped) assert.ok(isTestRun(c), c);
     for (const c of [`bash -o pipefail -c "tail -f /tmp/bdd.log"`, `bash -euo pipefail -c "tail -f /tmp/bdd.log"`, `bash --login -c "npm run dev"`]) assert.ok(!isTestRun(c), c);
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     for (const c of wrapped) {
       const command = `${c} &`;
       const out = await hook({ command }) as any;
@@ -479,7 +639,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
 
   test("a wrapped background test run made with run_in_background is the cell's to run (PBI 509)", async () => {
     const runs: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => runs.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void runs.push(c) }));
     const command = `bash -c "npm run bdd > /tmp/bdd.log 2>&1"`;
     const out = await hook({ command, run_in_background: true }) as any;
     assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN(command));
@@ -490,6 +650,71 @@ describe("a test run the call starts in the background (PBI 437)", () => {
   test("a call given no hand, and a judge, get no hook", () => {
     assert.equal(agentOptions({ ...base, mode: "cell" }).hooks, undefined);
     assert.equal(agentOptions({ ...base, mode: "judge", backgroundRun: () => {} }).hooks, undefined);
+  });
+});
+
+describe("reading a background run's output (PBI 636)", () => {
+  const preToolUse = (o: ReturnType<typeof agentOptions>) => {
+    const m = o.hooks?.PreToolUse?.find((x) => x.matcher === "Bash");
+    assert.ok(m, "no PreToolUse hook on Bash");
+    return (tool_input: unknown) => m.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input, tool_use_id: "t", session_id: "s", transcript_path: "", cwd: "." } as never,
+      "t", { signal: new AbortController().signal });
+  };
+  const allowed = (text: string): BackgroundRead => ({ denied: false, command: "npm test", output: "2 passing\n", running: true, exitCode: null, stoppedAtMinutes: null, text });
+
+  test("the agent is told its run's id and the tool that reads the run's output", async () => {
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: () => "bg-7", readBackground: () => allowed("") }));
+    const out = await hook({ command: "npm test", run_in_background: true }) as any;
+    assert.equal(out.hookSpecificOutput.permissionDecisionReason, BACKGROUND_RUN_TAKEN("npm test", "bg-7"));
+    assert.ok(BACKGROUND_RUN_TAKEN("npm test", "bg-7").includes("`bg-7`"));
+    assert.ok(BACKGROUND_RUN_TAKEN("npm test", "bg-7").includes(BACKGROUND_OUTPUT_TOOL));
+  });
+
+  test("a call the cell hands readBackground gets the background_output tool, which answers with what the cell read", async () => {
+    const asked: string[] = [];
+    const o = agentOptions({ ...base, mode: "cell", backgroundRun: () => "bg-1", readBackground: (id) => { asked.push(id); return allowed("still running: 2 passing"); } });
+    assert.ok(o.mcpServers?.factory, "no factory MCP server");
+    assert.equal(BACKGROUND_OUTPUT_TOOL, "mcp__factory__background_output");
+    const t = backgroundOutputTool((id) => { asked.push(id); return allowed("still running: 2 passing"); });
+    assert.equal(t.name, "background_output");
+    const r = await t.handler({ id: "bg-1", offset: undefined }, {});
+    assert.deepEqual(asked, ["bg-1"]);
+    assert.deepEqual(r.content, [{ type: "text", text: "still running: 2 passing" }]);
+    assert.ok(!r.isError);
+  });
+
+  test("a denied read answers with the cell's reason, as an error", async () => {
+    const t = backgroundOutputTool(() => ({ denied: true, command: "npm run bdd", reason: "not yours", text: "denied: not yours" }));
+    const r = await t.handler({ id: "bg-2", offset: undefined }, {});
+    assert.deepEqual(r.content, [{ type: "text", text: "denied: not yours" }]);
+    assert.equal(r.isError, true);
+  });
+
+  test("the tool hands the agent's offset on to readBackground", async () => {
+    const asked: [string, number | undefined][] = [];
+    const t = backgroundOutputTool((id, offset) => { asked.push([id, offset]); return allowed(""); });
+    await t.handler({ id: "bg-1", offset: 1200 }, {});
+    assert.deepEqual(asked, [["bg-1", 1200]]);
+  });
+
+  test("the agent isn't told of BashOutput or TaskOutput, which a cell's call doesn't have", () => {
+    assert.ok(!/BashOutput|TaskOutput/.test(BACKGROUND_RUN_TAKEN("npm test", "bg-1")));
+  });
+
+  test("a named factory agent that limits its tools gets the background_output tool when the call can read its runs", () => {
+    for (const agent of ["factory-pr-addresser", "factory-self-reviewer", "factory-pr-reviewer"]) {
+      const o = agentOptions({ ...base, mode: "cell", agent, backgroundRun: () => "bg-1", readBackground: () => allowed("") });
+      const tools = o.agents?.[agent]?.tools;
+      assert.ok(tools?.includes(BACKGROUND_OUTPUT_TOOL), `${agent} isn't offered the tool: ${tools}`);
+      assert.ok(tools!.includes("Bash"));
+    }
+    const without = agentOptions({ ...base, mode: "cell", agent: "factory-pr-addresser" });
+    assert.ok(!without.agents?.["factory-pr-addresser"]?.tools?.includes(BACKGROUND_OUTPUT_TOOL), "the cached definition was changed");
+  });
+
+  test("a call given no readBackground, and a judge, get no tool", () => {
+    assert.equal(agentOptions({ ...base, mode: "cell", backgroundRun: () => {} }).mcpServers, undefined);
+    assert.equal(agentOptions({ ...base, mode: "judge", readBackground: () => allowed("") }).mcpServers, undefined);
   });
 });
 
@@ -540,4 +765,190 @@ test("#843: a call with more than one result keeps the earlier results' text, it
 test("#843: a call with one result has no earlier results", async () => {
   const r = await fold(result("success", false, {}));
   assert.equal(r.earlierResults, undefined);
+});
+
+const idle = { type: "system", subtype: "session_state_changed", state: "idle", ...ids };
+
+describe("a cell session's input after its first result (#842)", () => {
+  const DECLINED = "The user doesn't want to take this action right now";
+  /**
+   * A session as Claude Code plays it: a string prompt's input closes at the first result, an iterable's when it ends.
+   * Its first turn starts a background task and ends with a result; the task's notification starts a second turn that
+   * makes each Bash call in `second`, through the PreToolUse hooks while the input is open, cancelled as declined after.
+   * The CLI reports `idle` after each result, while it waits on the task and once the session has no turn left.
+   */
+  function session(second: string[], seen: { hook: string[]; ran: string[]; told: string[]; closedAfter: number | null }): Send {
+    return ({ prompt, options }) => (async function* () {
+      let open = true;
+      let results = 0;
+      let closed = Promise.resolve();
+      if (typeof prompt !== "string") {
+        const it = prompt[Symbol.asyncIterator]();
+        await it.next();
+        closed = (async () => { while (!(await it.next()).done); open = false; seen.closedAfter = results; })();
+      }
+      const bash = async (command: string, background = false) => {
+        if (!open) { seen.told.push(DECLINED); return; }
+        for (const m of options.hooks?.PreToolUse ?? []) for (const h of m.hooks) {
+          seen.hook.push(command);
+          const out = await h({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, run_in_background: background }, tool_use_id: "t",
+            session_id: "s1", transcript_path: "", cwd: "." } as never, "t", { signal: new AbortController().signal }) as any;
+          if (out?.hookSpecificOutput?.permissionDecision === "deny") { seen.told.push(out.hookSpecificOutput.permissionDecisionReason); return; }
+        }
+        seen.ran.push(command);
+        seen.told.push(`ran ${command}`);
+      };
+      await bash("npm run build", true);
+      yield { type: "system", subtype: "task_started", task_id: "b1", description: "npm run build", is_backgrounded: true, ...ids };
+      results++;
+      yield result("success", false, {}, { result: "turn 1" });
+      if (typeof prompt === "string") { open = false; seen.closedAfter = results; }
+      yield idle;
+      await new Promise<void>((res) => setImmediate(res));
+      yield { type: "system", subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "done", ...ids };
+      for (const c of second) await bash(c);
+      results++;
+      yield result("success", false, {}, { result: "turn 2" });
+      yield idle;
+      await closed;
+    })() as never;
+  }
+
+  test("a third turn's Bash call runs when the first turn's task ends before its result and the second turn starts another", async () => {
+    // The first task ends while the agent writes its last message, so its notification is queued at the first result,
+    // and the CLI reports no `idle` until the turn it starts has ended.
+    const seen = { hook: [] as string[], ran: [] as string[], told: [] as string[], closedAfter: null as number | null };
+    const send: Send = ({ prompt, options }) => (async function* () {
+      let open = true;
+      let results = 0;
+      const it = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+      await it.next();
+      const closed = (async () => { while (!(await it.next()).done); open = false; seen.closedAfter = results; })();
+      const bash = async (command: string) => {
+        if (!open) { seen.told.push(DECLINED); return; }
+        for (const m of options.hooks?.PreToolUse ?? []) for (const h of m.hooks) {
+          seen.hook.push(command);
+          await h({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "t", session_id: "s1", transcript_path: "", cwd: "." } as never,
+            "t", { signal: new AbortController().signal });
+        }
+        seen.ran.push(command);
+        seen.told.push(`ran ${command}`);
+      };
+      const started = (id: string) => ({ type: "system", subtype: "task_started", task_id: id, description: id, is_backgrounded: true, ...ids });
+      const over = (id: string) => [
+        { type: "system", subtype: "task_updated", task_id: id, patch: { status: "completed" }, ...ids },
+        { type: "system", subtype: "task_notification", task_id: id, status: "completed", output_file: "", summary: "done", ...ids },
+        { type: "system", subtype: "background_tasks_changed", tasks: [], ...ids },
+      ];
+      const tick = () => new Promise<void>((res) => setImmediate(res));
+      await bash("npm run build");
+      yield started("b1");
+      yield* over("b1");
+      results++;
+      yield result("success", false, {}, { result: "turn 1" });
+      await tick();
+      await bash("npm run typecheck");
+      yield started("b2");
+      results++;
+      yield result("success", false, {}, { result: "turn 2" });
+      yield idle;
+      await tick();
+      yield* over("b2");
+      await bash("git status");
+      results++;
+      yield result("success", false, {}, { result: "turn 3" });
+      yield idle;
+      await closed;
+    })() as never;
+    const r = await runAgent({ ...base, mode: "cell", backgroundRun: () => {} }, send);
+    assert.deepEqual(seen.told, ["ran npm run build", "ran npm run typecheck", "ran git status"]);
+    assert.ok(seen.hook.includes("git status"), "the cell's PreToolUse hook didn't see the third turn's Bash call");
+    assert.equal(r.text, "turn 3");
+    assert.equal(seen.closedAfter, 3, "the session's input closes only after the last turn's result");
+  });
+
+  test("a session's second turn makes a Bash call after the first result, and it runs and the cell's PreToolUse hook sees it", async () => {
+    const seen = { hook: [] as string[], ran: [] as string[], told: [] as string[], closedAfter: null as number | null };
+    const r = await runAgent({ ...base, mode: "cell", backgroundRun: () => {} }, session(["npm test"], seen));
+    assert.ok(seen.hook.includes("npm test"), "the cell's PreToolUse hook didn't see the second turn's Bash call");
+    assert.ok(seen.ran.includes("npm test"), "the second turn's Bash call didn't run");
+    assert.ok(!seen.told.includes(DECLINED), "a tool call was cancelled as declined by the user");
+    assert.equal(r.ok, true);
+    assert.equal(r.text, "turn 2");
+    assert.equal(seen.closedAfter, 2, "the session's input closes only after the last turn's result");
+  });
+
+  test("a session whose only turn starts no background task closes its input at that result", async () => {
+    let closedAt: string | null = null;
+    const send: Send = ({ prompt }) => (async function* () {
+      const it = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+      await it.next();
+      yield result("success", false, {}, { result: "only" });
+      yield idle;
+      await it.next();
+      closedAt = "after the result";
+    })() as never;
+    const r = await runAgent({ ...base, mode: "cell" }, send);
+    assert.equal(r.text, "only");
+    assert.equal(closedAt, "after the result");
+  });
+
+  test("a judge's call still sends its brief as a string", async () => {
+    let got: unknown;
+    await runAgent({ ...base, mode: "judge" }, ({ prompt }) => { got = prompt; return stream(result("success", false, {})) as never; });
+    assert.equal(got, "p");
+  });
+});
+
+describe("when a cell session is done (#842)", () => {
+  const sys = (m: object) => ({ type: "system", ...ids, ...m }) as never;
+  const res = result("success", false, {}) as never;
+  const idleM = idle as never;
+
+  test("the session is done at the CLI's idle after a result, not at the result", () => {
+    const see = sessionDone();
+    assert.equal(see(idleM), false, "no result has come yet");
+    assert.equal(see(res), false);
+    assert.equal(see(sys({ subtype: "session_state_changed", state: "running" })), false);
+    assert.equal(see(idleM), true);
+  });
+
+  test("a background task holds the session open until its notification", () => {
+    const see = sessionDone();
+    see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
+    see(res);
+    assert.equal(see(idleM), false);
+    see(sys({ subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "" }));
+    see(res);
+    assert.equal(see(idleM), true);
+  });
+
+  test("a task moved to the background holds it, and its end as a task_updated lets it go", () => {
+    const see = sessionDone();
+    see(res);
+    see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: false }));
+    assert.equal(see(idleM), true);
+    see(sys({ subtype: "task_updated", task_id: "b1", patch: { is_backgrounded: true } }));
+    assert.equal(see(idleM), false);
+    see(sys({ subtype: "task_updated", task_id: "b1", patch: { status: "killed" } }));
+    assert.equal(see(idleM), true);
+  });
+
+  test("an ambient task never holds the session open, though it joins the set before its task_started", () => {
+    const see = sessionDone();
+    see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "w1", description: "watch", ambient: true }] }));
+    see(sys({ subtype: "task_started", task_id: "w1", description: "watch", is_backgrounded: true, ambient: true }));
+    see(res);
+    assert.equal(see(idleM), true);
+  });
+
+  test("background_tasks_changed replaces the set", () => {
+    const see = sessionDone();
+    see(sys({ subtype: "task_started", task_id: "b1", description: "x", is_backgrounded: true }));
+    see(sys({ subtype: "background_tasks_changed", tasks: [] }));
+    see(res);
+    assert.equal(see(idleM), true);
+    see(sys({ subtype: "background_tasks_changed", tasks: [{ task_id: "b2", description: "y" }] }));
+    assert.equal(see(idleM), false);
+  });
 });

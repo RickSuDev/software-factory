@@ -1,31 +1,37 @@
 // The poller (plan Task 8): one pass over a backlog source and the PRs of the items it holds.
+import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
-import { parseRepoConfig } from "../config/repo-config.ts";
+import { mergeCheckName, parseRepoConfig } from "../config/repo-config.ts";
+import { githubFailed } from "../adapters/github/errors.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
-import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, olderCiFailedQuestion, pendingCiAnswer, pendingCiShaOf } from "../core/questions.ts";
+import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion, pendingCiAnswer, pendingCiShaOf } from "../core/questions.ts";
 import type { ItemEvent, ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
+import { filedAsIs } from "../scheduler/main-break.ts";
 import { itemTextHash, splitUnanswered, type SplitDeps } from "../gate/split.ts";
 import { splitDoneComment, splitDoneKey, type DoneChild } from "../gate/split-done.ts";
 import { parentFinal } from "../core/final-stage.ts";
 import { closedChildren, filedChildren, keepSplit, keepSplitChildren, keptSplit, keptSplits, splitChildren } from "../store/splits.ts";
 import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file-split.ts";
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
+import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { rerunNotShown } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
-import { headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
+import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
+import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
 import { isRulesFile, parseRuleChanges, ruleChangesHash, RULES_REF } from "../gate/rule-changes.ts";
 import { approvedRulesHash, ruleChangesChecked } from "../store/rule-changes.ts";
 import { acceptanceUnfinished, keepRewrite, rewriteAsked, withdrawRewrites } from "../store/rewrites.ts";
+import { squashMessage } from "../core/skip-ci.ts";
 
 export const POLL_INTERVAL_MS = 300_000;
 
@@ -62,6 +68,11 @@ export type PollDeps = {
    * its deadline has passed (PBI 394). Unset, it's the real clock.
    */
   clock?: Clock;
+  /**
+   * #826: the rate-limit tracker and the installation this board's GitHub calls go to. While the tracker holds the
+   * installation's background reads back, the poll sends GitHub nothing and changes no item. Unset, nothing holds it.
+   */
+  rateLimits?: RateLimitScope;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */
@@ -73,6 +84,8 @@ type Row = {
   run_id: string | null; branch: string | null; pr_number: number | null; reviews_seen_at: Date | null; run_repo_url: string | null;
   /** The issue's repo as the item stores it, `owner/name`. */
   repo: string | null;
+  /** PBI 583: whether a board miss is recorded for the item, or it waits off the board. */
+  missed: boolean;
 };
 
 type Readiness = {
@@ -179,6 +192,7 @@ function childClosedAs(adapter: BacklogAdapter, parentRepo: string | null): ((ch
 async function items(pool: pg.Pool, sourceId: string, states: ItemState[]): Promise<Row[]> {
   const r = await pool.query<Row>(
     `select i.id, i.external_id, i.state, i.held, i.criteria_hash, i.readiness_policy_sha, i.readiness_item_hash, i.repo,
+            (i.board_missed_at is not null or i.off_board_from is not null) as missed,
             r.id as run_id, r.branch, r.pr_number, r.reviews_seen_at, rp.url as run_repo_url
      from item i
      left join lateral (select * from run where item_id = i.id and ended_at is null order by started_at desc limit 1) r on true
@@ -212,6 +226,7 @@ async function closeOpenPr(host: RepoHost, repo: string | null, row: Row, why: s
   if (!repo || !row.pr_number) return;
   if (!(await host.prState(repo, row.pr_number, [])).open) return;
   await host.closePr(repo, row.pr_number, `${why} The factory closed this PR and keeps the branch \`${row.branch}\`.`);
+  await dropMergeCheckBranch(host, repo, row.pr_number, "closed");
 }
 
 /** Reads every readiness input for one repo at its default branch head, once per poll. */
@@ -314,6 +329,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   if (!src) throw new Error(`no backlog source ${sourceId}`);
   board.name = src.url;
   if (src.paused) return { seen: 0, cursor: src.cursor ?? "" };
+  // #826: an installation near or at its rate limit gets nothing from this poll until the tracker lets it go, and no
+  // item changes meanwhile. The tracker logs the hold once.
+  // The owner's board token, when the board's reads go on it, is held back by its own budget as well.
+  if (deps.rateLimits) {
+    const { limits, installation, board: token } = deps.rateLimits;
+    await limits.refresh();
+    if (limits.backgroundHold(installation) || (token && limits.backgroundHold(token))) return { seen: 0, cursor: src.cursor ?? "" };
+  }
   // The same field Task 7's adapter lists by, so the two can't disagree about which items are in.
   const label = src.label ?? "factory";
   const eligible = (fi: FactoryItem | null): boolean => fi !== null && !fi.closed && fi.labels.includes(label);
@@ -402,6 +425,20 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     }
   };
 
+  // PBI 583: the board read left the item out while its issue is open and labelled. The first such poll records a miss;
+  // the next moves the item to NeedsInput, asking the owner on the issue and on Floor whether to withdraw it. The
+  // comment goes first and is keyed on the miss, so a move that then fails asks no second question on the next poll.
+  // An item that waits off the board with its question answered, and no open one, is asked again, keyed on the answer.
+  const offBoardMiss = async (row: Row): Promise<void> => {
+    const miss = await recordMiss(pool, row.id, deps.clock?.now() ?? new Date());
+    if (miss.kind !== "again" && miss.kind !== "reask") return;
+    const question = offBoardQuestion(label);
+    const key = miss.kind === "again" ? `off-board:${miss.at.getTime()}` : `off-board-again:${miss.answered}`;
+    await adapter.comment(row.external_id, question, key, row.repo ?? repoFromUrl(row.run_repo_url));
+    if (miss.kind === "again") await moveOffBoard(pool, row.id, question, system);
+    else await askAgain(pool, row.id, question);
+  };
+
   w.step("moving split parents out of Abandoned");
   // 0. A parent split before PBI 225 lost its label once its split was filed, and a poll withdrew it from NotReady to
   //    Abandoned. One whose kept split's children are all among its sub-issues, found by their split markers, moves to
@@ -444,9 +481,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    address on a review, a conflict or CI failing on its PR's head (PBI 235), and only reviews by allowlisted users
   //    count (Run contract 10). A NeedsInput item that waits on "no trusted review text to address" goes back too, once
   //    the factory answers it (PBI 305). An item waiting in FeatureChangeRequest has its PR's merge or close noticed too
-  //    (PBI 364).
+  //    (PBI 364), and so has a Queued item whose run has a PR, one the scheduler passes over at address or pr-review
+  //    since its PR merged or closed (#596). Nothing else about a Queued item's PR moves it.
   const trusted = (await pool.query<{ github_login: string }>(`select github_login from "user" where github_login is not null`)).rows.map((u) => u.github_login);
-  await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
+  await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     const repo = fi?.repo ?? repoFromUrl(row.run_repo_url);
     if (!repo || !row.pr_number) return;
@@ -456,12 +494,14 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     let failed: HeadCiFailure | null = null;
     if (pr.merged) {
       // A merge the factory asked for whose answer it never got is still logged as the factory's (PBI 181).
-      await move(pool, row.id, "merged", async (c) => {
+      await move(pool, row.id, row.state === "Queued" ? "merged_while_queued" : "merged", async (c) => {
         await c.query("update run set merge_sha = $2 where id = $1", [row.run_id, pr.mergeSha]);
         await logAttemptedMerge(c, row.id, row.pr_number!, pr.mergeSha, system);
       });
+      await dropMergeCheckBranch(repoHost, repo, row.pr_number, "merged");
     } else if (!pr.open) {
       await move(pool, row.id, "withdrawn");
+      await dropMergeCheckBranch(repoHost, repo, row.pr_number, "closed");
     } else if (row.state === "NeedsInput" && !row.held && ((await requeueForAddress(pool, row, pr)) || (await requeueForGreen(pool, row)))) {
       // The factory answered the item's "no trusted review text to address" question, and the scheduler claims it
       // again at address (PBI 305). Or it answered an older "Address failed" question naming only CI failures, and the
@@ -476,19 +516,21 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
         await move(pool, row.id, "changes_requested", (c) => c.query("update run set next_stage = 'address' where id = $1", [row.run_id]), cause ? { cause } : undefined);
       }
     } else if (row.state === "InReview" && (failed = await headCiFailure(
-      repoHost, repo, row.pr_number, { head: pr.headSha }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
+      repoHost, repo, row.pr_number, { head: pr.headSha, fixesBreak: await fixesStandingBreak(pool, row.id) }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
     ))) {
       // CI failed on the PR's head, so the item goes back to address with the failure detail as its findings (PBI 235).
       // A failure on an older commit of the PR never counts, so a person's push that CI hasn't judged yet waits.
       // The failed checks are re-run once first, and only a check still red after its re-run sends the item back (PBI 233).
       // A re-run GitHub never showed by the deadline sends it back too, and the log names the checks (PBI 394).
+      // A standing break's bug item goes back even for tests main's head fails too, since its PR is meant to fix them
+      // (PBI 618). Any other item stays In review on such a failure, and the failing check holds the merge.
       await sendBackForCi(pool, { itemId: row.id, runId: row.run_id!, externalId: row.external_id }, failed, system);
     } else if ((row.state === "InReview" || row.state === "NeedsInput") && !row.held && eligible(fi) && (row.criteria_hash === null || row.criteria_hash === criteriaHash(fi!.acceptanceCriteria))
       && !(await rulesEdited(pool, row.id, fi!))) {
       // An item withdrawn from the board, or whose criteria or rules section changed, is left for step 3 to close its
       // PR (PBI 181, PBI 395). A
       // NeedsInput item's PR merges under the same rules as an InReview one's (PBI 262).
-      await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted);
+      await mergeIfReady(pool, repoHost, repo, row.pr_number, row, trusted, deps.clock);
       return;
     }
     // Any other way, the poller didn't weigh the PR for a merge, so it isn't passing it over for a failed Definition of
@@ -505,7 +547,10 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   await each(await items(pool, sourceId, [...GATING, ...ACTIVE]), (row) => `checking item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     if (leftOut(row.external_id)) {
-      if (!(await withdrawnIssue(row))) return;
+      if (!(await withdrawnIssue(row))) {
+        await offBoardMiss(row);
+        return;
+      }
       await closeOpenPr(repoHost, row.repo ?? repoFromUrl(row.run_repo_url), row, "This PR's item was withdrawn from the backlog.");
       await move(pool, row.id, "withdrawn");
       return;
@@ -515,6 +560,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
       await move(pool, row.id, "withdrawn");
       return;
     }
+    // PBI 583: a read that holds the item clears its recorded miss, and sends one waiting off the board back to work.
+    if (row.missed) await heldAgain(pool, row.id, system);
     if (!fi || GATING.includes(row.state)) return;
     const hash = criteriaHash(fi.acceptanceCriteria);
     if (row.criteria_hash !== null && row.criteria_hash !== hash) {
@@ -608,7 +655,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     const r = await readinessOf(fi);
     const out = await gate(fi, {
       readinessSha: r.sha, dor: r.dor, dodExists: r.dodExists, configValid: r.configValid, configError: r.configError, repoKnown: r.repoKnown, judge, adapter, policyErrors: r.policyErrors, split,
-      missingPermissions: r.missingPermissions,
+      missingPermissions: r.missingPermissions, filedForRedMain: await filedForRedMain(pool, sourceId, fi),
       ...(factoryRules ? { factoryRules } : {}), ruleApproval: await approvedRulesHash(pool, row.id),
       // Every judge call's spend, a failed one's included, so the items the gate turns away count too (PBI 132).
       recordCheck: (_fi, check) => recordReadinessCheck(pool, row.id, check),
@@ -684,6 +731,19 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // What short reads missed is listed, so the next poll lists from its cursor alone again.
   if (caughtUp !== undefined) await pool.query("update backlog_source set short_cursor = null, full_count = $2 where id = $1", [sourceId, caughtUp]);
   return { seen: listed.items.length, cursor: listed.cursor };
+}
+
+/**
+ * #1185: whether the factory filed `fi` as the bug item of a break on main, on this board, and its body is still the one
+ * it filed. An issue a person filed with the same body isn't a break's bug item, so it never holds.
+ */
+async function filedForRedMain(pool: pg.Pool, sourceId: string, fi: FactoryItem): Promise<boolean> {
+  const r = await pool.query<{ bug_body: string }>(
+    `select b.bug_body from main_break b join item charged on charged.id = b.item_id
+     where b.bug_external_id = $1 and charged.source_id = $2 and b.bug_body is not null`,
+    [fi.externalId, sourceId],
+  );
+  return r.rows.some((row) => filedAsIs(row.bug_body, fi.body));
 }
 
 /** The kind of the event that logs a re-queue after CI passed on the base (PBI 260). */
@@ -927,7 +987,7 @@ async function requeueForGreen(pool: pg.Pool, row: Row): Promise<boolean> {
  * unanswered with a note naming the merge, and `factory_merged` says the item waited in NeedsInput and names the
  * question (PBI 262).
  */
-async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, trusted: string[]): Promise<void> {
+async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, trusted: string[], clock?: Clock): Promise<void> {
   // Only an allowlisted user's approval counts, as with requested changes (Run contract 10): a stranger's never merges.
   const keys = new Set(trusted.map(loginKey));
   const read = await host.mergeView(repo, prNumber);
@@ -936,7 +996,20 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
   // and the approvals say. A head no check ran at doesn't lift a hold: the run's newest check decides until one does. The run records it for Floor's Waiting on you row, and the item stays where it is.
   if (row.run_id && !view.headSha) await clearMergeWithheld(pool, row.run_id);
   if (row.run_id && view.headSha && !(await withholdForFailedDod(pool, row.run_id, prNumber, view.headSha))) return;
-  if (mergeBlocker(view) !== null) return;
+  // #1073: GitHub works out a PR's merge state lazily after a push, so a PR that meets every other condition while its
+  // state is still `unknown` has its merge check started, and merges on a later poll that reads it clean.
+  const blocker = mergeBlocker(view);
+  const settling = view.mergeState === "unknown" && mergeBlocker({ ...view, mergeState: "clean" }) === null;
+  if (blocker !== null && !settling) return;
+  const checked = await mergeChecked(pool, host, repo, prNumber, row, view.headSha, blocker === null, clock);
+  if (!checked.merge) return;
+  if (blocker !== null) return;
+  // #1132: a skip-CI marker in the PR's title or a commit's message would stop CI on main's squash commit, so the
+  // factory then sends that commit's subject and body itself, with no marker. The commits are read only once a merge is
+  // about to go ahead, so a poll of a PR that isn't ready costs no extra request. They're read before the attempt is
+  // logged and outside the row lock, so a failed read leaves no open attempt and holds no lock, and the next poll
+  // tries again.
+  const message = squashMessage(view.title ?? "", prNumber, await host.prCommitMessages(repo, prNumber));
   const mayMerge = async (c: pg.PoolClient) => {
     const cur = (await c.query<{ state: ItemState; held: boolean }>("select state, held from item where id = $1 for update", [row.id])).rows[0];
     return !!cur && cur.state === row.state && !cur.held;
@@ -951,17 +1024,18 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
     return true;
   });
   if (!attempted) return;
-  await withTx(pool, async (c) => {
+  const merged = await withTx(pool, async (c) => {
     // A Hold or another move that landed since the attempt was logged stops the merge. The attempt is closed, so a
     // person's later merge of the PR isn't logged as the factory's.
     if (!(await mayMerge(c))) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: "the item was held or moved before the merge" } });
-      return;
+      return false;
     }
-    const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha });
+    if (message) console.log(`poller: merging PR #${prNumber} with a squash commit message of its own, since its title or a commit's message holds a skip-CI marker`);
+    const res = await host.mergePr(repo, prNumber, { method: "squash", headSha: view.headSha, ...(message ?? {}) });
     if (!res.merged) {
       await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merge_refused", payload: { repo, prNumber, reason: res.reason } });
-      return;
+      return false;
     }
     // The question a NeedsInput item waited on, which the move to Accepted closes unanswered (PBI 194).
     const question = row.state === "NeedsInput" ? await openQuestion(c, row.id) : null;
@@ -972,7 +1046,46 @@ async function mergeIfReady(pool: pg.Pool, host: RepoHost, repo: string, prNumbe
     }
     const waiting = row.state === "NeedsInput" ? { waitingIn: row.state, question: question?.body ?? null } : {};
     await appendEvent(c, { ...system, itemId: row.id, kind: "factory_merged", payload: { repo, prNumber, mergeSha: res.sha, approvers: view.approvedBy, ...waiting } });
+    return true;
   });
+  // #1073: the merge check branch whose pass let the PR merge goes once GitHub merged it, and not before, so a refused
+  // merge keeps the pass. A failure to delete it leaves it for a later check of this PR number to replace.
+  if (merged && checked.branch) {
+    await host.deleteBranch?.(repo, checked.branch).catch((e: unknown) => console.error(`deleting ${checked.branch} in ${repo} after PR #${prNumber} merged failed:`, e));
+  }
+}
+
+/**
+ * #1073: whether the merge check lets the PR merge now. With no `merge_check` in the repo's config at the base's tip,
+ * or a head that holds that tip, it does, as before. Otherwise the check runs on GitHub's merge of the head into the
+ * tip (src/watcher/merge-check.ts), and the PR merges once it passes there. A check that failed twice sends an InReview
+ * item back to Queued at green with the failure as Green's finding. A NeedsInput item stays where it is. `branch` names
+ * the merge check branch whose pass lets the PR merge, for the caller to delete once GitHub merged the PR.
+ */
+async function mergeChecked(
+  pool: pg.Pool, host: RepoHost, repo: string, prNumber: number, row: Row, headSha: string | null, ready: boolean, clock?: Clock,
+): Promise<{ merge: boolean; branch?: string }> {
+  const yes = { merge: true };
+  if (!headSha) return yes;
+  // GitHub failing to answer throws, and the next poll asks again. A base the host can't name has no config to read.
+  const baseSha = await host.defaultBranchSha(repo).catch((e: unknown) => {
+    if (githubFailed(e)) throw e;
+    return null;
+  });
+  if (!baseSha) return yes;
+  const check = mergeCheckName(await host.readFile(repo, baseSha, ".factory/config.yml"));
+  if (!check) return yes;
+  const ledger = row.run_id ? rerunLedger(pool, row.run_id) : undefined;
+  const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready }, ledger, clock);
+  if (v.kind === "merge") return { merge: true, ...(v.branch ? { branch: v.branch } : {}) };
+  // Only an InReview item goes back to Queued on a failure, and its branch goes once the send-back is stored, or once
+  // another path moved the item first. Until then the failed merge's branch stays, as it does for any other item, such
+  // as a NeedsInput one, so a later poll reads that result again and GitHub makes no new merge for CI to run on (#1249).
+  if (v.kind === "failed" && row.state === "InReview" && row.run_id) {
+    await sendBackForMergeCheck(pool, { itemId: row.id, runId: row.run_id, externalId: row.external_id, prNumber }, v.failure, system);
+    await dropMergeCheckBranch(host, repo, prNumber, "was sent back for its merge check");
+  }
+  return { merge: false };
 }
 
 /**

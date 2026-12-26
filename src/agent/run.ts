@@ -1,8 +1,10 @@
 // The only module that imports the Agent SDK (plan Task 11). Every model call goes through runAgent.
-import { query, type AgentDefinition, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { readFileSync } from "node:fs";
+import { createSdkMcpServer, query, tool, type AgentDefinition, type Options, type SDKMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { spawn, type ChildProcess } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parse } from "yaml";
+import { z } from "zod";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
 import { exitCodeOf } from "../core/failure-reason.ts";
 import { fenced } from "../core/fence.ts";
@@ -10,6 +12,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
+import { BACKGROUND_OUTPUT_TOOL, MAX_READ_CHARS, type BackgroundRead } from "../cell/background-runs.ts";
 import { pipefailed, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
@@ -30,6 +33,17 @@ export type AgentResult = {
    * adds the result of each call it resumed the session after. Left out when the session gave one result.
    */
   earlierResults?: string[];
+  /**
+   * #1173: the command of each background task the agent left running that the cell stopped once the interrupted call's
+   * turn had ended, so the call returned without waiting on it. Absent when it stopped none.
+   */
+  stoppedTasks?: string[];
+  /**
+   * #1247: the command of each background command the cell stopped BACKGROUND_WAIT_MS after the agent's turn ended
+   * when the call then ended the agent's process, as when a stop failed or didn't settle, so the agent may not have
+   * heard of it. The cell tells it with BACKGROUND_STOPPED as it resumes the session. Absent when there is none.
+   */
+  backgroundStopped?: string[];
 };
 
 /** PBI 545: one tool call the agent was denied, by its tool and the input it gave. */
@@ -54,15 +68,51 @@ export type AgentArgs = {
    * PBI 437: the cell's hand on each test run the call starts in the background, by its command, so the cell runs it
    * within `command_timeout_minutes` and, once it has ended, the stage goes on within 5 minutes with its result, however
    * the call waits on the run's log. `cwd` is the agent's working directory when it started the run. A call given none
-   * runs its test runs itself.
+   * runs its test runs itself. PBI 636: it gives back the run's id, by which the call can ask to read the run's output.
    */
-  backgroundRun?: (command: string, cwd?: string) => void;
+  backgroundRun?: (command: string, cwd?: string) => string | void;
+  /**
+   * PBI 636: answers the call's request to read the output of a background run, by the id `backgroundRun` gave back
+   * for it: the output so far while the run goes on, and all of it with how the run ended once it has ended. A run that
+   * another attempt or another cell started is denied, and the attempt's transcript names the request and its command.
+   */
+  readBackground?: (id: string, offset?: number) => BackgroundRead | Promise<BackgroundRead>;
   /**
    * PBI 437: when it aborts, the call is interrupted, not aborted: its turn stops and it still ends with its result
    * message, so its cost and tokens are counted. `signal` stays the hard stop.
    */
   interrupt?: AbortSignal;
+  /**
+   * #1247: the clock a call waits on once its agent's turn has ended while a background command it started still runs,
+   * so the cell stops a command still running BACKGROUND_WAIT_MS after the turn ended. setTimeout's when absent.
+   */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * #1247: told every WAIT_BEAT_MS of `sleep`'s clock while the call waits on a tool call it made, or on a background
+   * command once its agent's turn has ended, and as that wait starts, so the cell reports the attempt's progress.
+   */
+  onWaiting?: () => void;
 };
+
+/** #1247: how long a call whose agent's turn has ended waits on a background command before the cell stops it. */
+export const BACKGROUND_WAIT_MS = 30 * 60_000;
+
+/** #1247: how often a waiting call tells `onWaiting`. */
+export const WAIT_BEAT_MS = 60_000;
+
+/**
+ * #1247: what the agent hears, as its next message in the same session, when the cell has stopped the background
+ * commands still running BACKGROUND_WAIT_MS after its turn ended.
+ */
+export const BACKGROUND_STOPPED = (commands: string[]): string => {
+  const named = commands.map((c) => `\`${c}\``);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0] ?? "";
+  const one = commands.length === 1;
+  return `The cell stopped the background ${one ? "command" : "commands"} ${list}, ${one ? "which was" : "which were"} still running ${BACKGROUND_WAIT_MS / 60_000} minutes after your turn ended. Your stage goes on in this session: carry on with it. Start ${one ? "the command" : "one"} again only if your stage still needs it, and don't wait on a command that never ends, such as \`tail -f\`.`;
+};
+
+/** #1247's live evidence: the worker prints it as it starts, since a command that outlives the wait is rare. */
+export const BACKGROUND_WAIT_LINE = `worker: an agent call whose turn has ended waits on the background commands its agent started, reporting progress, and the cell stops one still running ${BACKGROUND_WAIT_MS / 60_000} minutes after the turn ended (#1247)`;
 
 const WEB_TOOLS = ["WebSearch", "WebFetch"] as const;
 
@@ -205,16 +255,34 @@ export function shellBackgroundedTestRun(input: unknown): string | null {
   return backgrounds(i.command) && isTestRun(i.command) ? i.command : null;
 }
 
-/** What the agent hears in place of its background test run's output: the cell runs it, and says how it ended. */
-export const BACKGROUND_RUN_TAKEN = (command: string) =>
-  `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.`;
+/**
+ * What the agent hears in place of its background test run's output: the cell runs it, and says how it ended. PBI 636:
+ * with the run's `id`, it names the tool that reads the run's output, so far or whole once it has ended.
+ */
+export const BACKGROUND_RUN_TAKEN = (command: string, id?: string) =>
+  `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.${id ? ` To read its output yourself, call the \`${BACKGROUND_OUTPUT_TOOL}\` tool with the run's id, \`${id}\`: you get how it stands first, still running or its exit code, then the end of its output, up to ${MAX_READ_CHARS.toLocaleString("en-US")} characters; pass \`offset\` to read from a given character, such as the start, or only what it printed since your last read.` : ""}`;
+
+/**
+ * PBI 636: the tool a cell's agent reads a background run's output with, by the id the cell gave it for the run. A
+ * request the cell denies comes back as an error result holding the cell's reason.
+ */
+export function backgroundOutputTool(read: (id: string, offset?: number) => BackgroundRead | Promise<BackgroundRead>) {
+  return tool("background_output",
+    `Reads the output of a test run the cell started for you in the background, by the run id the cell gave you when it took the run. The answer says first whether the run is still going or how it ended, with its exit code, then gives up to ${MAX_READ_CHARS.toLocaleString("en-US")} characters of its stdout and stderr: the end of the output, or the part from \`offset\` on when you pass one.`,
+    { id: z.string().describe("The run id the cell gave you, such as bg-1"),
+      offset: z.number().int().min(0).optional().describe("The character of the output to start from: 0 for the start, or the offset the last answer named to get only what is new. Leave it out for the end of the output.") },
+    async ({ id, offset }) => {
+      const r = await read(id, offset);
+      return { content: [{ type: "text" as const, text: r.text }], ...(r.denied ? { isError: true } : {}) };
+    }, { annotations: { readOnlyHint: true }, alwaysLoad: true });
+}
 
 /** What the agent hears when it sends a test run to the background in its own shell: start it with `run_in_background`. */
 export const SHELL_BACKGROUND_REFUSED = (command: string) =>
   `\`${command}\` didn't run: it sends a test run to the background with \`&\` or \`nohup\`, where nothing bounds a wait on it. To run it in the background, call Bash again with \`run_in_background: true\` and the command without the \`&\` or \`nohup\`: the cell then runs it within the repo's \`command_timeout_minutes\` and tells you its exit status and the last lines of its output once it has ended. Or run it in the foreground.`;
 
 /** PBI 437: a PreToolUse hook that hands each background test run the call starts to `backgroundRun`, in its place. */
-function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => void): Options["hooks"] {
+function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => string | void): Options["hooks"] {
   return { PreToolUse: [{ matcher: "Bash", hooks: [async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const refused = shellBackgroundedTestRun(input.tool_input);
@@ -229,8 +297,8 @@ function backgroundRunHooks(backgroundRun: (command: string, cwd?: string) => vo
       return {};
     }
     // The agent's Bash keeps its working directory between calls, so the run starts where the agent is.
-    backgroundRun(command, input.cwd);
-    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command) } };
+    const id = backgroundRun(command, input.cwd);
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: BACKGROUND_RUN_TAKEN(command, id || undefined) } };
   }] }] };
 }
 
@@ -267,6 +335,18 @@ function factoryAgent(name: string | undefined): Record<string, AgentDefinition>
   return Object.hasOwn(factoryAgents, name) ? { [name]: factoryAgents[name] } : undefined;
 }
 
+/**
+ * PBI 636: the named agent's definition with the background_output tool added to its `tools`, when the call can read
+ * its background runs and the definition limits its tools. Claude Code holds the main conversation to a named agent's
+ * tools, so without this the self-reviewer, addresser and PR reviewer would be told to call a tool they lack. A copy,
+ * since factoryAgent caches the definitions.
+ */
+function withBackgroundOutput(agents: Record<string, AgentDefinition> | undefined, reads: boolean): Record<string, AgentDefinition> | undefined {
+  if (!agents || !reads) return agents;
+  return Object.fromEntries(Object.entries(agents).map(([n, d]) =>
+    [n, d.tools && !d.tools.includes(BACKGROUND_OUTPUT_TOOL) ? { ...d, tools: [...d.tools, BACKGROUND_OUTPUT_TOOL] } : d]));
+}
+
 export function agentOptions(a: AgentArgs): Options {
   const abortController = new AbortController();
   if (a.signal.aborted) abortController.abort(a.signal.reason);
@@ -281,10 +361,14 @@ export function agentOptions(a: AgentArgs): Options {
   // Safe only because a cell is a throwaway container holding a one-repo token. No sandbox: bubblewrap can't
   // start under Docker Desktop, so the egress proxy enforces the allowlist locally. Azure's probe is Task 19 Step 9.
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
-  const agents = factoryAgent(a.agent);
+  const agents = withBackgroundOutput(factoryAgent(a.agent), a.readBackground !== undefined);
+  // #842: the CLI's `idle`, which tells runAgent when a cell's session is done, reaches the caller only with this set.
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
+    env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },
     disallowedTools: WEB_TOOLS.filter((t) => !a.webTools?.includes(t)), ...(agents ? { agents } : {}),
-    ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}) };
+    ...(a.backgroundRun ? { hooks: backgroundRunHooks(a.backgroundRun) } : {}),
+    // PBI 636: the tool that reads the call's background runs, in process, so its answers come from the cell's record.
+    ...(a.readBackground ? { mcpServers: { factory: createSdkMcpServer({ name: "factory", tools: [backgroundOutputTool(a.readBackground)] }) } } : {}) };
 }
 
 /** Folds a call's messages into its result. `onMessage` hears each one's transcript line as it arrives (PBI 209). */
@@ -357,23 +441,521 @@ export async function foldMessages(msgs: AsyncIterable<SDKMessage>, onMessage?: 
   return r;
 }
 
-/** The SDK's `query`, which sends the call to the model. Tests pass one that records each request instead (PBI 319). */
-export type Send = (q: { prompt: string; options: Options }) => AsyncIterable<SDKMessage>;
+/**
+ * The SDK's `query`, which sends the call to the model. Tests pass one that records each request instead (PBI 319).
+ * #842: a cell's call passes its brief as an async iterable that stays open while the session runs.
+ */
+export type Send = (q: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncIterable<SDKMessage>;
+
+/** #842: the worker prints this once as it starts, the live evidence that a cell session's later turns reach the cell. */
+export const SESSION_INPUT_LINE = "worker: a cell's agent session keeps its input open until no background task is left, so a later turn's tool calls reach the cell's PreToolUse hook (#842)";
+
+/**
+ * #842: a cell session's input. The SDK closes a string prompt's input at the first result, and a tool call in a later
+ * turn, such as one a background task's notification starts, then never reaches the cell's PreToolUse hook: Claude Code
+ * cancels it as if a user declined it. So the brief goes as the one message of an iterable that stays open until
+ * `close`, which runAgent calls once the session is done: when the CLI reports `idle` after a result with no background
+ * task left, once an interrupted call has stopped the tasks its agent left (#1173), or when the session ends.
+ */
+export function openInput(prompt: string): { input: AsyncIterable<SDKUserMessage>; close: () => void; send: (text: string) => boolean } {
+  const queue: SDKUserMessage[] = [{ type: "user", message: { role: "user", content: prompt }, parent_tool_use_id: null }];
+  let closed = false;
+  let wake = () => {};
+  const input = (async function* (): AsyncGenerator<SDKUserMessage> {
+    for (;;) {
+      if (closed) return;
+      const m = queue.shift();
+      if (m) { yield m; continue; }
+      await new Promise<void>((res) => { wake = res; });
+    }
+  })();
+  return {
+    input,
+    close: () => { closed = true; wake(); },
+    // #1247: a message the cell sends into the session, which reaches the agent as its next turn's prompt.
+    send: (text) => {
+      if (closed) return false;
+      queue.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null });
+      wake();
+      return true;
+    },
+  };
+}
+
+/**
+ * #842: tells, as a session's messages pass, when the session is done: the CLI reports `idle` after a result, with no
+ * background task of the session still running. `idle` and not the result, since a task that ends while the agent
+ * writes its last message leaves the set before that result while its notification is still queued to start another
+ * turn, and the CLI doesn't report `idle` while a turn is queued: the SDK's types call it the authoritative turn-over
+ * signal. The CLI sends `session_state_changed` to the SDK's caller only with CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS
+ * set, which agentOptions does for a cell. A background task runs from its task_started, or the task_updated that moves
+ * it to the background, to its task_notification or end; background_tasks_changed, when it comes, replaces the set. An
+ * ambient task isn't activity and never holds the session open: the set leaves it out, and it joins the set before its
+ * task_started, so task_started must leave it out too.
+ */
+export function sessionDone(): (m: SDKMessage) => boolean {
+  const running = new Set<string>();
+  let resulted = false;
+  return (m: SDKMessage): boolean => {
+    if (m.type === "result") { resulted = true; return false; }
+    if (m.type !== "system") return false;
+    if (m.subtype === "session_state_changed") return m.state === "idle" && resulted && running.size === 0;
+    if (m.subtype === "task_started") { if (m.is_backgrounded === true && !m.ambient) running.add(m.task_id); }
+    else if (m.subtype === "task_updated") {
+      if (m.patch.status && ["completed", "failed", "killed"].includes(m.patch.status)) running.delete(m.task_id);
+      else if (m.patch.is_backgrounded === true) running.add(m.task_id);
+    } else if (m.subtype === "task_notification") running.delete(m.task_id);
+    else if (m.subtype === "background_tasks_changed") {
+      running.clear();
+      for (const t of m.tasks) if (!t.ambient) running.add(t.task_id);
+    }
+    return false;
+  };
+}
+
+/** The messages of a session, telling `done` of each before they are folded, and calling `close` when the session ends. */
+async function* watched(msgs: AsyncIterable<SDKMessage>, done: (m: SDKMessage) => void, close: () => void): AsyncGenerator<SDKMessage> {
+  try {
+    for await (const m of msgs) { done(m); yield m; }
+  } finally { close(); }
+}
+
+/**
+ * #1173: how long an interrupted call waits on each step before it ends its agent's process. The pinned SDK drops a
+ * control request, an interrupt or a stop_task, without an error once it has closed the CLI's stdin, as it does after a
+ * result once the CLI reports `idle`, so no step may wait on an answer without a limit.
+ */
+export type InterruptLimits = {
+  /** From the interrupt to the end of the agent's turn, its result message. */
+  turnMs: number;
+  /** For the stop_task requests to settle, and again for the stopped tasks' notifications to come. */
+  stopMs: number;
+  /** For the process and all it started to exit once the query is closed, before they get SIGTERM. */
+  closeMs: number;
+  /** For them to exit after SIGTERM, before they get SIGKILL, and again after SIGKILL. */
+  termMs: number;
+};
+
+export const INTERRUPT_LIMITS: InterruptLimits = { turnMs: 20_000, stopMs: 5_000, closeMs: 3_000, termMs: 5_000 };
+
+/**
+ * #1173: the Claude Code process a call spawned, in a process group of its own, the tail of what it wrote to stderr, and
+ * the `CALL_MARK` value in its environment, which every command it starts inherits.
+ */
+type Spawned = { child?: ChildProcess; stderrTail: string; mark: string };
+/**
+ * Claude Code spawns each Bash command `detached`, at the head of a process group of its own, so signalling the CLI's
+ * group misses it. The command still inherits the CLI's environment, so this variable finds it.
+ */
+const CALL_MARK = "SOFTWARE_FACTORY_CALL";
+const STDERR_TAIL = 2000;
+const GROUPS = process.platform !== "win32";
+
+/**
+ * #1173: spawns Claude Code as the SDK does, but at the head of a process group of its own, and with `CALL_MARK` in its
+ * environment, so the cell can end it, every process in its group, and on Linux every command it started in a group of
+ * its own, and wait until they've all exited. The SDK can't read the stderr of a process it didn't spawn, so its tail is
+ * kept here.
+ */
+function spawnInOwnGroup(into: Spawned): NonNullable<Options["spawnClaudeCodeProcess"]> {
+  return ({ command, args, cwd, env, signal }) => {
+    const child = spawn(command, args, { cwd, env: { ...env, [CALL_MARK]: into.mark }, signal, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: GROUPS });
+    child.stderr!.setEncoding("utf8");
+    child.stderr!.on("data", (d: string) => { into.stderrTail = (into.stderrTail + d).slice(-STDERR_TAIL); });
+    child.on("error", () => {});
+    into.child = child;
+    return child;
+  };
+}
+
+/** Whether the process, and with process groups everything it started, has exited. */
+function gone(child: ChildProcess): boolean {
+  if (!GROUPS || child.pid === undefined) return child.exitCode !== null || child.signalCode !== null;
+  try {
+    process.kill(-child.pid, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+async function goneWithin(child: ChildProcess, ms: number): Promise<boolean> {
+  const by = Date.now() + ms;
+  while (!gone(child)) {
+    if (Date.now() >= by) return false;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  return true;
+}
+
+/**
+ * The pids of the processes whose environment holds `CALL_MARK=mark`, read from `/proc`. Empty where there is no
+ * `/proc`, and a process whose environment can't be read, such as another user's, is passed over.
+ */
+function marked(mark: string): number[] {
+  let pids: string[];
+  try {
+    pids = readdirSync("/proc").filter((d) => /^\d+$/.test(d));
+  } catch {
+    return [];
+  }
+  const want = `${CALL_MARK}=${mark}`;
+  return pids.flatMap((d) => {
+    try {
+      return readFileSync(`/proc/${d}/environ`, "utf8").split("\0").includes(want) ? [Number(d)] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+async function markedGoneWithin(mark: string, ms: number): Promise<boolean> {
+  const by = Date.now() + ms;
+  while (marked(mark).length) {
+    if (Date.now() >= by) return false;
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  return true;
+}
+
+/** Signals each marked process, and the group it leads, if it leads one. */
+function signalMarked(mark: string, sig: NodeJS.Signals) {
+  for (const pid of marked(mark)) {
+    for (const target of GROUPS ? [-pid, pid] : [pid]) {
+      try { process.kill(target, sig); } catch { /* not a group leader, or already gone */ }
+    }
+  }
+}
+
+/** A process's command line, read from `/proc`, its arguments joined by spaces. Empty when it can't be read. */
+function commandLine(pid: number): string {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean).join(" ");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Ends the commands the agent's process started in groups of their own, which outlive it when it was killed before it
+ * could stop them, or which it never knew of, as one the agent sent to the background with `&`. It sends SIGTERM and
+ * then SIGKILL, and waits until they've exited. It returns the command line of each process it signalled.
+ */
+async function endMarked(mark: string, limits: InterruptLimits): Promise<string[]> {
+  const found = marked(mark);
+  if (!found.length) return [];
+  const commands = [...new Set(found.map(commandLine).filter(Boolean))];
+  signalMarked(mark, "SIGTERM");
+  if (await markedGoneWithin(mark, limits.termMs)) return commands;
+  signalMarked(mark, "SIGKILL");
+  if (!await markedGoneWithin(mark, limits.termMs)) console.error(`commands the agent started were still running after SIGKILL: ${marked(mark).join(", ")}`);
+  return commands;
+}
+
+function signalAll(child: ChildProcess, sig: NodeJS.Signals) {
+  try {
+    if (GROUPS && child.pid !== undefined) process.kill(-child.pid, sig);
+    else child.kill(sig);
+  } catch { /* already gone */ }
+}
+
+/**
+ * #1173: closes the query and waits until its process and every command it started have exited, with SIGTERM and then
+ * SIGKILL for those still running at each limit, so no stage's next call starts beside them in the checkout. Then it
+ * ends any command left in a group of its own, as when the process was killed before it could stop its commands, and
+ * returns the command line of each it ended so.
+ */
+async function endAgent(spawned: Spawned, close: (() => void) | undefined, limits: InterruptLimits): Promise<string[]> {
+  close?.();
+  const child = spawned.child;
+  if (!child) return [];
+  await endGroup(child, limits);
+  return endMarked(spawned.mark, limits);
+}
+
+/**
+ * Adds to `stopped` each command line `endMarked` ended that isn't already named, leaving out one that contains a command
+ * already named, such as the shell of a task whose stop failed.
+ */
+function nameEnded(stopped: string[], ended: string[]) {
+  const named = [...stopped];
+  for (const cmd of ended) if (!named.some((n) => cmd.includes(n)) && !stopped.includes(cmd)) stopped.push(cmd);
+}
+
+async function endGroup(child: ChildProcess, limits: InterruptLimits): Promise<void> {
+  if (await goneWithin(child, limits.closeMs)) return;
+  signalAll(child, "SIGTERM");
+  if (await goneWithin(child, limits.termMs)) return;
+  signalAll(child, "SIGKILL");
+  if (!await goneWithin(child, limits.termMs)) console.error(`the agent's process ${child.pid} was still running after SIGKILL`);
+}
 
 /**
  * Sends the call and folds its messages. Its transcript starts with the brief line (PBI 326), which onMessage hears
  * first, so a running attempt's transcript so far shows the brief too.
  */
-export async function runAgent(a: AgentArgs, send: Send = query): Promise<AgentResult> {
+export async function runAgent(a: AgentArgs, send: Send = query, limits: InterruptLimits = INTERRUPT_LIMITS): Promise<AgentResult> {
   assertNamed(a);
   const brief = briefLine(a.prompt);
   a.onMessage?.(brief);
-  const q = send({ prompt: a.prompt, options: agentOptions(a) }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
+  const spawned: Spawned = { stderrTail: "", mark: crypto.randomUUID() };
+  const options = agentOptions(a);
+  if (a.interrupt) options.spawnClaudeCodeProcess = spawnInOwnGroup(spawned);
+  // #842: a cell's session keeps its input open after its first result, so a later turn's tool calls reach the cell.
+  // The judge answers in one turn, so its brief stays a string.
+  const input = a.mode === "cell" ? openInput(a.prompt) : null;
+  const done = sessionDone();
+  const q = send({ prompt: input?.input ?? a.prompt, options }) as AsyncIterable<SDKMessage> & { interrupt?: () => Promise<unknown> };
   const interrupt = () => void q.interrupt?.().catch((e) => console.error("interrupting the call failed:", e));
   if (a.interrupt?.aborted) interrupt();
   else a.interrupt?.addEventListener("abort", interrupt, { once: true });
-  const r = await foldMessages(q, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
-  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model };
+  const out: Interrupted = { stopped: [], cutOff: false };
+  const ending = a.interrupt ? untilInterruptedTurnEnds(q, a.interrupt, out, async () => nameEnded(out.stopped, await endAgent(spawned, (q as TaskControls).close?.bind(q), limits)), limits) : q;
+  // An interrupted call's input stays open past its result until untilInterruptedTurnEnds has stopped the tasks its agent
+  // left running (#1173), since the SDK drops a stop_task request once the CLI's stdin is closed; the stream's end then
+  // closes it.
+  const close = () => input?.close();
+  // #1247: a call that isn't interrupted waits on the background commands its agent left once its turn ended, for up to
+  // BACKGROUND_WAIT_MS, and tells the cell meanwhile that it waits.
+  const unheard: string[] = [];
+  const waited = waitOnBackground(ending, q as TaskControls, a, input ? input.send : null,
+    () => endAgent(spawned, (q as TaskControls).close?.bind(q), limits).then(() => {}), limits, unheard);
+  const msgs = input ? watched(waited, (m) => { if (done(m)) close(); }, close) : waited;
+  const r = await foldMessages(msgs, a.onMessage).finally(() => a.interrupt?.removeEventListener("abort", interrupt));
+  // The SDK's throw names no stderr for a process it didn't spawn, whenever the process dies, so the tail kept here goes on.
+  if (!r.ok && r.text.startsWith("Claude Code process ") && spawned.stderrTail.trim() && !r.text.includes("stderr:")) r.text += `. stderr: ${spawned.stderrTail.trim()}`;
+  if (out.cutOff) {
+    // The turn was cut off before its result message, so the call didn't finish whatever its last result said.
+    r.ok = false;
+    r.text = `the cell interrupted the call, and ended its agent when its turn hadn't ended ${limits.turnMs / 1000} s later`;
+  }
+  return { ...r, transcript: `${brief}\n${r.transcript}`, model: a.model, ...(out.stopped.length ? { stoppedTasks: out.stopped } : {}),
+    ...(unheard.length ? { backgroundStopped: unheard } : {}) };
+}
+
+/** #1173's live evidence: the worker prints it as it starts, since a call the cell interrupts past a left task is rare. */
+export const LEFT_TASKS_LINE = "worker: an interrupted agent call returns once its turn ends, and the cell stops each background command the agent left running (#1173)";
+
+/** The controls of the SDK's query that #1173 uses to end a call past a background task its agent left running. */
+type TaskControls = { stopTask?: (taskId: string) => Promise<void>; close?: () => void };
+
+/** #1173: what an interrupted call's stream reports besides its messages. */
+type Interrupted = {
+  /**
+   * The command of each background task left running that the cell stopped, or ended with the agent's process, and of
+   * each other command the agent started that the cell ended then, as one sent to the background with `&`.
+   */
+  stopped: string[];
+  /** Whether the agent's turn hadn't ended within the limit, so the cell ended its process before its result message. */
+  cutOff: boolean;
+};
+
+/**
+ * #1247: a call's messages, passed on as they come, while the call keeps its own clock, `a.sleep`, for the two waits a
+ * call may go silent in without having stalled. While a tool call it made has no result yet, or once its agent's turn
+ * has ended with its result while a background command it started still runs, it tells `a.onWaiting` as the second
+ * wait starts and every WAIT_BEAT_MS of either. A background command still running BACKGROUND_WAIT_MS after the turn
+ * ended is stopped: the agent first hears which commands the cell stopped and that its stage goes on, through `send`,
+ * which starts its next turn in the same session, and then each is stopped with `stopTask`, so the call returns once
+ * that turn ends. A stop that fails or doesn't settle within `limits.stopMs`, a stopped command still running
+ * `limits.stopMs` after its stop, or a session the message can't reach, ends the agent's process instead (`end`), and
+ * the commands it named go into `unheard`, so the cell tells the agent as it resumes the session. Once the commands are
+ * stopped the call no longer tells `onWaiting` of the background wait, so its reports keep to the 30 minutes.
+ * The 30 minutes count again from the end of each later turn. A call the cell has interrupted is left to
+ * untilInterruptedTurnEnds, which stops its commands at once.
+ */
+async function* waitOnBackground(msgs: AsyncIterable<SDKMessage>, q: TaskControls, a: AgentArgs, send: ((text: string) => boolean) | null,
+  end: () => Promise<void>, limits: InterruptLimits, unheard: string[]): AsyncGenerator<SDKMessage> {
+  const sleep = a.sleep ?? ((ms: number) => new Promise<void>((res) => { setTimeout(res, ms).unref(); }));
+  const it = msgs[Symbol.asyncIterator]();
+  // The command of each Bash tool call by its id, and of each task by its id; the background tasks running; the tool
+  // calls with no result yet.
+  const commands = new Map<string, string>();
+  const taskCommands = new Map<string, string>();
+  const running = new Set<string>();
+  const open = new Set<string>();
+  let turnOver = false;
+  // The wait the beat in flight counts for, how long the background wait has lasted, and whether its commands were stopped.
+  let waitingOn: "tool" | "background" | null = null;
+  let beat: Promise<"beat"> | null = null;
+  let waitedMs = 0;
+  let stopped = false;
+  let pending: Promise<IteratorResult<SDKMessage>> | null = null;
+  // The tasks the cell stopped, and when the time for their notifications runs out; whether the process was ended.
+  let stoppedIds: string[] = [];
+  let late: Promise<"late"> | null = null;
+  let ended = false;
+  const nextBeat = () => sleep(WAIT_BEAT_MS).then(() => "beat" as const);
+  const endNow = async (named: string[]) => {
+    ended = true;
+    late = null;
+    for (const n of named) if (!unheard.includes(n)) unheard.push(n);
+    await end();
+  };
+  const stopLeft = async () => {
+    stopped = true;
+    const left = [...running];
+    stoppedIds = left;
+    const named = left.map((id) => taskCommands.get(id) ?? id);
+    console.error(`stopping the background ${named.length === 1 ? "command" : "commands"} still running ${BACKGROUND_WAIT_MS / 60_000} minutes after the agent's turn ended: ${named.join(", ")}`);
+    const told = send?.(BACKGROUND_STOPPED(named)) ?? false;
+    const stops = Promise.all(left.map((id) => q.stopTask ? q.stopTask(id).then(() => true, (e) => {
+      console.error(`stopping the background task ${id} failed:`, e);
+      return false;
+    }) : Promise.resolve(false)));
+    const ok = await Promise.race([stops, sleep(limits.stopMs).then(() => [false])]);
+    if (!told || ok.includes(false)) { await endNow(named); return; }
+    late = sleep(limits.stopMs).then(() => "late" as const);
+  };
+  try {
+    for (;;) {
+      const now = a.interrupt?.aborted ? null : turnOver && running.size > 0 ? "background" : open.size > 0 ? "tool" : null;
+      if (now !== waitingOn) {
+        waitingOn = now;
+        beat = now ? nextBeat() : null;
+        if (now === "background") { waitedMs = 0; stopped = false; a.onWaiting?.(); }
+      }
+      pending ??= it.next();
+      const next = await Promise.race<IteratorResult<SDKMessage> | "beat" | "late">([pending, ...(beat ? [beat] : []), ...(late ? [late] : [])]);
+      if (next === "late") {
+        late = null;
+        const still = stoppedIds.filter((id) => running.has(id));
+        if (still.length && !ended) {
+          console.error(`the background ${still.length === 1 ? "command" : "commands"} the cell stopped still ran ${limits.stopMs / 1000} s later, so the cell ends the agent's process`);
+          await endNow(still.map((id) => taskCommands.get(id) ?? id));
+        }
+        continue;
+      }
+      if (next === "beat") {
+        beat = nextBeat();
+        if (waitingOn === "background" && stopped) continue;
+        a.onWaiting?.();
+        if (waitingOn === "background" && !ended && (waitedMs += WAIT_BEAT_MS) >= BACKGROUND_WAIT_MS) await stopLeft();
+        continue;
+      }
+      pending = null;
+      if (next.done) return;
+      const m = next.value;
+      if (m.type === "assistant") {
+        // The agent is working again after a result, as when a command that ended, or the cell's message, woke it.
+        if (m.parent_tool_use_id === null) turnOver = false;
+        for (const b of m.message?.content ?? []) {
+          if (b.type !== "tool_use") continue;
+          if (m.parent_tool_use_id === null) open.add(b.id);
+          const cmd = (b.input as { command?: unknown } | null)?.command;
+          if (typeof cmd === "string") commands.set(b.id, cmd);
+        }
+      } else if (m.type === "user") {
+        const content = m.message?.content;
+        if (Array.isArray(content)) for (const b of content) if (b.type === "tool_result") open.delete(b.tool_use_id);
+      } else if (m.type === "result") {
+        turnOver = true;
+        open.clear();
+      } else if (m.type === "system") {
+        if (m.subtype === "task_started") {
+          taskCommands.set(m.task_id, (m.tool_use_id && commands.get(m.tool_use_id)) || m.description);
+          if (m.is_backgrounded !== false && !m.ambient) running.add(m.task_id);
+        } else if (m.subtype === "task_updated") {
+          if (m.patch.status && ["completed", "failed", "killed"].includes(m.patch.status)) running.delete(m.task_id);
+          else if (m.patch.is_backgrounded === true) running.add(m.task_id);
+        } else if (m.subtype === "task_notification") running.delete(m.task_id);
+        else if (m.subtype === "background_tasks_changed") {
+          running.clear();
+          for (const t of m.tasks) if (!t.ambient) running.add(t.task_id);
+        }
+      }
+      yield m;
+    }
+  } finally {
+    // A read still waiting when the stream ends early may fail once the query closes; nothing else awaits it.
+    pending?.catch(() => {});
+  }
+}
+
+/** A timer whose promise resolves to `value` after `ms`, and which `clear` stops. */
+function timer<T>(ms: number, value: T, timers: ReturnType<typeof setTimeout>[]): Promise<T> {
+  return new Promise((res) => { timers.push(setTimeout(res, ms, value)); });
+}
+
+/**
+ * #1173: a call's messages, ending once the cell has interrupted it and its turn has ended with its result message. The
+ * SDK keeps a call's stream open while a background task its agent started still runs, such as a loop waiting on a log
+ * for a line that never comes, so an interrupted call would never return. Here each task still running then is stopped,
+ * its command added to `out.stopped`, and the stream ends once their notifications have come. A turn that doesn't end
+ * within `turnMs` of the interrupt, a stop that fails or doesn't settle within `stopMs`, or a notification that doesn't
+ * come within `stopMs`, ends the agent's process instead, with every command it started (`end`); a turn cut off so is
+ * reported in `out.cutOff`. A main-thread assistant message after a result starts a turn again, as when a task that
+ * ended wakes the agent. Whichever way an interrupted call ends, `end` has run and its process has exited before the
+ * stream ends. A call the cell didn't interrupt reads on to the stream's end, as before, so it returns once its tasks
+ * have ended.
+ */
+async function* untilInterruptedTurnEnds(q: AsyncIterable<SDKMessage> & TaskControls, interrupted: AbortSignal, out: Interrupted,
+  end: () => Promise<void>, limits: InterruptLimits): AsyncGenerator<SDKMessage> {
+  const it = q[Symbol.asyncIterator]();
+  // The background tasks running, by id, with the command each runs. A task's `description` is the Bash tool's own
+  // description input, not its command, so the command comes from the tool_use block the task's tool_use_id names.
+  const tasks = new Map<string, string>();
+  const commands = new Map<string, string>();
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  let turnOver = false;
+  let stopping = false;
+  let ended = false;
+  const endNow = async () => { ended = true; await end(); };
+  const interruptedNow = new Promise<"interrupted">((res) => {
+    if (interrupted.aborted) res("interrupted");
+    else interrupted.addEventListener("abort", () => res("interrupted"), { once: true });
+  });
+  // When the step the interrupted call waits on, its turn's end or its tasks' stops, runs out of time.
+  let deadline: Promise<"late"> | null = null;
+  let pending: Promise<IteratorResult<SDKMessage>> | null = null;
+  try {
+    for (;;) {
+      if (interrupted.aborted && !deadline) deadline = timer(limits.turnMs, "late" as const, timers);
+      if (turnOver && interrupted.aborted && !stopping) {
+        stopping = true;
+        const running = [...tasks];
+        out.stopped.push(...running.map(([, cmd]) => cmd));
+        const stops = Promise.all(running.map(([id]) => q.stopTask ? q.stopTask(id).then(() => true, (e) => {
+          console.error(`stopping the background task ${id} failed:`, e);
+          return false;
+        }) : Promise.resolve(false)));
+        const ok = running.length ? await Promise.race([stops, timer(limits.stopMs, [false], timers)]) : [];
+        if (ok.includes(false)) { await endNow(); return; }
+        deadline = timer(limits.stopMs, "late" as const, timers);
+      }
+      if (stopping && tasks.size === 0) return;
+      pending ??= it.next();
+      const next = await Promise.race<IteratorResult<SDKMessage> | "interrupted" | "late">(
+        [pending, ...(interrupted.aborted ? [] : [interruptedNow]), ...(deadline ? [deadline] : [])]);
+      if (next === "interrupted") continue;
+      if (next === "late") {
+        if (!turnOver) out.cutOff = true;
+        await endNow();
+        return;
+      }
+      pending = null;
+      if (next.done) return;
+      const m = next.value;
+      if (m.type === "assistant") {
+        // The agent is working again after a result, as when a background task that ended woke it.
+        if (turnOver && !stopping && m.parent_tool_use_id === null) turnOver = false;
+        for (const b of m.message?.content ?? []) {
+          const cmd = b.type === "tool_use" ? (b.input as { command?: unknown } | null)?.command : undefined;
+          if (b.type === "tool_use" && typeof cmd === "string") commands.set(b.id, cmd);
+        }
+      } else if (m.type === "system" && m.subtype === "task_started") tasks.set(m.task_id, (m.tool_use_id && commands.get(m.tool_use_id)) || m.description);
+      else if (m.type === "system" && m.subtype === "task_notification") tasks.delete(m.task_id);
+      else if (m.type === "result") turnOver = true;
+      yield m;
+    }
+  } finally {
+    for (const t of timers) clearTimeout(t);
+    // A read still waiting when the stream ends early, as after the interrupt raced it, may fail once the query closes.
+    // The race already handles its rejection, but nothing else awaits it, so it is caught here too, lest a change to the
+    // loop leave it unhandled to crash the worker.
+    pending?.catch(() => {});
+    if (interrupted.aborted && !ended) await end();
+  }
 }
 
 // Typed by the fields the judge reads, so Task 9's Sop and Policy fit without importing them.
@@ -397,7 +979,7 @@ export function judgePrompt(item: FactoryItem, dor: JudgePolicy): string {
     'Answer one JSON line per criterion, {"index":<n>,"status":"passed"|"failed","reason":"<why>"}, in index order.',
     'Then a last line {"flags":[...],"oversized":true|false}. Add a short flag for each thing the item needs that no cell may do, and flag a credential or secret, a change to CI or workflows, or access outside the item\'s repo only when a cell would need it to build or test the item. A feature that stores or uses credentials, or reads and writes other repos, once it runs is not a flag when the item\'s tests use stand-ins. Still flag an item whose text asks a person to change a workflow, or asks a cell to use a real credential, since the stand-in exception doesn\'t apply to it. Leave it {"flags":[],"oversized":false} when there is none and the item fits.',
     'Set "oversized" to true when the item is too big for one Sprint, or false when it fits. Size is never a flag.',
-    'Add "rules":[...] to that last line too, naming each of the factory\'s own rules the item changes, a spec section as "§5" or a policy file by its path, such as ".factory/dor.md" or "policy/dor.md", or [] when it changes none. The item lists the rules it says it changes under "## Changes the factory\'s rules", and you name the ones it changes whether it lists them or not. A change to the factory\'s rules that still needs the owner\'s approval is never a flag, since the engine asks the owner for that approval itself.',
+    'Add "rules":[...] to that last line too, naming each of the factory\'s own rules the item changes, one entry per rule: a spec section as "§5" followed by the rule in a few words, such as "§5 NotReady state" or "§6 leases", a change to what a stage in the spec §6 stage table does as "§6" and the stage, such as "§6 address stage", or a policy file by its path, such as ".factory/dor.md" or "policy/dor.md", or [] when it changes none. WIP and scheduling in spec §7 and the dashboard in spec §8 aren\'t among the factory\'s rules. The item lists the rules it says it changes under "## Changes the factory\'s rules", and you name the ones it changes whether it lists them or not. A change to the factory\'s rules that still needs the owner\'s approval is never a flag, since the engine asks the owner for that approval itself.',
     "Write nothing else.",
   ].join("\n");
 }

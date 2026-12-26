@@ -27,13 +27,13 @@ export const STOP_GRACE_MS = 2_000;
 /** How long to wait for a killed process to exit before giving up on it. */
 export const KILL_MS = 10_000;
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The processes this cucumber worker's scenario has started and that haven't exited. */
 const kept = new Set<ChildProcess>();
 
 /** The start time /proc gives `pid`, in clock ticks since boot, or "" where there's no /proc or no such process. */
-function startTime(pid: number): string {
+export function startTime(pid: number): string {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
@@ -124,9 +124,12 @@ export async function endScenarioProcesses(o = { graceMs: STOP_GRACE_MS, killMs:
 
 /**
  * Kills every process still listed in the run's directory `dir` that is still the process listed, waits up to `waitMs`
- * for each to be gone, and removes the directory. Gives the process ids of any still running when it gave up.
+ * for each to be gone, and removes the directory. Gives the process ids of any still running when it gave up. Each
+ * listed process it skips gets a line to `o.log` saying why, so a BFF left running shows in the run's output (#1180).
  */
-export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Promise<number[]> {
+export async function endRunProcesses(dir: string, o: { waitMs?: number; log?: (line: string) => void } = {}): Promise<number[]> {
+  const waitMs = o.waitMs ?? KILL_MS;
+  const log = o.log ?? (() => undefined);
   let listed: string[] = [];
   try {
     listed = readdirSync(dir).filter((f) => /^\d+$/.test(f));
@@ -139,21 +142,30 @@ export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Pro
     let started = "";
     try {
       started = readFileSync(join(dir, f), "utf8");
-    } catch {
+    } catch (e) {
+      log(`skipping listed process ${pid}: couldn't read its start time: ${String(e)}\n`);
       continue;
     }
-    if (!running(pid) || startTime(pid) !== started) continue;
+    if (!running(pid)) {
+      log(`skipping listed process ${pid}: it isn't running\n`);
+      continue;
+    }
+    const now = startTime(pid);
+    if (now !== started) {
+      log(`skipping listed process ${pid}: it started at ${JSON.stringify(now)}, not the listed ${JSON.stringify(started)}\n`);
+      continue;
+    }
     try {
       process.kill(pid, "SIGKILL");
       ours.push(pid);
-    } catch {
-      // gone already
+    } catch (e) {
+      log(`skipping listed process ${pid}: killing it failed: ${String(e)}\n`);
     }
   }
-  const end = Date.now() + o.waitMs;
+  const end = Date.now() + waitMs;
   let left = ours.filter(running);
   while (left.length > 0 && Date.now() < end) {
-    await sleep(50);
+    await pause(50);
     left = left.filter(running);
   }
   rmSync(dir, { recursive: true, force: true });
@@ -162,15 +174,25 @@ export async function endRunProcesses(dir: string, o = { waitMs: KILL_MS }): Pro
 
 /** How long waitUntilGone waits for a process to be gone before failing (#993). */
 export const GONE_DEADLINE_MS = 5_000;
+/** The longest waitUntilGone pauses between two asks whether the process is running (#1210). */
+export const GONE_POLL_MS = 50;
+
+/**
+ * What waitUntilGone asks whether a process is running with, and pauses with, so a test can count its asks and its
+ * pauses (#1210). Each is the real one when unset.
+ */
+export type GoneHooks = { running?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void> };
 
 /**
  * Waits until no process with `pid` is running, asking again and again, and settles as soon as it's gone. Fails with an
  * AssertionError naming `pid` as still running if it is still running once `deadlineMs` has passed (#993).
  */
-export async function waitUntilGone(pid: number, deadlineMs = GONE_DEADLINE_MS): Promise<void> {
+export async function waitUntilGone(pid: number, deadlineMs = GONE_DEADLINE_MS, hooks: GoneHooks = {}): Promise<void> {
+  const ask = hooks.running ?? running;
+  const sleep = hooks.sleep ?? pause;
   const deadline = Date.now() + deadlineMs;
-  while (running(pid)) {
+  while (ask(pid)) {
     if (Date.now() >= deadline) throw new AssertionError({ message: `the process ${pid} is still running ${deadlineMs} ms after the check began` });
-    await sleep(Math.min(50, Math.max(1, deadline - Date.now())));
+    await sleep(Math.min(GONE_POLL_MS, Math.max(1, deadline - Date.now())));
   }
 }

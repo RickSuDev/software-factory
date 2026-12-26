@@ -25,6 +25,11 @@ export type CarriedPr = {
   reasons: string[];
   selfReviewRounds: number;
   scenarios: [string, string | null, string][];
+  /**
+   * #1202: true when `summary` is a person's: an edit they made on GitHub that the factory kept, or a new summary the PR
+   * addresser wrote on top of one. Every later write keeps a person's summary, even one that matches this record.
+   */
+  byPerson?: boolean;
 };
 
 /**
@@ -33,11 +38,16 @@ export type CarriedPr = {
  * as CI showed it before the re-run, by its URL and when it finished, so the next claim reads CI again only once each
  * shows a new run. `notes` are what the factory said about the re-run, such as a check GitHub refused and why (PBI
  * 420), which the next claim's pending-CI question or charged failure carries. The next claim asks for no second re-run.
+ * #1065: `failingTests` are the tests each re-run check's first run named as failing, for the checks whose log named
+ * any, so the next claim names them, and files them as flaky, once the re-run passes. `logUnread` are the re-run
+ * checks whose first run's log the factory couldn't read, so the next claim says that rather than that it named none.
  */
 export type CarriedRerun = {
   checks: string[];
   old?: { name: string; url?: string; completedAt?: string }[];
   notes?: string[];
+  failingTests?: { name: string; tests: string[] }[];
+  logUnread?: string[];
 };
 
 /**

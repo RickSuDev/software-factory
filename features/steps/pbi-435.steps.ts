@@ -12,7 +12,10 @@
 // any query it sent, only N real seconds after the lock loss step began. Postgres has ended the session by then, so the
 // lock is free from the start. In a run of `npm run bdd:repeat`, the same hook reads N from PBI435_LATE_NOTICE_S for
 // PBI 157's scenarios, which "the first worker hears of its lost lock N seconds late in every run" sets through PBI
-// 376's steps.
+// 376's steps. The patch is features/fixtures/pbi-435-late-notice.ts. #157's own scenarios run their workers in #157's
+// worker host (#661), so for them the hook hands the host the fault to set there; for this file's own scenarios and
+// #581's @ac-1/@ac-3 it sets it here. Either way an After hook fails the scenario when the notice didn't take hold: the
+// loss came and the patch never found the first worker's lock client, or that client heard of the loss sooner than set.
 //
 // PBI 376's "kept from ever taking the worker lock" and "takes the worker lock only 45 seconds after" Givens set their
 // faults for @pbi-435 scenarios in this process: PBI 376's hooks read them from the scenario's own context.
@@ -40,14 +43,15 @@
 //   taking the worker lock.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import pg from "pg";
 import { fakeClock } from "../../src/clock.ts";
 import { describeTicks, type Tick } from "../../src/bdd/standby-ticks.ts";
+import { waitFor } from "../../src/testing/wait.ts";
 import { addClock, pass, passWithin } from "../support/worker-clocks.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17, newItem } from "./pbi-17.steps.ts";
 import { learnItems, rehome } from "./pbi-156.steps.ts";
-import { ctx as p157, sinceStop } from "./pbi-157.steps.ts";
+import { askHost, ctx as p157, sinceStop } from "./pbi-157.steps.ts";
+import { delayNotice, lateProblem, type LateNotice, type LateRecord } from "../fixtures/pbi-435-late-notice.ts";
 import { ctx as p376 } from "./pbi-376.steps.ts";
 import { start as start396, standingBy, type W } from "./pbi-396.steps.ts";
 
@@ -83,90 +87,61 @@ export function ctx(world: object): Ctx {
   return w.pbi435;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function until(what: string, ok: () => boolean, ms: number): Promise<void> {
-  const end = Date.now() + ms;
-  while (!ok()) {
-    assert.ok(Date.now() < end, `timed out waiting until ${what}`);
-    await sleep(25);
-  }
-}
-
 // ---- The late lock-loss notice ----
 
-type Patched = { query: pg.Client["query"]; emit: pg.Client["emit"] };
-let patched: Patched | undefined;
-/** The events held back, so the After hook can hand any still held to the client at once. */
-let held: { timer: NodeJS.Timeout; fire: () => void }[] = [];
-
-/** Holds back the first worker's lock client's news of its end until `lateMs()` after the lock loss. */
-function delayNotice(world: object, lateMs: () => number | undefined): void {
-  if (patched) return;
-  const proto = pg.Client.prototype as unknown as Patched;
-  patched = { query: proto.query, emit: proto.emit };
-  const original = patched;
-  const lockClients = new WeakSet<object>();
-  const firstApp = () => p157(world).workers.find((w) => w.name === "first")?.app;
-  /** The real milliseconds left until the first worker may hear of the loss: 0 until the loss, or with no delay set. */
-  const left = () => {
-    const late = lateMs();
-    const lostAt = p157(world).stoppedAt;
-    if (!late || lostAt === undefined) return 0;
-    return Math.max(lostAt + late - Date.now(), 0);
-  };
-  proto.query = function (this: pg.Client, ...args: unknown[]) {
-    const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
-    const app = (this as unknown as { connectionParameters?: { application_name?: string } }).connectionParameters?.application_name;
-    if (app && app === firstApp() && text.includes("pg_try_advisory_lock")) lockClients.add(this);
-    const r = (original.query as (...a: unknown[]) => unknown).apply(this, args);
-    if (!lockClients.has(this) || !(r instanceof Promise)) return r;
-    return r.catch(async (e: unknown) => {
-      const ms = left();
-      if (ms) await sleep(ms);
-      throw e;
-    });
-  } as pg.Client["query"];
-  proto.emit = function (this: pg.Client, event: string | symbol, ...args: unknown[]) {
-    const ms = lockClients.has(this) && (event === "error" || event === "end") ? left() : 0;
-    if (!ms) return (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
-    let done = false;
-    const fire = () => {
-      if (done) return;
-      done = true;
-      (original.emit as (...a: unknown[]) => boolean).call(this, event, ...args);
-    };
-    held.push({ timer: setTimeout(fire, ms), fire });
-    return true;
-  } as pg.Client["emit"];
-}
-
 const OWN_TAGS = "@pbi-435 or (@pbi-581 and (@ac-1 or @ac-3))";
+
+/** The late notice this process set for the scenario, when its first worker runs here. */
+let local: LateNotice | undefined;
+
+/** The late notice's delay for the scenario, in real ms, and where it's set: here, or in #157's worker host. */
+const lateOf = new WeakMap<object, { ms: () => number | undefined; where: "here" | "host" }>();
 
 Before({ tags: `@pbi-157 or ${OWN_TAGS}` }, function ({ pickle }) {
   const own = pickle.tags.some((t) => t.name === "@pbi-435" || t.name === "@pbi-581");
   const fromEnv = Number(process.env[LATE_ENV]);
   // In a run of bdd:repeat in CI's conditions (PBI 581), this file's own scenarios hear late by PBI435_LATE_NOTICE_S too,
   // unless the scenario sets its own delay.
-  if (own) delayNotice(this, () => ctx(this).lateMs ?? (fromEnv > 0 ? fromEnv * 1_000 : undefined));
-  else if (fromEnv > 0) {
+  if (own) {
+    const ms = () => ctx(this).lateMs ?? (fromEnv > 0 ? fromEnv * 1_000 : undefined);
+    lateOf.set(this, { ms, where: "here" });
+    if (!local) local = delayNotice(() => firstApp(this), ms, () => p157(this).stoppedAt);
+  } else if (fromEnv > 0) {
     // Said in the run's output, so a run of bdd:repeat shows the fault was set.
     process.stderr.write(`PBI435: the first worker hears of its lost lock ${fromEnv} seconds late\n`);
-    delayNotice(this, () => fromEnv * 1_000);
+    // #157's own scenarios run their workers in #157's worker host (#661), so the host sets the notice there.
+    lateOf.set(this, { ms: () => fromEnv * 1_000, where: "host" });
+    const w = this as { pbi157HostFaults?: unknown[] };
+    (w.pbi157HostFaults ??= []).push({ name: "late-notice", firstWorker: "first", lateMs: fromEnv * 1_000 });
   }
 });
 
-After({ tags: `@pbi-157 or ${OWN_TAGS}` }, function () {
-  if (!patched) return;
-  const proto = pg.Client.prototype as unknown as Patched;
-  proto.query = patched.query;
-  proto.emit = patched.emit;
-  patched = undefined;
-  for (const h of held) {
-    clearTimeout(h.timer);
-    h.fire();
+/** The first worker's app, once it has started. */
+const firstApp = (world: object) => p157(world).workers.find((w) => w.name === "first")?.app;
+
+// The run fails when the late notice didn't take hold: it never reached the first worker's lock client, or that client
+// heard of the loss sooner than set (#661). This runs before #157's After hook closes the worker host, since cucumber
+// runs After hooks last defined first, and this file loads #157's.
+After({ tags: `@pbi-157 or ${OWN_TAGS}` }, async function () {
+  const notice = local;
+  local = undefined;
+  try {
+    const late = lateOf.get(this);
+    const ms = late?.ms();
+    if (!late || !ms || firstApp(this) === undefined) return;
+    let record: LateRecord | undefined;
+    if (late.where === "here") record = notice?.record;
+    else {
+      const r = await askHost(this, { t: "late-record" }).catch(() => "unanswered" as const);
+      // A host that's gone has failed the scenario's steps already.
+      if (r === "unanswered" || !p157(this).host) return;
+      record = (r as LateRecord | null) ?? undefined;
+    }
+    const problem = lateProblem(record, ms, p157(this).stoppedAt);
+    assert.ok(!problem, `PBI 435's late notice didn't take hold: ${problem}`);
+  } finally {
+    notice?.undo();
   }
-  held = [];
 });
 
 // ---- The second worker ----
@@ -187,7 +162,7 @@ async function startSecond(world: object, at: string): Promise<void> {
   c.tickMs = intervals.tickMs;
   w = await start396(world, { name: "second", clock, intervals, deps: { now } });
   c.second = w;
-  if (w.running) await until("the second worker says it is standing by", () => standingBy(w), 10_000);
+  if (w.running) await waitFor("the second worker says it is standing by", () => standingBy(w));
 }
 
 export function second(world: object): W {
@@ -254,10 +229,10 @@ When("the second worker's fake clock moves at most {int} seconds on from the loc
   const w = ctx(this).second;
   await rehome(this);
   // Every clock of the scenario moves on together, until the second worker has launched a cell or the seconds are up.
-  await passWithin(this, 120_000, async () => {
+  await passWithin(this, async () => {
     await rehome(this);
     return (w?.launched.length ?? 0) > 0;
-  }, sinceStop(this, s));
+  }, { limitMs: 120_000, fakeMs: sinceStop(this, s) });
   await rehome(this);
   await learnItems(this);
 });

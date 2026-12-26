@@ -40,3 +40,35 @@ export const CI_BACK_TO_GREEN = "Address failed only on CI. Since #292 a CI fail
 export function basePassedAnswer(green: string, base: string, failed: string): string {
   return `CI passed on ${green}, a newer commit of the base ${base} than ${failed}, where the cell failed. The factory picks the item up again at its stage and merges the base first.`;
 }
+
+/**
+ * PBI 583: the question an item waits on in NeedsInput once two board reads in a row left it out while its issue stayed
+ * open and carried the opt-in `label`. It names both ways out, and the poller posts it on the issue too.
+ */
+export function offBoardQuestion(label: string): string {
+  return `This item was taken off the board while its issue is still open and labelled "${label}". `
+    + `Put it back on the board to carry on its run. Close the issue or remove its label "${label}" to withdraw it.`;
+}
+
+/** PBI 583: the factory's answer to the off-board question once a board read holds the item again. */
+export const BACK_ON_BOARD = "The item is back on the board, so the factory carries on its run.";
+
+/**
+ * #964: the factory's answer to the pending-CI question of #234 about `sha`, once CI on that commit has `outcome`d.
+ * It names the commit and how CI ended there, and the claim after it goes on as after a pass, or back to Green with the
+ * commit's failed checks, as after a person's answer since #941.
+ */
+export function pendingCiAnswer(sha: string, outcome: "passed" | "failed"): string {
+  return outcome === "passed"
+    ? `CI passed on ${sha}, the commit this question waited on. The factory picks the item up again at the stage that asked and goes on as after a pass.`
+    : `CI failed on ${sha}, the commit this question waited on. The factory sends the item back to Green with that commit's failed checks as its findings.`;
+}
+
+/**
+ * #964: the commit a pending-CI question of #234 names, read from its body, or null when the body isn't that question.
+ * A question asked since #941 also names it in `pending_ci`. One asked before that, under the flat 60-minute cap or a
+ * repo's `ci_pending_minutes`, names it in its body alone.
+ */
+export function pendingCiShaOf(body: string): string | null {
+  return /^CI on ([0-9A-Za-z]+) stayed pending for \d+ minutes, so the cell stopped waiting\./.exec(body.trim())?.[1] ?? null;
+}

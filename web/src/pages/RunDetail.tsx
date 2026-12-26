@@ -14,14 +14,14 @@ import { withEffort } from "../../../src/store/effort.ts";
 import { FEATURE_CHANGE_ANCHOR, lineDiff } from "../../../src/core/feature-change.ts";
 import { waitingForCell } from "../../../src/core/waiting-for-cell.ts";
 import {
-  runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type ReadinessCheck,
+  runningAttempt, type CiFailure, type DiffWord, type ItemData, type ItemDurations, type OnSubmit, type OpenDependency, type ReadinessCheck,
   type RetroData, type RuleChanges as RuleChangesData, type RunDetailProps, type Stage,
 } from "../api.ts";
 import { transcriptPath } from "../routes.ts";
 import { buttonsFor } from "../forms.ts";
-import { claimLines, recheckLine } from "../lines.ts";
+import { claimLines, dependencyNext, recheckLine } from "../lines.ts";
 import { CheckLink } from "./Floor.tsx";
-import { A, Banner, CostCell, Empty, H2, IssueRef, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
+import { A, Banner, CostCell, Empty, H2, IssueRef, ItemName, Message, onSubmitWith, PrLink, SplitInto, Time, WaitsOnOwner } from "./parts.tsx";
 
 export { submitAnswer, submitFeatureChange, submitItemControls, submitRewriteAcceptance, submitRuleApproval, submitSignOff } from "../forms.ts";
 
@@ -73,6 +73,22 @@ function Verdict({ c }: { c: ReadinessCheck }) {
     <>
       {c.child === undefined ? said : `On the proposed child “${c.child}”: ${said}`}
       {lines.length > 0 && <ul className="ml-6 list-disc">{lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
+    </>
+  );
+}
+
+/** PBI 1080: an item marked Start now names each open dependency, down the chain, with whether it starts now or what it waits for. */
+function OpenDependencies({ deps }: { deps: OpenDependency[] }) {
+  return (
+    <>
+      <H2>Open dependencies</H2>
+      <ul className="ml-6 list-disc">
+        {deps.map((d) => (
+          <li key={d.id ?? `#${d.external_id}`}>
+            {d.id !== null && d.title !== null ? <ItemName r={{ ...d, id: d.id, title: d.title }} /> : <IssueRef external_id={d.external_id} repo={d.repo} />} {dependencyNext(d)}
+          </li>
+        ))}
+      </ul>
     </>
   );
 }
@@ -332,6 +348,7 @@ export function RunDetail({ data: d, zone, now, message, onSubmit }: RunDetailPr
       {d.splitInto?.length ? <><H2>Split into</H2><SplitInto children={d.splitInto} /></> : null}
       {d.claim && <p>{claimLines(d.claim)}</p>}
       {d.startNow && <p>Marked Start now: {d.startNow.reason}{d.startNow.by ? `, by ${d.startNow.by}` : ""}. The next free slot claims it first once it's Queued, not held and not blocked.</p>}
+      {d.startNow && d.openDependencies?.length ? <OpenDependencies deps={d.openDependencies} /> : null}
       {/* PBI 358: an active unlock, badged as Floor badges an item with an active override. */}
       {d.unlocked && (
         <p>

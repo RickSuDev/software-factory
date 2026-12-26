@@ -35,6 +35,8 @@ import { gate } from "../../src/gate/readiness.ts";
 import { fakeBacklog } from "../../src/adapters/fake.ts";
 import { pbi382 } from "./pbi-382.steps.ts";
 import { pbi437 } from "./pbi-437.steps.ts";
+import { pbi1173 } from "./pbi-1173.steps.ts";
+import { pbi1247 } from "./pbi-1247.steps.ts";
 import { pbi960 } from "./pbi-960.steps.ts";
 
 const repo = process.cwd();
@@ -503,6 +505,9 @@ Given("bdd.run writes a whole report with every scenario passed after that", fun
 When(/^the cell (?:runs Green|checks the Definition of Done in Green)$/, long, async function () {
   // PBI 382's feature shares "the cell runs Green", and its steps run the whole cell from Green.
   if (pbi382.active(this)) return pbi382.runGreen(this);
+  // PBI 1247's and PBI 1173's run on PBI 437's harness world with their own agent and clock, so they're asked first.
+  if (pbi1247.active(this)) return pbi1247.run(this);
+  if (pbi1173.active(this)) return pbi1173.run(this, "green");
   // PBI 437's feature shares it too, as it shares "the cell runs Red".
   if (pbi437.active(this)) return pbi437.run(this, "green");
   await runStage(this, "green");
@@ -669,6 +674,8 @@ Then("the attempt's finding says {string} and holds {string}", function (says: s
 // ---- Then: the time limit ----
 
 Then("the cell didn't stop {string}", function (cmd: string) {
+  // PBI 1247's feature shares it, for a background command its agent started.
+  if (pbi1247.active(this)) return pbi1247.didntStop(this, cmd);
   const stopped = runsOf(this, cmd).filter((e) => e.stopped);
   assert.deepEqual(stopped, [], `the cell stopped "${cmd}"`);
 });

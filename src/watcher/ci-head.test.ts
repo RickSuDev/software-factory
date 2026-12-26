@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../adapters/fake.ts";
 import type { CiCheck } from "../adapters/types.ts";
+import { RateLimited } from "../adapters/github/rate-limit.ts";
 import { fakeClock } from "../clock.ts";
 import { ciChangeDetail, headCiFailure, RERUN_DEADLINE_MS, type RerunLedger } from "./ci-head.ts";
 
@@ -22,6 +23,26 @@ function report(h: ReturnType<typeof host>, sha: string, checks: CiCheck[]) {
 }
 
 describe("headCiFailure", () => {
+  // #826: a base read GitHub's rate limit refused isn't taken as the base passing, so the item isn't blamed.
+  for (const which of ["defaultBranchSha", "ciChecksOnSha"] as const) {
+    test(`throws a base read's rate-limit refusal from ${which} rather than blame the item`, async () => {
+      const limited = new RateLimited({ installation: "826", until: new Date("2026-12-24T14:30:00Z"), remaining: 0, limit: 5000 });
+      const failed = [{ name: "ci", conclusion: "failure" as const, url: url(1), failingTests: ["adds a row"] }];
+      const h = {
+        checksOnSha: async () => "failure",
+        ciChecksOnSha: async (_repo: string, sha: string) => {
+          if (sha !== "abc" && which === "ciChecksOnSha") throw limited;
+          return failed;
+        },
+        defaultBranchSha: async () => {
+          if (which === "defaultBranchSha") throw limited;
+          return "base1";
+        },
+      };
+      await assert.rejects(headCiFailure(h as never, REPO, 57, { head: "abc" }), (e) => e === limited);
+    });
+  }
+
   test("gives each failed check on the PR's head, and none that passed", async () => {
     const h = host("c0ffee1");
     report(h, "c0ffee1", [
@@ -80,6 +101,17 @@ describe("headCiFailure", () => {
     report(h, "c0ffee1", [{ name: "ci", conclusion: "failure", url: url(1), failingTests: ["totals include VAT"] }]);
     report(h, "ma1n001", [{ name: "ci", conclusion: "failure", url: url(9), failingTests: ["totals include VAT", "signs in"] }]);
     assert.equal(await headCiFailure(h, REPO, 57), null);
+  });
+
+  test("fails the head of a standing break's bug item even when the base fails every test the head fails (PBI 618)", async () => {
+    const h = host("b0gf1x1");
+    h.heads.set(REPO, "m3rg001");
+    report(h, "b0gf1x1", [{ name: "test", conclusion: "failure", url: url(7601), failingTests: ["totals include VAT"] }]);
+    report(h, "m3rg001", [{ name: "test", conclusion: "failure", url: url(7001), failingTests: ["totals include VAT"] }]);
+    assert.equal(await headCiFailure(h, REPO, 57), null);
+    assert.deepEqual(await headCiFailure(h, REPO, 57, { fixesBreak: true }), {
+      sha: "b0gf1x1", checks: [{ name: "test", url: url(7601), failingTests: ["totals include VAT"] }],
+    });
   });
 
   test("still fails the head when the base fails other tests, passed, can't be read, or the check names no test", async () => {

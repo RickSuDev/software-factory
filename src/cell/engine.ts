@@ -3444,7 +3444,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       return checksRefused(head, e);
     }).catch((e: unknown) => {
-      if (e instanceof LeaseLost || e instanceof AlreadyMerged || e instanceof ClosedUnmerged || e instanceof CiRunning) throw e;
+      if (endsAttempt(e) || e instanceof AlreadyMerged || e instanceof ClosedUnmerged || e instanceof CiRunning) throw e;
       console.error(`reading CI on ${head} before open-pr's session failed, so the session starts:`, e);
       return null;
     });

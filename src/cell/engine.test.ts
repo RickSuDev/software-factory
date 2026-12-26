@@ -6861,6 +6861,21 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     assert.equal(lastOpenPr(h).reason, "CI pending");
   });
 
+  test("a read before the session refused for GitHub's rate limit stops the attempt with no session (#1167)", async () => {
+    const reset = new Date("2026-12-25T10:00:00Z");
+    const h = atOpenPr({}, () => { throw new RateLimitedCall("GET /checks", 5, reset); });
+    assert.equal(await h.run(), "stopped");
+    assert.deepEqual(sessions(h), []);
+    assert.equal(lastOpenPr(h).status, "stopped");
+    assert.equal(lastOpenPr(h).rateLimitedUntil, reset.toISOString());
+  });
+
+  test("a read before the session that is refused any other way lets the session start", async () => {
+    const h = atOpenPr({}, (n) => { if (n === 1) throw new Error("400: unknown commit"); return "success"; });
+    assert.equal(await h.run(), "done");
+    assert.equal(sessions(h).length, 1);
+  });
+
   test("a retry in the same claim reads CI again before its session", async () => {
     // The first read passes; the read before attempt 2 finds CI re-run and running.
     const h = atOpenPr({}, (n) => (n === 1 ? "success" : "pending"));

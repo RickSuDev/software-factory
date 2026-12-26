@@ -89,6 +89,8 @@ type Ctx = {
   stopAt: number | null;
   /** Each low-budget hold the worker's board poll found. */
   holds: number;
+  /** How many routes a step said the worker asked on in the hour, for the steps after it to keep to. */
+  routesAsked: number | null;
 };
 
 function ctx(world: object): Ctx {
@@ -101,7 +103,7 @@ Before({ tags: "@pbi-1318" }, function () {
   const c = {
     now: at("14:05"), hourEnd: at("15:00"), installation: "acme-install", owner: "acme", repo: "widgets",
     gh: { limit: 5000, remaining: 5000, reset: at("15:10"), answer304: false, refuse: false },
-    pending: [], stopAt: null, holds: 0,
+    pending: [], stopAt: null, holds: 0, routesAsked: null,
   } as unknown as Ctx;
   const proc = (name: CountingProcess): Proc => {
     const logs: string[] = [];
@@ -297,8 +299,10 @@ Given(re(`the worker asked GitHub on (\\d+) routes in the hour, using (.+) reque
   for (const [i, u] of used.entries()) await times(u, () => ask(c, c.procs.worker, ROUTES[i].route, ROUTES[i].params));
 });
 
-Given("the worker asked GitHub on {int} routes in the hour", function (_n: number) {
-  // The steps after it ask on them.
+Given("the worker asked GitHub on {int} routes in the hour", function (n: number) {
+  // The steps after it ask on them; they check they ask on this many.
+  assert.ok(n >= 1 && n <= ROUTES.length, `the harness has ${ROUTES.length} routes to ask on, not ${n}`);
+  ctx(this).routesAsked = n;
 });
 
 Given("one route, reading check runs, was asked {int} times, using {int} requests, with {int} answered 304", async function (n: number, used: number, free: number) {
@@ -312,6 +316,8 @@ Given("one route, reading check runs, was asked {int} times, using {int} request
 
 Given("each of the other {int} routes used between {int} and {int} requests, with none answered 304", async function (n: number, low: number, high: number) {
   const c = ctx(this);
+  assert.ok(c.routesAsked !== null, "a step before this one says how many routes the worker asked on");
+  assert.equal(1 + n, c.routesAsked, `reading check runs and ${n} others make ${1 + n} routes, not the ${c.routesAsked} the scenario names`);
   c.gh.answer304 = false;
   const step = (high - low) / (n - 1);
   for (let i = 0; i < n; i++) {

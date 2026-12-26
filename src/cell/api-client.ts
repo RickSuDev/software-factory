@@ -1,5 +1,6 @@
 // The cell's side of the cell API (plan Task 12), over HTTP with the run token. A 409 means the lease generation
 // moved on, so the cell must stop at once (Run contract 2). Any other 4xx means the call is wrong as sent (#806).
+import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
@@ -8,7 +9,7 @@ import type { Verdict } from "../policy/policy.ts";
 import type { CellContext, GateRun } from "./engine.ts";
 import { RateLimitRefusal, realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
-import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
+import type { CarriedPr, CarriedRerun, CarriedResults } from "../core/ci-wait.ts";
 import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
 import type { DeniedCall } from "./address-end.ts";
 
@@ -101,6 +102,21 @@ export type StageReport = {
    */
   bodyFindings?: string[];
   /**
+   * #1322: set on a failed Open PR attempt that sends the item back to Green because only a change to the branch can
+   * meet the "Live evidence" line. The next claim's context hands it back as `evidenceBack`.
+   */
+  evidenceBack?: EvidenceBack;
+  /**
+   * #1322: set on an Open PR attempt whose body was checked after Green passed since the send-back, whatever its end.
+   * The next claim's context hands it back as `evidenceBack.judged`.
+   */
+  evidenceJudged?: true;
+  /**
+   * #1322: the line the branch prints that Green's reply named after the send-back, for Open PR's next brief. Set on a
+   * passed Green attempt, or one stopped while CI on its commit runs, since the claim that takes that wait runs no agent.
+   */
+  evidenceLine?: string;
+  /**
    * #1202: set on an attempt that wrote the PR's description: what it wrote it from, the summary and the factory's own
    * parts. The next claim's context hands the newest back as `prWrittenFrom`.
    */
@@ -122,6 +138,11 @@ export type StageReport = {
    */
   supersededBy?: string;
   /**
+   * #701: why a stopped attempt ended its claim, "CI pending" on one with `ciPending`: open-pr's check before its
+   * session found CI queued or in progress, its session's CI status tool answered pending, or a stage's CI read did.
+   */
+  reason?: string;
+  /**
    * PBI 515: set on a stopped attempt that ends its claim because CI on the commit it pushed is still running: that
    * commit, and when the stage began waiting on it. The report ends the claim without charging the attempt, and the
    * item goes back to Queued at the same stage, whose next claim goes on from that CI read. Address's names `fixed`,
@@ -129,11 +150,13 @@ export type StageReport = {
    * PBI 853: `capMinutes` is the `ci_pending_minutes` the cell waited under, from the run's pinned config, which the
    * scheduler then holds the item by, so both sides use one cap.
    * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
+   * #701: `sessionAgain` marks open-pr's stop before its summary was done, so the next claim runs its session again.
+   * `results` is the self-review rounds and scenario results a stop with no PR written hands on, for the PR body.
    * #1040: `cancelledAt` is set when a person cancelled the run on `sha` while the branch still pointed at it: when it was
    * cancelled, an ISO time, so the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed,
    * or the hour from the earlier of `since` and this has passed.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun };
+  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults };
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
@@ -161,7 +184,14 @@ export type StageReport = {
   finished?: boolean;
   /** PBI 545: set on an address attempt, each tool call its agent was denied, empty when none was. */
   deniedTools?: DeniedCall[];
+  /**
+   * #820: set on a Red attempt that reached its real run, the red evidence it keeps: the report path the real run of bdd.run wrote during the
+   * attempt, and each expected scenario's verdict from it, `not run` for one with none.
+   */
+  redEvidence?: RedEvidence;
 };
+/** #820: a Red attempt's red evidence: the report it read, and each scenario Red expects with its verdict. */
+export type RedEvidence = { report: string; scenarios: { name: string; verdict: "red" | "green" | "crash" | "not run" }[] };
 /** PBI 550: one line of Green's gate, the repo's command for it, and its verdict. */
 export type GateLine = { line: "bdd.run" | "commands.test" | "commands.lint"; command: string; status: "passed"; reason: string };
 /** PBI 292: a CI failure on a commit a stage pushed, as Green gets it back to fix. */
@@ -173,9 +203,11 @@ export type TransitionBody = {
    * `pendingCi` (#941) marks the pending-CI question of PBI 234: the stage that waited, the commit CI stayed pending on,
    * and for address the threads its wait names as `fixed` and `seen` (#808). The first claim after the question is
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
+   * #701: `sessionAgain` marks a question open-pr asked before its summary was done, so that claim runs its session,
+   * and `results` is as in `ciPending`.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];
@@ -200,15 +232,17 @@ export type CellApi = {
   transition(b: TransitionBody): Promise<void>;
   policyResults(b: PolicyResults): Promise<void>;
   pr(b: { prNumber: number; prUrl: string }): Promise<void>;
-  checks(sha: string): Promise<CheckAnswer>;
+  /** #701: `once` tries the read a single time, for the CI status tool, which answers at once: a failed read is its error. */
+  checks(sha: string, opts?: { once?: boolean }): Promise<CheckAnswer>;
   /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending past the repo's `ci_pending_minutes`. */
   pendingChecks?(sha: string): Promise<string[]>;
   /**
    * The checks CI named on one of the run's own commits, or null when none has reported there (PBI 229). A cell API
    * without it judges every dod.md line by its command or the judge, as before. With `on: "base"` it reads a commit on
-   * the base branch instead, as PBI 292 does to tell a CI failure the base shares from the item's own.
+   * the base branch instead, as PBI 292 does to tell a CI failure the base shares from the item's own. `once` is as
+   * for `checks` (#701).
    */
-  ciChecks?(sha: string, on?: "base"): Promise<CiCheck[] | null>;
+  ciChecks?(sha: string, on?: "base", opts?: { once?: boolean }): Promise<CiCheck[] | null>;
   /**
    * PBI 233: asks the repo host to re-run the named checks that failed on `sha`, one of the run's own commits. It
    * rejects when the repo host re-ran none of them. When it re-ran some, it answers which, and which it refused and
@@ -228,7 +262,16 @@ export type CellApi = {
   release(): Promise<void>;
   /** Gets a write-only URL from /upload-url and puts `body` there. */
   upload(b: { kind: "transcript" | "report"; stageId: string; attempt: number; body: string }): Promise<void>;
+  /**
+   * PBI 838: the title and body of the run's own PR, `prNumber`, as the repo host has them now, read by the control
+   * plane on its own token through `GET /pr-text?pr=<n>`, so the cell needs no gh to put them in the PR reviewer's brief.
+   * Retried as the other calls are. The cell API turns down any other PR with a 400.
+   */
+  prText(prNumber: number): Promise<PrText>;
 };
+
+/** PBI 838: a PR's title and body, word for word. */
+export type PrText = { title: string; body: string };
 
 export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
@@ -356,8 +399,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       return a?.hold ?? null;
     },
     reportRateLimit: async (answer) => void (await call("POST", "/rate-limit", answer)),
-    checks: async (sha) => {
-      const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`);
+    checks: async (sha, opts) => {
+      const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`, undefined, opts);
       return { status: a.status, failedChecks: Array.isArray(a.failedChecks) ? a.failedChecks : [] };
     },
     pendingChecks: async (sha) => (await call("GET", `/pending-checks?sha=${encodeURIComponent(sha)}`)).checks,
@@ -371,7 +414,12 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       const a = await call("POST", "/flaky", { sha, reruns: reruns.map((r) => ({ check: r.check, firstRunUrl: r.firstRunUrl, tests: r.tests })) });
       return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
-    ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
+    ciChecks: async (sha, on, opts) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`, undefined, opts)).checks,
+    prText: async (prNumber) => {
+      const a = await call("GET", `/pr-text?pr=${encodeURIComponent(String(prNumber))}`);
+      if (typeof a?.title !== "string" || typeof a?.body !== "string") throw new Error(`GET /pr-text: the answer holds no title and body`);
+      return { title: a.title, body: a.body };
+    },
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });
       const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });

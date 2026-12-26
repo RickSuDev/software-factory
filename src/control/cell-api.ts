@@ -10,8 +10,9 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
+import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
-import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
+import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
@@ -111,6 +112,18 @@ export function deniedToolsOf(v: unknown): { tool: string; input: Record<string,
     : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [text(k, 1000), capped(y)])) : x;
   return v.slice(0, 50).map((d) => ({ tool: text(d.tool as string, 200), input: capped(d.input) as Record<string, unknown> }));
 }
+/** #820: a Red attempt's `redEvidence`, the report its real run wrote and each expected scenario's verdict, at most 500
+ * scenarios with names cut to 1,000 characters, each NUL or unpaired surrogate replaced by U+FFFD. Anything else is turned down. */
+export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: string; verdict: string }[] } {
+  const verdicts = ["red", "green", "crash", "not run"];
+  const e = v as { report?: unknown; scenarios?: unknown } | null;
+  if (!e || typeof e !== "object" || typeof e.report !== "string" || !Array.isArray(e.scenarios)
+    || !e.scenarios.every((x) => typeof x?.name === "string" && verdicts.includes(x?.verdict))) {
+    throw new BadRequest(`redEvidence must be { report, scenarios: [{ name, verdict }] }, each verdict one of ${verdicts.join(", ")}`);
+  }
+  const text = (x: string) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 1000).join("");
+  return { report: text(e.report), scenarios: (e.scenarios as { name: string; verdict: string }[]).slice(0, 500).map((x) => ({ name: text(x.name), verdict: x.verdict })) };
+}
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550): the tries its
  * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
  * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784). */
@@ -208,12 +221,15 @@ export function gateRunOf(v: unknown): GateRun {
  * run's pinned config itself (pinnedCiCapMinutes).
  * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, which the next claim
  * waits on without asking again (carriedRerunOf).
+ * #701: `sessionAgain`, true when given, marks open-pr's stop before its summary was done, so the next claim runs
+ * open-pr's session again rather than going on from the CI read alone. `results` is the self-review rounds and scenario
+ * results a stop at open-pr with no PR written hands on, kept as `pr`'s are.
  * #725: `unread`, true or absent, says no addresser has read the PR's review yet, as on a wait the scheduler handed a
  * claim past its head wait, so the claim that takes the wait up briefs the addresser on every trusted comment.
  * #1040: `cancelledAt`, when given, is when a person cancelled the run on `sha`, an ISO time, cut to `now` as `since` is.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun } {
-  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; pr?: unknown; rerun?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } {
+  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; pr?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -229,7 +245,10 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
   if (cancelledAt && cancelledAt > now) cancelledAt.setTime(now.getTime());
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const rerun = r.rerun === undefined ? {} : { rerun: carriedRerunOf(r.rerun) };
-  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...unreadOf(r, "ciPending"), ...pr, ...rerun };
+  if (!(r.sessionAgain === undefined || r.sessionAgain === true)) throw new BadRequest("ciPending.sessionAgain must be true when given");
+  const again = r.sessionAgain === true ? { sessionAgain: true as const } : {};
+  const results = r.results === undefined ? {} : { results: carriedResultsOf(r.results, "ciPending.results") };
+  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...unreadOf(r, "ciPending"), ...pr, ...rerun, ...again, ...results };
 }
 
 /** #725: a wait's `unread`, true or absent, or nothing. */
@@ -256,15 +275,20 @@ function threadCounts(r: { fixed?: unknown; seen?: unknown }, name: "fixed" | "s
  * first claim after the question is answered gets it back as its ciWait. Null when the question names no wait.
  * #974: `rerun` is the re-run the waiting claim had asked for, so the claim after the answer reads it without asking
  * for a second one, and its question or failure carries what the factory said about it (carriedRerunOf).
+ * #701: `sessionAgain`, true when given, marks a question open-pr asked before its summary was done, so the claim after
+ * the answer runs open-pr's session again, as ciPendingOf's does, and `results` is as ciPendingOf's.
  */
-export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun } | null {
-  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; rerun?: unknown } | undefined | null;
+export function pendingCiOf(v: unknown): { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } | null {
+  const p = (v as { pendingCi?: unknown } | undefined)?.pendingCi as { stageId?: unknown; sha?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; rerun?: unknown; sessionAgain?: unknown; results?: unknown } | undefined | null;
   if (p === undefined || p === null) return null;
   if (typeof p !== "object" || typeof p.stageId !== "string" || !/^[\w-]{1,40}$/.test(p.stageId) || typeof p.sha !== "string" || !/^\w{1,64}$/.test(p.sha)) {
     throw new BadRequest("question.pendingCi must be { stageId, sha }, a stage and a commit");
   }
+  if (!(p.sessionAgain === undefined || p.sessionAgain === true)) throw new BadRequest("question.pendingCi.sessionAgain must be true when given");
+  const again = p.sessionAgain === true ? { sessionAgain: true as const } : {};
   const rerun = p.rerun === undefined ? {} : { rerun: carriedRerunOf(p.rerun, "question.pendingCi.rerun") };
-  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...unreadOf(p, "question.pendingCi"), ...rerun };
+  const results = p.results === undefined ? {} : { results: carriedResultsOf(p.results, "question.pendingCi.results") };
+  return { stageId: p.stageId, sha: p.sha, ...threadCounts(p, "fixed", "question.pendingCi"), ...threadCounts(p, "seen", "question.pendingCi"), ...unreadOf(p, "question.pendingCi"), ...rerun, ...again, ...results };
 }
 
 /**
@@ -319,19 +343,43 @@ async function pinnedCiCapMinutes(deps: CellApiDeps, run: { config_sha: string |
   }
 }
 
+/** #701: a wait's self-review rounds and at most 500 scenarios, each string cut to 500 characters. */
+function carriedResultsOf(v: unknown, field: string): CarriedResults {
+  const p = v as { selfReviewRounds?: unknown; scenarios?: unknown } | null;
+  const str = (s: unknown): s is string => typeof s === "string";
+  if (!p || !Number.isInteger(p.selfReviewRounds) || (p.selfReviewRounds as number) < 0
+    || !Array.isArray(p.scenarios) || !p.scenarios.every((s) => Array.isArray(s) && s.length === 3 && str(s[0]) && (s[1] === null || str(s[1])) && str(s[2]))) {
+    throw new BadRequest(`${field} must hold { selfReviewRounds, scenarios }`);
+  }
+  return { selfReviewRounds: p.selfReviewRounds as number, scenarios: (p.scenarios as [string, string | null, string][]).slice(0, 500)
+    .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]) };
+}
+
 function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
-  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown; byPerson?: unknown } | null;
+  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; byPerson?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   if (!p || !str(p.summary) || !(p.tier === "Low" || p.tier === "Medium" || p.tier === "High")
-    || !Array.isArray(p.reasons) || !p.reasons.every(str)
-    || !Number.isInteger(p.selfReviewRounds) || (p.selfReviewRounds as number) < 0
-    || !Array.isArray(p.scenarios) || !p.scenarios.every((s) => Array.isArray(s) && s.length === 3 && str(s[0]) && (s[1] === null || str(s[1])) && str(s[2]))) {
+    || !Array.isArray(p.reasons) || !p.reasons.every(str)) {
     throw new BadRequest(`${field} must be { summary, tier, reasons, selfReviewRounds, scenarios }`);
   }
-  const scenarios = (p.scenarios as [string, string | null, string][]).slice(0, 500)
-    .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]);
   return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
-    selfReviewRounds: p.selfReviewRounds as number, scenarios, ...(p.byPerson === true ? { byPerson: true } : {}) };
+    ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}) };
+}
+
+/** #1322: text Postgres takes, at most 60,000 characters of it. */
+const storable = (s: string) => Array.from(s.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 60_000).join("");
+
+/** #1322: reads a failed Open PR report's `evidenceBack`, why the item goes back to Green for its live evidence. */
+function evidenceBackOf(v: unknown): EvidenceBack {
+  const b = v as Record<string, unknown> | null;
+  const optional = (x: unknown) => x === undefined || typeof x === "string";
+  if (!b || typeof b.criterion !== "string" || typeof b.section !== "string" || typeof b.sha !== "string" || !/^[0-9a-f]{40}$/.test(b.sha)
+    || !optional(b.lookedFor) || !optional(b.answer)) {
+    throw new BadRequest("evidenceBack must be { criterion, sha, section, lookedFor?, answer? }");
+  }
+  return { criterion: storable(b.criterion), sha: b.sha, section: storable(b.section),
+    ...(typeof b.lookedFor === "string" ? { lookedFor: storable(b.lookedFor) } : {}),
+    ...(typeof b.answer === "string" ? { answer: storable(b.answer) } : {}) };
 }
 
 /**
@@ -541,6 +589,13 @@ function shaOf(query: URLSearchParams): string {
   const sha = query.get("sha") ?? "";
   if (!/^[0-9a-f]{7,64}$/.test(sha)) throw new BadRequest("sha must be a commit sha");
   return sha;
+}
+
+/** PBI 838: the `pr` a cell asks for the title and body of, a positive whole number. */
+export function prTextNumber(query: URLSearchParams): number {
+  const raw = query.get("pr") ?? "";
+  if (!/^[1-9][0-9]{0,9}$/.test(raw)) throw new BadRequest("pr must be a PR number");
+  return Number(raw);
 }
 
 /**
@@ -775,7 +830,7 @@ async function overridesOver(deps: CellApiDeps, c: pg.PoolClient, run: Run, now:
  * answer, so a later claim doesn't take it again. The 60-minute cap counts from the answer.
  */
 async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: string; started_at: Date; next_stage: string | null }) {
-  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun } | null; answered_at: Date | null }>(
+  const q = (await c.query<{ pending_ci: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; rerun?: CarriedRerun; sessionAgain?: true; results?: CarriedResults } | null; answered_at: Date | null }>(
     `select q.pending_ci, q.answered_at from question q
      where q.item_id = $1 and q.decision is not null and q.asked_at >= $2
      order by q.answered_at desc nulls last limit 1`,
@@ -786,7 +841,8 @@ async function answeredWait(c: pg.PoolClient, run: { run_id: string; item_id: st
   const since = await c.query("select 1 from stage_run where run_id = $1 and started_at > $2 limit 1", [run.run_id, q.answered_at]);
   if (since.rowCount) return null;
   return { stageId: p.stageId, sha: p.sha, since: q.answered_at.toISOString(), ...(p.fixed ? { fixed: p.fixed } : {}), ...(p.seen ? { seen: p.seen } : {}),
-    ...(p.unread ? { unread: true as const } : {}), ...(p.rerun ? { rerun: p.rerun } : {}) };
+    ...(p.unread ? { unread: true as const } : {}), ...(p.rerun ? { rerun: p.rerun } : {}),
+    ...(p.sessionAgain === true ? { sessionAgain: true as const } : {}), ...(p.results ? { results: p.results } : {}) };
 }
 
 /**
@@ -926,6 +982,19 @@ const routes: Record<string, Route> = {
        order by started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.body_findings ?? [];
+    // #1322: why Open PR sent the run back to Green for its live evidence, for the rest of the run, so it's sent back
+    // once, whether a Green attempt has passed since, and whether an Open PR body has been checked after that. With it, the
+    // line Green named then.
+    const sentBack = (await c.query<{ evidence_back: EvidenceBack; pending: boolean; judged: boolean; line: string | null }>(
+      `select b.evidence_back,
+         not exists (select from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.status = 'passed' and g.started_at >= b.started_at) as pending,
+         exists (select from stage_run o where o.run_id = b.run_id and o.stage_id = 'open-pr' and o.evidence_judged and o.started_at >= b.started_at) as judged,
+         (select g.evidence_line from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.evidence_line is not null
+          order by g.started_at desc, g.attempt desc limit 1) as line
+       from stage_run b where b.run_id = $1 and b.evidence_back is not null order by b.started_at desc, b.attempt desc limit 1`,
+      [run.run_id],
+    )).rows[0];
+    const evidenceBack: CarriedEvidenceBack | null = sentBack ? { ...sentBack.evidence_back, pending: sentBack.pending, judged: sentBack.judged } : null;
     // #1202: what the factory last wrote the PR's description from: the newest attempt that wrote it, whatever its end.
     const prWrittenFrom = (await c.query<{ pr_written_from: CarriedPr }>(
       `select pr_written_from from stage_run where run_id = $1 and pr_written_from is not null
@@ -954,9 +1023,9 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
+    const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
-         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
+         (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
              and e.payload->>'stageId' = s.stage_id and (e.payload->>'attempt')::int = s.attempt
            order by e.at desc limit 1) as ci_wait,
@@ -993,7 +1062,9 @@ const routes: Record<string, Route> = {
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}), ...(l.ci_wait.unread === true ? { unread: true as const } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
-        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}),
+        ...(l.ci_wait.sessionAgain === true ? { sessionAgain: true as const } : {}),
+        ...(l.ci_wait.results ? { results: l.ci_wait.results } : {}) } : await answeredWait(c, run);
     // #725: a claim dispatched past its wait on another commit than its own wait names, as after a push while the item
     // waited, takes up the wait on that head, so its cell asks the owner now instead of beginning a wait there. What the
     // earlier attempt fixed and read still stands. A re-run it asked for was of the old commit's checks, so it goes.
@@ -1105,6 +1176,8 @@ const routes: Record<string, Route> = {
       failedCiHeads,
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
+      ...(evidenceBack ? { evidenceBack } : {}),
+      ...(sentBack?.line ? { evidenceLine: sentBack.line } : {}),
       ...(prWrittenFrom ? { prWrittenFrom } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
@@ -1158,6 +1231,9 @@ const routes: Record<string, Route> = {
   // PR review runs still counts once the item is InReview. A retried open-pr attempt records it again, keeping the clock.
   "POST pr": async (_deps, { c, run, body, now }) => {
     const prNumber = int(body.prNumber, "prNumber");
+    // #701: open-pr reads CI before its PR is open, and CI that runs only on `pull_request` starts once it is. So the
+    // time a commit with no checks reads as pending counts again from when the run's PR is first recorded.
+    if (run.pr_number === null) await c.query("update check_watch set first_asked_at = $2 where run_id = $1", [run.run_id, now]);
     await c.query("update run set pr_number = $2, pr_url = $3, reviews_seen_at = coalesce(reviews_seen_at, $4) where id = $1", [
       run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), now,
     ]);
@@ -1221,6 +1297,16 @@ const routes: Record<string, Route> = {
     const refused = on === "base" ? !(await deps.repoHost.onBranch(repoOf(run), BASE, sha)) : await notOwnCommit(deps, run, sha);
     if (refused) return { checks: null };
     return { checks: await deps.repoHost.ciChecksOnSha(repoOf(run), sha) };
+  },
+
+  // PBI 838: the title and body of the run's own PR, read on the control plane's token, for the PR reviewer's brief.
+  // The cell has no gh. Any other PR is turned down before the repo host is asked, and GitHub failing answers 503.
+  "GET pr-text": async (deps, { run, query }) => {
+    const pr = prTextNumber(query);
+    if (run.pr_number === null) throw new BadRequest("the run has no PR");
+    if (pr !== run.pr_number) throw new BadRequest(`PR ${pr} isn't this run's PR`);
+    const { title, body } = await deps.repoHost.prText(repoOf(run), pr);
+    return { title, body };
   },
 
   // PBI 233: re-runs the named checks that failed on one of the run's own commits, once, before the cell charges a red
@@ -1332,6 +1418,12 @@ const routes: Record<string, Route> = {
       : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
         ? JSON.stringify(body.bodyFindings)
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
+    // #1322: why a failed Open PR attempt sends the item back to Green, and the line a Green attempt that didn't fail named.
+    const evidenceBack = body.evidenceBack === undefined || status !== "failed" || stageId !== "open-pr" ? null : JSON.stringify(evidenceBackOf(body.evidenceBack));
+    if (body.evidenceJudged !== undefined && typeof body.evidenceJudged !== "boolean") throw new BadRequest("evidenceJudged must be true or false");
+    const evidenceJudged = body.evidenceJudged === true && stageId === "open-pr" && status !== "started" ? true : null;
+    if (body.evidenceLine !== undefined && typeof body.evidenceLine !== "string") throw new BadRequest("evidenceLine must be text");
+    const evidenceLine = typeof body.evidenceLine === "string" && stageId === "green" && (status === "passed" || status === "stopped") ? storable(body.evidenceLine) : null;
     // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
     const prWrittenFrom = body.prWrittenFrom === undefined || status === "started" ? null : JSON.stringify(carriedPrOf(body.prWrittenFrom, "prWrittenFrom"));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
@@ -1342,6 +1434,7 @@ const routes: Record<string, Route> = {
     if (body.finished !== undefined && typeof body.finished !== "boolean") throw new BadRequest("finished must be true or false");
     const finished = body.finished === undefined ? null : body.finished;
     const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
+    const redEvidence = body.redEvidence === undefined ? null : JSON.stringify(redEvidenceOf(body.redEvidence));
     // #1292: read before anything is written, so a malformed list changes nothing.
     const briefed = briefedFindingsOf(status, body.briefedFindings);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
@@ -1353,21 +1446,24 @@ const routes: Record<string, Route> = {
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
-      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom];
+      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom,
+      evidenceBack, evidenceLine, evidenceJudged, redEvidence];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
          answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
-         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from)
+         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from),
+         evidence_back = coalesce($26::jsonb, evidence_back), evidence_line = coalesce($27, evidence_line),
+         evidence_judged = coalesce($28, evidence_judged), red_evidence = coalesce($29::jsonb, red_evidence)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, evidence_back, evidence_line, evidence_judged, red_evidence)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27, $28, $29::jsonb)`,
         values,
       );
     }

@@ -115,6 +115,12 @@ export async function pushBranch(step: PushStep): Promise<string> {
 }
 
 /**
+ * #713: the worker prints this as it starts, the live evidence that the shared push step takes in a moved branch and a
+ * self-review retry reuses a passed review, since both act only on a rare event, a rejected push.
+ */
+export const PUSH_STEP_LINE = "worker: a run's branch that moved on GitHub is merged in once and pushed again, and a self-review retry after a failed push reuses the review that passed (#713)";
+
+/**
  * #713: the side ref a self-review attempt keeps its reviewed commit on when its push failed. Each claim clones the
  * run's branch from GitHub into a new checkout, so a commit only the failed claim's checkout held would be gone for
  * the retry. On this ref the retry fetches it, and pushes it without reviewing it again.

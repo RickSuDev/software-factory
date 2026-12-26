@@ -1855,6 +1855,7 @@ A task that touches one of them follows this section and does not restate it.
       pushes through the shared push step,
       and passes with the reused `passedReview` on its report.
       It logs `self-review attempt N reuses attempt M's passed review at SHA, so it asks the self-reviewer nothing and pushes again`.
+      The worker prints `PUSH_STEP_LINE` from `src/cell/push.ts` once as it starts (`src/worker/start-lines/713.ts`), as #713's live evidence.
     - **The lease fence.**
       `withRetries` takes a `RetryFence`,
       `{ signal?, beforeRetry? }`.

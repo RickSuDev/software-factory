@@ -1839,7 +1839,8 @@ A task that touches one of them follows this section and does not restate it.
     - **A rate-limited push waits for the reset (#1320).**
       `afterReset` in `src/cell/engine.ts` catches a push's first `RateLimitedCall` and calls `waitForReset`, which sleeps on the cell's clock until the refusal's `resetAt`, or `RESET_WAIT_CAP_MS` (an hour) from then if that comes first, at most `RENEW_MS` (a minute) at a time.
       `push` uses it, and so does `pushWorkInProgress` for Green's work before the base question.
-      After each sleep it calls `lease` and sends the attempt's `started` report again, as the meter's progress reports do, so the lease is renewed and the stall check reads progress. A report that fails is logged, and the wait goes on.
+      After each sleep it calls `lease` and sends the attempt's `started` report again, as the meter's progress reports do, so the lease is renewed and the stall check reads progress.
+      A report that fails is logged, and the wait goes on.
       A `stop` answer, the renewal loop's abort with a `Stop`, or a stop the `guard` after the wait finds throws `StoppedWaiting`, which `finish` takes before any other stop: the attempt ends `stopped` with nothing pushed, not through `wrapUp`.
       Its message starts with `PUSH_WAIT_STOPPED` from `src/core/push-wait.ts`, and `resumable` in `src/control/cell-api.ts` turns down an attempt with that message, so the next claim starts the stage afresh.
       A lost lease throws `LeaseLost`, which pushes nothing either.

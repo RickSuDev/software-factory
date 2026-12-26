@@ -5,7 +5,7 @@ import { cellClient, rateLimited, type CellPacing } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
-import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
+import { type ChangeCause, factoryThread, LOGGED_CHECKS, logTail, newestCause, notApprovedOver, standingSummaries, THREAD_SETTLE_MS, type CheckRun, type CiCheck, type CiStatus, type DiffRange, type FailedCheck, type MergeState, type RepoHost, RerunRefused, type RefusedCheck, type RerunAnswer, type Review, type ReviewComment, withoutNul } from "../types.ts";
 
 /** The slice of an Octokit client this module uses, so tests can pass a stub. */
 export type GitHubClient = {
@@ -408,10 +408,39 @@ async function pendingChecksOn(gh: GitHubClient, r: { owner: string; repo: strin
 }
 
 /**
+ * #759: the checks the branch requires before a merge, by name: its branch protection's required contexts, as the
+ * branch itself shows them on a contents read, and each ruleset's required_status_checks rule that applies to it. A
+ * branch or ruleset read that GitHub answers 404 requires none.
+ */
+async function requiredChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, branch: string): Promise<string[]> {
+  const orNone = <T>(p: Promise<T>, none: T) => p.catch((e) => { if (notFound(e)) return none; throw e; });
+  const [b, rules] = await Promise.all([
+    orNone(gh.request("GET /repos/{owner}/{repo}/branches/{branch}", { ...r, branch }).then((x) => x.data as { protection?: { required_status_checks?: { contexts?: string[]; checks?: { context: string }[] } } }), {}),
+    orNone(gh.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { ...r, branch, per_page: 100 }).then((x) => x.data as { type: string; parameters?: { required_status_checks?: { context: string }[] } }[]), []),
+  ]);
+  const protection = b.protection?.required_status_checks;
+  return [...new Set([
+    ...(protection?.contexts ?? []),
+    ...(protection?.checks ?? []).map((c) => c.context),
+    ...rules.filter((x) => x.type === "required_status_checks").flatMap((x) => (x.parameters?.required_status_checks ?? []).map((c) => c.context)),
+  ])];
+}
+
+/** #759: each check run's name and each commit status's context on the sha, whatever its state. */
+async function reportedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<string[]> {
+  // ponytail: one page of 100 check runs and the combined status's statuses, as pendingChecksOn reads.
+  const [runs, statuses] = await Promise.all([
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 }).then((x) => x.data.check_runs as { name: string }[]),
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string }[]),
+  ]);
+  return [...new Set([...runs.map((c) => c.name), ...statuses.map((s) => s.context)])];
+}
+
+/**
  * Each check run on the sha, by name: neutral and skipped pass, as checksOn reads them, a cancelled run is `cancelled`
  * (PBI 423), and any other end fails.
  */
-async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<CiCheck[] | null> {
+async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, logs: JobLogs): Promise<CiCheck[] | null> {
   // ponytail: one page of 100 check runs, as checksOn reads.
   const runs = (await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 })).data.check_runs as
     { id?: number; name: string; status: string; conclusion: string | null; html_url: string | null; completed_at?: string | null; app?: { slug?: string } | null }[];
@@ -422,7 +451,7 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
     const check: CiCheck = { name: c.name, url: c.html_url ?? "", conclusion };
     if (conclusion !== "pending" && c.completed_at) check.completedAt = c.completed_at;
     if (conclusion === "failure" && c.app?.slug === "github-actions") {
-      const tests = await failingTestsOfJob(gh, r, c.id);
+      const tests = await failingTestsOfJob(gh, r, c.id, logs);
       if (tests === null) check.logUnread = true;
       else if (tests.length) check.failingTests = tests;
     } else if (conclusion === "failure") check.logUnread = true;
@@ -430,18 +459,40 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   }));
 }
 
+/** #1410: the failing tests of each finished job whose log was read, by repo and job id. One per host, so per process. */
+type JobLogs = Map<string, Promise<string[] | null>>;
+/** How many jobs' failing tests a host remembers. Past that it drops the one it read longest ago. */
+export const JOB_LOGS_KEPT = 500;
+
+/**
+ * #1410: a finished job's failing tests, downloading its log once. The log doesn't change, and a re-run gets a job id of
+ * its own. Reads that ask at once share the download. One that failed, was refused or came back empty isn't kept.
+ */
+function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined, logs: JobLogs): Promise<string[] | null> {
+  if (typeof jobId !== "number") return Promise.resolve(null);
+  const key = `${r.owner}/${r.repo}#${jobId}`;
+  const known = logs.get(key);
+  if (known) return known;
+  const read = readFailingTests(gh, r, jobId, () => logs.delete(key));
+  logs.set(key, read);
+  if (logs.size > JOB_LOGS_KEPT) logs.delete(logs.keys().next().value!);
+  return read;
+}
+
 /**
  * PBI 292: the tests a failed GitHub Actions job's log names as failing. An Actions check run's id is its job's id. The
  * log needs the App's `actions: read`; a log naming no test gives none, and one the factory can't read gives null
  * (#1065), so the check still goes back to Green with its name and URL. A rate-limited read throws instead (#826), so
- * a missing log never skips the comparison with main.
+ * a missing log never skips the comparison with main. `forget` is called when the answer says nothing about the job.
  */
-async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined): Promise<string[] | null> {
-  if (typeof jobId !== "number") return null;
+async function readFailingTests(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number, forget: () => void): Promise<string[] | null> {
   try {
     const { data } = await gh.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { ...r, job_id: jobId });
-    return failingTests(logText(data) ?? "");
+    const text = logText(data) ?? "";
+    if (!text) forget();
+    return failingTests(text);
   } catch (e) {
+    forget();
     // #826: a refused read says nothing about the log, so the caller waits for the limit rather than comparing without it.
     if (rateLimited(e)) throw e;
     const why = (e as { status?: unknown })?.status === 403 ? " (the App needs `actions: read`; grant it and accept the new permission on the installation)" : "";
@@ -480,7 +531,8 @@ export function refusedReason(e: unknown, request: string): string {
  * every failed job of the run, which are the checks the cell names, since it names each check that failed. A check from
  * another app is re-requested from that app. Each re-run is asked for apart, so one refused leaves the others started;
  * the answer says which checks were re-run and which were refused, and it rejects only when none was re-run. A rate-limit
- * refusal (#826) is thrown as it is while nothing has been re-run, and after that is one more refused check.
+ * refusal (#826) is thrown as it is while nothing has been re-run, and after that is one more refused check. A check
+ * GitHub failed on, or its rate limit refused, carries `askAgain` (#1019), since GitHub never turned its re-run down.
  */
 async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, names: string[]): Promise<RerunAnswer> {
   // ponytail: one page of 100 check runs, as checksOn reads. GitHub refusing this read refuses every re-run, with its
@@ -497,7 +549,9 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   const missing = names.filter((n) => !failed.some((c) => c.name === n));
   if (missing.length) throw new Error(`no failed check named ${missing.join(", ")} on ${sha}`);
   const rerun = new Set<string>();
-  const refused = new Map<string, string>();
+  const refused = new Map<string, Omit<RefusedCheck, "check">>();
+  const refusal = (e: unknown, request: string): Omit<RefusedCheck, "check"> =>
+    ({ reason: refusedReason(e, request), ...(githubFailed(e) || rateLimited(e) ? { askAgain: true as const } : {}) });
   const byWorkflowRun = new Map<number, string[]>();
   for (const c of failed.filter((x) => names.includes(x.name))) {
     let request = JOB;
@@ -514,7 +568,7 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
       // #826: a rate-limit refusal is thrown only while nothing has been re-run, so a started re-run is never lost to
       // the caller; after one, the limited check counts as refused and the partial answer stands.
       if (rateLimited(e) && !rerun.size) throw e;
-      refused.set(c.name, refusedReason(e, request));
+      refused.set(c.name, refusal(e, request));
     }
   }
   for (const [runId, checks] of byWorkflowRun) {
@@ -523,12 +577,12 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
       for (const x of checks) rerun.add(x);
     } catch (e) {
       if (rateLimited(e) && !rerun.size) throw e;
-      for (const x of checks) refused.set(x, refusedReason(e, RERUN_FAILED_JOBS));
+      for (const x of checks) refused.set(x, refusal(e, RERUN_FAILED_JOBS));
     }
   }
   // A name two check runs share counts as re-run when either was.
   for (const x of rerun) refused.delete(x);
-  const answer = { rerun: [...rerun], refused: [...refused].map(([check, reason]) => ({ check, reason })) };
+  const answer = { rerun: [...rerun], refused: [...refused].map(([check, why]) => ({ check, ...why })) };
   if (!rerun.size) throw answer.refused.length ? new RerunRefused(answer.refused) : new Error(`nothing to re-run on ${sha}`);
   return answer;
 }
@@ -557,6 +611,7 @@ const RESOLVE = `mutation($thread: ID!) {
 export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
   let cached: Promise<GitHubClient> | undefined;
   const client = () => (cached ??= app.getInstallationOctokit(installationId) as Promise<GitHubClient>);
+  const logs: JobLogs = new Map();
   return {
     ...prMethods(client),
 
@@ -592,7 +647,15 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     },
 
     async ciChecksOnSha(repo, sha) {
-      return namedChecksOn(await client(), split(repo), sha);
+      return namedChecksOn(await client(), split(repo), sha, logs);
+    },
+
+    async requiredChecks(repo, branch) {
+      return requiredChecksOn(await client(), split(repo), branch);
+    },
+
+    async reportedChecksOnSha(repo, sha) {
+      return reportedChecksOn(await client(), split(repo), sha);
     },
 
     async rerunChecksOnSha(repo, sha, checks) {

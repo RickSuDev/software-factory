@@ -123,8 +123,11 @@ export type StageReport = {
    * PBI 853: `capMinutes` is the `ci_pending_minutes` the cell waited under, from the run's pinned config, which the
    * scheduler then holds the item by, so both sides use one cap.
    * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
+   * #1040: `cancelledAt` is set when a person cancelled the run on `sha` while the branch still pointed at it: when it was
+   * cancelled, an ISO time, so the scheduler holds the item until CI is re-run and finishes, a newer commit is pushed,
+   * or the hour from the earlier of `since` and this has passed.
    */
-  ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+  ciPending?: { sha: string; since: string; capMinutes?: number; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
   /**
    * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
    * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
@@ -223,6 +226,11 @@ export type CellApi = {
 
 export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
+  /**
+   * #950: hands the claim back to the factory, by POST /hand-back, when the cell's first call failed on every try. The
+   * item goes back to Queued at the stage it was claimed at, and no cell death is counted.
+   */
+  handBack(b: HandBack): Promise<void>;
   /** Moves the run to SOP `to` from SOP `from` (PBI 173). */
   moveSop(b: { from: string; to: string }): Promise<void>;
   /**
@@ -236,6 +244,13 @@ export type HttpCellApi = CellApi & {
    */
   reportRateLimit(answer: RateLimitReport): Promise<void>;
 };
+
+/**
+ * #950: why a cell hands back its claim: the call that failed on every try, as `GET /context`, the cell API's status
+ * on the last try (null when no answer came), its error, GitHub's reset time as an ISO time when the answer named one,
+ * and the message Run detail shows.
+ */
+export type HandBack = { call: "GET /context"; status: number | null; error: string; resetAt: string | null; message: string };
 
 /** #1166: a hold as the cell API answers it: when requests may go again, as an ISO time, and what GitHub said was left. */
 export type CellRateLimitHold = { until: string; remaining: number | null; limit: number | null };
@@ -300,7 +315,10 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     if (res.status >= 500) {
       const text = await res.text().catch(() => "");
       const resetAt = res.status === 503 ? rateLimitReset(text) : null;
-      throw resetAt ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt) : new Transient(`${method} ${path}: ${res.status} ${text}`);
+      const answer = { status: res.status, why: reasonOf(text) };
+      throw resetAt
+        ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt, answer)
+        : new Transient(`${method} ${path}: ${res.status} ${text}`, answer);
     }
     if (res.status >= 400) {
       const e = rejectedReport(`${method} ${path.split("?")[0]}`, res.status, await res.text().catch(() => ""));
@@ -325,6 +343,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     policyResults: async (b) => void (await call("POST", "/policy-results", b)),
     pr: async (b) => void (await call("POST", "/pr", b)),
     release: async () => void (await call("POST", "/release", {})),
+    handBack: async (b) => void (await call("POST", "/hand-back", b)),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),
     rateLimitHold: async () => {
       const a = await call("GET", "/rate-limit");

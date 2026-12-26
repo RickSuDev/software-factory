@@ -829,6 +829,17 @@ describe("runCell", () => {
     assert.deepEqual([...new Set(reports.map((c) => c.body.effort))], ["xhigh"]);
   });
 
+  test("every agent call and every stage report name the coding model the cell started with, the SOP's while none is set (#1404)", async () => {
+    const set = harness({ ctx: { codingModel: "claude-opus-5-6" } });
+    assert.equal(await set.run(), "done");
+    assert.ok(set.agentCalls.some((a) => a.mode === "judge"), "the risk classifier ran");
+    assert.deepEqual([...new Set(set.agentCalls.map((a) => a.model))], ["claude-opus-5-6"]);
+    assert.deepEqual([...new Set(set.calls.filter((c) => c.route === "/stage").map((c) => c.body.model))], ["claude-opus-5-6"]);
+    const none = harness({ ctx: { codingModel: null } });
+    assert.equal(await none.run(), "done");
+    assert.deepEqual([...new Set(none.agentCalls.map((a) => a.model))], [SOP.models.coding]);
+  });
+
   test("a cell with no effort to pass on fails its attempt naming the effort, and no call reaches the agent (PBI 319)", async () => {
     const h = harness({ ctx: { effort: undefined } });
     await assert.rejects(h.run(), /names no effort/);
@@ -1013,6 +1024,15 @@ describe("runCell", () => {
     await h.run();
     assert.ok(!h.agentCalls.some((a) => a.stage === "understand" || a.stage === "specify"));
     assert.deepEqual(h.started().filter((s, i, all) => all.indexOf(s) === i), ["red", "green", "self-review", "open-pr", "pr-review"]);
+  });
+
+  test("each stage the claim starts an attempt of is told to onStage, before its agent runs (#1347)", async () => {
+    const heard: string[] = [];
+    const atCall: string[] = [];
+    const h = harness({ deps: { onStage: (id) => void heard.push(id) }, script: (_a, stage) => { if (stage === "green") atCall.push(heard.at(-1)!); } });
+    await h.run();
+    assert.deepEqual(heard, h.started());
+    assert.ok(atCall.length > 0 && atCall.every((s) => s === "green"), atCall.join(" "));
   });
 
   test("a base conflict the agent can't clear blocks with its paths, records the merge pass's cost, and no stage runs", async () => {

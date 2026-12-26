@@ -1457,6 +1457,9 @@ stateDiagram-v2
     A re-run counts as still running while a check it re-ran is pending, or still shows its old failed run, by the same URL and no later finish,
     as the item's claim counts it, so the item isn't claimed again on CI GitHub hasn't updated yet (#974).
 
+    A commit with no checks yet holds the item for 10 minutes from when its stage began waiting, and so does a commit whose checks have all finished, passed or failed, while a check the repo requires on <code>main</code>, by its branch protection or rulesets, hasn't reported on it yet, as a check run or a commit status.
+    So a fast check such as <code>lint</code> finishing before <code>ci</code> has started doesn't let the item be claimed by a cell that would find CI still running (#759).
+
     The control plane takes a start of waiting later than its own clock as its own clock,
 
     since a cell's clock may be skewed and a wait that began in the future would never reach the cap.
@@ -5199,6 +5202,18 @@ Feature: Export invoices to CSV
 
     A BFF the run didn't start is never listed, so it's left running.
 
+    The run lists each BFF with the time it started,
+
+    from <code>/proc</code> on Linux and from Windows' own record of the process on Windows (PBI 720),
+
+    and kills a listed BFF only while it is still the process listed,
+
+    so a process that has since been given a listed BFF's process id keeps running.
+
+    A listed process whose start time can't be read, when it's listed or when the run ends, is left running too,
+
+    and the run names it in its output.
+
     PBI 468's scenarios hold a run's end to this by asking whether any BFF the run started is still running,
 
     and the failure names each one by its process id, its port and the scenario that started it.
@@ -7464,6 +7479,12 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A cell that fails still exits non-zero (PBI 503).
 
+    A claim can instead wait on something that never settles and holds nothing open, so the process would end with status 0 and print nothing.
+    Before it ends that way, the cell says on its error output that the claim hadn't ended and names the stage the claim was at,
+    stops what its run left running, and exits with status 1, so the failed attempt's message gives a cause instead of saying the cell printed nothing.
+    A claim that ends normally still prints <code>done</code> or <code>waiting</code> as its last line and exits 0.
+    The worker prints a line saying so once as it starts, as the change's live evidence (#1347).
+
     A stage's agent session keeps its input open after its first result, until no background task it started is left,
     so a turn that a background task's notification starts runs its tool calls through the cell, as the first turn's do,
     and none is cancelled as if a user declined it unless the cell itself refused or interrupted it (#842).
@@ -7673,7 +7694,7 @@ version: 0.1.0
 budget:              # per PBI, across all stages
   usd: 40
   wall_clock: 8h     # runs only while the item holds a WIP slot
-models:              # IDs live here, never in prompts
+models:              # never in prompts; coding is used while the Configuration page sets none
   coding: claude-opus-5-5
   triage: claude-haiku-5-5
 stages:
@@ -7791,6 +7812,12 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   and a call missing either one fails before any request goes to the model,
 
   instead of running at a default nobody chose (PBI 319).
+
+  The coding model is a runtime setting on the Configuration page, as the effort is.
+
+  While none is set, the SOP's <code>models.coding</code> is used.
+
+  A cell reads both once, as it starts, and keeps them until it ends.
 
   The effort is a runtime setting on the Configuration page,
 
@@ -8525,6 +8552,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and the next readiness judge or split call,
 
       and it never stops or restarts a running cell.
+
+      The coding model is listed next to the effort (#1404).
+
+      While none is set,
+
+      the page shows the SOP's <code>models.coding</code> as the one in use,
+
+      and says it comes from the SOP.
+
+      An operator can set a model ID,
+
+      which starts with <code>claude-</code> and holds only lowercase letters, digits and hyphens,
+
+      or the change is turned down with "A model ID starts with claude- and holds only lowercase letters, digits and hyphens."
+
+      An operator can also clear it with a reason,
+
+      and the SOP's model is the one in use again.
+
+      Its setting event names the models in use before and after,
+
+      and Activity shows a clear as one.
+
+      A cell reads it with its context as it starts,
+
+      names it on every agent call of every stage,
+
+      and each stage attempt records it.
+
+      The split, the rewrite and the Retro read it each time they run,
+
+      and the readiness judge keeps the SOP's <code>models.triage</code>.
 
       A new minimum or maximum that leaves the current WIP outside the range moves the current WIP to the nearest end.
 
@@ -10768,9 +10827,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and routing" (<a href="https://platform.claude.com/docs/en/models/overview" target="_blank" rel="noopener">models</a>).
 
-  Both IDs live in SOP config,
+  The triage model's ID lives in SOP config.
 
-  so a model change needs no code change.</p>
+  The coding model is a runtime setting on the Configuration page,
+
+  and the SOP's <code>models.coding</code> is used while none is set there,
+
+  so a model change needs no code change or restart.</p>
 
   <h3>Local run</h3>
 

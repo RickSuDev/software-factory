@@ -120,7 +120,7 @@ AfterStep({ tags: "@pbi-515 and @ac-6" }, function ({ pickleStep }) {
   c.html = f.page;
 });
 
-async function schedulerTick(world: object): Promise<void> {
+export async function schedulerTick(world: object): Promise<void> {
   const c = p89(world);
   const m = ctx(world);
   await tick({

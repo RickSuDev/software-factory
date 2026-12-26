@@ -18,7 +18,7 @@ import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
@@ -5614,6 +5614,13 @@ describe("the PR review stage", () => {
     // The second pass checks the thread the first one left, and resolves it.
     assert.equal(h.calls.filter((c) => c.route === "/repo/resolveThread").length, 1);
   });
+});
+
+test("logTail never starts a log's tail with half an emoji (#1292)", () => {
+  assert.equal(logTail("ab\u{1F916}cd", 3), "cd");
+  assert.equal(logTail("ab\u{1F916}cd", 4), "\u{1F916}cd");
+  assert.equal(logTail("abc", 5), "abc");
+  assert.ok(logTail("x\u{1F916}" + "y".repeat(9), 10).isWellFormed());
 });
 
 test("ciLogs fences at most FAILED_LOG_CHARS of a log, from its end", () => {

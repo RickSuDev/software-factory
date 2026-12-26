@@ -1508,6 +1508,18 @@ describe("cell API", dbTest, () => {
     assert.equal(await briefed(2), null);
   });
 
+  test("a briefed finding with a NUL, an unpaired surrogate or a CI log cut through an emoji is stored (#1292)", async () => {
+    const cell = await claimed("green");
+    const log = "x".repeat(300) + "\u{1F916}" + "y".repeat(FAILED_LOG_CHARS / 2 - 1);
+    const ci = ciLogs("CI failed on c0ffee1, Green's commit", [{ name: "ci", url: "https://ci.example/1", log }, { name: "lint", url: "https://ci.example/2", log: "short" }])!;
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started", model: "m", effort: "medium",
+      tokensIn: 0, tokensOut: 0, costUsd: 0, briefedFindings: [ci, "a\u0000b", "half \uDE16 an emoji"] });
+    assert.equal(r.status, 200);
+    const stored = (await db.pool.query("select briefed_findings from stage_run where run_id = $1 and stage_id = 'green' and attempt = 1", [cell.runId])).rows[0].briefed_findings;
+    assert.deepEqual(stored.slice(1), ["a\uFFFDb", "half \uFFFD an emoji"]);
+    assert.ok(stored[0].includes("y".repeat(100)));
+  });
+
   test("context hands the next claim a head CI failed on that only open-pr's failed attempt recorded (PBI 315)", async () => {
     const cell = await claimed("open-pr");
     const a = { sha: "c0ffee3", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/2", failingTests: [] }] };

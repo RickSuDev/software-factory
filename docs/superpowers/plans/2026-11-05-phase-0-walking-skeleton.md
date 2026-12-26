@@ -1477,7 +1477,7 @@ A task that touches one of them follows this section and does not restate it.
       the brief names the failed checks as well as the carry's findings, naming a failure the carry names already once,
       and Green leaving the head unchanged asks `ciQuestion` (#1292).
       `/context` marks a head `answeredSince` when an owner's answer came after the head's first record,
-      and the claim skips that head's failure only then and only when green carries no retry.
+      and the claim skips that head's failure then, unless green's retry carries a CI finding for that head.
       It marks a head `green` when a green row names it, since Green's `started` report names the failure it fixes.
       The question counts the earlier claims' `green` heads first, then this claim's failures,
       with the commit asked about last, so a claim that read no CI failure itself asks instead of crashing,

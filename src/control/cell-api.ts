@@ -7,7 +7,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
-import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
+import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
@@ -126,12 +126,14 @@ export const BRIEFED_FINDING_CHARS = 40_000;
  * can hand them to the attempt's retry. Each is kept whole: a CI failure's log finding ends in its log's last lines,
  * which name the error, inside fenced blocks, and a cut copy would lose that tail and leave a fence open, so the rest of
  * the retry's brief would read as CI output (PBI 232). A finding longer than BRIEFED_FINDING_CHARS is left out rather
- * than cut. Null on any other report, or when the brief holds none.
+ * than cut. Each NUL or unpaired surrogate is replaced by U+FFFD. Null on any other report, or when the brief holds none.
  */
 export function briefedFindingsOf(status: string, v: unknown): string[] | null {
   if (v === undefined || status !== "started") return null;
   if (!Array.isArray(v) || !v.every((f) => typeof f === "string")) throw new BadRequest("briefedFindings must be a list of strings");
-  const kept = (v as string[]).filter((f) => Array.from(f).length <= BRIEFED_FINDING_CHARS).slice(0, 50);
+  // Postgres refuses NUL and unpaired surrogates in jsonb, as half an emoji left where a CI log was cut, so each becomes
+  // U+FFFD before the finding is measured: one such finding never fails the whole `started` report with a 500.
+  const kept = (v as string[]).map((f) => withoutNul(f.toWellFormed())).filter((f) => Array.from(f).length <= BRIEFED_FINDING_CHARS).slice(0, 50);
   return kept.length ? kept : null;
 }
 

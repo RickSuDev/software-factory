@@ -129,11 +129,10 @@ export type WorkerDeps = {
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
   retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
-  /** #1019: where the scheduler files a flaky-test issue for a main check that failed and passed on its re-run. */
-  flakyTracker?: FlakyTracker;
   /**
-   * #1137: the issue host the poller files flaky-test issues through, for a CI re-run it asked for on a PR in review or
-   * on a merge check that passed. Unset, nothing is filed.
+   * The issue host flaky-test issues are filed through: by the scheduler, for a main check that failed and passed on its
+   * re-run (#1019), and by the poller, for a CI re-run it asked for on a PR in review or on a merge check that passed
+   * (#1137). Unset, neither files any.
    */
   flakyTracker?: FlakyTracker;
   /**
@@ -815,7 +814,8 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   const stopCounting = counts.start();
   const started = startWorker({
     pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }),
-    // #1019: a main check that passes on its re-run files its tests as flaky through the same paced installation.
+    // A main check that passes on its re-run (#1019), and a re-run the poller asked for that passes (#1137), file their
+    // tests as flaky through the same paced installation.
     ...(installationId === null ? {} : { flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>) }),
     launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
@@ -832,10 +832,6 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     },
     // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
     ...(retroFiling ? { retroFiling } : {}),
-    // #1137: flaky-test issues for the poller's own CI re-runs are filed through the same installation.
-    ...(installationId === null ? {} : {
-      flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
-    }),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
     ...(setupCache ? { setupCache } : {}),
     // PBI 519: the worker logs each item whose cell hit its memory cap or its process cap.

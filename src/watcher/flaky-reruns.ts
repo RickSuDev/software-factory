@@ -145,8 +145,10 @@ async function fileOne(c: pg.PoolClient, tracker: FlakyTracker, repo: string, sh
   }
   // As the cell API's route, at most MAX_FLAKY_TESTS tests of one check run are filed, and the log says so of the rest.
   const named = reruns.filter((x) => x.tests.length).map((x) => ({ ...x, tests: x.tests.slice(0, MAX_FLAKY_TESTS) }));
+  // A test past the cap of one check that another check names within its own is filed with that one.
   for (const r of reruns.filter((x) => x.tests.length > MAX_FLAKY_TESTS)) {
-    runAfterCommit(c, async () => console.error(`poller: the check "${r.check}" on ${sha} named ${r.tests.length} failing tests for item ${item}, and only the first ${MAX_FLAKY_TESTS} are filed as flaky`));
+    const left = r.tests.filter((t) => !named.some((x) => x.tests.includes(t))).length;
+    if (left) runAfterCommit(c, async () => console.error(`poller: the check "${r.check}" on ${sha} named ${r.tests.length} failing tests for item ${item}, and only the first ${MAX_FLAKY_TESTS} are filed for it as flaky, which leaves ${left} unfiled`));
   }
   if (!named.length) return;
   await c.query("select pg_advisory_xact_lock(1065, hashtext($1))", [repo]);

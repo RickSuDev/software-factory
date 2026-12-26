@@ -216,6 +216,32 @@ describe("fileWorkerReruns", dbTest, () => {
     assert.equal(skipped().filter((l) => l.includes(`only the first ${MAX_FLAKY_TESTS} are filed`)).length, 1);
   });
 
+  test("a test past one check's cap that another check files isn't logged as left out", async () => {
+    const names = (p: string) => Array.from({ length: 15 }, (_, i) => `${p}${n} ${i}`);
+    for (const extra of [0, 2]) {
+      const { ledger } = await run();
+      const host = fakeRepoHost();
+      const sha = `s${n}`;
+      const [a, b] = [names("a"), names("b")];
+      const alone = Array.from({ length: extra }, (_, i) => `alone${n} ${i}`);
+      const tests: Record<string, string[]> = { "tests (1)": a, "tests (2)": b, ci: [...a, ...b, ...alone] };
+      await ledger.claim(sha, Object.keys(tests), asked, Object.entries(tests).map(([name, t]) => ({ name, url: FIRST, tests: t })));
+      host.ciChecks.set(`o/r@${sha}`, Object.keys(tests).map((name) => ({ name, conclusion: "success" as const, url: AGAIN })));
+      const t = issues();
+      const errors: string[] = [];
+      const error = console.error;
+      console.error = (...x: unknown[]) => void errors.push(x.join(" "));
+      try {
+        await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha);
+      } finally {
+        console.error = error;
+      }
+      assert.equal(t.filed.length, 30);
+      assert.equal(errors.length, extra ? 1 : 0, errors.join("\n"));
+      if (extra) assert.match(errors[0], /"ci" on .* named 32 failing tests.*leaves 2 unfiled/);
+    }
+  });
+
   test("no tracker files nothing and reads nothing", async () => {
     const host = fakeRepoHost();
     let read = 0;

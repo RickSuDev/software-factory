@@ -316,11 +316,6 @@ Given(re(`GitHub refuses the first merge of PR (\\d+), answering (\\d+) with the
 
 // ---- the issues ----
 
-Then("that flaky issue is open", function () {
-  const i = pbi1065.that(this);
-  assert.ok(i.open, `flaky issue #${i.number} is closed`);
-});
-
 When("that flaky issue is closed", function () {
   pbi1065.closeFiled(this);
 });

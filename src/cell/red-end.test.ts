@@ -140,6 +140,35 @@ test("an agent that can't say how the scenarios ended hasn't read the results, w
   ]) assert.equal(redEndQuestion(said), null, said);
 });
 
+test("a pass left to Green, or one of scenarios and tests Red never runs, is a caveat and not an unread result", () => {
+  for (const said of [
+    "I can't confirm the scenarios pass until Green builds the service.",
+    "I can't confirm that they'll pass, but I can't say whether the scenarios will pass once the service is built.",
+    "Until Green builds the service, I can't confirm the scenarios pass.",
+    "I can't confirm the scenarios pass until Green builds the report page.",
+    "I can't tell whether other items' scenarios pass, since the run only covers this item's.",
+    "I can't tell whether other items' scenarios fail.",
+    "I didn't run the full suite, so I can't say whether the other tests pass.",
+    "I can't say whether the other tests pass or fail.",
+    "I can't say whether the full suite's tests pass.",
+    "I can't say whether the other tests pass, and all three of mine fail.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+  assert.equal(redEndQuestion("I couldn't read the output file, so I read reports/cucumber.ndjson: all three fail. I can't confirm the scenarios pass until Green builds the service."), null);
+  for (const said of [
+    "I can't confirm the scenarios fail.",
+    "I can't confirm the scenarios fail until Green builds the service.",
+    "I can't confirm the scenarios pass or fail until Green builds the service.",
+    "I can't tell whether the scenarios pass until I can open the output file.",
+    "I can't tell whether the scenarios pass until the run's output is written.",
+    "I can't tell whether the scenarios pass until you approve the command.",
+    "The first scenario fails, but I can't tell whether the other two scenarios pass.",
+    "The first scenario fails, but I can't confirm the other scenarios fail.",
+    "I can't say whether the other scenarios pass or fail.",
+    "I can't say whether the other tests pass, or whether my scenarios fail.",
+    "I can't confirm the scenarios pass until Green builds the service, and I couldn't read the run's results.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
 test("a read the product was refused asks nothing", () => {
   for (const said of [
     "The scenarios fail because the page was denied access to the report.",
@@ -165,6 +194,9 @@ test("a request to the owner in a plain sentence asks, outside code and quoted t
     "I'll need your go-ahead to stub the totals service.",
     "Let me know if you want me to stub the totals service or leave it for Green.",
     "Let me know if you'd like me to stub the totals service.",
+    "Let me know if you want me to stub the totals service.",
+    "Let me know if you want me to change the totals stub.",
+    "Let me know if you'd like me to change anything in the totals stub or leave it for Green.",
     "I'd like to know whether to stub the totals service or leave it for Green.",
     "I'd like to know how to go on.",
     "I'd like to know which service to stub.",
@@ -176,6 +208,10 @@ test("a request to the owner in a plain sentence asks, outside code and quoted t
     "The step `let me know how it went` fails on its Then.",
     "All three scenarios fail on their Then. Let me know if anything needs changing.",
     "All three scenarios fail on their Then. Let me know if you'd like anything changed.",
+    "All three scenarios fail on their Then. Let me know if you'd like me to change anything.",
+    "All three scenarios fail on their Then. Let me know if you want me to adjust anything.",
+    "All three scenarios fail on their Then. Let me know if you'd like me to make any changes.",
+    "All three scenarios fail on their Then. Let me know if you want me to tweak or change anything else.",
     "All three scenarios fail on their Then, so I don't need your decision on anything.",
   ]) assert.equal(redEndQuestion(said), null, said);
 });

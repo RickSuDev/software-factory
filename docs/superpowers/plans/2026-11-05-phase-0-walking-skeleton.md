@@ -5676,6 +5676,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     with a `?` or a plain request such as "let me know how",
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
+    An open-ended offer, such as "let me know if you'd like me to change anything", asks nothing,
+    and not being able to confirm a later pass, or one of other items' scenarios or the full suite's tests, isn't an unread result.
   - `greenGate(results): { ok: boolean; findings: string[] }`,
     which is ok only when every scenario in the suite is green.
   - `traceability(results, criteriaCount: number, pbiTag: string): string[]`,

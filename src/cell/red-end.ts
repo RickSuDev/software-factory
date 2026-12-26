@@ -19,8 +19,12 @@ const prose = (text: string) => unquoted(text.replace(/```[\s\S]*?(```|$)/g, bla
 
 // A request put as a plain sentence: "let me know how …", "tell me whether …". It must open a clause or follow "please"
 // or "you to", so "the results tell me which scenarios fail" asks nothing. "Let me know if …" is mostly a polite close, so
-// it counts only when it offers the owner a choice, as "if I should" or "if you want me to".
-const IF_CHOICE = String.raw`if\s+(?:(?:I|we)\s+should|you\s+(?:want|need|prefer)\s+(?:me|us)\s+to|you(?:['’]d|\s+would)\s+(?:(?:like|prefer|want)\s+(?:me|us)\s+to|(?:rather|prefer)\s+(?:I|we)))`;
+// it counts only when it offers the owner a choice, as "if I should" or "if you want me to". An offer to "change anything"
+// or "make any changes" names no choice, so it's a polite close too, unless an "or leave it …" gives one.
+const EDIT = String.raw`(?:change|adjust|tweak|edit|alter|modify|revise|rework|redo|refine|update|fix|add|do|make|explain|clarify|go\s+over|look\s+at)`;
+const ANYTHING = String.raw`(?:anything|something|any\s+of\s+(?:it|this|that|them)|(?:(?:any|some)\s+)?(?:(?:more|other|further|additional|small)\s+)*(?:changes?|adjustments?|tweaks?|edits?|updates?|fixes|modifications?|revisions?))`;
+const OPEN_ENDED = String.raw`\s+${EDIT}(?:(?:\s+or\s+|,\s*(?:or\s+)?)${EDIT})*\s+${ANYTHING}\b(?![^.!?\n]*\bor\s+(?:to\s+)?(?:leave|keep|go\s+on|wait|stop|hand)\b)`;
+const IF_CHOICE = String.raw`if\s+(?:(?:I|we)\s+should|you\s+(?:want|need|prefer)\s+(?:me|us)\s+to|you(?:['’]d|\s+would)\s+(?:(?:like|prefer|want)\s+(?:me|us)\s+to|(?:rather|prefer)\s+(?:I|we)))(?!${OPEN_ENDED})`;
 const REQUEST = new RegExp(String.raw`(?:(?:^|[.!?:;,—–]\s|\n)[\s*_>\d.)-]*(?:(?:and|so|then|or|but|just)\s+)*|\b(?:please|you\s+to)\s+(?:just\s+)?)`
   + String.raw`(?:(?:let\s+(?:me|us)\s+know|tell\s+(?:me|us))\s+(?:how|whether|which|what|${IF_CHOICE}))\b|\bplease\s+(?:advise|(?:confirm|decide|choose|say)\s+(?:how|whether|which|what|${IF_CHOICE}))\b`, "i");
 // A need the agent states for itself: "I need your decision on …", "I'd like to know whether …".
@@ -71,6 +75,28 @@ const READ_BLOCKED = new RegExp(String.raw`\b${REFUSES}\s+(?:to\s+(?:let|allow|p
 // An agent that can't say how the scenarios ended hasn't read the results, however it puts what stopped it.
 const CANT_CONFIRM = new RegExp(String.raw`\b(?:I|we)\s+${ADVERBS}(?:(?:${CANNOT}|have\s+no\s+way\s+(?:to|of))\s+${ADVERBS}(?:confirm|tell|say|know|verify|check|see|be\s+sure)(?:ing)?|(?:don['’]t|do\s+not)\s+${ADVERBS}know)\s+`
   + String.raw`(?:(?!(?:why|and|so|but|until|because|since|as|when|unless|without|in|on)\b)[\w'’-]+\s+){0,5}?(?:scenarios?|tests|they|all\s+three)\s+(?:(?!(?:why|and|so|but|until|because|since|as|when)\b)[\w'’-]+\s+){0,3}?(?:fail(?:s|ed|ing)?|red|pass(?:es|ed)?|ended|went)\b`, "gi");
+// A pass it can't confirm is a true caveat, not an unread result, when it's one for Green to bring about, as "until Green
+// builds the service", or one of scenarios or tests that Red never runs, as "other items' scenarios" or "the full suite's
+// tests". "The other two scenarios" are the item's own, and so may "the other scenarios" be when it can't confirm they fail.
+const NOT_THE_AGENTS = String.raw`(?![^.!?,;\n]*\b(?:(?:I|we)(?:['’]\w+)?\s+(?:can|could|get|have|read|see|open|run|re-?run|am|are|know)|me|us|you)\b)`;
+const BY_GREEN = String.raw`(?:until|till|once|before|after|when)\s+${NOT_THE_AGENTS}(?:(?:the\s+)?Green\b|(?![^.!?,;\n]*\b(?:results?|outputs?|reports?|logs?|files?|runs?|reads?|access|permissions?)\b)[^.!?,;\n]*?\b(?:Green|implement\w*|built|builds?|exists?|lands?|ships?|shipped|written|added|in\s+place)\b)`;
+const PASS_THEN_GREEN = new RegExp(String.raw`^,?\s+(?:(?!(?:n?or|and|but|so|fail\w*|red)\b)[\w'’-]+\s+){0,4}?${BY_GREEN}`, "i");
+const GREEN_THEN_PASS = new RegExp(String.raw`\b${BY_GREEN}[^.!?,;\n]*,\s*$`, "i");
+const NOT_RUN_BY_RED = /\b(?:(?:an)?other\s+(?:items?|features?|files?|suites?)|(?:full|whole|entire)\s+(?:test\s+)?suite)(?![\w-])/i;
+const THE_OTHERS = /\b(?:other\s+(?!(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b)|rest\s+of\s+)/i;
+// The sentence goes on to the scenarios' failure, which it can't confirm either: "…, or whether mine fail".
+const NOR_THE_RED = /^[^.!?\n]*\b(?:n?or|and)\s+(?:that|whether|if)\b[^.!?\n]*\b(?:fail(?:s|ed|ing)?|red)\b/i;
+const isCaveat = (match: string, before: string, after: string): boolean => {
+  if (NOR_THE_RED.test(after)) return false;
+  if (NOT_RUN_BY_RED.test(match)) return true;
+  if (!/\bpass(?:es|ed)?$/i.test(match)) return false;
+  // "The other tests pass or fail" is about tests Red doesn't run, but "the other scenarios pass or fail" may be its own.
+  if (THE_OTHERS.test(match) && (/\btests\b/i.test(match) || !/^\s+or\s+(?:fail|(?:are\s+)?red)/i.test(after))) return true;
+  return PASS_THEN_GREEN.test(after) || GREEN_THEN_PASS.test(before);
+};
+/** The text with each such caveat blanked at its own length. */
+const withoutCaveats = (text: string): string =>
+  text.replace(CANT_CONFIRM, (m: string, at: number) => isCaveat(m, text.slice(0, at), text.slice(at + m.length)) ? blank(m) : m);
 const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, READ_REFUSED, NOUN_FIRST, NOUN_THEN_THEM, READ_BLOCKED, CANT_CONFIRM];
 
 // How an agent says it got round the unread result. Either it read the results another way, "so I read
@@ -97,13 +123,14 @@ const readSince = (after: string): boolean =>
 /**
  * Whether a message says its agent couldn't read, or was refused, the run's results, its output or its report, or can't
  * say how the scenarios ended, and not
- * that the product couldn't read one, nor that the agent went on to read them another way or on a later try.
+ * that the product couldn't read one, nor that the agent went on to read them another way or on a later try, nor that it
+ * can't confirm a pass Red never looks for.
  */
 export const couldNotRead = (text: string): boolean => {
-  const said = prose(text);
+  const said = withoutCaveats(prose(text));
   const ends = UNREAD.flatMap((re) => [...said.matchAll(re)].map((m) => m.index + m[0].length));
   // A path the agent read instead is often in backticks, so what follows keeps its inline code's words.
-  return ends.length > 0 && !readSince(unquoted(text).replaceAll("`", " ").slice(Math.max(...ends)));
+  return ends.length > 0 && !readSince(withoutCaveats(unquoted(text).replaceAll("`", " ")).slice(Math.max(...ends)));
 };
 
 /**

@@ -475,7 +475,7 @@ describe("cell API", dbTest, () => {
       stageAttempts: { specify: 2 },
       failedCiHeads: [],
       gateRuns: [],
-      effort: "medium",
+      effort: "medium", codingModel: null,
       resume: null,
       retry: null,
       fixesBreak: false,
@@ -2292,6 +2292,17 @@ describe("cell API", dbTest, () => {
       assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.effort, "max");
     } finally {
       await db.pool.query("update wip_policy set effort = default");
+    }
+  });
+
+  test("a cell's context carries the coding model as it's set when the cell asks, null while none is (#1404)", async () => {
+    const cell = await claimed();
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.codingModel, null);
+    await db.pool.query("update wip_policy set coding_model = 'claude-opus-5-6'");
+    try {
+      assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.codingModel, "claude-opus-5-6");
+    } finally {
+      await db.pool.query("update wip_policy set coding_model = default");
     }
   });
 

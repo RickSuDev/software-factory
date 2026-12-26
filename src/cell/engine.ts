@@ -12,6 +12,7 @@ import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck,
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
+import { withCodingModel } from "../store/coding-model.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
@@ -62,6 +63,12 @@ export type CellContext = {
    * cell passes it on every agent call it makes, for every stage, until it ends.
    */
   effort?: Effort;
+  /**
+   * #1404: the coding model setting as the control plane read it when the cell asked for its context, as it starts, or
+   * null while none is set and the SOP's `models.coding` is the one in use. The cell names it on every agent call of
+   * every stage until it ends.
+   */
+  codingModel?: string | null;
   /** The last passed self-review's scenario notes, for a PR body written in a later claim (PBI 152). */
   scenarioNotes?: string[];
   trustedComments: ReviewComment[];
@@ -1576,7 +1583,10 @@ const ciShaOf = (finding: string): string | undefined => /^CI failed on ([0-9a-f
 const plainCi = (f: CiFailure): CiFailure => ({ sha: f.sha, checks: f.checks, ...(f.rerunNotes ? { rerunNotes: f.rerunNotes } : {}) });
 
 export async function runCell(d: CellDeps): Promise<Outcome> {
-  const { api, ctx, git, dir, sop, config, policies } = d;
+  const { api, ctx, git, dir, config, policies } = d;
+  // #1404: the coding model the cell read with its context, as it started, stands in for the SOP's `models.coding` on
+  // every call of every stage until the cell ends, whatever the setting says meanwhile. None set, it's the SOP's.
+  const sop = withCodingModel(d.sop, ctx.codingModel);
   const tag = `@pbi-${ctx.externalId}`;
   // PBI 399: every command the cell runs, the gate's, the Definition of Done's and setup, gets the repo's limit.
   const limitMinutes = config.commandTimeoutMinutes ?? DEFAULT_COMMAND_TIMEOUT_MINUTES;

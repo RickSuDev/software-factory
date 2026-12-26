@@ -110,9 +110,8 @@ as revised on this plan's branch with the 14 flow-review fixes.
   Each gets a stand-in for its run and sends model calls to the control plane's model gateway,
   which swaps in the real token (issue #33).
   Cells never run with `--bare`.
-- Model IDs live in the SOP file only:
-  `coding: claude-opus-5-5`,
-  `triage: claude-haiku-5-5`.
+- The triage model's ID lives in the SOP file only: `triage: claude-haiku-5-5`.
+  The SOP's `coding: claude-opus-5-5` is used while no coding model is set on the Configuration page (#1404).
 - Phase 0 dogfoods:
   the target repo is this repo,
   `RickSuDev/software-factory`,
@@ -5420,7 +5419,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so re-gating text it already split doesn't call the coding model again.
     That map lives only in memory,
     so a filing's split is also kept in the database (see "Filing a split").
-    `main.ts` builds one `split: { sop, agent: runAgent, seen: new Map(), effort }` and passes it to every poll.
+    `main.ts` builds one `split: { sop, agent: runAgent, seen: new Map(), effort, codingModel }` and passes it to every poll.
+    `codingModel` reads the coding model setting with `currentCodingModel` before each split or rewrite call,
+    and the call names it, or the SOP's `models.coding` while none is set (#1404).
     `effort` reads the effort setting with `currentEffort` before each split or rewrite call,
     so each runs at the setting as it is then (PBI 319).
     One that can't be read sends nothing,
@@ -6712,6 +6713,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while its cap hasn't passed since `since` and `checksOnSha` on that commit answers `pending`,
     or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
     as `GET checks` reads no checks yet as pending that long.
+    It reads `success` or a finished `failure` as `none` too while a check the repo requires on `main` has reported neither a check run nor a commit status on the commit.
+    `requiredChecks` names the required checks, which the GitHub host reads from the branch's protection and its rulesets,
+    and `reportedChecksOnSha` names the check runs and commit statuses on the commit, in any state,
+    so a fast `lint` that passed or failed before `ci` started doesn't free the item (#759).
+    The worker prints `REQUIRED_CHECKS_LINE` once as it starts, as #759's live evidence.
+    It asks each repo's required checks at most once per pass, and only for a commit whose CI otherwise passed or failed
+    and that some item has waited on for less than those 10 minutes, since past them the answer can't hold it.
+    A `cancelled` commit skips this test: only the cancelled run's rule below holds it (#1040).
+    A host without `requiredChecks`, or a read of them that fails for any reason but GitHub's rate limit, requires none,
+    and a read of the commit's reported checks that fails for any other reason counts none as missing.
+    When the rate limit refuses either read, the commit's items are held within those 10 minutes.
+    When it refuses any other read of CI, they are held as while CI still runs (#826).
     The cap is the `capMinutes` the ci_pending transition recorded,
     the `ci_pending_minutes` the cell waited under,
     so the scheduler frees the item when the cell would ask,
@@ -7225,12 +7238,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and `exitAfterCleanup` makes a run that would have passed exit 1.
   The step "stopping the processes the run started" throws when `endRunProcesses` gives back any process still running after it gave up waiting,
   so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
-  `endRunProcesses` takes a `log` option, and `main` passes one that writes to stderr:
+  `endRunProcesses` takes a `log` option, and `sweepRunProcesses` passes one that writes to stderr:
   each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
-  when its start time can't be read, it isn't running, its start time has changed, or killing it fails.
+  when its list entry can't be read, it isn't running, its start time has changed, or killing it fails.
   `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
+  PBI 720 gives the run a real start time on Windows, which has no `/proc`:
+  a `ProcessReader` asks PowerShell for the process's `StartTime` as a FILETIME in UTC there.
+  Before, both times were blank on Windows, the blanks matched, and the sweep killed whatever held a listed id.
+  A listed process still running whose start time can't be read, when it was listed or at the run's end,
+  is left running, and `sweepRunProcesses` names its process id on stderr.
+  `features/pbi-720-run-end-sweep-real-start-time-on-windows.feature` and `src/bdd/scenario-processes.test.ts` cover it.
   PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
   which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
   Given how the run ended, its message also holds the run's exit code, or the signal that ended it, and its last 20 lines of output that aren't blank (#1180).
@@ -9957,6 +9976,33 @@ from spec §6 rows 1 to 7:
       the default those rows ran at.
       A stage attempt with a null model shows "model not recorded" in its Model cell,
       in the SSR page and the SPA alike, in place of a blank cell.
+      The coding model (#1404) is `wip_policy.coding_model`,
+      which `039_coding_model.sql` adds as a nullable column,
+      listed as `coding_model` right after the effort.
+      `src/store/coding-model.ts` holds `currentCodingModel`,
+      `isModelId` and `withCodingModel`.
+      `GET /v1/configuration` shows the model in use with `codingModelShown`:
+      the one set,
+      or `ApiDeps.sop`'s `models.coding` while it's null,
+      marked `fromSop`,
+      and the SPA then adds "· from the SOP" to its value.
+      `checkChange` takes a model ID,
+      `claude-` and then only lowercase letters, digits and hyphens,
+      and turns anything else down with `MODEL_ID_RULE`.
+      An empty value clears a set one,
+      and with none set it's turned down with "There's no coding model set to clear.".
+      Its `setting` event names the models in use before and after,
+      the SOP's for a null,
+      and a clear adds `cleared: true`,
+      which Activity shows as "octo cleared coding model from claude-opus-5-6, back to claude-opus-5-5 because …".
+      The cell API's `/context` carries `codingModel`,
+      read as the cell starts and null while none is set,
+      and the engine runs on `withCodingModel(sop, ctx.codingModel)`,
+      so every call and stage report of the cell names it until it ends.
+      `SplitDeps.codingModel` reads it before each split or rewrite call (`codingModelOf`),
+      and `runDueRetros` and the retro filing's writer and coverage check read it before each call,
+      each falling back to the SOP's `models.coding`.
+      The readiness judge keeps `models.triage`.
       The activity log shows that event under the user's GitHub login,
       as "octo changed review capacity from 3 to 5 because Two more reviewers are in.".
       A change that's taken answers 303 to `/configuration?changed=<key>`.

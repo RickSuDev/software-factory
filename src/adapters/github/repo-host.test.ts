@@ -725,6 +725,18 @@ describe("githubRepoHost", () => {
     assert.ok(githubFailed(e2));
   });
 
+  test("rerunChecksOnSha marks a check whose re-run GitHub failed on to be asked again, and not one it turned down (#1019)", async () => {
+    const run = (id: number, name: string) => ({ id, name, status: "completed", conclusion: "failure", app: { slug: "github-actions" } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(2, "ci"), run(3, "e2e")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": (p) => ({ run_id: p.job_id }),
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": (p) => { throw Object.assign(new Error("no"), { name: "HttpError", status: p.run_id === 2 ? 502 : 403 }); },
+    });
+    const e = await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e"]).then(() => null, (x: unknown) => x);
+    assert.ok(e instanceof RerunRefused, String(e));
+    assert.deepEqual(e.refused.map((r) => [r.check, r.askAgain]), [["ci", true], ["e2e", undefined]]);
+  });
+
   test("fakeRepoHost re-runs only checks that failed on the sha, and records each re-run", async () => {
     const fake = fakeRepoHost();
     fake.ciChecks.set("o/r@abc", [{ name: "ci", conclusion: "failure", url: "u" }, { name: "lint", conclusion: "success", url: "v" }]);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
-import type { CheckRun, RepoHost } from "../adapters/types.ts";
+import { RerunRefused, type CheckRun, type RepoHost } from "../adapters/types.ts";
 import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { askRerun, fileFlakyReruns, MAIN_RERUN_DEADLINE_MS, rerunNotShown, rerunsOf, type MainRerun } from "./main-rerun.ts";
@@ -11,7 +11,7 @@ const now = new Date("2026-12-26T10:00:00Z");
 const run = (name: string, status: CheckRun["status"], url: string): CheckRun => ({ name, status, url });
 
 describe("rerunNotShown (#1019)", () => {
-  const rr = (o: Partial<MainRerun> = {}): MainRerun => ({ check: "test", firstUrl: "u/901", tests: [], requestedAt: now, refused: false, flakyFiled: false, ...o });
+  const rr = (o: Partial<MainRerun> = {}): MainRerun => ({ check: "test", firstUrl: "u/901", tests: [], requestedAt: now, refused: false, flakyFiled: false, settled: false, ...o });
 
   test("a re-run check still showing its first failed run is waited for", () => {
     assert.equal(rerunNotShown([rr()], [run("test", "failure", "u/901")], now), true);
@@ -77,6 +77,18 @@ describe("re-running a failed main check and filing its flaky tests (#1019)", db
     const { h } = host(async () => { throw Object.assign(new Error("bad gateway"), { name: "HttpError", status: 502 }); });
     await assert.rejects(askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901")]), /bad gateway/);
     assert.deepEqual(await rerunsOf(db.pool, commit()), []);
+  });
+
+  test("a refusal that was GitHub failing throws and records only the checks it turned down (#1019)", async () => {
+    const { h } = host(async () => { throw new RerunRefused([{ check: "test", reason: "502", askAgain: true }, { check: "bdd", reason: "403" }]); });
+    await assert.rejects(askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901"), run("bdd", "failure", "u/902")]), RerunRefused);
+    assert.deepEqual((await rerunsOf(db.pool, commit())).map((r) => [r.check, r.refused]), [["bdd", true]]);
+  });
+
+  test("a partial re-run keeps no record of the check GitHub failed on, so it's asked for again (#1019)", async () => {
+    const { h } = host(async () => ({ rerun: ["test"], refused: [{ check: "bdd", reason: "502", askAgain: true as const }] }));
+    assert.equal(await askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901"), run("bdd", "failure", "u/902")]), true);
+    assert.deepEqual((await rerunsOf(db.pool, commit())).map((r) => [r.check, r.refused]), [["test", false]]);
   });
 
   test("a host that can't re-run asks nothing", async () => {

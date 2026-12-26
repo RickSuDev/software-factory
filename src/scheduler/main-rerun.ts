@@ -9,7 +9,7 @@
 import type pg from "pg";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
-import type { CheckRun, RepoHost } from "../adapters/types.ts";
+import { RerunRefused, type CheckRun, type RefusedCheck, type RepoHost } from "../adapters/types.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { fileFlaky, type FlakyRerun, type FlakyTracker } from "../control/flaky-filing.ts";
 import { withTx } from "../store/db.ts";
@@ -23,17 +23,24 @@ export const MAIN_RERUN_LINE = "worker: a main check that failed where the first
  */
 export const MAIN_RERUN_DEADLINE_MS = 30 * 60_000;
 
-export type MainRerun = { check: string; firstUrl: string; tests: string[]; requestedAt: Date; refused: boolean; flakyFiled: boolean };
+/**
+ * How long after the ask a re-run still running holds back the verdict on the merge, however long ago the merge was.
+ * Past this, as when a runner hangs, the commit's other checks are judged without it.
+ */
+export const MAIN_RERUN_PENDING_MS = 60 * 60_000;
+
+/** `settled`: the merge was charged with the check not passed on its re-run, so its tests are never filed as flaky. */
+export type MainRerun = { check: string; firstUrl: string; tests: string[]; requestedAt: Date; refused: boolean; flakyFiled: boolean; settled: boolean };
 
 type Commit = { repo_id: string; merge_sha: string };
 
 /** The checks the factory re-ran, or asked to, on the merge commit. */
 export async function rerunsOf(pool: pg.Pool, c: Commit): Promise<MainRerun[]> {
-  const r = await pool.query<{ check_name: string; first_url: string; tests: string[]; requested_at: Date; refused: boolean; flaky_filed_at: Date | null }>(
-    "select check_name, first_url, tests, requested_at, refused, flaky_filed_at from main_rerun where repo_id = $1 and merge_sha = $2",
+  const r = await pool.query<{ check_name: string; first_url: string; tests: string[]; requested_at: Date; refused: boolean; flaky_filed_at: Date | null; settled_at: Date | null }>(
+    "select check_name, first_url, tests, requested_at, refused, flaky_filed_at, settled_at from main_rerun where repo_id = $1 and merge_sha = $2",
     [c.repo_id, c.merge_sha],
   );
-  return r.rows.map((x) => ({ check: x.check_name, firstUrl: x.first_url, tests: x.tests, requestedAt: x.requested_at, refused: x.refused, flakyFiled: x.flaky_filed_at !== null }));
+  return r.rows.map((x) => ({ check: x.check_name, firstUrl: x.first_url, tests: x.tests, requestedAt: x.requested_at, refused: x.refused, flakyFiled: x.flaky_filed_at !== null, settled: x.settled_at !== null }));
 }
 
 type AskDeps = { pool: pg.Pool; repoHost: RepoHost; now: Date };
@@ -42,7 +49,8 @@ type AskDeps = { pool: pg.Pool; repoHost: RepoHost; now: Date };
  * Asks the repo host to re-run `checks`, the failed runs on the merge commit that were never re-run there, once. Each is
  * recorded first, with its first run's URL and the tests its log names, so no later read asks again. Answers whether any
  * re-run started: a check the host refused, or a host that can't re-run, leaves the first run standing as it failed.
- * GitHub failing or its rate limit refusing the ask throws, with nothing recorded, so the next pass asks again.
+ * A check GitHub failed on, or whose ask its rate limit refused, keeps no record, so a later pass asks again; when no
+ * re-run started, that failure is thrown, so nothing is charged on this pass.
  */
 export async function askRerun(d: AskDeps, c: Commit, repo: string, checks: CheckRun[]): Promise<boolean> {
   if (!d.repoHost.rerunChecksOnSha || !checks.length) return false;
@@ -62,19 +70,28 @@ export async function askRerun(d: AskDeps, c: Commit, repo: string, checks: Chec
   )).rows.map((r) => r.check_name);
   if (!claimed.length) return false;
   let rerun: string[] = [];
+  let again: string[] = [];
+  let failure: unknown;
+  const askAgain = (list: RefusedCheck[]) => list.filter((r) => r.askAgain).map((r) => r.check);
   try {
-    rerun = (await d.repoHost.rerunChecksOnSha(repo, c.merge_sha, claimed)).rerun;
+    const answer = await d.repoHost.rerunChecksOnSha(repo, c.merge_sha, claimed);
+    rerun = answer.rerun;
+    again = askAgain(answer.refused);
   } catch (e) {
-    if (githubFailed(e) || rateLimited(e)) {
-      await d.pool.query("delete from main_rerun where repo_id = $1 and merge_sha = $2 and check_name = any($3)", [c.repo_id, c.merge_sha, claimed]);
-      throw e;
-    }
-    console.error(`scheduler: re-running ${claimed.join(", ")} on ${c.merge_sha} failed, so the red CI stands:`, e);
+    failure = e;
+    // The GitHub adapter throws a failed read as it is, and a failed re-run request as a refusal marked askAgain.
+    if (githubFailed(e) || rateLimited(e)) again = claimed;
+    else if (e instanceof RerunRefused) again = askAgain(e.refused);
+    if (!again.length) console.error(`scheduler: re-running ${claimed.join(", ")} on ${c.merge_sha} failed, so the red CI stands:`, e);
   }
-  const refused = claimed.filter((n) => !rerun.includes(n));
+  if (again.length) {
+    await d.pool.query("delete from main_rerun where repo_id = $1 and merge_sha = $2 and check_name = any($3)", [c.repo_id, c.merge_sha, again]);
+  }
+  const refused = claimed.filter((n) => !rerun.includes(n) && !again.includes(n));
   if (refused.length) {
     await d.pool.query("update main_rerun set refused = true where repo_id = $1 and merge_sha = $2 and check_name = any($3)", [c.repo_id, c.merge_sha, refused]);
   }
+  if (failure && again.length) throw failure;
   if (rerun.length) console.log(`scheduler: re-running ${rerun.join(", ")} on ${c.merge_sha} once before recording a break of main (#1019)`);
   return rerun.length > 0;
 }
@@ -88,16 +105,31 @@ export function rerunNotShown(reruns: MainRerun[], failed: CheckRun[], now: Date
     failed.some((f) => f.name === r.check && f.url === r.firstUrl));
 }
 
+/** Whether a check re-run on the merge commit is still running there, less than MAIN_RERUN_PENDING_MS after the ask. */
+export function rerunPending(reruns: MainRerun[], runs: CheckRun[], now: Date): boolean {
+  return reruns.some((r) => !r.refused && now.getTime() - r.requestedAt.getTime() < MAIN_RERUN_PENDING_MS &&
+    runs.some((x) => x.name === r.check && x.status === "pending"));
+}
+
+/**
+ * Settles, as the merge is charged, each of its re-run checks that `runs` doesn't show passed. Its re-run failed again,
+ * or never ended in time, so a pass someone's later re-run gets isn't the factory's re-run passing.
+ */
+export async function settleReruns(tx: pg.PoolClient, c: Commit, runs: CheckRun[], now: Date): Promise<void> {
+  await tx.query("update main_rerun set settled_at = $4 where repo_id = $1 and merge_sha = $2 and settled_at is null and not check_name = any($3)",
+    [c.repo_id, c.merge_sha, runs.filter((r) => r.status === "success").map((r) => r.name), now]);
+}
+
 type FlakyDeps = { pool: pg.Pool; repoHost: RepoHost; flakyTracker?: FlakyTracker | undefined; now: Date };
 
 /**
- * Files the tests of each check re-run on the merge commit that passed there, not yet filed, as flaky in `repo`, the
+ * Files the tests of each check re-run on the merge commit that passed there, not yet filed or settled, as flaky in `repo`, the
  * item's repo, with `item` as `#<n>`. `runs` are the commit's check runs, read here when not given. A filing GitHub
  * refuses is logged; GitHub failing throws, so the next pass tries again, and fileFlaky's markers file nothing twice.
  */
 export async function fileFlakyReruns(d: FlakyDeps, c: Commit, repo: string, item: string, runs?: CheckRun[]): Promise<void> {
   if (!d.flakyTracker) return;
-  const due = (await rerunsOf(d.pool, c)).filter((r) => !r.refused && !r.flakyFiled);
+  const due = (await rerunsOf(d.pool, c)).filter((r) => !r.refused && !r.flakyFiled && !r.settled);
   if (!due.length) return;
   runs ??= await d.repoHost.checkRuns(repo, c.merge_sha);
   const passed: FlakyRerun[] = due.flatMap((r) => {

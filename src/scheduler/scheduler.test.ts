@@ -3,6 +3,7 @@ import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import type { CheckRun } from "../adapters/types.ts";
 import { runToken } from "../control/cell-api.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
@@ -52,8 +53,8 @@ describe("scheduler", dbTest, () => {
     stopped = launcher.stopped;
   });
 
-  const run = (now = NOW, killFlag = false) =>
-    tick({ pool: db.pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1" });
+  const run = (now = NOW, killFlag = false, flakyTracker?: FlakyTracker) =>
+    tick({ pool: db.pool, launcher, now, killFlag, repoHost, backlogFor: () => backlog.adapter, secret: "s3cret", controlUrl: "http://control:7400", sopVersion: "default@1", flakyTracker });
   async function item(externalId: string, state: string, set = ""): Promise<string> {
     await backlog.seed({ externalId, repo: REPO, acceptanceCriteria: ["it works", "it's fast"] });
     const id = (await db.pool.query<{ id: string }>(
@@ -1093,6 +1094,97 @@ describe("scheduler", dbTest, () => {
   const rechecks = async (id: string) =>
     (await db.pool.query<{ at: Date }>("select at from event where item_id = $1 and kind = 'recheck' order by at", [id])).rows.map((r) => r.at.toISOString());
   const later = (ms: number) => new Date(NOW.getTime() + ms);
+
+  // #1019: a check that failed only on the merge is re-run once before a break. The scenarios cover the rest.
+  const MIN = 60_000;
+  const flakyHost = () => {
+    const filed: { title: string; body: string }[] = [];
+    const tracker = {
+      issuesWithLabel: async () => [], label: async () => true, createLabel: async () => {}, comment: async () => {}, comments: async () => [],
+      fileIssue: async (_repo: string, issue: { title: string; body: string }) => (filed.push(issue), 1000 + filed.length),
+    } as unknown as FlakyTracker;
+    return { filed, tracker };
+  };
+  const at = (name: string, status: CheckRun["status"], n: number): CheckRun => ({ name, status, url: `https://github.com/${REPO}/runs/${n}` });
+  const breaks = async () => (await db.pool.query("select merge_sha, item_id from main_break")).rows;
+  /** A merge 50 minutes old whose checks `rerun` have just been re-run, and are pending; `others` failed on both commits. */
+  async function rerunning(rerun: string[], others: string[] = []) {
+    const asked: string[][] = [];
+    repoHost.rerunChecksOnSha = async (_repo, _sha, checks) => (asked.push(checks), { rerun: checks, refused: [] });
+    const red = others.map((n, i) => at(n, "failure", 800 + i));
+    const id = await redMerge("1", "m1", "p1", [...red, ...rerun.map((n, i) => at(n, "failure", 901 + i))], [...red, ...rerun.map((n) => at(n, "success", 1))], 50 * MIN);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1"]);
+    for (const n of rerun) repoHost.logs.set(`${REPO}@m1:${n}`, `not ok 1 - ${n} parses the config\n`);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    const flaky = flakyHost();
+    const poll = (minutes: number) => run(later(minutes * MIN), false, flaky.tracker);
+    const now = (...runs: CheckRun[]) => repoHost.runs.set(`${REPO}@m1`, [...red, ...runs]);
+    await poll(0);
+    assert.deepEqual(asked, [rerun]);
+    now(...rerun.map((n, i) => at(n, "pending", 911 + i)));
+    return { id, poll, now, filed: flaky.filed };
+  }
+
+  test("a re-run still running past an hour after the merge isn't read as main already red, and its second failure is charged (#1019)", async () => {
+    const m = await rerunning(["test"], ["lint"]);
+    await m.poll(11);
+    assert.equal((await state(m.id)).state, "Accepted");
+    assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [m.id])).rows[0].waits_on_branch, null);
+    assert.deepEqual(await breaks(), []);
+    m.now(at("test", "failure", 911));
+    await m.poll(12);
+    assert.equal((await state(m.id)).state, "Failed");
+    assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: m.id }]);
+    assert.equal(backlog.filed.length, 1);
+  });
+
+  test("a re-run that failed again waits for another still running past an hour after the merge, for an hour after the ask (#1019)", async () => {
+    const m = await rerunning(["bdd", "test"]);
+    m.now(at("bdd", "failure", 911), at("test", "pending", 912));
+    await m.poll(59);
+    assert.equal((await state(m.id)).state, "Accepted");
+    assert.deepEqual(await breaks(), []);
+    await m.poll(60);
+    assert.equal((await state(m.id)).state, "Failed");
+    assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: m.id }]);
+  });
+
+  test("a check that passed on its re-run is filed as flaky when the other failed check was already red on the parent (#1019)", async () => {
+    const m = await rerunning(["test"], ["lint"]);
+    m.now(at("test", "success", 911));
+    await m.poll(5);
+    await m.poll(6);
+    assert.equal((await state(m.id)).state, "Accepted");
+    assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [m.id])).rows[0].waits_on_branch, "main");
+    assert.equal(m.filed.length, 1);
+    assert.match(m.filed[0].title, /test parses the config/);
+    assert.match(m.filed[0].body, /runs\/911/);
+  });
+
+  test("a check that passed on its re-run is filed as flaky when the merge is charged as main's fix that left it red (#1019)", async () => {
+    const m = await rerunning(["test"], ["lint"]);
+    await db.pool.query("insert into main_break (repo_id, branch, merge_sha, bug_item_id, bug_external_id, failed_checks, at) values ($1, 'main', 'p1', $2, '1', '[]', $3)", [repoId, m.id, NOW]);
+    m.now(at("test", "success", 911));
+    await m.poll(5);
+    assert.equal((await state(m.id)).state, "Failed");
+    assert.equal(m.filed.length, 1);
+  });
+
+  test("a check that failed again on its re-run is never filed as flaky, though a person's later re-run passes (#1019)", async () => {
+    const m = await rerunning(["test"]);
+    m.now(at("test", "failure", 911));
+    await m.poll(5);
+    assert.equal((await state(m.id)).state, "Failed");
+    // The move's event carries the database's clock, and the re-check counts its hours from it.
+    await db.pool.query("update event set at = $2 where item_id = $1 and payload->>'to' = 'Failed'", [m.id, later(5 * MIN)]);
+    m.now(at("test", "success", 921));
+    repoHost.checks.set(`${REPO}@m1`, "success");
+    await m.poll(9 * 60);
+    assert.equal((await state(m.id)).state, "Accepted");
+    await m.poll(9 * 60 + 1);
+    assert.equal((await state(m.id)).state, "Done");
+    assert.deepEqual(m.filed, []);
+  });
 
   test("a Failed item is first re-checked 8 hours after it failed, and one on a main already red goes back to Accepted and waits on main (PBI 369)", async () => {
     const id = await failedMerge("1", "m1", "p1", [check("test", "failure")], [check("test", "failure")]);

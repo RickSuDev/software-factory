@@ -3408,7 +3408,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     the failed first run's `first_url` and the `tests` its log named,
     `requested_at`,
     `refused` when the host didn't re-run it,
-    and `flaky_filed_at` once the tests of a re-run that passed are filed as flaky.
+    `flaky_filed_at` once the tests of a re-run that passed are filed as flaky,
+    and `settled_at` once the merge is charged with the check not passed on its re-run, so a later pass never files its tests as flaky.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
     or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.
@@ -7859,11 +7860,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and then calls `rerunChecksOnSha`.
     The row keeps a later read, and a restarted control plane, from re-running the check again.
     While the re-run runs, or still shows the first run's URL less than `MAIN_RERUN_DEADLINE_MS` (30 minutes) after the ask, the item stays Accepted, nothing is charged and no break is recorded.
+    A re-run still running holds the verdict for up to `MAIN_RERUN_PENDING_MS` (an hour) after the ask, even when the merge is more than an hour old.
     A check the host refuses to re-run, or GitHub refusing the ask with an error other than a failure or the rate limit, leaves its first run standing as it failed.
-    GitHub failing the ask deletes the rows, so the next pass asks again.
+    GitHub failing the ask, or its rate limit refusing it, deletes the rows, so the next pass asks again.
+    The GitHub adapter marks a check whose re-run request failed so with `askAgain`, so a partly failed ask keeps only the rows of the checks GitHub re-ran or turned down.
     When the re-run passes, `fileFlakyReruns` files each test its first run named through #1065's `fileFlaky`, with the tick's `flakyTracker`, in the item's repo,
     and sets `flaky_filed_at` so the tests are filed once,
-    before the item moves on as after a passing CI.
+    before the item moves on as after a passing CI,
+    or waits on main because its other failed checks failed on the first parent too.
+    When the merge is charged, `settleReruns` sets `settled_at` on each re-run check that didn't pass, in the same transaction.
     The merge broke main only when a re-run check fails again.
     The worker's `main` prints `MAIN_RERUN_LINE` once as it starts, from `src/worker/start-lines/1019.ts`, as #1019's live evidence.
     `checkRuns` reports a cancelled run as `cancelled`,

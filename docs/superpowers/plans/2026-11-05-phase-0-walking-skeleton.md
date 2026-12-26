@@ -7184,12 +7184,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and `exitAfterCleanup` makes a run that would have passed exit 1.
   The step "stopping the processes the run started" throws when `endRunProcesses` gives back any process still running after it gave up waiting,
   so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
-  `endRunProcesses` takes a `log` option, and `main` passes one that writes to stderr:
+  `endRunProcesses` takes a `log` option, and `sweepRunProcesses` passes one that writes to stderr:
   each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
-  when its start time can't be read, it isn't running, its start time has changed, or killing it fails.
+  when its list entry can't be read, it isn't running, its start time has changed, or killing it fails.
   `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.
+  PBI 720 gives the run a real start time on Windows, which has no `/proc`:
+  a `ProcessReader` asks PowerShell for the process's `StartTime` as a FILETIME in UTC there.
+  Before, both times were blank on Windows, the blanks matched, and the sweep killed whatever held a listed id.
+  A listed process still running whose start time can't be read, when it was listed or at the run's end,
+  is left running, and `sweepRunProcesses` names its process id on stderr.
+  `features/pbi-720-run-end-sweep-real-start-time-on-windows.feature` and `src/bdd/scenario-processes.test.ts` cover it.
   PBI 468's step "every port a BFF in the run listened on is free" calls `runEndCheck` in `src/bdd/run-end-check.ts`,
   which fails only for a BFF of the run still running, a zombie aside, and names its process id, its port and the scenario that started it.
   Given how the run ended, its message also holds the run's exit code, or the signal that ended it, and its last 20 lines of output that aren't blank (#1180).

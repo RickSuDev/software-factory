@@ -1946,6 +1946,15 @@ A task that touches one of them follows this section and does not restate it.
       go out unchanged.
       The worker's `main` prints `ETAG_LINE` as it starts (`src/worker/start-lines/1106.ts`).
       `githubOctokit` builds the same client pointed at another `baseUrl` with its own cache, for the BDD stand-in.
+    - **Downloading a job's log once (#1410).**
+      `githubRepoHost` remembers the failing tests of each finished job whose log `ciChecksOnSha` read,
+      by repo and job id,
+      so a log too big for `GITHUB_ETAG_CACHE` is still downloaded once per process.
+      Reads that ask for the same job at once share the download.
+      It holds `JOB_LOGS_KEPT`,
+      500,
+      jobs and drops the one it read longest ago past that.
+      A read that failed, was refused or came back empty isn't kept.
     - **Counting requests by route (#1318).**
       `GitHubRequestCounts` in `src/adapters/github/request-counts.ts` counts one process's requests by route and by clock hour.
       The worker, the API and the cell API each build one,

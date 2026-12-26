@@ -218,11 +218,20 @@ test("a request to the owner in a plain sentence asks, outside code and quoted t
 
 test("a QUESTION: line asks, whatever its words, unless it's in code or says there is none", () => {
   const F = "All three scenarios fail on their Then.";
-  for (const said of [`${F}\n\nQUESTION: the totals service has two owners and I picked neither`, `${F}\n**QUESTION:** stub or leave it`]) {
+  for (const said of [
+    `${F}\n\nQUESTION: the totals service has two owners and I picked neither`,
+    `${F}\n**QUESTION:** stub or leave it`,
+    `${F}\n\n- QUESTION: stub it or leave it`,
+    `${F}\n\n## QUESTION: **stub it** or leave it`,
+    `${F}\n\nQUESTION: none of the services has a stub`,
+    `${F}\n\nQUESTION: nothing in the totals service is stubbed`,
+  ]) {
     assert.match(redEndQuestion(said) ?? "", /asked how to go on/, said);
     assert.ok(redEndQuestion(said)!.includes(said));
   }
-  for (const said of [`${F}\n\nQUESTION: none`, `${F}\n\n\`\`\`\nQUESTION: x\n\`\`\``]) assert.equal(redEndQuestion(said), null, said);
+  for (const none of ["none", "None", "NONE.", "N/A", "Nothing.", "No question.", "No questions", ""])
+    for (const line of [`QUESTION: ${none}`, `**QUESTION:** ${none}`, `**QUESTION: ${none}**`]) assert.equal(redEndQuestion(`${F}\n\n${line}`), null, line);
+  for (const said of [`${F}\n\n\`\`\`\nQUESTION: x\n\`\`\``]) assert.equal(redEndQuestion(said), null, said);
 });
 
 test("plain ways of saying the results went unread, or that the owner decides, are told", () => {
@@ -254,6 +263,7 @@ test("a refused read under test, a read that worked on the second try and anothe
     `${F} The permission check blocks any read of the report, and the scenario asserts that.`,
     `${F} The fake agent ends with: I couldn't read the run's results.`,
     "I couldn't open the output file directly, but grep shows 3 scenarios (3 failed).",
+    "I couldn't open the output file directly, but grep shows 4 scenarios (3 failed, 1 passed).",
     "First the output was cut, so I couldn't see the results. I ran it with tail and all three are red.",
     `Without Docker I can't tell whether the database tests pass. ${F}`,
   ]) assert.equal(redEndQuestion(said), null, said);
@@ -262,6 +272,10 @@ test("a refused read under test, a read that worked on the second try and anothe
     "The sandbox denied access to the run's results. All three scenarios should fail on their Then.",
     "The sandbox denied access to the run's results, so I can't confirm the scenarios fail.",
     "I couldn't open the output file. I expect 3 scenarios (3 failed).",
+    "I couldn't read the run's results. The dry run printed 3 scenarios (3 skipped).",
+    "I couldn't read the output of the real run; the dry run gave 3 scenarios (3 undefined).",
+    `The Read tool was denied on the output file. ${F}`,
+    `The sandbox denied access to the run's results. ${F}`,
   ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
 });
 

@@ -39,8 +39,8 @@ const withoutSpans = (text: string) => text.replace(/(?<!`)(`+)(?!`)([^\n]*?[^`\
   (m: string, _ticks: string, code: string) => /^\s*[\w./-]+\.ndjson\s*$/.test(code) ? m.replaceAll("`", " ") : blank(m));
 const prose = (text: string) => unquoted(withoutSpans(withoutBlocks(text).replace(DID_YOU_MEAN, blank)));
 
-/** The line `sop/prompts/red.md` gives Red's agent to say it couldn't read the results, or needs an answer: `QUESTION: …`. */
-const QUESTION_LINE = /^[ \t>*_]*QUESTION:[*_]*[ \t]*(?!(?:none|nothing|n\/a)\b)\S/m;
+/** The line `sop/prompts/red.md` gives Red's agent to say it couldn't read the results, or needs an answer: `QUESTION: …`. It asks nothing only when it's empty or "none" is all it says. */
+const QUESTION_LINE = /^[ \t>*_#-]*QUESTION:(?![*_ \t]*(?:[Nn]one|NONE|[Nn]othing|NOTHING|[Nn]o [Qq]uestions?|[Nn]\/[Aa])[ \t.!*_]*$)[*_ \t]*[^\s*_]/m;
 
 /** The names of a feature file's scenarios, which an agent may list without quotes, `?` and all. */
 export const scenarioTitles = (feature: string): string[] =>
@@ -151,8 +151,9 @@ const RERAN = String.raw`(?:re-?ran|retried|ran\s+(?:it|them)\s+with\b|(?:ran|tr
 const READ_SINCE = new RegExp(String.raw`(?<!\b(?:once|until|till|if|unless|before)\s+)\b(?:I|we)(?:['’]ve)?\s+${THEN}(?:${RERAN}(?:[^.!?\n]|[.!?](?=\S))*?\b(?:and|then)\s+${THEN})?(?:(?:read|re-?read|opened|viewed|loaded|parsed)|(?:managed|was\s+able|were\s+able)\s+to\s+(?:read|open|view|load)|can\s+now\s+(?:read|open|view))\s+${RESULTS}`, "i");
 // A read still to come, or a red the agent only supposes, shows nothing: "once the report shows them red", "I think the report shows …".
 const SHOWN = new RegExp(String.raw`(?<!\b(?:once|until|till|if|unless|whether|before|no|expect|assume|presumably|probably|likely|believe|think|hope|guess)\b[^.!?;\n]*)(?:\.ndjson|\b${NOUN})(?:\s+files?)?\s+${ADVERBS}(?:shows?|showed|has|had|holds?|held|says?|said|records?|recorded|lists?|listed|gives?|gave|confirms?|confirmed)\b(?:(?!\b(?:no|not|nothing|none|neither|whether|if)\b)(?:[^.!?\n]|[.!?](?=\S)))*?\b(?:red|fail(?:s|ed|ing|ures?)?)\b`, "i");
-// The runner's own summary, "3 scenarios (3 failed)", which the agent can only have read.
-const SUMMARY = new RegExp(String.raw`(?<!\b(?:once|until|till|if|unless|whether|before|no|should|would|expect|assume|presumably|probably|likely|believe|think|hope|guess)\b[^.!?;\n]*)\b\d+\s+scenarios?\s*\(\d+\s+(?:failed|passed|undefined|pending|skipped|ambiguous)\b`, "i");
+// The real run's own summary, "3 scenarios (3 failed)", which the agent can only have read. The runner puts the failed count
+// first, and a summary without one, "3 scenarios (3 skipped)", may be the dry run's.
+const SUMMARY = new RegExp(String.raw`(?<!\b(?:once|until|till|if|unless|whether|before|no|should|would|expect|assume|presumably|probably|likely|believe|think|hope|guess)\b[^.!?;\n]*)\b\d+\s+scenarios?\s*\(\d+\s+failed\b`, "i");
 const RAN_AGAIN = new RegExp(String.raw`\b(?:I|we)(?:['’]ve)?\s+${THEN}${RERAN}`, "i");
 const ENDED_RED = /\b(?:scenarios?|they|all|both|each|every\s+one)\b[^.!?\n]*?\b(?:fail(?:s|ed)?|(?:is|are|was|were|came\s+(?:back|out))\s+(?:all\s+)?red)\b/i;
 // What leaves the results unread after all: another try that went no better.
@@ -169,10 +170,13 @@ const readSince = (after: string): boolean =>
 const HEDGED = new RegExp(String.raw`\b(?:whether|if|once|until|unless|hope|guess|don['’]t\s+know)\b|\b(?:I|we)\s+${ADVERBS}${CANNOT}`, "i");
 const saysRed = (text: string): boolean =>
   text.split(/(?<=[.!?])\s+|\n+/).some((x) => ENDED_RED.test(x) && !SUPPOSED.test(x) && !HEDGED.test(x));
-/** A blocked read that names no "me" or "my" is the product's own refusal when the message says outright that the scenarios fail. */
+/**
+ * A blocked read is the product's own refusal when the message says outright that the scenarios fail, unless it names "me"
+ * or "my", the agent's own Read or Bash tool, or the run's results.
+ */
 const blockedReads = (said: string): RegExpExecArray[] => {
   const products = saysRed(said);
-  return [...said.matchAll(READ_BLOCKED)].filter((m) => !products || /\b(?:me|my|us|our)\b/i.test(m[0]));
+  return [...said.matchAll(READ_BLOCKED)].filter((m) => !products || /\b(?:me|my|us|our)\b|^(?:read|bash)\b|\brun['’]s\b/i.test(m[0]));
 };
 
 /**

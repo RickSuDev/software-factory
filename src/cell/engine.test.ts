@@ -4245,6 +4245,40 @@ describe("runCell", () => {
     assert.ok(started.body.briefedFindings.some((f: string) => f.includes("https://ci.example/7201")), JSON.stringify(started.body.briefedFindings));
   });
 
+  // #1292: every stage's `started` report names the findings its brief holds, so a stall hands them to its retry.
+  test("open-pr's second attempt reports the finding its brief holds (#1292)", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "open-pr", script: (a, s) => s === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done") && n++ === 0 ? { text: "All done." } : undefined });
+    await h.run();
+    const started = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "started")[1]!;
+    assert.ok(started.body.briefedFindings?.length, "open-pr attempt 2's started report names no briefed finding");
+  });
+
+  test("address's second attempt reports the Definition of Done line still owed as well as the last attempt's finding (#1292)", async () => {
+    const line = 'Definition of Done line 3 failed: The spec describes any behaviour this change adds.: judged, not run: the judge answered "failed": "the spec omits the retry"';
+    let runs = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, retry: { stageId: "address", tried: 0, findings: [line] } },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser" || ++runs > 1) return;
+        commitWork(a.cwd, "app.txt", "half done\n");
+        return { text: "I'll wait for instructions." };
+      } });
+    assert.equal(await h.run(), "done");
+    const started = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "started");
+    assert.deepEqual(started[0]!.body.briefedFindings, [line]);
+    const second = started[1]!.body.briefedFindings as string[];
+    assert.ok(second.includes(line), JSON.stringify(second));
+    assert.ok(second.some((f) => /didn't finish/.test(f)), JSON.stringify(second));
+  });
+
+  test("self-review's started report names the note carried to it (#1292)", async () => {
+    const note = "The Product Owner turned down your feature change request.";
+    const h = harness({ nextStage: "self-review", ctx: { retry: { stageId: "self-review", tried: 0, findings: [note] } } });
+    await h.run();
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "started")!;
+    assert.deepEqual(started.body.briefedFindings, [note]);
+  });
+
   test("a stall carry that names the CI failure, briefed after it, isn't named twice in Green's brief (#1292)", async () => {
     const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 2 } } });
     const head = git(h.dir, "rev-parse", "HEAD");

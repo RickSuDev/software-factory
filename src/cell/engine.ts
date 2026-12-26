@@ -2947,9 +2947,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       "No finding you hold open may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: hold that one open even in a locked file, since its fix is a `FEATURE CHANGE:` line.",
       "If you think a scenario is wrong, write one line that starts `SCENARIO NOTE:`, names the scenario and says why, before your last line. Write it again in each round you still think so. The factory puts each scenario note from your last round in the PR body, for the person who merges, and a note holds no finding open.");
     const rounds = Number(stageOf("self-review").max_rounds ?? 5);
-    await begin("self-review");
     // PBI 365: findings carried to this stage, such as the note of a feature change request the Product Owner turned down.
-    const carriedNote = retryNote(carriedOver("self-review").findings);
+    // #1292: the attempt's `started` report names them, so a stall hands them to its retry.
+    const carriedFindings = carriedOver("self-review").findings;
+    await begin("self-review", carriedFindings);
+    const carriedNote = retryNote(carriedFindings);
     // Every earlier round goes back to the reviewer, so it can see a finding rebutted twice and answer DEADLOCK.
     let history = "";
     // Each restore a round made, and each rewrite of a pushed commit the factory put back (PBI 614), for the
@@ -3239,7 +3241,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const r = await exec(config.commands.setup);
       if (r.code !== 0) throw new Blocked(failedRun("commands.setup", config.commands.setup, r));
     }
-    let attempt = await begin("open-pr");
+    // #1292: the findings the first attempt's brief holds, its carry's and the body's, which its `started` report names.
+    const firstBriefed = [...new Set([...from.findings, ...heldBodyFindings])];
+    let attempt = await begin("open-pr", firstBriefed);
     // A person may have merged the run's PR while the item was InProgress, during address for example. Opening a new
     // PR for the merged branch would only fail, claim after claim, so the attempt fails here and says why.
     if (ctx.prNumber !== null) {
@@ -3269,7 +3273,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       bodyNow = body;
       if (current) current.bodyFindings = body.length ? body : undefined;
     };
-    for (let tried = from.spent + 1, last: string[] = [...new Set([...from.findings, ...bodyNow])]; ; tried++) {
+    for (let tried = from.spent + 1, last: string[] = firstBriefed; ; tried++) {
       holdBody(bodyNow);
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
@@ -3336,7 +3340,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw new Restarting("the factory drains or a restart is being prepared, so the stage's next attempt waits for the next claim");
       }
       await end("failed");
-      attempt = await begin("open-pr");
+      attempt = await begin("open-pr", last);
     }
     // A cell resumed after green has no green report of its own, so the table lists the names and points at the evidence.
     if (!greenResults.size) {
@@ -3473,13 +3477,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const stage = stageOf("pr-review");
     const maxRounds = Number(stage.max_rounds ?? 5);
     const maxReplies = Number(stage.max_replies ?? 2);
-    const attempt = await begin("pr-review");
+    // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
+    // #1292: the attempt's `started` report names it, so a stall hands it to its retry.
+    const carriedFindings = carriedOver("pr-review").findings;
+    const attempt = await begin("pr-review", carriedFindings);
     const spent = reviewRoundsSpent;
     reviewRoundsSpent = 0;
     // A pass that goes back to Open PR before its first round keeps the rounds the passes before it spent.
     const keepSpent = <T>(back: T): T => { if (bodyBack) reviewRoundsSpent = spent; return back; };
-    // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
-    const carriedNote = retryNote(carriedOver("pr-review").findings);
+    const carriedNote = retryNote(carriedFindings);
     const tookUp = await takeUpEarlierClaims(pr.number);
     // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
     // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
@@ -4020,7 +4026,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       } finally {
         await rm(replyDir, { recursive: true, force: true });
       }
-    });
+      // #1292: the brief holds the failed Definition of Done lines still owed as well as the last findings, as `toFix`
+      // above has it, so the `started` report names both and a stall hands both to the retry.
+    }, undefined, (last) => [...new Set([...(last.some(isDodFinding) ? last.filter(isDodFinding) : owed), ...last])]);
     if (findings.length) throw new Blocked(`Address failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await answerThreads(replies, ciBack ? new Set() : fixed, fixedCounts);
     // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.

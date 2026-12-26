@@ -1484,6 +1484,9 @@ A task that touches one of them follows this section and does not restate it.
       and a failure only address was sent to fix isn't counted as Green's try (#1292).
       Each attempt's `started` report names the findings its brief holds, `briefedFindings`,
       which the cell API stores on `stage_run.briefed_findings`.
+      That holds at every stage: Open PR's include the body's findings,
+      Address's the failed Definition of Done lines still owed,
+      and Self-review's and PR review's the note carried to them.
       The stall check's carry is the stall's message, then those findings, without an earlier stall's message,
       so a retry after a stall, in any claim and at any stage the run resumes at, keeps them (#1292).
     - **A red CI's failed checks are re-run once before it is charged (PBI 233).**

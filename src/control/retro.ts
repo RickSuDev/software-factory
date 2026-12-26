@@ -76,8 +76,19 @@ export type RecordCommit = { sha: string; subject: string; mergedBase: boolean }
 export const RETRO_READS_TRANSCRIPTS_LINE =
   "worker: the Retro reads each stage attempt's stored transcript as a digest, and the commits the item's branch gained between attempts with each base merge named, and its findings must agree with them (#1052)";
 
-/** #1052: the most characters a digest's entries' texts hold between them. */
+/**
+ * #1052: the most characters one digest holds, counting each entry as the prompt lists it (its time, kind and quoted
+ * text), so its entries' texts hold no more than this between them.
+ */
 export const TRANSCRIPT_DIGEST_LIMIT = 40_000;
+
+/**
+ * #1052: the most characters every digest of an item's records holds between them, counted as TRANSCRIPT_DIGEST_LIMIT
+ * counts them, so an item with many attempts still gets a prompt within the coding model's context window. The digests
+ * share it: one that needs less than an equal share keeps all of it, and the others split what's left, each up to
+ * TRANSCRIPT_DIGEST_LIMIT.
+ */
+export const RETRO_DIGESTS_LIMIT = 160_000;
 
 /** #1052: a commit on an item's branch, as a branch reader gives it, oldest first. `at` is its committer time. */
 export type BranchCommit = { sha: string; subject: string; at: Date; mergedBase: boolean };
@@ -337,8 +348,8 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * The records of the item's runs a Retro cites, in the order they were kept:
  * - Each readiness check, under Readiness, with its verdict and when it ran.
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
- *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest (transcriptDigest), and
- *   when none is stored the record says so.
+ *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest, and when none is
+ *   stored the record says so. The digests share RETRO_DIGESTS_LIMIT (digestLimits), each up to TRANSCRIPT_DIGEST_LIMIT.
  * - (#1052) Each commit the run's branch gained between one stage attempt's end and the next one's start, from
  *   `sources.branchCommits`, in a record of its own before the later attempt, with its subject and whether it merged
  *   the base.
@@ -354,6 +365,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  */
 export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, sources: RecordSources = {}): Promise<RetroRecord[]> {
   const out: RetroRecord[] = [];
+  const transcripts: { record: RetroRecord; entries: DigestEntry[]; head: string; said: string }[] = [];
   const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; ran_at: Date }>(
     "select kind, child, verdict, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
   )).rows;
@@ -419,20 +431,25 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
     const spent = s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`;
     const said = s.message ? `. Its last message: ${clip(s.message)}` : "";
     const stored = s.transcript_ref && sources.transcript ? await readTranscript(sources.transcript, s.transcript_ref) : null;
-    const digest = stored === null ? null : transcriptDigest(stored);
-    const kept = digest === null
-      ? ". No transcript was stored"
-      : digest.left > 0 ? `. Its transcript digest leaves out ${digest.left} entries from the middle, to stay within ${TRANSCRIPT_DIGEST_LIMIT} characters` : "";
-    out.push({
-      stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${kept}${said}`,
-      ...(digest ? { digest: digest.entries } : {}),
-    });
+    const record: RetroRecord = { stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${stored === null ? ". No transcript was stored" : ""}${said}` };
+    out.push(record);
+    if (stored !== null) transcripts.push({ record, entries: transcriptEntries(stored), head: `${s.status}${time}${spent}`, said });
     if (REVIEW_STAGES.has(s.stage_id) && s.message) {
       out.push({ stage: s.stage_id, record: `${prefix(s.run_number)}${s.stage_id} round ${s.attempt} findings`, detail: clip(s.message) });
     }
     if (s.ci_failure) out.push({ stage: s.stage_id, record: `${name} CI failure`, detail: ciFailureText(s.ci_failure) });
   }
   changesBefore(null);
+  // The digests share RETRO_DIGESTS_LIMIT, so they're cut once every stored transcript is read.
+  const limits = digestLimits(transcripts.map((t) => digestSize(t.entries)));
+  transcripts.forEach((t, i) => {
+    const digest = trimDigest(t.entries, limits[i]);
+    const cut = digest.left > 0
+      ? `. Its transcript digest leaves out ${digest.left} entries from the middle${digest.shortened ? ", and shortens long ones," : ""} to stay within ${limits[i]} characters`
+      : digest.shortened ? `. Its transcript digest shortens long entries to stay within ${limits[i]} characters` : "";
+    t.record.detail = `${t.head}${cut}${t.said}`;
+    t.record.digest = digest.entries;
+  });
 
   const questions = (await c.query<{
     kind: string; body: string; asked_at: Date; answer: string | null; answered_at: Date | null; closed_at: Date | null;
@@ -482,11 +499,19 @@ async function readTranscript(read: (ref: string) => Promise<string | null>, ref
 
 /**
  * #1052: a stored transcript's digest: each agent message's text and each tool call's command, in order, each with its
- * time, from runAgent's JSON Lines. A Bash call is its command, and any other tool call its name and input. Each text is
- * cut to ENTRY_MAX characters. When the texts hold more than TRANSCRIPT_DIGEST_LIMIT characters between them, entries
- * are kept from the start up to half the limit and from the end for the rest, and `left` counts those left out between.
+ * time, from runAgent's JSON Lines, cut to `limit` characters by trimDigest.
  */
-export function transcriptDigest(jsonl: string): { entries: DigestEntry[]; left: number } {
+export function transcriptDigest(jsonl: string, limit = TRANSCRIPT_DIGEST_LIMIT): { entries: DigestEntry[]; left: number } {
+  const { entries, left } = trimDigest(transcriptEntries(jsonl), limit);
+  return { entries, left };
+}
+
+/**
+ * #1052: every entry of a stored transcript's digest, uncut: each agent message's text and each tool call's command, in
+ * order, each with its time. A Bash call is its command, and any other tool call its name and input. Each text is cut
+ * to ENTRY_MAX characters.
+ */
+export function transcriptEntries(jsonl: string): DigestEntry[] {
   const all: DigestEntry[] = [];
   for (const line of jsonl.split("\n")) {
     if (!line.trim()) continue;
@@ -508,15 +533,69 @@ export function transcriptDigest(jsonl: string): { entries: DigestEntry[]; left:
       }
     }
   }
-  // clip adds an ellipsis past its max, so an entry is at most ENTRY_MAX + 1 characters, well under half the limit.
-  const size = (e: DigestEntry) => e.text.length;
-  if (all.reduce((n, e) => n + size(e), 0) <= TRANSCRIPT_DIGEST_LIMIT) return { entries: all, left: 0 };
+  return all;
+}
+
+/** #1052: the characters a digest entry takes in the prompt, as digestText lists it: its line's lead, time, kind and quoted text. */
+function entrySize(e: DigestEntry): number {
+  return `\n  - ${e.at ?? "no time"}, ${e.kind}: `.length + JSON.stringify(e.text).length;
+}
+
+/** #1052: the characters a digest's entries take in the prompt, between them. */
+export function digestSize(entries: DigestEntry[]): number {
+  return entries.reduce((n, e) => n + entrySize(e), 0);
+}
+
+/**
+ * #1052: each digest's limit, given each one's uncut size, so they hold no more than RETRO_DIGESTS_LIMIT between them.
+ * Smallest first, a digest that needs no more than an equal share of what's left keeps its size, and once one needs
+ * more, it and every larger one get that equal share. No limit is over TRANSCRIPT_DIGEST_LIMIT.
+ */
+export function digestLimits(sizes: number[], total = RETRO_DIGESTS_LIMIT): number[] {
+  const limits = sizes.map(() => 0);
+  let left = total;
+  const order = sizes.map((n, i) => ({ n: Math.min(n, TRANSCRIPT_DIGEST_LIMIT), i })).sort((a, b) => a.n - b.n);
+  for (const [k, { n, i }] of order.entries()) {
+    const share = Math.floor(left / (order.length - k));
+    limits[i] = Math.min(n, share);
+    left -= limits[i];
+  }
+  return limits;
+}
+
+/**
+ * #1052: a digest's entries cut to `limit` characters, counted as entrySize counts them. When they take more, each
+ * text is first shortened to fit in half the limit, so the first and last entries always fit, and then entries are kept
+ * from the start up to half the limit and from the end for the rest. `left` counts those left out between, and
+ * `shortened` says whether a text was shortened.
+ */
+export function trimDigest(all: DigestEntry[], limit: number): { entries: DigestEntry[]; left: number; shortened: boolean } {
+  if (digestSize(all) <= limit) return { entries: all, left: 0, shortened: false };
+  let shortened = false;
+  const fitted = all.map((e) => {
+    const short = shortenTo(e, Math.floor(limit / 2));
+    if (short !== e) shortened = true;
+    return short;
+  }).filter((e): e is DigestEntry => e !== null);
   let used = 0;
   let head = 0;
-  while (head < all.length && used + size(all[head]) <= TRANSCRIPT_DIGEST_LIMIT / 2) used += size(all[head++]);
-  let tail = all.length;
-  while (tail > head && used + size(all[tail - 1]) <= TRANSCRIPT_DIGEST_LIMIT) used += size(all[--tail]);
-  return { entries: [...all.slice(0, head), ...all.slice(tail)], left: tail - head };
+  while (head < fitted.length && used + entrySize(fitted[head]) <= limit / 2) used += entrySize(fitted[head++]);
+  let tail = fitted.length;
+  while (tail > head && used + entrySize(fitted[tail - 1]) <= limit) used += entrySize(fitted[--tail]);
+  return { entries: [...fitted.slice(0, head), ...fitted.slice(tail)], left: all.length - (head + fitted.length - tail), shortened };
+}
+
+/** #1052: an entry whose size is within `max`, its text cut with an ellipsis when it must be, or null when even no text won't fit. */
+function shortenTo(e: DigestEntry, max: number): DigestEntry | null {
+  if (entrySize(e) <= max) return e;
+  if (entrySize({ ...e, text: "…" }) > max) return null;
+  let n = e.text.length;
+  let short = e;
+  while (n > 0 && entrySize(short) > max) {
+    n = Math.max(0, n - Math.max(1, entrySize(short) - max));
+    short = { ...e, text: `${e.text.slice(0, n)}…` };
+  }
+  return short;
 }
 
 /** #1052: the commits made after `from` and no later than `to`, by their committer time. */

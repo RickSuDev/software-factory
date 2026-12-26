@@ -8,7 +8,9 @@ import { describe, test } from "node:test";
 import { branchCommitLine } from "../adapters/github/repo-host.ts";
 import { BRIEF_TYPE } from "../agent/brief.ts";
 import { gitBranchCommits } from "./retro-commits.ts";
-import { retroPrompt, transcriptDigest, TRANSCRIPT_DIGEST_LIMIT } from "./retro.ts";
+import {
+  digestLimits, digestSize, retroPrompt, transcriptDigest, transcriptEntries, trimDigest, RETRO_DIGESTS_LIMIT, TRANSCRIPT_DIGEST_LIMIT,
+} from "./retro.ts";
 
 const assistant = (content: object[], timestamp?: string) => JSON.stringify({ type: "assistant", ...(timestamp ? { timestamp } : {}), message: { id: "m", content } });
 
@@ -48,6 +50,33 @@ describe("transcriptDigest", () => {
     const d = transcriptDigest(assistant([{ type: "text", text: "y".repeat(TRANSCRIPT_DIGEST_LIMIT * 2) }]));
     assert.equal(d.entries.length, 1);
     assert.ok(d.entries[0].text.length < TRANSCRIPT_DIGEST_LIMIT / 2);
+  });
+});
+
+describe("the digests' total budget", () => {
+  test("digestLimits keeps a small digest whole and shares the rest equally, within the total and the per-digest limit", () => {
+    assert.deepEqual(digestLimits([1_000, 90_000, 90_000], 61_000), [1_000, 30_000, 30_000]);
+    assert.deepEqual(digestLimits([1_000, 90_000]), [1_000, TRANSCRIPT_DIGEST_LIMIT]);
+    const many = digestLimits(Array.from({ length: 60 }, () => 100_000));
+    assert.ok(many.reduce((n, l) => n + l, 0) <= RETRO_DIGESTS_LIMIT);
+    assert.deepEqual(digestLimits([]), []);
+  });
+
+  test("many long transcripts' digests hold no more than the total between them, and each keeps its first and last entries", () => {
+    const lines = Array.from({ length: 400 }, (_, i) => assistant([{ type: "text", text: `${i === 0 ? "FIRST" : i === 399 ? "LAST" : "mid"} ${"x\n".repeat(1500)}` }], "2026-12-20T10:00:00Z"));
+    const entries = transcriptEntries(lines.join("\n"));
+    const all = Array.from({ length: 60 }, () => entries);
+    const limits = digestLimits(all.map(digestSize));
+    const digests = all.map((e, i) => trimDigest(e, limits[i]));
+    assert.ok(digests.reduce((n, d) => n + digestSize(d.entries), 0) <= RETRO_DIGESTS_LIMIT);
+    for (const d of digests) {
+      assert.ok(d.entries[0].text.startsWith("FIRST"));
+      assert.ok(d.entries.at(-1)!.text.startsWith("LAST"));
+      assert.ok(d.shortened);
+      assert.equal(d.entries.length + d.left, 400);
+    }
+    const prompt = retroPrompt("Checkout", digests.map((d, i) => ({ stage: "green", record: `green attempt ${i + 1} transcript`, digest: d.entries })));
+    assert.ok(prompt.length < RETRO_DIGESTS_LIMIT + 60 * 200, `${prompt.length}`);
   });
 });
 

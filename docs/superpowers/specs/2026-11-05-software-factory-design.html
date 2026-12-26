@@ -2670,6 +2670,30 @@ stateDiagram-v2
 
       so the stage's next attempt in the run reuses that review's result and pushes again without reviewing again.
 
+      For that reuse, the failed attempt keeps the reviewed commit on a side ref under <code>refs/factory/</code>,
+
+      which the retry takes into its fresh clone (#713).
+
+      The retry reviews again when the failed attempt kept no such commit,
+
+      or when the retry can't take it in.
+
+      The attempt keeps none after a conflict while integrating,
+
+      after a push the cell refused because HEAD no longer holds the branch's head,
+
+      after the cell lost its lease,
+
+      or when the side ref can't be pushed.
+
+      The retry can't take it in when the side ref can't be fetched or has moved,
+
+      when the reviewed commit no longer merges cleanly into the branch,
+
+      or when the retry's checkout already holds work of its own, such as a merge of the base.
+
+      It also reviews again when another stage, or a self-review attempt that was stopped, ran in between.
+
       Commits already on the item's branch are its history:
 
       their messages aren't findings,
@@ -2680,9 +2704,7 @@ stateDiagram-v2
 
       A stage whose HEAD no longer holds the branch's head doesn't push,
 
-      and its attempt fails naming both commits.
-
-      The failed attempt keeps the reviewed commit on a side ref under <code>refs/factory/</code> for the retry's fresh clone (#713).</td>
+      and its attempt fails naming both commits.</td>
       
       <td>A finding still held after 2 rebuttals,
 
@@ -10417,8 +10439,18 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     It never pushes a third time.
     A guard test fails when any cell code pushes outside that step.
     A self-review whose reviewer answered APPROVED keeps that review on its attempt,
-    so when its push fails,
-    the retry at the same commit pushes again without asking the self-reviewer.
+    and when its push fails it also keeps the reviewed commit on a side ref under <code>refs/factory/</code>.
+    The retry merges that commit into its fresh clone of the branch,
+    and pushes again without asking the self-reviewer.
+    The failed attempt keeps no review for the retry when the branch's new commits clashed with the local ones,
+    when the cell refused the push because the local branch no longer holds the branch's head on GitHub,
+    when the cell lost its lease,
+    or when the side ref can't be pushed.
+    The retry then reviews again.
+    It also reviews again when it can't fetch the side ref or finds it moved,
+    when the reviewed commit no longer merges cleanly,
+    when its checkout holds work of its own, such as a merge of the base,
+    or when another stage, or a self-review attempt that was stopped, ran in between.
     A stage attempt whose push fails ends its claim at once (PBI 634),
     whether GitHub rejected the push,
     a repository rule on GitHub declined it,

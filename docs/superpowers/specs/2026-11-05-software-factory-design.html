@@ -3342,6 +3342,10 @@ stateDiagram-v2
 
       and the PR body then states its rounds.
 
+      When a comment asks for a change to the PR body, the addresser, here or at address, writes a new summary and the cell puts it on the PR once it passes the checks Open PR makes on one, so the thread counts as fixed without a commit.
+
+      Whenever the factory writes the PR body again, it keeps a summary a person edited on the PR and updates only the parts it writes itself.
+
       Only then does the factory request reviewers and move the item to In review.
 
       A person's thread is never one of the factory's.
@@ -3573,6 +3577,36 @@ stateDiagram-v2
       The failed attempt keeps the agent's last message as its reason.
 
       Each tool call denied during an address attempt goes on that attempt's record (#545).
+
+      A review comment may ask for a change to the PR's description, at address or from the factory's own reviewer at PR review.
+
+      The PR addresser then writes a new summary to its reply file and marks the thread fixed, with no commit.
+
+      The summary is the part of the description before the factory's <code>Refs</code> line, the one right above its <code>Reviewed against</code> line, and the factory's own parts follow from that line on: the review rounds, the scenario table, the Definition of Done list and the shadow risk tier.
+
+      The cell checks the new summary as it checks Open PR's: it must start with <code>## Problem</code>, hold every section a <code>dod.md</code> line requires of the PR body, and, when one requires "Live evidence", name evidence the factory can find on the branch (#1139).
+
+      Any of the factory's own parts the summary holds are cut off, so they stay the factory's.
+
+      A summary that passes goes on the PR above the factory's own parts, written from what the factory last wrote the description from,
+
+      and the thread marked fixed is resolved with no commit.
+
+      A summary that fails leaves the description as it was, and goes back to the PR addresser with the failed check in the same attempt, at most twice, before the attempt fails on it.
+
+      At PR review a summary that still fails is dropped with a note, and the PR reviewer still holds its thread; one that passes goes on the PR before the next round.
+
+      A summary on the PR that a person changed after the addresser's brief showed it counts as a failed check: the addresser gets the person's summary back to add its change to, so their edit isn't written over.
+
+      A write GitHub still refuses after the cell's tries fails the attempt with a message that names the write, and the thread stays open.
+
+      Every write to an open PR's description, Open PR's again after a return to Green and a passing PR review's alike, reads the description first, with the write's tries.
+
+      A summary a person edited on GitHub since the factory last wrote it is kept, and only the factory's own parts are written again; a section a person added below them is kept at the end.
+
+      A read GitHub still refuses leaves the description as it was, with a note on the attempt, since a stale round count costs less than a lost edit.
+
+      Each attempt that writes the description records what it wrote it from, and the next claim's context hands back the newest (#1202).
 
       The webhook can't see a review's line comments,
 
@@ -4904,6 +4938,20 @@ Feature: Export invoices to CSV
 
     The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
+    The scenarios and unit tests the guard first found show the same behaviour without a limit on real time (#1210):
+
+    a limit the code sets is shown on a fake clock the test moves, giving up when that clock reaches it;
+
+    things that must run at the same time are each held open until all have started;
+
+    something that must not wait for a thing left behind is checked while that thing is still open;
+
+    and something that must not cost much real time is shown by a count of the clock's moves or the timers fired.
+
+    A wait for an outcome ends as soon as the outcome happens and gives up only after 60 seconds or more,
+
+    and the guard's allowlist no longer names those files.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,
@@ -4926,6 +4974,10 @@ Feature: Export invoices to CSV
     A step that starts a server in its own process does the same when the listen fails because the port is taken,
 
     and the server's start rejects then instead of ending the process.
+
+    So do the steps that start the API, the orchestrator API, the cell API services or a stand-in BFF on a port they picked themselves (PBI 1198):
+
+    they try 5 ports at most, and when every one was taken, the step fails saying the port was in use.
 
     PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
 
@@ -5035,7 +5087,15 @@ Feature: Export invoices to CSV
 
     So a scenario that resumes at Green, whose agent makes one commit, and goes on to open its PR,
 
-    starts 27 git processes between its setup and the engine, where it started 66 on main at b668862.
+    starts 28 git processes between its setup and the engine, where it started 66 on main at b668862.
+
+    That count holds only the git processes that scenario's own setup and the engine started (#1232):
+
+    each practice scenario passes its name to every process it starts, and a git process that a process an earlier scenario left running starts isn't counted,
+
+    and the stand-in git logs each process's start to the millisecond cut from <code>date +%s%N</code>, since uutils' <code>date</code> drops the leading zeros of <code>%3N</code> and so logged a process up to 0.9 s late, in the wrong scenario's window,
+
+    so the same run gets the same count every time, and a count over its limit lists each counted process with its arguments.
 
     Every worker writes into the one Cucumber Messages report,
 
@@ -5136,6 +5196,16 @@ Feature: Export invoices to CSV
     A run whose peak reaches the suite's memory budget, 3584 MiB, fails, naming the budget, the peak and the scenarios at the peak.
 
     On GitHub Actions, whose runners have more memory than a cell, the run reports that without failing.
+
+    #661's practice run of every scenario that starts a nested run, all together in a cell's 2 workers, took one of CI's test jobs over 10 minutes,
+
+    so it's tagged <code>@local</code> and the owner runs it (#1285).
+
+    CI runs a practice run of a named sample of them in its place, the four with the highest memory peaks when each runs alone,
+
+    and checks that each reports a result, that no process was killed for running out of memory, and that the peak is below 4 GiB.
+
+    The unit tests fail on a name on the sample list that no scenario of the suite has, and give the name.
 
     A run never hangs silently (#649).
 

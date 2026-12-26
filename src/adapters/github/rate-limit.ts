@@ -437,7 +437,7 @@ export function githubOctokit(opts: {
  * reads ask again with the ETag of the answer GITHUB_ETAG_CACHE remembers for the same token, URL and Accept header
  * (#1106).
  */
-export const TimedOctokit = Octokit.defaults({ request: { fetch: etagFetch(GITHUB_ETAG_CACHE, timedFetch(GITHUB_REQUEST_TIMEOUT_MS)) } });
+export const TimedOctokit = timedOctokit({ cache: GITHUB_ETAG_CACHE });
 
 /**
  * #1168: the class a JWT-only App is built on: TimedOctokit, but it refuses to make an installation client, which
@@ -472,9 +472,12 @@ export function jwtApp(appId: string, privateKey: string): App {
 /**
  * #1106: Octokit with the time limit whose plain reads ask again with the ETag of the answer `cache` remembers for the
  * same token, URL and Accept header. `baseUrl` points it at a GitHub other than api.github.com, as the BDD stand-in is.
+ * #1210: `timeout` makes the limit's signal, AbortSignal.timeout by default, so a test runs the factory's own limit on a
+ * clock it moves, and its requests go through `fetch`, the global fetch by default, so the test sees when an answer's
+ * headers arrive.
  */
-export function timedOctokit(opts: { baseUrl?: string; cache?: EtagCache } = {}) {
-  const fetch = etagFetch(opts.cache ?? etagCache(), timedFetch(GITHUB_REQUEST_TIMEOUT_MS));
+export function timedOctokit(opts: { baseUrl?: string; cache?: EtagCache; timeout?: (ms: number) => AbortSignal; fetch?: typeof fetch } = {}) {
+  const fetch = etagFetch(opts.cache ?? etagCache(), timedFetch(GITHUB_REQUEST_TIMEOUT_MS, opts.fetch ?? globalThis.fetch, opts.timeout));
   return Octokit.defaults({ ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}), request: { fetch } });
 }
 

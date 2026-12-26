@@ -1030,6 +1030,15 @@ describe("runCell", () => {
     assert.deepEqual(h.started().filter((s, i, all) => all.indexOf(s) === i), ["red", "green", "self-review", "open-pr", "pr-review"]);
   });
 
+  test("each stage the claim starts an attempt of is told to onStage, before its agent runs (#1347)", async () => {
+    const heard: string[] = [];
+    const atCall: string[] = [];
+    const h = harness({ deps: { onStage: (id) => void heard.push(id) }, script: (_a, stage) => { if (stage === "green") atCall.push(heard.at(-1)!); } });
+    await h.run();
+    assert.deepEqual(heard, h.started());
+    assert.ok(atCall.length > 0 && atCall.every((s) => s === "green"), atCall.join(" "));
+  });
+
   test("a base conflict the agent can't clear blocks with its paths, records the merge pass's cost, and no stage runs", async () => {
     const h = harness({ conflict: true });
     assert.equal(await h.run(), "waiting");

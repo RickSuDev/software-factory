@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { fakeRepoHost } from "../adapters/fake.ts";
 import type { CiCheck } from "../adapters/types.ts";
-import { type FlakyIssue, type FlakyTracker } from "../control/flaky-filing.ts";
+import { MAX_FLAKY_TESTS, type FlakyIssue, type FlakyTracker } from "../control/flaky-filing.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fileWorkerReruns, passedWorkerReruns, WORKER_FLAKY_RERUN_LINE } from "./flaky-reruns.ts";
 import { fakeClock } from "../clock.ts";
@@ -187,6 +187,33 @@ describe("fileWorkerReruns", dbTest, () => {
     }
     assert.equal(errors.length, 1);
     assert.match(errors[0], new RegExp(`flaky issue for the test "totals".*couldn't be filed.*item ${ext}\\b.*403`));
+  });
+
+  test("a filing GitHub fails logs the tests it doesn't file only once it goes through", async () => {
+    const { ledger } = await run();
+    const host = fakeRepoHost();
+    const sha = `s${n}`;
+    const many = Array.from({ length: MAX_FLAKY_TESTS + 1 }, (_, i) => `mixed ${i}`);
+    await ledger.claim(sha, ["ci", "build"], asked, [{ name: "ci", url: FIRST, tests: many }, { name: "build", url: "u", tests: [] }]);
+    host.ciChecks.set(`o/r@${sha}`, [{ name: "ci", conclusion: "success", url: AGAIN }, { name: "build", conclusion: "success", url: AGAIN }]);
+    const down = Object.assign(new Error("Bad gateway"), { name: "HttpError", status: 502 });
+    const t = issues();
+    const lines: string[] = [];
+    const { log, error } = console;
+    console.log = console.error = (...a: unknown[]) => void lines.push(a.join(" "));
+    const skipped = () => lines.filter((l) => /named no failing test|only the first/.test(l));
+    try {
+      await assert.rejects(fileWorkerReruns(db.pool, host, issues(down).tracker, "o/r", sha));
+      assert.deepEqual(skipped(), [], "a filing rolled back logs neither line");
+      await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha);
+      await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha);
+    } finally {
+      Object.assign(console, { log, error });
+    }
+    assert.equal(t.filed.length, MAX_FLAKY_TESTS);
+    assert.equal(skipped().length, 2);
+    assert.equal(skipped().filter((l) => l.includes(`"build" on ${sha} passed`)).length, 1);
+    assert.equal(skipped().filter((l) => l.includes(`only the first ${MAX_FLAKY_TESTS} are filed`)).length, 1);
   });
 
   test("no tracker files nothing and reads nothing", async () => {

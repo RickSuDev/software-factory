@@ -19,7 +19,7 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
 import { realClock, type Clock } from "../clock.ts";
 import type { FirstRun } from "../cell/ci-rerun.ts";
-import { withTx } from "../store/db.ts";
+import { runAfterCommit, withTx } from "../store/db.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "../control/flaky-filing.ts";
 import { RERUN_DEADLINE_MS } from "./ci-head.ts";
 
@@ -127,7 +127,8 @@ export async function retryFailedFilings(pool: pg.Pool, host: RepoHost, tracker:
 /**
  * Marks `row`'s re-run filed and files it, in one transaction under the cell API's per-repo lock on flaky filing, so
  * two runs that hit the same flake at once file one issue. GitHub failing or out of reach throws, which rolls the
- * mark back for a later poll to try again.
+ * mark back for a later poll to try again. The lines about tests it doesn't file are logged only once the mark is
+ * committed, so a filing tried again on each poll logs them once.
  */
 async function fileOne(c: pg.PoolClient, tracker: FlakyTracker, repo: string, sha: string, row: Row, checks: CiCheck[]): Promise<void> {
   const took = await c.query(
@@ -138,14 +139,14 @@ async function fileOne(c: pg.PoolClient, tracker: FlakyTracker, repo: string, sh
   const item = row.external_id;
   const reruns = passedWorkerReruns(sha, row, checks);
   for (const r of reruns.filter((x) => !x.tests.length)) {
-    console.log(r.logUnread
+    runAfterCommit(c, async () => console.log(r.logUnread
       ? `poller: the re-run of the check "${r.check}" on ${sha} passed for item ${item}, but its first run's log couldn't be read, so it named no failing test and no flaky issue was filed`
-      : `poller: the re-run of the check "${r.check}" on ${sha} passed for item ${item}, but its first run's log named no failing test, so no flaky issue was filed`);
+      : `poller: the re-run of the check "${r.check}" on ${sha} passed for item ${item}, but its first run's log named no failing test, so no flaky issue was filed`));
   }
   // As the cell API's route, at most MAX_FLAKY_TESTS tests of one check run are filed, and the log says so of the rest.
   const named = reruns.filter((x) => x.tests.length).map((x) => ({ ...x, tests: x.tests.slice(0, MAX_FLAKY_TESTS) }));
   for (const r of reruns.filter((x) => x.tests.length > MAX_FLAKY_TESTS)) {
-    console.error(`poller: the check "${r.check}" on ${sha} named ${r.tests.length} failing tests for item ${item}, and only the first ${MAX_FLAKY_TESTS} are filed as flaky`);
+    runAfterCommit(c, async () => console.error(`poller: the check "${r.check}" on ${sha} named ${r.tests.length} failing tests for item ${item}, and only the first ${MAX_FLAKY_TESTS} are filed as flaky`));
   }
   if (!named.length) return;
   await c.query("select pg_advisory_xact_lock(1065, hashtext($1))", [repo]);

@@ -219,7 +219,10 @@ export function fakeRepoHost(): RepoHost & {
   parents: Map<string, string>;
   /** The permissions the App lacks, by repo (PBI 264). A repo not here lacks none. */
   permissionsMissing: Map<string, string[]>;
+  /** #759: the checks each repo requires before a merge, by repo. A repo not here requires none. */
+  required: Map<string, string[]>;
 } {
+  const required = new Map<string, string[]>();
   const diffs = new Map<string, DiffRange[]>();
   const mergeCalls: MergeCall[] = [];
   const permissionsMissing = new Map<string, string[]>();
@@ -273,6 +276,10 @@ export function fakeRepoHost(): RepoHost & {
     logs,
     parents,
     permissionsMissing,
+    required,
+    async requiredChecks(repo) {
+      return [...(required.get(repo) ?? [])];
+    },
     async cellToken(repo) {
       return { token: `fake-token-${repo}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
     },
@@ -344,7 +351,7 @@ export function fakeRepoHost(): RepoHost & {
           .map((r) => ({ kind: "review" as const, author: r.author, body: r.body ?? "", submittedAt: r.submittedAt })),
         ...open.map((c) => ({ kind: "thread_comment" as const, threadId: c.threadId, author: c.author, body: c.body, submittedAt: c.submittedAt! })),
       ]);
-      return { merged: p.merged, mergeSha: p.mergeSha, open: p.open, mergeable: p.mergeable, headSha: p.headSha, lastChangesRequestedAt: cause?.submittedAt ?? null, lastChangesRequested: cause };
+      return { merged: p.merged, mergeSha: p.mergeSha, open: p.open, mergeable: p.mergeable, headSha: p.headSha, lastChangesRequestedAt: cause?.submittedAt ?? null, lastChangesRequested: cause, body: p.body };
     },
     async closePr(repo, n, comment) {
       const p = pr(repo, n);

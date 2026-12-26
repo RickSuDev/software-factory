@@ -1,9 +1,7 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
-import { TimedOctokit } from "./timed.ts";
-import { cellOctokit, type CellPacing } from "./cell-pacing.ts";
-export type { CellPacing } from "./cell-pacing.ts";
-import { rateLimited } from "./rate-limit.ts";
+export type { CellPacing } from "./rate-limit.ts";
+import { cellClient, rateLimited, type CellPacing } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
@@ -55,6 +53,29 @@ export function firstParentLine(commits: CompareCommit[], sha: string): string[]
   return line.reverse();
 }
 
+/** #1052: a compared commit with what branchCommitLine reads of it. */
+type ComparedCommit = CompareCommit & { commit?: { message?: string; committer?: { date?: string } | null } };
+
+/**
+ * #1052: the branch's first-parent line among the commits a compare of the base with the branch lists, oldest first,
+ * each with its subject, its committer time, and whether it merged the base: a merge whose other parent isn't listed,
+ * so the base holds it. ponytail: a compare cut to its newest pages can't list an old parent, so a merge of an old
+ * branch commit would read as a base merge; the Retro only reads it.
+ */
+export function branchCommitLine(commits: ComparedCommit[]): { sha: string; subject: string; at: Date; mergedBase: boolean }[] {
+  const listed = new Set(commits.map((c) => c.sha));
+  const bySha = new Map(commits.map((c) => [c.sha, c]));
+  return firstParentLine(commits, "").map((sha) => {
+    const c = bySha.get(sha)!;
+    return {
+      sha,
+      subject: (c.commit?.message ?? "").split("\n")[0],
+      at: new Date(c.commit?.committer?.date ?? 0),
+      mergedBase: (c.parents ?? []).slice(1).some((p) => !listed.has(p.sha)),
+    };
+  });
+}
+
 /**
  * The new-side line ranges of one file's unified-diff patch, one per hunk, context lines included, since GitHub places
  * a line comment on any line a hunk shows (PBI 266). A hunk that only deletes shows no new-side line.
@@ -68,6 +89,9 @@ export function hunkRanges(path: string, patch: string): DiffRange[] {
   }
   return out;
 }
+
+/** GitHub lists at most this many of a PR's commits. */
+const PR_COMMITS = 250;
 
 /** GitHub's compare lists at most this many files, so a diff that reaches it may be cut short. */
 const COMPARE_FILES = 300;
@@ -200,6 +224,7 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       return {
         merged: Boolean(pr.merged), mergeSha: pr.merged ? pr.merge_commit_sha : null, open: pr.state === "open",
         mergeable: pr.mergeable ?? null, headSha: pr.head?.sha ?? null, lastChangesRequestedAt: cause?.submittedAt ?? null, lastChangesRequested: cause,
+        body: typeof pr.body === "string" ? pr.body : null,
       };
     },
 
@@ -383,10 +408,39 @@ async function pendingChecksOn(gh: GitHubClient, r: { owner: string; repo: strin
 }
 
 /**
+ * #759: the checks the branch requires before a merge, by name: its branch protection's required contexts, as the
+ * branch itself shows them on a contents read, and each ruleset's required_status_checks rule that applies to it. A
+ * branch or ruleset read that GitHub answers 404 requires none.
+ */
+async function requiredChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, branch: string): Promise<string[]> {
+  const orNone = <T>(p: Promise<T>, none: T) => p.catch((e) => { if (notFound(e)) return none; throw e; });
+  const [b, rules] = await Promise.all([
+    orNone(gh.request("GET /repos/{owner}/{repo}/branches/{branch}", { ...r, branch }).then((x) => x.data as { protection?: { required_status_checks?: { contexts?: string[]; checks?: { context: string }[] } } }), {}),
+    orNone(gh.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { ...r, branch, per_page: 100 }).then((x) => x.data as { type: string; parameters?: { required_status_checks?: { context: string }[] } }[]), []),
+  ]);
+  const protection = b.protection?.required_status_checks;
+  return [...new Set([
+    ...(protection?.contexts ?? []),
+    ...(protection?.checks ?? []).map((c) => c.context),
+    ...rules.filter((x) => x.type === "required_status_checks").flatMap((x) => (x.parameters?.required_status_checks ?? []).map((c) => c.context)),
+  ])];
+}
+
+/** #759: each check run's name and each commit status's context on the sha, whatever its state. */
+async function reportedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<string[]> {
+  // ponytail: one page of 100 check runs and the combined status's statuses, as pendingChecksOn reads.
+  const [runs, statuses] = await Promise.all([
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 }).then((x) => x.data.check_runs as { name: string }[]),
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string }[]),
+  ]);
+  return [...new Set([...runs.map((c) => c.name), ...statuses.map((s) => s.context)])];
+}
+
+/**
  * Each check run on the sha, by name: neutral and skipped pass, as checksOn reads them, a cancelled run is `cancelled`
  * (PBI 423), and any other end fails.
  */
-async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<CiCheck[] | null> {
+async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, logs: JobLogs): Promise<CiCheck[] | null> {
   // ponytail: one page of 100 check runs, as checksOn reads.
   const runs = (await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 })).data.check_runs as
     { id?: number; name: string; status: string; conclusion: string | null; html_url: string | null; completed_at?: string | null; app?: { slug?: string } | null }[];
@@ -397,7 +451,7 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
     const check: CiCheck = { name: c.name, url: c.html_url ?? "", conclusion };
     if (conclusion !== "pending" && c.completed_at) check.completedAt = c.completed_at;
     if (conclusion === "failure" && c.app?.slug === "github-actions") {
-      const tests = await failingTestsOfJob(gh, r, c.id);
+      const tests = await failingTestsOfJob(gh, r, c.id, logs);
       if (tests === null) check.logUnread = true;
       else if (tests.length) check.failingTests = tests;
     } else if (conclusion === "failure") check.logUnread = true;
@@ -405,18 +459,40 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   }));
 }
 
+/** #1410: the failing tests of each finished job whose log was read, by repo and job id. One per host, so per process. */
+type JobLogs = Map<string, Promise<string[] | null>>;
+/** How many jobs' failing tests a host remembers. Past that it drops the one it read longest ago. */
+export const JOB_LOGS_KEPT = 500;
+
+/**
+ * #1410: a finished job's failing tests, downloading its log once. The log doesn't change, and a re-run gets a job id of
+ * its own. Reads that ask at once share the download. One that failed, was refused or came back empty isn't kept.
+ */
+function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined, logs: JobLogs): Promise<string[] | null> {
+  if (typeof jobId !== "number") return Promise.resolve(null);
+  const key = `${r.owner}/${r.repo}#${jobId}`;
+  const known = logs.get(key);
+  if (known) return known;
+  const read = readFailingTests(gh, r, jobId, () => logs.delete(key));
+  logs.set(key, read);
+  if (logs.size > JOB_LOGS_KEPT) logs.delete(logs.keys().next().value!);
+  return read;
+}
+
 /**
  * PBI 292: the tests a failed GitHub Actions job's log names as failing. An Actions check run's id is its job's id. The
  * log needs the App's `actions: read`; a log naming no test gives none, and one the factory can't read gives null
  * (#1065), so the check still goes back to Green with its name and URL. A rate-limited read throws instead (#826), so
- * a missing log never skips the comparison with main.
+ * a missing log never skips the comparison with main. `forget` is called when the answer says nothing about the job.
  */
-async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined): Promise<string[] | null> {
-  if (typeof jobId !== "number") return null;
+async function readFailingTests(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number, forget: () => void): Promise<string[] | null> {
   try {
     const { data } = await gh.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { ...r, job_id: jobId });
-    return failingTests(logText(data) ?? "");
+    const text = logText(data) ?? "";
+    if (!text) forget();
+    return failingTests(text);
   } catch (e) {
+    forget();
     // #826: a refused read says nothing about the log, so the caller waits for the limit rather than comparing without it.
     if (rateLimited(e)) throw e;
     const why = (e as { status?: unknown })?.status === 403 ? " (the App needs `actions: read`; grant it and accept the new permission on the installation)" : "";
@@ -532,6 +608,7 @@ const RESOLVE = `mutation($thread: ID!) {
 export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
   let cached: Promise<GitHubClient> | undefined;
   const client = () => (cached ??= app.getInstallationOctokit(installationId) as Promise<GitHubClient>);
+  const logs: JobLogs = new Map();
   return {
     ...prMethods(client),
 
@@ -567,7 +644,15 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     },
 
     async ciChecksOnSha(repo, sha) {
-      return namedChecksOn(await client(), split(repo), sha);
+      return namedChecksOn(await client(), split(repo), sha, logs);
+    },
+
+    async requiredChecks(repo, branch) {
+      return requiredChecksOn(await client(), split(repo), branch);
+    },
+
+    async reportedChecksOnSha(repo, sha) {
+      return reportedChecksOn(await client(), split(repo), sha);
     },
 
     async rerunChecksOnSha(repo, sha, checks) {
@@ -619,6 +704,41 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
         return firstParentLine(commits, sha);
       } catch (e) {
         if (notFound(e)) return [];
+        throw e;
+      }
+    },
+
+    async branchCommits(repo, branch, prNumber) {
+      const gh = await client();
+      const r = split(repo);
+      // GitHub deletes a merged PR's branch, but its PR still lists every commit it held, base merges included, up to 250.
+      if (prNumber !== null) {
+        try {
+          const commits: ComparedCommit[] = [];
+          for (let page = 1; ; page++) {
+            const data = (await gh.request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...r, pull_number: prNumber, per_page: 100, page })).data as ComparedCommit[];
+            commits.push(...data);
+            if (data.length < 100 || commits.length >= PR_COMMITS) break;
+          }
+          return branchCommitLine(commits);
+        } catch (e) {
+          if (!notFound(e)) throw e; // a PR GitHub no longer knows: the branch may still be there
+        }
+      }
+      try {
+        const base = (await gh.request("GET /repos/{owner}/{repo}", r)).data.default_branch;
+        const compare = async (page?: number) =>
+          (await gh.request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...r, basehead: `${base}...${branch}`, ...(page ? { per_page: COMPARE_PAGE, page } : {}) })).data;
+        const first = await compare();
+        let commits: ComparedCommit[] = first.commits ?? [];
+        if ((first.total_commits ?? 0) > commits.length) {
+          // As commitsAfter does: the last two pages hold the newest commits, which the Retro's last attempts read.
+          const last = Math.ceil(first.total_commits / COMPARE_PAGE);
+          commits = (await Promise.all([last - 1, last].filter((p) => p >= 1).map(compare))).flatMap((d) => d.commits ?? []);
+        }
+        return branchCommitLine(commits);
+      } catch (e) {
+        if (notFound(e)) return null; // the branch is gone and no PR lists its commits
         throw e;
       }
     },
@@ -835,10 +955,6 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
  * #1166: with `pacing`, every request keeps to the factory's rate-limit holds, learnt and reported through the cell API.
  */
 export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
-  if (pacing) {
-    // The token comes after the pacing wait, inside the request hook: the cell API refuses it while a hold stands.
-    const Kit = cellOctokit(pacing);
-    return prMethods(async () => new Kit({ cellToken: getToken } as never) as unknown as GitHubClient);
-  }
-  return prMethods(async () => new TimedOctokit({ auth: await getToken() }) as unknown as GitHubClient);
+  const client = cellClient(getToken, pacing);
+  return prMethods(async () => (await client()) as unknown as GitHubClient);
 }

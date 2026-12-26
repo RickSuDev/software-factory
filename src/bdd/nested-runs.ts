@@ -158,7 +158,7 @@ export function startNestedRun(spec: NestedRunSpec): NestedRun {
   const listed = child.pid !== undefined && process.env[RUN_PROCESSES] ? join(process.env[RUN_PROCESSES]!, String(child.pid)) : undefined;
   if (listed) {
     try {
-      writeFileSync(listed, startTime(child.pid!));
+      writeFileSync(listed, startTime(child.pid!) ?? "");
     } catch {
       // The run's directory is gone, so the run has ended. The scenario still ends the process.
     }

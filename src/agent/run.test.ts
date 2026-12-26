@@ -654,7 +654,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     for (const c of [`bash -c $'tail -f /tmp/bdd.log'`, `bash -c -- "tail -f /tmp/bdd.log"`, `bash -c $'until grep -q scenarios /tmp/bdd.log; do sleep 10; done'`, `bash -c $'echo npm test'`])
       assert.ok(!isTestRun(c), c);
     const taken: string[] = [];
-    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => taken.push(c) }));
+    const hook = preToolUse(agentOptions({ ...base, mode: "cell", backgroundRun: (c) => void taken.push(c) }));
     for (const command of [...runs.map((c) => `${c} &`), `bash -c $'npm test > /tmp/test.log 2>&1 &'`, `bash -c -- "nohup npm test > /tmp/test.log &"`]) {
       const out = await hook({ command }) as any;
       assert.equal(out.hookSpecificOutput.permissionDecisionReason, SHELL_BACKGROUND_REFUSED(command), command);

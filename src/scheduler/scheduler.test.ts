@@ -124,6 +124,41 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
   });
 
+  test("a claim past the limit on a head pushed during address's own wait records the wait on that head (#725)", async () => {
+    const id = await atAddress("Queued", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h2" });
+    const since = ago(66 * 60_000);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: since,
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: since.toISOString(), capMinutes: 60 } }));
+    repoHost.checks.set(`${REPO}@abc1234`, "cancelled");
+    repoHost.ciChecks.set(`${REPO}@h2`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+    const seen = ago(61 * 60_000);
+    await run(seen);
+    await run(ago(2 * 60_000));
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "held for the whole limit on h2");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+    const claimed = await db.pool.query("select payload->'headWait' as w from event where item_id = $1 and payload->>'event' = 'claimed'", [id]);
+    assert.deepEqual(claimed.rows.map((r) => r.w), [{ sha: "h2", since: seen.toISOString() }]);
+  });
+
+  test("a run a person cancelled before a required check reported holds address for its hour, not the repo's longer limit (#725, #1040)", async () => {
+    const id = await atAddress("Queued", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "abc1234" });
+    const since = ago(61 * 60_000);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: since,
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: since.toISOString(), cancelledAt: ago(60 * 60_000).toISOString(), capMinutes: 90 } }));
+    await db.pool.query("update run set branch = 'b57', run_number = 1 where item_id = $1", [id]);
+    repoHost.branches.set(`${REPO}@b57`, ["abc1234"]);
+    repoHost.branchRules.set(`${REPO}@main`, ["lint", "ci"]);
+    repoHost.checks.set(`${REPO}@abc1234`, "cancelled");
+    repoHost.ciChecks.set(`${REPO}@abc1234`, [{ name: "lint", conclusion: "success", url: "https://ci/l" }, { name: "tests (1)", conclusion: "cancelled", url: "https://ci/t" }]);
+    await run(ago(2 * 60_000));
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "held within the hour");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+  });
+
   test("a hand-back between two reads of the same head doesn't restart the pending-CI limit (#725, #1408)", async () => {
     const id = await atAddress("Queued", { open: true, merged: false });
     Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h1" });

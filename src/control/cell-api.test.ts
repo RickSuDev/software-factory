@@ -879,6 +879,21 @@ describe("cell API", dbTest, () => {
     assert.equal(now?.toISOString(), marked.toISOString());
   });
 
+  test("a claim past its wait on a newer head than address's own wait names takes up that head, with the threads fixed and read (#725)", async () => {
+    const cell = await claimed("address");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
+    const fixed = { PRRT_kwDOabc: 2 };
+    const seen = { PRRT_kwDOabc: 2, PRRT_kwDOdef: 1 };
+    const rerun = { checks: ["ci"] };
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since: "2026-11-06T08:00:00.000Z", fixed, seen, rerun }, message: "CI on f1x0001 is still running" })).status, 200);
+    const headWait = { sha: "f1x0002", since: "2026-11-06T08:30:00.000Z" };
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at, { claimDetail: async () => ({ headWait }) }));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "address", ...headWait, fixed, seen });
+  });
+
   test("open-pr's ciPending carries what the PR body was written from, and the next claim's wait hands it back (PBI 515)", async () => {
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);

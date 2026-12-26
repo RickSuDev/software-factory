@@ -149,24 +149,26 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReade
  * then for the head the item was first seen waiting on, and from when a new head was seen for each one after it
  * (headSince). A `ci_pending` item names `sha`, the commit its stage pushed and waited on, and `capMs` when its cell
  * recorded one: while the head is still that commit its recorded wait and cap stand, and a head that moved on from it
- * begins a wait of its own when first seen. Its claim reads its own wait, so it is never `overdue` here.
+ * begins a wait of its own when first seen. Its claim reads its own wait, so it is `overdue` here only on a head that
+ * moved on. `cancelled` says a person cancelled CI on `sha`, as #1040's `cancelledAt` on its ci_pending transition names.
  * `handedBack` says the transition that queued it was a cell's hand-back of a claim it did no work in (#950, #1408),
  * so the wait it was in goes on: its head's recorded start stands while the head is unchanged (headSince).
  */
-export type HeadWait = { itemId: string; repo: string; prNumber: number; since: Date; sha?: string; capMs?: number; handedBack?: true };
+export type HeadWait = { itemId: string; repo: string; prNumber: number; since: Date; sha?: string; capMs?: number; cancelled?: true; handedBack?: true };
 
 /**
  * #725: every item waiting on CI on its PR's head before address, Queued or answered and neither held nor blocked, as
  * prWaits picks them (a held or blocked item isn't claimed, so its PR isn't read), or with `only`, that item alone.
  */
 export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Promise<HeadWait[]> {
-  const rows = (await c.query<{ id: string; pr_number: number; repo_url: string; since: Date; sha: string | null; cap_minutes: string | null; handed_back: boolean }>(
+  const rows = (await c.query<{ id: string; pr_number: number; repo_url: string; since: Date; sha: string | null; cap_minutes: string | null; cancelled_at: string | null; handed_back: boolean }>(
     `select i.id, r.pr_number, repo.url as repo_url, coalesce(i.state = 'Queued' and e.payload->>'reason' = $2, false) as handed_back,
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then coalesce((e.payload->>'since')::timestamptz, e.at)
             when i.state = 'Queued' then coalesce(e.at, r.started_at)
             else coalesce((select max(q.answered_at) from question q where q.item_id = i.id and q.answer is not null), e.at, r.started_at) end as since,
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'sha' end as sha,
-       case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'capMinutes' end as cap_minutes
+       case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'capMinutes' end as cap_minutes,
+       case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'cancelledAt' end as cancelled_at
      from item i
      join lateral (select repo_id, pr_number, next_stage, started_at from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      left join lateral (select at, payload from event e where e.item_id = i.id and e.kind = 'transition' order by e.at desc, e.id desc limit 1) e on true
@@ -178,7 +180,8 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
   return rows.map((r) => {
     const cap = r.cap_minutes === null ? NaN : Number(r.cap_minutes);
     return { itemId: r.id, repo: repoName(r.repo_url), prNumber: r.pr_number, since: r.since, ...(r.sha ? { sha: r.sha } : {}),
-      ...(Number.isInteger(cap) && cap > 0 ? { capMs: cap * 60_000 } : {}), ...(r.handed_back ? { handedBack: true as const } : {}) };
+      ...(Number.isInteger(cap) && cap > 0 ? { capMs: cap * 60_000 } : {}),
+      ...(r.cancelled_at !== null && !Number.isNaN(Date.parse(r.cancelled_at)) ? { cancelled: true as const } : {}), ...(r.handed_back ? { handedBack: true as const } : {}) };
   });
 }
 
@@ -212,7 +215,7 @@ export function headSince(c: pg.Pool | pg.PoolClient, now: Date): HeadSince {
 /** #725: when the wait `w` began on its PR's head `sha`, from which the repo's cap counts. */
 export type HeadSince = (w: HeadWait, sha: string) => Promise<Date>;
 
-type HeadReader = Pick<RepoHost, "prState"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks">>;
+type HeadReader = Pick<RepoHost, "prState"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "checksOnSha">>;
 
 /**
  * #725: whether anything on `sha` is unfinished: a check run queued or in progress, a commit status pending, or one of
@@ -245,8 +248,11 @@ export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChe
  * lacks), and those past the cap with CI still unfinished, `overdue`, each with the head and when the wait on that head
  * began, as `since` tells (headSince in the scheduler; the wait's own `since` without it). An
  * overdue item is claimed, and its claim asks the owner about the pending CI. A wait's own `capMs` comes before the
- * repo's, and a `ci_pending` wait is never overdue, as its claim reads its own wait. Each repo's rules on BASE are read
- * once, and each PR and head once, all at once. A head, CI or rules that can't be read hold nothing, and the claim
+ * repo's, and a `ci_pending` wait is overdue only on a head that moved on from the commit it names, as its claim reads
+ * its own wait on that commit. While CI on that commit still reads cancelled by a person, it is neither held nor overdue
+ * here, since heldOnCi holds it for #1040's hour, and a check such a run never reached may never report. Any other
+ * answer there, as a re-run between its jobs, is held by the rule above. Each repo's rules on BASE are read once, and
+ * each PR and head once, all at once. A head, CI or rules that can't be read hold nothing, and the claim
  * reads CI itself, except a read GitHub's rate limit refused, which holds the item as ciOn does (#826).
  */
 export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date, caps: Map<string, number>, since: HeadSince = async (w) => w.since):
@@ -281,7 +287,12 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
       console.error(`reading when item ${w.itemId} began waiting on ${head.sha} failed, so its wait counts from when it was queued:`, e);
       return w.since;
     });
-    return { w, head: head.ci === "unfinished" ? { sha: head.sha, since: from } : null };
+    if (head.ci !== "unfinished") return { w, head: null };
+    if (w.cancelled && w.sha === head.sha) {
+      const cancelled = await stillCancelled(host, w, head.sha);
+      if (cancelled !== false) return { w, head: cancelled === "limited" ? cancelled : null };
+    }
+    return { w, head: { sha: head.sha, since: from } };
   }));
   const held = new Set<string>();
   const overdue = new Map<string, { sha: string; since: Date }>();
@@ -289,9 +300,24 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
     if (!head) continue;
     if (head === "limited") held.add(w.itemId);
     else if (now.getTime() - head.since.getTime() < (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS)) held.add(w.itemId);
-    else if (w.sha === undefined) overdue.set(w.itemId, head);
+    else if (w.sha !== head.sha) overdue.set(w.itemId, head);
   }
   return { held, overdue };
+}
+
+/**
+ * #725: whether CI on `sha`, which a person cancelled as `w`'s stage waited on it, still reads cancelled. A read GitHub's
+ * rate limit refused is `limited`, and one that fails any other way counts as cancelled, so heldOnCi alone decides.
+ */
+async function stillCancelled(host: HeadReader, w: HeadWait, sha: string): Promise<boolean | "limited"> {
+  if (!host.checksOnSha) return false;
+  try {
+    return await host.checksOnSha(w.repo, sha) === "cancelled";
+  } catch (e) {
+    if (rateLimited(e)) return "limited";
+    console.error(`reading whether CI on ${sha} for item ${w.itemId} is still cancelled failed, so its PR's head doesn't hold it:`, e);
+    return true;
+  }
 }
 
 /**

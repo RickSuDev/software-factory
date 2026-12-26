@@ -8044,11 +8044,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the transition or answer that let it be claimed, or its stage's recorded wait, for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
 
-    Once they have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
+    A claim handed back before it did any work keeps the wait it was in, so its transition doesn't restart the limit on the same head.
+
+    While a run a person cancelled on the commit address waited on still reads cancelled, and that commit is still the head, the cancelled run's own hour holds the item instead, even when a required check never reported.
+
+    Once the repo's <code>ci_pending_minutes</code> have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
 
     so the cell takes it up as its CI wait, reads the head by the same rule, and asks the owner the pending-CI question, naming what is unfinished.
 
-    No addresser has read the review yet, so once CI has finished the addresser is briefed on every trusted comment, a review summary included.
+    That holds for a head pushed during address's own CI wait too: the claim takes up the wait on that head, and keeps the threads the earlier attempt fixed and read.
+
+    The poller leaves this question open while a commit status on the head is pending or a required check hasn't reported, even when every check run has passed.
+
+    When no addresser has read the review yet, the addresser is briefed on every trusted comment, a review summary included, once CI has finished.
+
+    When CI on the head failed, the addresser reads that review first, with the failure in its brief, before the run goes back to Green.
 
     A repo host that can't be read for the head or its checks doesn't hold the item, save a read GitHub's rate limit refused, which does.
 

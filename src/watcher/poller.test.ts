@@ -2222,7 +2222,10 @@ describe("pollOnce", dbTest, () => {
       host.ciChecks.set(`${REPO}@c0ffee2`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }, { name: "scenarios", conclusion: "success", url: "https://ci/s" }]);
       host.statuses.set(`${REPO}@c0ffee2`, [{ context: "deploy/preview", state: "pending" }]);
       const missing = await waiting(BODY("c0ffee1"), { stageId: "address", sha: "c0ffee1", seen: {}, unread: true });
-      const status = await waiting(BODY("c0ffee2"), { stageId: "address", sha: "c0ffee2", seen: {}, unread: true });
+      // A wait an addresser had read the review before says no `unread`: its claim's headWait names the head.
+      const status = await waiting(BODY("c0ffee2"), { stageId: "address", sha: "c0ffee2", seen: {} });
+      await db.pool.query("insert into event (actor, actor_id, item_id, kind, payload) values ('system', 'scheduler', $1, 'transition', $2)",
+        [status.id, JSON.stringify({ event: "claimed", headWait: { sha: "c0ffee2", since: "2026-11-06T08:30:00.000Z" } })]);
       await poll();
       for (const w of [missing, status]) {
         assert.equal((await question(w.question)).answer, null);

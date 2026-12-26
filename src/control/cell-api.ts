@@ -960,15 +960,23 @@ const routes: Record<string, Route> = {
       ciPending: a.ci_pending, ciPendingSha: a.ci_pending_sha }));
     // Address's wait names the threads its addresser marked fixed, which the next claim resolves once CI passes, and the
     // threads its attempt read and left open, so the next claim answers a comment left since (#808).
-    const pendingWait = l?.status === "stopped" && l.ci_wait
+    const ownWait = l?.status === "stopped" && l.ci_wait
       ? { stageId: run.next_stage, sha: l.ci_wait.sha, since: l.ci_wait.since, ...(l.ci_wait.fixed ? { fixed: l.ci_wait.fixed } : {}),
         ...(l.ci_wait.seen ? { seen: l.ci_wait.seen } : {}), ...(l.ci_wait.unread === true ? { unread: true as const } : {}),
         ...(l.ci_wait.pr ? { pr: l.ci_wait.pr } : {}),
-        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : (await answeredWait(c, run)) ?? (await headWaitOfClaim(c, run));
+        ...(l.ci_wait.rerun ? { rerun: l.ci_wait.rerun } : {}) } : await answeredWait(c, run);
+    // #725: a claim dispatched past its wait on another commit than its own wait names, as after a push while the item
+    // waited, takes up the wait on that head, so its cell asks the owner now instead of beginning a wait there. What the
+    // earlier attempt fixed and read still stands. A re-run it asked for was of the old commit's checks, so it goes.
+    const headWait = await headWaitOfClaim(c, run);
+    const pendingWait = !ownWait ? headWait : !headWait || headWait.sha === ownWait.sha ? ownWait
+      : { ...ownWait, sha: headWait.sha, since: headWait.since, rerun: undefined };
     // #1102: the answer an attempt that stopped on the waited commit was briefed with, so the claim that takes the wait
     // up and passes counts it used, as answerForBrief does. Found by commit, so it holds both for a wait a CI-only claim
     // handed on and for one taken up again after the answer to the pending-CI question.
-    const waitAnswer = pendingWait ? waitAnsweredAt(runAttempts, pendingWait.stageId!, pendingWait.sha) : undefined;
+    // #725: a wait moved to a newer head still goes by the commit its attempt stopped on.
+    const answerOf = ownWait ?? headWait;
+    const waitAnswer = answerOf ? waitAnsweredAt(runAttempts, answerOf.stageId!, answerOf.sha) : undefined;
     const ciWait = pendingWait && waitAnswer ? { ...pendingWait, answeredAt: waitAnswer } : pendingWait;
     // #1150: a claim handed a CI wait reads CI on that commit, so it resumes no attempt: after the answer to a pending-CI
     // question a failed read asked, the stage's last attempt is stopped, and its work is the pushed commit.

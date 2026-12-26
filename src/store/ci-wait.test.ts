@@ -228,13 +228,36 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     assert.deepEqual(seen, ["h1"], "a finished head is recorded");
   });
 
-  it("holds a ci_pending wait by its own cap on the head, and never names it overdue, since its claim reads its own wait", async () => {
+  it("holds a ci_pending wait by its own cap on the head, and doesn't name it overdue on its own commit, since its claim reads its own wait", async () => {
     const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { runs: [check("ci", true)] } });
     const own: HeadWait = { ...hw("own", ago(20)), sha: "h1", capMs: 30 * 60_000 };
     const late: HeadWait = { ...hw("late", ago(40)), sha: "h1", capMs: 30 * 60_000 };
     const out = await heldOnHead([own, late], host, NOW, new Map([[R, 10 * 60_000]]));
     assert.deepEqual([...out.held], ["own"], "its recorded cap, not the repo's, holds it");
     assert.deepEqual([...out.overdue], []);
+  });
+
+  it("names a ci_pending wait overdue on a head that moved on from its commit, once that head's own limit has passed (#725)", async () => {
+    const host = headHost({ [`${R}#1`]: { head: "h2" }, [`${R}@h2`]: { runs: [check("ci", true)] } });
+    const w: HeadWait = { ...hw("moved", ago(90)), sha: "h1", capMs: 60 * 60_000 };
+    const within = await heldOnHead([w], host, NOW, new Map(), async () => ago(59));
+    assert.deepEqual([[...within.held], [...within.overdue]], [["moved"], []]);
+    const past = await heldOnHead([w], host, NOW, new Map(), async () => ago(61));
+    assert.deepEqual([[...past.held], [...past.overdue]], [[], [["moved", { sha: "h2", since: ago(61) }]]]);
+  });
+
+  it("leaves a wait on a run a person cancelled to heldOnCi while CI reads cancelled, though a required check never reported, and holds its re-run and a newer head (#1040)", async () => {
+    const host = (status: "cancelled" | "success" | Error, head = "h1") => ({
+      ...headHost({ [`${R}#1`]: { head }, [`${R}@main`]: { required: ["lint", "ci"] }, [`${R}@${head}`]: { runs: [check("lint"), check("tests (1)")] } }),
+      async checksOnSha() { if (status instanceof Error) throw status; return status; },
+    });
+    const w: HeadWait = { ...hw("A", ago(61)), sha: "h1", capMs: 90 * 60_000, cancelled: true };
+    const held = async (h: ReturnType<typeof host>) => [...(await heldOnHead([w], h, NOW, new Map())).held];
+    assert.deepEqual(await held(host("cancelled")), [], "the cancelled run's hour alone holds it");
+    assert.deepEqual(await held(host("success")), ["A"], "a re-run between its tests and ci jobs is unfinished");
+    assert.deepEqual(await held(host("cancelled", "h2")), ["A"], "a newer head is held by its own checks");
+    assert.deepEqual(await held(host(new Error("boom"))), [], "a failed read leaves it to heldOnCi");
+    assert.deepEqual(await held(host(new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 60_000), remaining: 0, limit: 5000 }))), ["A"]);
   });
 
   it("holds nothing whose head or CI can't be read", async () => {

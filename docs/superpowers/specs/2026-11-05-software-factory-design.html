@@ -1952,6 +1952,16 @@ stateDiagram-v2
 
     and an attempt with no stored transcript says so (#1052).
 
+    An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
+
+    so each digest entry has its credentials replaced with <code>[removed]</code> before it's cut:
+
+    GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
+
+    The call is told never to quote a credential from a record,
+
+    and a retro PBI's title and body, and a retro comment, go through the same removal again just before the tracker files them.
+
     A merged item's commits are read from its PR, since its branch is deleted on merge,
 
     and when neither the PR nor the branch lists them, the records say they're unknown.

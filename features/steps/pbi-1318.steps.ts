@@ -23,7 +23,9 @@
 //
 // A count line and a reset line read as request-counts.ts's comment sets out; the steps parse them so.
 //
-// Given and When only set up and record. Every assertion is in a Then.
+// Given and When set up and record. Where one names numbers, statuses or a stop, it also asserts that the harness
+// did what it says (the tally of GitHub's answers, the worker's low-budget hold), so its words can't drift from what
+// it does. Every assertion about the lines is in a Then.
 import { Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import type { Octokit } from "@octokit/core";
@@ -210,12 +212,32 @@ function endHour(c: Ctx): void {
   if (c.gh.reset <= c.now) c.gh.reset = new Date(c.gh.reset.getTime() + HOUR);
 }
 
-/** The pending reads of check runs, made one after another. */
-async function readPending(c: Ctx, answer304: boolean): Promise<void> {
-  c.gh.answer304 = answer304;
+/**
+ * The pending reads of check runs, made one after another, with the statuses the step says GitHub answered, in order.
+ * It asserts the reads were as many as the statuses, and that the harness's tally of GitHub's answers grew by what the
+ * statuses add up to: a 304 free, anything else used.
+ */
+async function readPending(c: Ctx, statuses: number[]): Promise<void> {
+  const w = c.procs.worker;
+  assert.equal(c.pending.length, statuses.length, `the step names ${statuses.length} reads, and ${c.pending.length} are waiting`);
+  assert.ok(statuses.every((s) => s === 200 || s === 304), `the fake GitHub answers a read 200 or 304, not ${statuses.join(", ")}`);
+  const start = { ...(w.tally.get(CHECK_RUNS) ?? { used: 0, free: 0 }) };
+  c.gh.answer304 = statuses.includes(304);
   const shas = c.pending;
   c.pending = [];
-  for (const sha of shas) await ask(c, c.procs.worker, CHECK_RUNS, { ref: sha });
+  for (const sha of shas) await ask(c, w, CHECK_RUNS, { ref: sha });
+  const after = w.tally.get(CHECK_RUNS) ?? { used: 0, free: 0 };
+  const want = { used: statuses.filter((s) => s !== 304).length, free: statuses.filter((s) => s === 304).length };
+  assert.deepEqual({ used: after.used - start.used, free: after.free - start.free }, want,
+    `GitHub answered the reads of check runs ${statuses.join(", ")}, so they count ${want.used} used and ${want.free} free`);
+}
+
+const fill = (n: number, status: number) => Array.from({ length: n }, () => status);
+
+/** The worker's board poll finds the background reads held, as a step that says they stopped claims. */
+function assertStopped(c: Ctx): void {
+  assert.ok(c.procs.worker.limits.backgroundHold(c.installation), `the worker's tracker holds the background reads at ${c.gh.remaining} of ${c.gh.limit} left`);
+  assert.ok(c.holds > 0, "the worker's board poll found the background reads held");
 }
 
 const numbers = (list: string) => list.split(/,\s*|\s+and\s+/).map((s) => Number(s.trim()));
@@ -255,28 +277,29 @@ Given("the worker read the check runs on commits {string}, {string} and {string}
   ctx(this).pending.push(a, b, d);
 });
 
-Given("GitHub answered {int} to the first read and {int} to the other {int}", async function (_first: number, _rest: number, _n: number) {
-  await readPending(ctx(this), true);
+Given("GitHub answered {int} to the first read and {int} to the other {int}", async function (first: number, rest: number, n: number) {
+  await readPending(ctx(this), [first, ...fill(n, rest)]);
 });
 
-Given("GitHub answered {int} to all {int}", async function (_status: number, _n: number) {
-  await readPending(ctx(this), false);
+Given("GitHub answered {int} to all {int}", async function (status: number, n: number) {
+  await readPending(ctx(this), fill(n, status));
 });
 
-Given("GitHub answered {int} to each of those reads", async function (_status: number) {
-  await readPending(ctx(this), false);
+Given("GitHub answered {int} to each of those reads", async function (status: number) {
+  const c = ctx(this);
+  await readPending(c, fill(c.pending.length, status));
 });
 
-Given("the worker read the check runs on commit {string} twice more and GitHub answered {int} to both", async function (sha: string, _status: number) {
+Given("the worker read the check runs on commit {string} twice more and GitHub answered {int} to both", async function (sha: string, status: number) {
   const c = ctx(this);
   c.pending.push(sha, sha);
-  await readPending(c, true);
+  await readPending(c, fill(2, status));
 });
 
-Given(re(`the worker read the check runs on commit "([^"]+)" (\\d+) times in the (?:next )?hour, answered 304 on (?:all )?(\\d+)(?: of them)?`), async function (sha: string, n: string, _free: string) {
+Given(re(`the worker read the check runs on commit "([^"]+)" (\\d+) times in the (?:next )?hour, answered 304 on (?:all )?(\\d+)(?: of them)?`), async function (sha: string, n: string, free: string) {
   const c = ctx(this);
   c.pending.push(...Array.from({ length: Number(n) }, () => sha));
-  await readPending(c, true);
+  await readPending(c, [...fill(Number(n) - Number(free), 200), ...fill(Number(free), 304)]);
 });
 
 // ---- the hour ----
@@ -360,11 +383,15 @@ When(re(`GitHub's answers report (\\d+) of (\\d+) requests left for "([^"]+)"`),
 });
 
 Given(re(`GitHub's answers reported (\\d+) of (\\d+) requests left for "([^"]+)" and the background reads stopped`), async function (left: string, _total: string, _inst: string) {
-  await report(ctx(this), Number(left));
+  const c = ctx(this);
+  await report(c, Number(left));
+  assertStopped(c);
 });
 
 When("the background reads stop", function () {
-  poll(ctx(this));
+  const c = ctx(this);
+  poll(c);
+  assertStopped(c);
 });
 
 Given("the worker has used {int} requests reading check runs in the hour", async function (n: number) {
@@ -400,6 +427,7 @@ async function upToStop(c: Ctx, used: Record<CountingProcess, { route: string; p
     await times(u.n - (u.route === REPORT ? 1 : 0), () => ask(c, p, u.route, u.params));
   }
   await report(c, c.stopAt);
+  assertStopped(c);
 }
 
 Given(re(`at the stop the worker had used (\\d+) requests, the API (\\d+) and the cell API (\\d+)`), async function (w: string, a: string, cell: string) {
@@ -453,6 +481,7 @@ Given(re(`the background reads stopped at (\\d+) requests left for "([^"]+)"(?:,
   const c = ctx(this);
   if (reset) c.gh.reset = at(reset);
   await report(c, Number(left));
+  assertStopped(c);
 });
 
 When("GitHub refuses {int} more of the cell API's requests with nothing left, before the reset", async function (n: number) {

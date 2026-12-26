@@ -2240,6 +2240,20 @@ describe("pollOnce", dbTest, () => {
       }
     });
 
+    test("a question from a head wait is answered though a required check never reported, while its PR conflicts with its base (#725)", async () => {
+      host.branchRules.set(`${REPO}@main`, ["ci", "scenarios"]);
+      host.checks.set(`${REPO}@c0ffee1`, "success");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+      const w = await waiting(BODY("c0ffee1"), { stageId: "address", sha: "c0ffee1", seen: {}, unread: true });
+      const { number } = await host.openOrUpdatePr({ repo: REPO, branch: "conflicts-725", base: "main", title: "t", body: "" });
+      await db.pool.query("update run set pr_number = $2 where item_id = $1", [w.id, number]);
+      await poll();
+      assert.equal((await question(w.question)).answer, null);
+      host.prs.find((p) => p.number === number)!.mergeable = false;
+      await poll();
+      assert.match((await question(w.question)).answer, /^CI passed on c0ffee1/);
+    });
+
     test("a question asked before #941 names its commit in its body alone, and its answer gives it the wait the next claim reads", async () => {
       host.checks.set(`${REPO}@c0ffee1`, "success");
       const w = await waiting(BODY("c0ffee1", 90), null);

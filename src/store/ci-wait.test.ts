@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { CiCheck, CommitStatus } from "../adapters/types.ts";
 import { RateLimited } from "../adapters/github/rate-limit.ts";
-import { capsOf, ciOnHead, headSince, heldOnCi, heldOnHead, withinCap, type CiWait, type HeadWait } from "./ci-wait.ts";
+import { capsOf, ciOnHead, headSince, heldOnCi, heldOnHead, unfinishedOnHead, withinCap, type CiWait, type HeadWait } from "./ci-wait.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
@@ -141,7 +141,7 @@ describe("capsOf and withinCap", () => {
 
 describe("ciOnHead and heldOnHead (#725)", () => {
   type Run = { name: string; pending: boolean };
-  type Head = { runs?: Run[]; statuses?: CommitStatus[]; required?: string[]; head?: string | null; fail?: boolean };
+  type Head = { runs?: Run[]; statuses?: CommitStatus[]; required?: string[]; head?: string | null; mergeable?: boolean | null; fail?: boolean };
   const check = (name: string, pending = false): Run => ({ name, pending });
   function headHost(by: Record<string, Head>) {
     const calls: string[] = [];
@@ -154,12 +154,12 @@ describe("ciOnHead and heldOnHead (#725)", () => {
       calls,
       async prState(repo: string, n: number) {
         calls.push(`prState ${repo}#${n}`);
-        return { merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, headSha: by[`${repo}#${n}`]?.head ?? null };
+        return { merged: false, mergeSha: null, open: true, mergeable: by[`${repo}#${n}`]?.mergeable ?? true, lastChangesRequestedAt: null, headSha: by[`${repo}#${n}`]?.head ?? null };
       },
       async reportedChecksOnSha(repo: string, sha: string) {
         calls.push(`reported ${repo}@${sha}`);
         const h = of(repo, sha);
-        return [...(h.runs ?? []), ...(h.statuses ?? []).map((x) => ({ name: x.context, pending: x.state === "pending" }))];
+        return [...(h.runs ?? []), ...(h.statuses ?? []).map((x) => ({ name: x.context, pending: x.state === "pending", status: true as const }))];
       },
       async requiredChecks(repo: string) {
         calls.push(`required ${repo}`);
@@ -170,21 +170,21 @@ describe("ciOnHead and heldOnHead (#725)", () => {
   const R = "acme/shop";
   const req = async (host: ReturnType<typeof headHost>) => host.requiredChecks(R);
 
-  it("is unfinished while a check run is pending, a status is pending or a required check hasn't reported, and final once every one has ended", async () => {
+  it("names a pending check run, a pending status and a required check that hasn't reported, and nothing once every one has ended", async () => {
     const host = headHost({
       [`${R}@run`]: { runs: [check("ci", true), check("lint")] },
       [`${R}@status`]: { runs: [check("ci")], statuses: [{ context: "deploy/preview", state: "pending" }] },
       [`${R}@done`]: { runs: [check("ci"), check("e2e")], statuses: [{ context: "deploy/preview", state: "error" }] },
     });
-    assert.equal(await ciOnHead(host, R, "run", []), "unfinished");
-    assert.equal(await ciOnHead(host, R, "status", []), "unfinished");
-    assert.equal(await ciOnHead(host, R, "done", []), "final");
-    assert.equal(await ciOnHead(host, R, "nothing", []), "final", "nothing reported and nothing required doesn't hold");
+    assert.deepEqual(await ciOnHead(host, R, "run", []), [{ name: "ci", kind: "run" }]);
+    assert.deepEqual(await ciOnHead(host, R, "status", []), [{ name: "deploy/preview", kind: "status" }]);
+    assert.deepEqual(await ciOnHead(host, R, "done", []), []);
+    assert.deepEqual(await ciOnHead(host, R, "nothing", []), [], "nothing reported and nothing required doesn't hold");
     const required = headHost({ [`${R}@main`]: { required: ["ci", "deploy/preview"] }, [`${R}@half`]: { runs: [check("ci")] },
       [`${R}@both`]: { runs: [check("ci")], statuses: [{ context: "deploy/preview", state: "success" }] } });
-    assert.equal(await ciOnHead(required, R, "half", await req(required)), "unfinished");
-    assert.equal(await ciOnHead(required, R, "nothing", await req(required)), "unfinished");
-    assert.equal(await ciOnHead(required, R, "both", await req(required)), "final");
+    assert.deepEqual(await ciOnHead(required, R, "half", await req(required)), [{ name: "deploy/preview", kind: "missing" }]);
+    assert.deepEqual((await ciOnHead(required, R, "nothing", await req(required))).map((x) => x.name), ["ci", "deploy/preview"]);
+    assert.deepEqual(await ciOnHead(required, R, "both", await req(required)), []);
   });
 
   const hw = (itemId: string, since: Date, prNumber = 1): HeadWait => ({ itemId, repo: R, prNumber, since });
@@ -274,6 +274,36 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     assert.deepEqual(await held(host("cancelled", "h2")), ["A"], "a newer head is held by its own checks");
     assert.deepEqual(await held(host(new Error("boom"))), [], "a failed read leaves it to heldOnCi");
     assert.deepEqual(await held(host(new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 60_000), remaining: 0, limit: 5000 }))), ["A"]);
+  });
+
+  it("neither holds an item nor names it overdue for an unreported required check while its PR conflicts with its base, but still does for a pending check (#725)", async () => {
+    const at = async (min: number, h: Head) => {
+      const host = headHost({ [`${R}#1`]: { head: "h1", mergeable: false }, [`${R}@main`]: { required: ["ci"] }, [`${R}@h1`]: h });
+      const out = await heldOnHead([hw("A", ago(min))], host, NOW, new Map());
+      return [[...out.held], [...out.overdue.keys()], await unfinishedOnHead(host, R, "h1", 1, [])];
+    };
+    assert.deepEqual(await at(5, {}), [[], [], []]);
+    assert.deepEqual(await at(61, {}), [[], [], []]);
+    const preview: Head = { statuses: [{ context: "deploy/preview", state: "pending" }] };
+    assert.deepEqual(await at(5, preview), [["A"], [], ["deploy/preview"]]);
+    assert.deepEqual(await at(61, preview), [[], ["A"], ["deploy/preview"]], "the question names only what can still finish");
+  });
+
+  it("goes past the statuses and unreported required checks an answered question named, on that head alone (#725)", async () => {
+    const body = 'CI on h1 stayed pending for 60 minutes, so the cell stopped waiting. These checks are still pending: "deploy/preview", "scenarios", "ci". Look at why the check hasn\'t reported, then rerun it or answer how the run should go on. The check "bot" was re-run.';
+    const at = async (h: Head, head = "h1") => {
+      const host = headHost({ [`${R}#1`]: { head }, [`${R}@main`]: { required: ["scenarios"] }, [`${R}@${head}`]: h });
+      const answered = [{ sha: "h1", body }];
+      const out = await heldOnHead([{ ...hw("A", ago(5)), answered }], host, NOW, new Map());
+      assert.deepEqual((await unfinishedOnHead(host, R, head, 1, answered)).length > 0, out.held.size > 0, "the cell reads the head as the scheduler does");
+      return [...out.held];
+    };
+    const status = (context: string): Head => ({ statuses: [{ context, state: "pending" }] });
+    assert.deepEqual(await at(status("deploy/preview")), []);
+    assert.deepEqual(await at(status("deploy")), ["A"], "a status the question didn't name still holds");
+    assert.deepEqual(await at(status("bot")), ["A"], "a note after the list names nothing pending");
+    assert.deepEqual(await at({ runs: [check("ci", true)] }), ["A"], "a check run still holds");
+    assert.deepEqual(await at(status("deploy/preview"), "h2"), ["A"], "a new head starts a new wait");
   });
 
   it("holds nothing whose head or CI can't be read", async () => {

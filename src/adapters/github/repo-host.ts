@@ -425,7 +425,7 @@ async function reportedOn(gh: GitHubClient, r: { owner: string; repo: string }, 
     gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string; state: string }[]),
   ]);
   const reported = [...runs.map((c) => ({ name: c.name, pending: c.status !== "completed" })),
-    ...statuses.map((s) => ({ name: s.context, pending: !["success", "failure", "error"].includes(s.state) }))];
+    ...statuses.map((s) => ({ name: s.context, pending: !["success", "failure", "error"].includes(s.state), status: true as const }))];
   if (runs.length === 0 || reported.some((x) => x.pending)) return reported;
   const suite = await unfinishedSuiteIdOn(gh, r, sha, runs);
   return suite === null ? reported : [...reported, { name: `check suite ${suite}`, pending: true }];

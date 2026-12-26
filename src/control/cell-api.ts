@@ -12,7 +12,7 @@ import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
-import { unfinishedOnHead } from "../store/ci-wait.ts";
+import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
@@ -1142,8 +1142,15 @@ const routes: Record<string, Route> = {
     // #725: a claim at address the scheduler handed past its wait on the PR's head reads that head by the scheduler's own
     // rule, so a pending commit status, an unfinished check suite or a required check that hasn't reported keeps it
     // pending, and past the cap the cell asks the owner about it.
-    if (await isHeadWaitOfClaim(c, run, sha) && (await unfinishedOnHead(deps.repoHost, repo, sha)).length) return { status: "pending", failedChecks: [] };
+    const answered = run.next_stage === "address" ? await answeredOnHead(c, run.item_id, sha) : [];
+    const headWait = await isHeadWaitOfClaim(c, run, sha);
+    const unfinished = headWait || answered.length ? await unfinishedOnHead(deps.repoHost, repo, sha, run.pr_number, answered) : [];
+    if (headWait && unfinished.length) return { status: "pending", failedChecks: [] };
     const status = await deps.repoHost.checksOnSha(repo, sha);
+    // #725: a commit with no check run reads pending while any commit status is on it, and none otherwise. When a person
+    // answered the pending-CI question about it and nothing they weren't asked about is unfinished, the claim goes on as
+    // after a pass, or it would ask again whatever they answered.
+    if (answered.length && !unfinished.length && (status === "pending" || status === "none")) return { status: "success", failedChecks: [] };
     // Run contract 6: a sha with no checks at all is `none` only once 10 minutes have passed since it was first asked about.
     if (status === "none" && now.getTime() - watch.rows[0].first_asked_at.getTime() < NONE_AFTER_MS) return { status: "pending", failedChecks: [] };
     // PBI 232: why CI failed, read here on the control plane's token, so the cell needs no GitHub access to learn it.
@@ -1159,13 +1166,13 @@ const routes: Record<string, Route> = {
 
   // PBI 234: the names of the checks still pending on one of the run's own commits, for the question a cell asks when
   // CI stays pending past the repo's `ci_pending_minutes`.
-  // #725: on the head a claim was handed past its wait on, they are ciOnHead's names, a required check that never
-  // reported included, so the question names what holds the head.
+  // #725: on the head a claim was handed past its wait on, they are unfinishedOnHead's names, a required check that
+  // never reported included, so the question names what holds the head.
   "GET pending-checks": async (deps, { c, run, query }) => {
     const { repo, sha } = await ownCommit(deps, run, query);
     if (await isHeadWaitOfClaim(c, run, sha)) {
-      const names = [...new Set([...(await deps.repoHost.pendingChecksOnSha(repo, sha)), ...(await unfinishedOnHead(deps.repoHost, repo, sha))])];
-      return { checks: names };
+      const names = await unfinishedOnHead(deps.repoHost, repo, sha, run.pr_number, await answeredOnHead(c, run.item_id, sha));
+      return { checks: [...new Set(names)] };
     }
     return { checks: await deps.repoHost.pendingChecksOnSha(repo, sha) };
   },

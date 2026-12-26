@@ -5,6 +5,7 @@ import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { cancelledWaitEnds, NONE_AFTER_MS, PENDING_CI_CAP_MS, type CarriedRerun } from "../core/ci-wait.ts";
+import { pendingCiNames } from "../core/questions.ts";
 import { ANSWERED } from "./items.ts";
 import { repoName, runBranch } from "./runs.ts";
 
@@ -152,22 +153,38 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReade
  * begins a wait of its own when first seen. `cancelled` says a person cancelled CI on `sha`, as #1040's `cancelledAt` on its ci_pending transition names.
  * `handedBack` says the transition that queued it was a cell's hand-back of a claim it did no work in (#950, #1408),
  * so the wait it was in goes on: its head's recorded start stands while the head is unchanged (headSince).
+ * `answered` holds the pending-CI questions a person answered for the item, whose answers let its claim go past what
+ * they named on the head they were about (pastAnswer).
  */
-export type HeadWait = { itemId: string; repo: string; prNumber: number; since: Date; sha?: string; capMs?: number; cancelled?: true; handedBack?: true };
+export type HeadWait = { itemId: string; repo: string; prNumber: number; since: Date; sha?: string; capMs?: number; cancelled?: true; handedBack?: true; answered?: AnsweredCi[] };
+
+/** #725: a pending-CI question a person answered: the commit it was about, and its body, which names what was pending. */
+export type AnsweredCi = { sha: string; body: string };
+
+/** The pending-CI questions of item `id`, an SQL expression, that a person answered. The factory's own answers leave answered_by null. */
+const answeredCiOf = (id: string) => `(select jsonb_agg(jsonb_build_object('sha', q.pending_ci->>'sha', 'body', q.body)) from question q
+         where q.item_id = ${id} and q.answer is not null and q.answered_by is not null and q.pending_ci->>'sha' is not null)`;
+
+/** #725: the pending-CI questions about `sha` that a person answered for the item. */
+export async function answeredOnHead(c: pg.Pool | pg.PoolClient, itemId: string, sha: string): Promise<AnsweredCi[]> {
+  const all = (await c.query<{ answered: AnsweredCi[] | null }>(`select ${answeredCiOf("$1::uuid")} as answered`, [itemId])).rows[0]?.answered ?? [];
+  return all.filter((a) => a.sha === sha);
+}
 
 /**
  * #725: every item waiting on CI on its PR's head before address, Queued or answered and neither held nor blocked, as
  * prWaits picks them (a held or blocked item isn't claimed, so its PR isn't read), or with `only`, that item alone.
  */
 export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Promise<HeadWait[]> {
-  const rows = (await c.query<{ id: string; pr_number: number; repo_url: string; since: Date; sha: string | null; cap_minutes: string | null; cancelled_at: string | null; handed_back: boolean }>(
+  const rows = (await c.query<{ id: string; pr_number: number; repo_url: string; since: Date; sha: string | null; cap_minutes: string | null; cancelled_at: string | null; handed_back: boolean; answered: AnsweredCi[] | null }>(
     `select i.id, r.pr_number, repo.url as repo_url, coalesce(i.state = 'Queued' and e.payload->>'reason' = $2, false) as handed_back,
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then coalesce((e.payload->>'since')::timestamptz, e.at)
             when i.state = 'Queued' then coalesce(e.at, r.started_at)
             else coalesce((select max(q.answered_at) from question q where q.item_id = i.id and q.answer is not null), e.at, r.started_at) end as since,
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'sha' end as sha,
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'capMinutes' end as cap_minutes,
-       case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'cancelledAt' end as cancelled_at
+       case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then e.payload->>'cancelledAt' end as cancelled_at,
+       ${answeredCiOf("i.id")} as answered
      from item i
      join lateral (select repo_id, pr_number, next_stage, started_at from run r where r.item_id = i.id and r.ended_at is null order by r.started_at desc limit 1) r on true
      left join lateral (select at, payload from event e where e.item_id = i.id and e.kind = 'transition' order by e.at desc, e.id desc limit 1) e on true
@@ -180,7 +197,7 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
     const cap = r.cap_minutes === null ? NaN : Number(r.cap_minutes);
     return { itemId: r.id, repo: repoName(r.repo_url), prNumber: r.pr_number, since: r.since, ...(r.sha ? { sha: r.sha } : {}),
       ...(Number.isInteger(cap) && cap > 0 ? { capMs: cap * 60_000 } : {}),
-      ...(r.cancelled_at !== null && !Number.isNaN(Date.parse(r.cancelled_at)) ? { cancelled: true as const } : {}), ...(r.handed_back ? { handedBack: true as const } : {}) };
+      ...(r.cancelled_at !== null && !Number.isNaN(Date.parse(r.cancelled_at)) ? { cancelled: true as const } : {}), ...(r.handed_back ? { handedBack: true as const } : {}), ...(r.answered ? { answered: r.answered } : {}) };
   });
 }
 
@@ -216,30 +233,42 @@ export type HeadSince = (w: HeadWait, sha: string) => Promise<Date>;
 
 type HeadReader = Pick<RepoHost, "prState"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "checksOnSha">>;
 
+/** #725: something unfinished on a commit: a check run or check suite, a commit status, or a required check that hasn't reported. */
+export type Unfinished = { name: string; kind: "run" | "status" | "missing" };
+
 /**
- * #725: whether anything on `sha` is unfinished: a check run queued or in progress, a commit status pending, or one of
- * `required`, the checks the base's rules require, that hasn't reported as either. A commit on which nothing has
- * reported and nothing is required is final, so a repo with no CI never holds address. It is one read of the names on
- * the commit, never their logs, so holding an item costs the same each tick whether its checks failed or not. A host
- * that can't list them holds nothing. A read that fails rejects.
+ * #725: what is unfinished on `sha`: each check run queued or in progress, check suite still running and commit status
+ * pending, then each of `required`, the checks the base's rules require, that hasn't reported as either. A commit on
+ * which nothing has reported and nothing is required has none, so a repo with no CI never holds address. It is one read
+ * of the names on the commit, never their logs, so holding an item costs the same each tick whether its checks failed
+ * or not. A host that can't list them holds nothing. A read that fails rejects.
  */
-export async function ciOnHead(host: Omit<HeadReader, "prState">, repo: string, sha: string, required: string[]): Promise<"unfinished" | "final"> {
+export async function ciOnHead(host: Partial<Pick<RepoHost, "reportedChecksOnSha">>, repo: string, sha: string, required: string[]): Promise<Unfinished[]> {
   const reported = (await host.reportedChecksOnSha?.(repo, sha)) ?? [];
-  if (reported.some((x) => x.pending)) return "unfinished";
   const names = new Set(reported.map((x) => x.name));
-  return required.some((n) => !names.has(n)) ? "unfinished" : "final";
+  return [...reported.filter((x) => x.pending).map((x) => ({ name: x.name, kind: x.status ? "status" as const : "run" as const })), ...required.filter((n) => !names.has(n)).map((name) => ({ name, kind: "missing" as const }))];
 }
 
 /**
- * #725: what is unfinished on `sha` by ciOnHead's rule, by name: each check run, commit status or check suite still
- * pending, then each check the base's rules require that hasn't reported. The cell API answers a claim's head wait from
- * this, so the cell and the scheduler read the head the same way, and the pending-CI question names a required check
- * that never reported. A host that can't list them answers none.
+ * #725: `unfinished` on `sha` without what a person's answer to a pending-CI question about `sha` went past: each commit
+ * status and each required check that hasn't reported, when the question named it. A check run still holds, since it
+ * ends by itself or is cancelled, and so does anything no answered question named.
  */
-export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks">>, repo: string, sha: string): Promise<string[]> {
-  const [reported, required] = await Promise.all([host.reportedChecksOnSha?.(repo, sha) ?? Promise.resolve([]), host.requiredChecks?.(repo, BASE) ?? Promise.resolve([])]);
-  const names = new Set(reported.map((x) => x.name));
-  return [...reported.filter((x) => x.pending).map((x) => x.name), ...(required ?? []).filter((n) => !names.has(n))];
+const pastAnswer = (unfinished: Unfinished[], sha: string, answered: AnsweredCi[] = []) =>
+  unfinished.filter((x) => x.kind === "run" || !answered.some((a) => a.sha === sha && pendingCiNames(a.body, x.name)));
+
+/**
+ * #725: the names of what holds `sha`, the head of PR `prNumber`, by heldOnHead's rule: what ciOnHead finds there, less
+ * what `answered` went past, and less a required check that hasn't reported while the PR conflicts with its base. The
+ * cell API answers a claim's head wait from this, so the cell and the scheduler read the head the same way, and the
+ * pending-CI question names a required check that never reported. The PR is read only when such a check is missing.
+ */
+export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "prState">>, repo: string, sha: string, prNumber: number | null, answered: AnsweredCi[]): Promise<string[]> {
+  const required = (await host.requiredChecks?.(repo, BASE)) ?? [];
+  const unfinished = pastAnswer(await ciOnHead(host, repo, sha, required), sha, answered);
+  const conflicts = prNumber !== null && !!host.prState && unfinished.some((x) => x.kind === "missing")
+    && (await host.prState(repo, prNumber, [])).mergeable === false;
+  return unfinished.filter((x) => !conflicts || x.kind !== "missing").map((x) => x.name);
 }
 
 /**
@@ -253,7 +282,10 @@ export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChe
  * #1040's hour, and a check such a run never reached may never report. One cancelled after the stage ended its claim
  * isn't overdue either, so its claim reads the cancelled run and asks about that. Any other answer there, as a re-run
  * between its jobs, goes by the rule above. Each repo's rules on BASE are read once, and
- * each PR and head once, all at once. A head, CI or rules that can't be read hold nothing, and the claim
+ * each PR and head once, all at once. While GitHub reports that the PR conflicts with its base, a required check that
+ * hasn't reported neither holds nor is overdue: GitHub runs no pull_request workflow on such a PR, so the check can't
+ * report until address merges the base and pushes. Nor does what a person's answer went past on that head (pastAnswer).
+ * A head, CI or rules that can't be read hold nothing, and the claim
  * reads CI itself, except a read GitHub's rate limit refused, which holds the item as ciOn does (#826).
  */
 export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date, caps: Map<string, number>, since: HeadSince = async (w) => w.since):
@@ -263,13 +295,13 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
     if (!rules.has(repo)) rules.set(repo, (async () => (await host.requiredChecks?.(repo, BASE)) ?? [])());
     return rules.get(repo)!;
   };
-  const reads = new Map<string, Promise<{ sha: string; ci: "unfinished" | "final" } | "limited" | null>>();
+  const reads = new Map<string, Promise<{ sha: string; unfinished: Unfinished[] } | "limited" | null>>();
   const read = (w: HeadWait) => {
     const key = `${w.repo}#${w.prNumber}`;
     if (!reads.has(key)) {
       reads.set(key, (async () => {
-        const [sha, need] = await Promise.all([host.prState(w.repo, w.prNumber, []).then((p) => p.headSha), required(w.repo)]);
-        return sha ? { sha, ci: await ciOnHead(host, w.repo, sha, need) } : null;
+        const [{ headSha: sha, mergeable }, need] = await Promise.all([host.prState(w.repo, w.prNumber, []), required(w.repo)]);
+        return sha ? { sha, unfinished: await ciOnHead(host, w.repo, sha, mergeable === false ? [] : need) } : null;
       })().catch((e: unknown): "limited" | null => {
         // #826: GitHub's rate limit refused the read, so CI is taken as still running: the item is passed over, not claimed.
         if (rateLimited(e)) return "limited";
@@ -288,7 +320,7 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
       console.error(`reading when item ${w.itemId} began waiting on ${head.sha} failed, so its wait counts from when it was queued:`, e);
       return w.since;
     });
-    if (head.ci !== "unfinished") return { w, head: null };
+    if (!pastAnswer(head.unfinished, head.sha, w.answered).length) return { w, head: null };
     if (w.cancelled && w.sha === head.sha) {
       const cancelled = await stillCancelled(host, w, head.sha);
       if (cancelled !== false) return { w, head: cancelled === "limited" ? cancelled : null };

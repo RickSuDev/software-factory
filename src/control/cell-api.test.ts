@@ -916,6 +916,27 @@ describe("cell API", dbTest, () => {
     }
   });
 
+  test("after a person's answer, address reads a commit whose only check is the status the question named as passed, and as before without one (#725)", async () => {
+    const cell = await claimed("address");
+    const get = async (route: string) => (await send(cell.runId, cell.token, "GET", route)).body;
+    const item = (await db.pool.query<{ item_id: string }>("select item_id from run where id = $1", [cell.runId])).rows[0].item_id;
+    const user = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, role) values ('test', 'answers-725', 'owner') returning id`)).rows[0].id;
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    host.checks.set(`${repo}@abc1234`, "pending");
+    host.statuses.set(`${repo}@abc1234`, [{ context: "deploy/preview", state: "pending" }]);
+    try {
+      assert.equal((await get("/checks?sha=abc1234")).status, "pending");
+      await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_by, answered_at, pending_ci) values ($1, 'needs_input', $2, 'Go on', 'answer', $3, $4, $5)",
+        [item, 'CI on abc1234 stayed pending for 60 minutes, so the cell stopped waiting. This check is still pending: "deploy/preview". Look at why the check hasn\'t reported, then rerun it or answer how the run should go on.',
+          user, at, JSON.stringify({ stageId: "address", sha: "abc1234", unread: true })]);
+      assert.deepEqual(await get("/checks?sha=abc1234"), { status: "success", failedChecks: [] });
+      host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+      assert.equal((await get("/checks?sha=abc1234")).status, "pending", "a check run still counts");
+    } finally {
+      for (const m of [host.checks, host.statuses, host.ciChecks]) m.delete(`${repo}@abc1234`);
+    }
+  });
+
   test("open-pr's ciPending carries what the PR body was written from, and the next claim's wait hands it back (PBI 515)", async () => {
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);

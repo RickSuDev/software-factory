@@ -6714,6 +6714,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     When CI on that head failed, the addresser answers those comments first, with the failure in its brief, before the run goes back to Green.
     `pendingCiOutcome` in `src/watcher/poller.ts` leaves a head wait's question open while `unfinishedOnHead` names anything on its commit.
     It knows such a question by `unread` in its `pendingCi`, or by the `headWait` of the item's last `claimed` transition naming the same commit.
+    A required check that hasn't reported is left out of all of these reads while `prState` answers `mergeable: false`, since only address's merge of the base lets a `pull_request` workflow report it.
+    So is each commit status and unreported required check that a pending-CI question about the same commit named, once a person answered it (`answered_by` set), as `answeredOnHead` and `pendingCiNames` read them from the question's `pending_ci` and body.
+    A check run is never left out.
+    At address, `GET checks` answers `success` for such an answered commit when nothing else on it is unfinished and `checksOnSha` reads `pending` or `none`, as it does when no check run reported.
     The GitHub host reads `reportedChecksOnSha` from the check runs, the combined status and, when neither is unfinished, the check suites, and required checks from the branch read's `protection.required_status_checks` and from the rulesets that apply to the branch.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,

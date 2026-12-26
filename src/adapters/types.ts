@@ -263,8 +263,8 @@ export type CiCheck = {
  * `pending` hasn't finished; `success`, `failure` and `error` are final.
  */
 export type CommitStatus = { context: string; state: "pending" | "success" | "failure" | "error" };
-/** #725: a check run or commit status reported on a commit, by name, and whether it is still unfinished. */
-export type ReportedCheck = { name: string; pending: boolean };
+/** #725: a check run or commit status reported on a commit, by name, and whether it is still unfinished. `status` marks a commit status. */
+export type ReportedCheck = { name: string; pending: boolean; status?: true };
 
 /** GitHub's `mergeable_state` for a PR, lower case. Only `clean` lets the factory merge (PBI 181). */
 export type MergeState = "clean" | "blocked" | "behind" | "unstable" | "unknown" | "dirty" | "draft" | "has_hooks";

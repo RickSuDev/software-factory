@@ -8058,6 +8058,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     The poller leaves this question open while a commit status on the head is pending or a required check hasn't reported, even when every check run has passed.
 
+    A person's answer to the pending-CI question lets the claim go past each pending commit status and each unreported required check the question named, for as long as that head is the PR's head.
+
+    A check run that still runs holds the head after the answer too, and a new head starts a new wait.
+
+    While GitHub reports that the PR conflicts with its base, a required check that hasn't reported holds nothing, since GitHub runs no <code>pull_request</code> workflow on such a PR until address merges the base and pushes.
+
     When no addresser has read the review yet, the addresser is briefed on every trusted comment, a review summary included, once CI has finished.
 
     When CI on the head failed, the addresser reads that review first, with the failure in its brief, before the run goes back to Green.

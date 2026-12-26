@@ -106,6 +106,24 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
   });
 
+  test("a person's answer to the pending-CI question lets address be claimed past the status it named, and the factory's own answer doesn't (#725)", async () => {
+    const id = await atAddress("NeedsInput", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h1" });
+    const user = (await db.pool.query<{ id: string }>("insert into \"user\" (issuer, subject, role) values ('test', 'answers-725', 'owner') returning id")).rows[0].id;
+    const body = 'CI on h1 stayed pending for 60 minutes, so the cell stopped waiting. This check is still pending: "deploy/preview". Look at why the check hasn\'t reported, then rerun it or answer how the run should go on.';
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_at, pending_ci) values ($1, 'needs_input', $2, 'Go on', 'answer', $3, $4)",
+      [id, body, ago(60_000), JSON.stringify({ stageId: "address", sha: "h1", unread: true })]);
+    repoHost.ciChecks.set(`${REPO}@h1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    repoHost.statuses.set(`${REPO}@h1`, [{ context: "deploy/preview", state: "pending" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "no person answered it");
+    await db.pool.query("update question set answered_by = $2 where item_id = $1", [id, user]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+    const claimed = await db.pool.query("select payload->'headWait' as w from event where item_id = $1 and payload->>'event' = 'claimed'", [id]);
+    assert.deepEqual(claimed.rows.map((r) => r.w), [null], "the claim asks nothing again");
+  });
+
   test("an item whose address ended on ci_pending waits on its PR's new head when a person pushed during the wait (#725)", async () => {
     const id = await atAddress("Queued", { open: true, merged: false });
     Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h2" });

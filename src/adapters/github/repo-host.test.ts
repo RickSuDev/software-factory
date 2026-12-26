@@ -575,7 +575,7 @@ describe("githubRepoHost", () => {
     });
     assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), [
       { name: "lint", pending: false }, { name: "e2e", pending: true },
-      { name: "deploy/preview", pending: true }, { name: "license", pending: false },
+      { name: "deploy/preview", pending: true, status: true }, { name: "license", pending: false, status: true },
     ]);
     assert.equal(calls.length, 2, "a failed Actions job's log isn't downloaded");
     assert.ok(calls.every((c) => c.params.ref === "abc"));

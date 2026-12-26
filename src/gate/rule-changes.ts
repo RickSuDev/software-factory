@@ -160,6 +160,16 @@ function quotes(text: string, quote: string): boolean {
 }
 
 /**
+ * #638: true when the rule's place in `source` (as ruleText reads it) holds `quote` word for word, as an After is held to
+ * the run's branch. Markdown emphasis and code marks in the quote don't count, nor does markup in the source.
+ */
+export function placeHolds(source: string, place: RulePlace, quote: string): boolean {
+  const text = ruleText(source, place);
+  const plainQuote = comparable(quote.replace(/(^|[^\p{L}\p{N}*])\*(?!\s)([^*]*?[^\s*])\*(?![\p{L}\p{N}*])/gu, "$1$2"));
+  return text !== null && quotes(text, plainQuote);
+}
+
+/**
  * Checks each entry: it names a spec section or a policy file of the factory, it gives a Before and an After, and its
  * Before is found word for word in its place on `main`. A heading naming any other path is never read, so an item can't
  * use the check to probe the factory's other files.

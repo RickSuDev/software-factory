@@ -6077,6 +6077,26 @@ describe("the PR review at a commit the repo host has (PBI 727)", () => {
     assert.ok(!h.transitions().some((t) => t.event === "pr_opened"));
   });
 
+  const turnedDown = { stageId: "pr-review" as const, tried: 0, findings: ["Their note: keep the old step"] };
+  test("the PR reviewer reads a turned-down request's note, so a clean review doesn't leave it unread (PBI 840)", async () => {
+    const h = harness({ nextStage: "pr-review", ctx: { retry: turnedDown } });
+    assert.equal(await h.run(), "done");
+    assert.match(h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!.prompt, /keep the old step/);
+  });
+
+  test("Green reads a turned-down request's note when CI fails on the base merge before the review (PBI 840)", async () => {
+    const h = harness({ nextStage: "pr-review", ctx: { retry: turnedDown } });
+    moveMain(h);
+    const before = git(h.origin, "rev-parse", BRANCH);
+    let merged: string | null = null;
+    h.deps.api.checks = async (sha) => {
+      if (merged === null && sha !== before) merged = sha;
+      return { status: sha === merged ? "failure" : "success", failedChecks: [] };
+    };
+    await h.run().catch(() => {});
+    assert.match(h.agentCalls.find((a) => a.stage === "green")!.prompt, /keep the old step/);
+  });
+
   test("a base merge failing a line that names no CI check isn't pushed, and goes back to Green (#1074)", async () => {
     const h = harness({ nextStage: "pr-review" });
     moveMain(h);

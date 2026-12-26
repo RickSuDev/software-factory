@@ -225,8 +225,8 @@ export function turnedDownFinding(note: string, byMerge = false): string {
  * a product owner's applies, as at sign-off (spec §8). Approve commits each file's proposed version to the run's
  * branch in one commit on top of its head, through the repo host, and moves the run's lock to that commit, so every
  * later gate compares the feature files against it. Changes keeps the lock and puts the note in the findings of the
- * run's last attempt, which `/context` hands the stage's next attempt as its retry, or for a merge's request the next
- * attempt of the stage the merge came before (PBI 840). Either way the item goes back to
+ * run's last attempt, which `/context` hands the stage's next attempt as its retry. A merge's request puts it on the
+ * `merge` attempt, which `/context` hands the next attempt of the stage the merge came before (PBI 840). Either way the item goes back to
  * Queued at the stage that asked, and the decision is logged with `about: "feature_change"` and announced from its
  * outbox row. The item's row stays locked while the commit is made, so the same decision handled twice commits once:
  * the second finds the item Queued and is ignored. The commit outlives a transaction that then rolls back, so a decision
@@ -253,11 +253,13 @@ export async function decideFeatureChange(
       // The request was asked after the command was posted, so its author never saw it.
       if (asked && asked.at.getTime() > d.askedBy.getTime()) return "ignored";
     }
-    // The run's last attempt is the one that asked. A claim's base merge is the last attempt only when it asked itself,
-    // since a stage follows one that passed (PBI 840).
-    const asker = (await c.query<{ id: string; stage_id: string }>(
-      "select id, stage_id from stage_run where run_id = $1 order by started_at desc, attempt desc limit 1", [run.id])).rows[0];
-    const byMerge = asker?.stage_id === "merge";
+    // PBI 840: a merge's request is told by its files, not by the run's last attempt: Green sends one held at address or
+    // PR review, after the `merge` attempt has ended. Its note goes on the run's newest `merge` attempt all the same.
+    // Any other request was asked by the run's last attempt.
+    const byMerge = run.feature_change.some((f) => f.merge);
+    const asker = (await c.query<{ id: string }>(
+      `select id from stage_run where run_id = $1 and (stage_id = 'merge' or not $2)
+       order by started_at desc, attempt desc limit 1`, [run.id, byMerge])).rows[0];
     if (d.kind === "approve") {
       if (!deps.repoHost) throw new Error("approving a feature change request needs a repo host to commit the proposed files");
       if (!run.repo_url) throw new Error(`run ${run.id} has no repo`);

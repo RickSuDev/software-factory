@@ -3727,6 +3727,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // A pass that goes back to Open PR before its first round keeps the rounds the passes before it spent.
     const keepSpent = <T>(back: T): T => { if (bodyBack) reviewRoundsSpent = spent; return back; };
     const carriedNote = retryNote(carriedFindings);
+    // PBI 840: the PR reviewer reads them too, since a review with no finding runs no addresser. A pass that goes back to
+    // Green before the review hands them on, so a turned-down request's note always reaches an agent.
+    const reviewerNote = carriedFindings.length
+      ? `## Carried from an earlier attempt\n\nJudge the head with these in mind, and post a finding for any the head doesn't meet:\n\n${carriedFindings.map((f) => `- ${f}`).join("\n")}` : "";
+    const unreviewed = (back: string[]) => keepSpent(bodyBack ? back : [...new Set([...carriedFindings, ...back])]);
     const tookUp = await takeUpEarlierClaims(pr.number);
     // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
     // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
@@ -3734,7 +3739,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (waited) {
       const { sha, ci } = await ciAfterWait(waited);
       const back = await afterFixCi(sha, ci, attempt);
-      if (back) return keepSpent(back);
+      if (back) return unreviewed(back);
     }
     // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
     // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
@@ -3744,10 +3749,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #1074: the merge runs the Definition of Done lines that name no CI check before it is pushed. No thread is open
       // for an addresser to work from, so a failed line goes back to Green, as one on the merge does once CI passes.
       const held = await holdFailingPush(async (failed) => failed);
-      if (held.length) return keepSpent(await failOn(held));
+      if (held.length) return unreviewed(await failOn(held));
       const merged = await push();
       const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
-      if (back) return keepSpent(back);
+      if (back) return unreviewed(back);
     }
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
@@ -3765,7 +3770,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         await prSuiteNote(head),
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
-        pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
+        pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), reviewerNote, rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);
       // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new
       // round and no new attempt. A run with no session to resume, or one that failed, blocks as before.

@@ -1858,15 +1858,16 @@ describe("cell API", dbTest, () => {
   });
 
   describe("a base merge's feature change request the Product Owner decided (PBI 840)", () => {
-    const files = [{ path: "features/a.feature", reason: "The merge of main changed it", before: "old\n", after: "new\n" }];
+    const files = [{ path: "features/a.feature", reason: "The merge of main changed it", before: "old\n", after: "new\n", merge: true }];
     const note = "Keep the old step.";
     const retryOf = async (cell: { runId: string; token: string }) => (await send(cell.runId, cell.token, "GET", "/context")).body.retry;
 
     /** The run's `merge` attempt asks, the owner decides, and the item is claimed again as it was. */
-    async function decided(cell: { runId: string }, kind: "approve" | "changes", attempt = 1) {
+    async function decided(cell: { runId: string }, kind: "approve" | "changes", attempt = 1, sentByGreen = false) {
       const itemId = (await db.pool.query<{ item_id: string }>("select item_id from run where id = $1", [cell.runId])).rows[0]!.item_id;
       const item = (await db.pool.query("select * from item where id = $1", [itemId])).rows[0];
       await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, ended_at) values ($1, 'merge', $2, 'failed', now())", [cell.runId, attempt]);
+      if (sentByGreen) await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, ended_at) values ($1, 'green', 1, 'failed', now())", [cell.runId]);
       await db.pool.query("update run set feature_change = $2 where id = $1", [cell.runId, JSON.stringify(files)]);
       await db.pool.query("update item set state = 'FeatureChangeRequest' where id = $1", [itemId]);
       const userId = (await db.pool.query<{ id: string }>(
@@ -1887,6 +1888,18 @@ describe("cell API", dbTest, () => {
         await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'merge', 2, 'passed')", [cell.runId]);
         assert.equal((await retryOf(cell)).stageId, next);
         await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, $2, 2, 'started')", [cell.runId, next]);
+        assert.equal(await retryOf(cell), null);
+      });
+    }
+
+    for (const next of ["address", "pr-review"]) {
+      test(`/changes on a held request Green sent hands the note to ${next}, not to Green`, async () => {
+        const cell = await claimed(next);
+        await decided(cell, "changes", 1, true);
+        assert.deepEqual(await retryOf(cell), { stageId: next, tried: 0, findings: [turnedDownFinding(note, true)] });
+        const said = await db.pool.query("select payload from event where item_id = $1 and kind = 'decision'", [cell.itemId]);
+        assert.equal(said.rows[0].payload.byMerge, true);
+        await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, $2, 1, 'started')", [cell.runId, next]);
         assert.equal(await retryOf(cell), null);
       });
     }

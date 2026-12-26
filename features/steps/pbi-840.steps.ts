@@ -429,7 +429,7 @@ Given("item {int} waits in FeatureChangeRequest on the merge's request to change
   await built(this);
   const pool = need().pool;
   const before = lockedText(path);
-  const files: FeatureChangeFile[] = [{ path, reason: `The merge of ${BASE} changed it to fit the base.`, before, after: before.replace(OLD_STEP, NEW_STEP) }];
+  const files: FeatureChangeFile[] = [{ path, merge: true, reason: `The merge of ${BASE} changed it to fit the base.`, before, after: before.replace(OLD_STEP, NEW_STEP) }];
   await pool.query("update run set feature_change = $2 where id = $1", [y.runId, JSON.stringify(files)]);
   await pool.query("update stage_run set stage_id = 'merge', message = $2 where run_id = $1", [y.runId, `The merge of ${BASE} asks to change ${path}.`]);
 });

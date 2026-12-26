@@ -68,7 +68,7 @@ export type CellContext = {
   /**
    * #713: the review of the run's last self-review attempt whose reviewer answered APPROVED but which didn't pass, as
    * when its push failed, as that attempt reported it with `passedReview`. A retry at the same commit reuses it and asks
-   * the self-reviewer nothing. Absent or null when no such attempt stands.
+   * the self-reviewer nothing, once, and only as the first stage of its claim. Absent or null when no such attempt stands.
    */
   passedReview?: PassedReview | null;
   trustedComments: ReviewComment[];
@@ -1615,6 +1615,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // each of its own pushes. An agent's `git fetch` moves the checkout's remote-tracking ref, so that ref would count a
   // person's commit as the engine's own; this record never does.
   let pushedTip = await git.pushedTip();
+  // #713: the branch head this claim cloned, and the review an earlier claim's self-review handed on. Only a claim that
+  // starts at self-review may reuse it, and only once: after any other stage the branch holds work it never covered.
+  const clonedTip = pushedTip;
+  let handedReview = ctx.nextStage === "self-review" ? ctx.passedReview ?? null : null;
 
   // The lease renewal loop. stop:true aborts the agent, and a 409 or 3 failed renewals in a row end the run.
   // `restarting` holds the latest lease answer's word on a restart being prepared. It never cuts a stage short: the
@@ -3176,12 +3180,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
    * #713: brings the commit an earlier attempt's reviewer approved into this claim's checkout, a fresh clone of the
    * branch on GitHub. True when HEAD is then that commit, or that commit merged with the branch's commits on GitHub
    * since, as the shared push step's integration would merge them. False, so the stage reviews again, when the attempt
-   * kept no side ref, the ref is gone or moved, the checkout holds work of its own, or the merge would clash.
+   * kept no side ref, the ref is gone or moved, the checkout holds work of its own, uncommitted or as commits beyond
+   * the branch head the claim cloned, or the merge would clash.
    */
   const takeReviewed = async (r: PassedReview): Promise<boolean> => {
     if (r.sha === await git.head()) return true;
     if (!r.ref) return false;
-    if ((await git.uncommitted()).length) return false;
+    if ((await git.head()) !== clonedTip || (await git.uncommitted()).length) return false;
     const at = await git.fetchRef(r.ref, { signal: fence.signal }).catch((e: unknown) => {
       if (fence.signal.aborted) throw e;
       console.error(`fetching attempt ${r.attempt}'s reviewed commit from ${r.ref} failed, so self-review reviews again:`, e);
@@ -3211,7 +3216,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const attempt = await begin("self-review", carriedFindings);
     // #713: an earlier attempt of the run whose reviewer answered APPROVED at this very commit, and which failed after,
     // as on its push, stands. Its review is reused, the self-reviewer is asked nothing, and only the push runs again.
-    const reused = ctx.passedReview;
+    // It's spent here, so a self-review after this claim goes back to Green reviews Green's new commits.
+    const reused = handedReview;
+    handedReview = null;
     if (reused && await takeReviewed(reused)) {
       console.log(`self-review attempt ${attempt} reuses attempt ${reused.attempt}'s passed review at ${reused.sha.slice(0, 7)}, so it asks the self-reviewer nothing and pushes again`);
       scenarioNotes = reused.scenarioNotes;

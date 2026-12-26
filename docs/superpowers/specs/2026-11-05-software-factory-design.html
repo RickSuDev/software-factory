@@ -2641,6 +2641,32 @@ stateDiagram-v2
 
       the same loop your CLAUDE.md sets for every PR.
 
+      Self-review pushes its result through the cell's one push step,
+
+      which every stage's push goes through.
+
+      When origin turns the push down because the run's branch moved on,
+
+      that step fetches the branch,
+
+      integrates it keeping both sides' commits,
+
+      and pushes once more.
+
+      A conflict while integrating,
+
+      or a second push turned down,
+
+      ends the step with a push failure that names the branch,
+
+      the local commit and the commit on origin,
+
+      and the step pushes no more.
+
+      The stage records a passed review whose push failed,
+
+      so the stage's next attempt in the run reuses that review's result and pushes again without reviewing again.
+
       Commits already on the item's branch are its history:
 
       their messages aren't findings,
@@ -2653,9 +2679,7 @@ stateDiagram-v2
 
       and its attempt fails naming both commits.
 
-      A retry after a failed push reuses an approval given at the same commit (#713),
-
-      which the failed attempt keeps on a side ref under <code>refs/factory/</code> for the retry's fresh clone.</td>
+      The failed attempt keeps the reviewed commit on a side ref under <code>refs/factory/</code> for the retry's fresh clone (#713).</td>
       
       <td>A finding still held after 2 rebuttals,
 

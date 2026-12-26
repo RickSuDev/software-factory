@@ -872,8 +872,12 @@ const routes: Record<string, Route> = {
     // to the retry. A later attempt, passed or not, leaves none standing. So does a later attempt that was stopped, by
     // a lease that ran out or a restart's drain, before it reported anything: on purpose, since a stopped attempt may
     // have pushed work in progress to the branch that the earlier review never saw, and its resume reviews afresh.
+    // An attempt of any other stage that started since leaves none either, as after the run went back to Green or its
+    // scenarios were unlocked: that stage's work was never reviewed.
     const lastSelfReview = await c.query<{ passed_review: PassedReview | null }>(
-      "select passed_review from stage_run where run_id = $1 and stage_id = 'self-review' and status <> 'started' order by attempt desc limit 1",
+      `select case when exists (select from stage_run o where o.run_id = s.run_id and o.stage_id <> 'self-review' and o.started_at > s.started_at)
+         then null else s.passed_review end as passed_review
+       from stage_run s where s.run_id = $1 and s.stage_id = 'self-review' and s.status <> 'started' order by s.attempt desc limit 1`,
       [run.run_id],
     );
     const passedReview = lastSelfReview.rows[0]?.passed_review ?? null;

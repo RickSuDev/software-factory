@@ -1829,11 +1829,15 @@ A task that touches one of them follows this section and does not restate it.
       added by `db/migrations/035_stage_run_passed_review.sql`,
       on a failed self-review report only,
       and drops a `ref` outside `refs/factory/`.
-      The next claim's context carries it as `passedReview` while that failed attempt is the run's last self-review attempt.
+      The next claim's context carries it as `passedReview` while that failed attempt is the run's last self-review attempt
+      and no attempt of another stage started after it.
       A later attempt that was stopped before it reported anything leaves none on purpose:
       it may have pushed work in progress that the review never saw.
+      Only a claim that starts at self-review reuses it, and only once,
+      so a self-review after a return to Green reviews Green's new commits.
       The retry's self-review fetches `ref` into its fresh clone.
       When the ref still points at `sha`, the checkout holds no work of its own,
+      neither uncommitted nor as commits beyond the branch head the claim cloned, such as a merge of the base,
       and `sha` merges cleanly into HEAD,
       it merges `sha` in.
       That is a fast-forward when the branch on GitHub didn't move,

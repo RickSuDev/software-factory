@@ -4034,6 +4034,57 @@ describe("runCell", () => {
     assert.deepEqual(of("green"), [1, 2]);
   });
 
+  /** Keeps a commit attempt 1's reviewer approved on its side ref on origin, as a failed push leaves it (#713). */
+  const keptReview = (h: ReturnType<typeof harness>) => {
+    const other = join(h.root, "attempt-1");
+    git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+    git(other, "config", "user.email", "o@example.com");
+    git(other, "config", "user.name", "o");
+    commitWork(other, "reviewed.txt", "reviewed\n");
+    const sha = git(other, "rev-parse", "HEAD");
+    const ref = `refs/factory/${BRANCH}/self-review-1`;
+    git(other, "push", "-q", "origin", `HEAD:${ref}`);
+    h.deps.ctx.passedReview = { attempt: 1, sha, scenarioNotes: [], ref };
+    h.deps.ctx.stageAttempts = { red: 1, green: 1, "self-review": 1 };
+    return sha;
+  };
+  const selfReviewsPassed = (h: ReturnType<typeof harness>) =>
+    h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "passed").map((c) => c.body);
+
+  test("a reused review covers one self-review only: after a return to Green the self-reviewer is asked about the new commits (#713)", async () => {
+    let checks = 0;
+    const reviewedAt: string[] = [];
+    const h = harness({ nextStage: "self-review", script: (a, stage) => {
+      if (a.agent === "factory-self-reviewer") reviewedAt.push(git(a.cwd, "rev-parse", "HEAD"));
+      if (stage === "green" && a.mode === "cell") commitWork(a.cwd, "app.txt", "fixed for CI\n");
+    } });
+    const sha = keptReview(h);
+    h.deps.api.checks = async () => ({ status: ++checks === 1 ? "failure" : "success", failedChecks: [] });
+    assert.equal(await h.run(), "done");
+    const [first, second] = selfReviewsPassed(h);
+    assert.deepEqual([first.attempt, first.passedReview.attempt, first.passedReview.sha], [2, 1, sha], "attempt 2 didn't reuse attempt 1's review");
+    assert.equal(reviewedAt.length, 1, "the self-reviewer wasn't asked exactly once, after Green's new commit");
+    assert.notEqual(reviewedAt[0], sha);
+    assert.deepEqual([second.attempt, second.passedReview.attempt, second.passedReview.sha], [3, 3, reviewedAt[0]]);
+  });
+
+  test("a claim that starts at Green never reuses an earlier review (#713)", async () => {
+    const h = harness({ nextStage: "green" });
+    keptReview(h);
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    assert.equal(selfReviewsPassed(h)[0].passedReview.attempt, 2);
+  });
+
+  test("a self-review whose checkout holds commits beyond the head it cloned reviews them, not reusing an earlier review (#713)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    keptReview(h);
+    commitWork(h.dir, "extra.txt", "nobody reviewed this\n");
+    assert.equal(await h.run(), "done");
+    assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 1);
+    assert.equal(selfReviewsPassed(h)[0].passedReview.attempt, 2);
+  });
+
   test("CI failing at open-pr hands green each failed check's name, URL and log (PBI 232)", async () => {
     let checks = 0;
     let greens = 0;

@@ -420,6 +420,15 @@ describe("cell API", dbTest, () => {
     assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, undefined);
   });
 
+  test("a failed self-review's passed review isn't handed on once another stage ran after it (#713)", async () => {
+    const cell = await claimed("self-review");
+    const review = { attempt: 1, sha: "b".repeat(40), scenarioNotes: [], ref: "refs/factory/factory/pbi-1-r1/self-review-1" };
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "self-review", attempt: 1, status: "failed", message: "The push of b failed", passedReview: review })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, review);
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "passed" })).status, 200);
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.passedReview, undefined);
+  });
+
   test("a PR review attempt's restates are stored on its stage row (PBI 190)", async () => {
     const cell = await claimed("pr-review");
     const restates = [{ round: 1, reason: "its last line is neither APPROVED nor OPEN: <n>: Looks fine." }];

@@ -2078,17 +2078,21 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   an `AbortSignal.timeout(...)`, or a `timeout` or `timeoutMs` option, each with a time written in number literals.
   It takes in each wait that #1211's `checkSource` in `src/testing/wait-check.ts` reads as giving up early, read with its `guard` option:
   a race against a sleep or a timer, in its own block or not, or against a function of the file's own that sleeps,
-  a short limit given to a wait helper that is awaited, a deadline kept in a named constant,
+  a short limit given to a wait helper that is awaited, unless its limit is a name the check can't work out that reads as a limit, such as an imported `WAIT_LIMIT_MS`, `limits.WAIT_LIMIT_MS` or a `limitMs` parameter, so its pause between checks is no limit (#1312), a deadline kept in a named constant,
   and a loop that counts its sleeps and stops early, `for (let i = 0; i < 50 && !done; i++) await sleep(100)`, whose sleeps come to under 60 seconds.
   A date built from `Date.now()`, and a time compared with `Date.now() + slack`, are no waits.
   That finding says to give up after 60 seconds or more, or to wait on a fake clock.
   And it fails on a step definition that sleeps for a fixed time and then asserts something in the same block (#1209):
   with `sleep`, `delay`, a name the file imports `node:timers/promises`'s `setTimeout` under,
-  or a `setTimeout` that resolves an awaited promise, through a name or an arrow, in the promise's statement or its block.
-  A sleep that is the body of a polling loop, bare or in its block, though the loop then asserts it is inside its deadline,
+  or a `setTimeout` that resolves an awaited promise, through the promise's own resolver or a function that only calls it, bare or in a block, `() => { resolve(); }` (#1312), in the promise's statement or its block.
+  A callback that calls anything else, such as `() => { stop(); }`, is no sleep.
+  A sleep that is the body of a polling loop, bare or in its block, looked for from where the sleep is awaited, though the loop then asserts it is inside its deadline,
   a timer in a `Promise.race`, and a fake clock's move, such as `clock.tickAsync(5_000)`, pass.
   `src/bdd/elapsed-guard-allowlist.json` maps each file that broke the rule before the guard read it to its count of breaks, of every kind together, and the written reason it reads the real clock,
   and a file that holds more than its count fails the guard.
+  The count must match the file's breaks, so the allowlist can only shrink (#1312):
+  a file that holds fewer fails the guard with a finding that says the number to write,
+  and an entry for a file with no break, or one the guard doesn't read, such as one that's gone, fails it with a finding that says to remove the entry.
   The briefs of Specify, Red and Green, from `sop/prompts/specify.md`, `red.md` and `tdd.md`, state the rule and say to use a fake clock or a count of the work in flight in place of a time check,
   and the factory's checks in the self-review and PR review briefs make a test whose result depends on how busy the machine is a finding (#1209).
   #1210 takes the files the guard first found in #280, #290, #334, #396, #503, #634, #649, #944, #993 and #1073's names-ambiguous-steps,
@@ -6066,6 +6070,35 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while `ask` waits on the runs,
     stops them too,
     and `ask` then ends the stage with no further call.
+  - Since PBI 636 `backgroundRun` gives back the run's id,
+    and the hook's reason (`BACKGROUND_RUN_TAKEN(command, id)`) names that id
+    and the tool that reads the run's output, `mcp__factory__background_output`.
+    A cell call given `AgentArgs.readBackground` gets that tool from an in-process MCP server named `factory`
+    (`backgroundOutputTool`, made with the SDK's `createSdkMcpServer` and `tool`, its input `{ id, offset? }` a zod shape),
+    whose handler answers with what `readBackground` read,
+    as an error result when the cell denied the request.
+    When the call names a factory agent whose definition lists `tools`, `agentOptions` passes a copy with the tool added,
+    since Claude Code holds the main conversation to a named agent's tools.
+    The engine keeps one `BackgroundRuns` record per cell (`src/cell/background-runs.ts`),
+    each run under its owner, the run's branch with the stage and attempt open when the call started.
+    `sh` takes an optional `onOutput` that hears each chunk of stdout and stderr as it comes,
+    and `ask` writes those chunks into the record in the order printed,
+    or, with a `Shell` that hands none on, the run's whole output once it ends,
+    then the run's end: its exit code, and the limit when the cell stopped it there.
+    A read by the run's own attempt says first that the run is still running,
+    or that it has printed nothing yet,
+    or, once it has ended, its exit code or the time limit the cell stopped it at,
+    then gives at most `MAX_READ_CHARS` (20,000) characters of its stdout and stderr:
+    the end of the output, or the part from `offset` on,
+    with how many characters it has printed and the offset to read the rest or only what comes next,
+    since Claude Code doesn't hand the model a tool result much larger than that.
+    A read of a run another attempt or another cell started, or of an id the cell never gave out, is denied,
+    with a reason that says the agent can only read the output of background processes its own attempt started,
+    and none of the run's output.
+    Each read adds a `{"type":"background_output","id":...,"command":...,"denied":...}` line to the attempt's record,
+    naming the run's id, and its command when this cell started the run (null for an id it never gave out, such as another cell's run),
+    a denied one with its `reason` too,
+    and the engine's `end` appends the attempt's lines to the transcript it uploads.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

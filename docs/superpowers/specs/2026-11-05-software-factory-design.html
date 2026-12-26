@@ -5056,6 +5056,8 @@ Feature: Export invoices to CSV
 
     Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
 
+    Each file's count must match the breaks it holds, so the allowlist can only shrink: a count above them fails the guard and says what number to write, and an entry for a file with no break, or one that's gone, fails it and says to remove the entry.
+
     The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
     The scenarios and unit tests the guard first found show the same behaviour without a limit on real time (#1210):
@@ -7485,6 +7487,22 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     so no run outlives its call in the checkout.
 
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
+
+    The agent is told the run's id, and can read the run's output by that id with the cell's <code>background_output</code> tool while the run goes on:
+
+    each answer says first whether the run is still going or how it ended, with its exit code or the time limit the cell stopped it at,
+
+    then gives at most 20,000 characters of its stdout and stderr, so it reaches the model whole: the end of the output,
+
+    or the part from an <code>offset</code> the agent names, which reads the start or only what the run printed since the last read.
+
+    Asked in parts, the whole stdout and stderr of an ended run can be read.
+
+    The named agents that limit their tools, such as the PR addresser, get the tool added for the call.
+
+    An attempt reads only the runs it started itself: a request for a run another attempt or another cell started is denied,
+
+    and the attempt's transcript gets an entry naming the denied request, the run's id, why, and the run's command when this cell started it (PBI 636).
 
     <span class="tag call">My call</span></li>
 

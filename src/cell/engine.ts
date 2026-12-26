@@ -7,6 +7,7 @@ import { lstat, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type DeniedCall } from "../agent/run.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
@@ -35,6 +36,7 @@ import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun } fr
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
+import { BackgroundRuns, type Owner } from "./background-runs.ts";
 import type { Git } from "./git.ts";
 import { RateLimitedCall, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
@@ -187,11 +189,14 @@ export type CellDeps = {
 
 /** What a command the cell ran ended with. `stopped` is true when the cell stopped it at its time limit (PBI 399). */
 export type ShResult = { code: number; out: string; all: string; stopped?: boolean };
+/** PBI 636: hears a command's output as it prints it, chunk by chunk, each on the stream it printed it to. */
+export type OnOutput = (stream: "stdout" | "stderr", chunk: string) => void;
 /**
  * Runs `command` in `cwd` as `sh` does, and stops it once it has run for `limitMs` (PBI 399), or once `signal` aborts,
- * as when the call that started a background test run ends abnormally (PBI 437).
+ * as when the call that started a background test run ends abnormally (PBI 437). `onOutput`, when given, hears its
+ * output as it comes, so a background run's output so far can be read while it runs (PBI 636).
  */
-export type Shell = (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => Promise<ShResult>;
+export type Shell = (command: string, cwd: string, limitMs: number, signal?: AbortSignal, onOutput?: OnOutput) => Promise<ShResult>;
 
 const RENEW_MS = 60_000;
 /** #1320: the longest a push refused for GitHub's rate limit waits for the reset, whatever reset the refusal names. */
@@ -438,7 +443,7 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string,
  * stop reaches what it started, such as the node that `npm test` runs or cucumber-js's workers, and not only `sh`:
  * SIGTERM first, then SIGKILL for whatever is left after STOP_GRACE_MS.
  */
-export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, signal?: AbortSignal): Promise<ShResult> {
+export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, signal?: AbortSignal, onOutput?: OnOutput): Promise<ShResult> {
   return new Promise((resolve) => {
     const child = spawn("sh", ["-c", command], { cwd, env: commandEnv(), detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const stdout: Buffer[] = [];
@@ -454,16 +459,24 @@ export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, s
       }
     };
     // As execFile's maxBuffer did: output past the cap kills the command, which then fails.
-    const take = (into: Buffer[]) => (b: Buffer) => {
-      size += b.length;
-      if (size <= MAX_OUTPUT) into.push(b);
-      else if (!overflow) {
-        overflow = true;
-        kill("SIGKILL");
-      }
+    // PBI 636: a decoder per stream, so a character split across two chunks reaches onOutput whole.
+    const take = (into: Buffer[], stream: "stdout" | "stderr") => {
+      const decoder = new StringDecoder("utf8");
+      return (b: Buffer) => {
+        size += b.length;
+        if (size <= MAX_OUTPUT) {
+          into.push(b);
+          const text = decoder.write(b);
+          if (text) onOutput?.(stream, text);
+        }
+        else if (!overflow) {
+          overflow = true;
+          kill("SIGKILL");
+        }
+      };
     };
-    child.stdout.on("data", take(stdout));
-    child.stderr.on("data", take(stderr));
+    child.stdout.on("data", take(stdout, "stdout"));
+    child.stderr.on("data", take(stderr, "stderr"));
     let grace: NodeJS.Timeout | undefined;
     const stop = () => {
       if (grace) return;
@@ -1544,8 +1557,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const ciCapMs = ciCapMinutes * 60_000;
   // PBI 739: a command the engine runs inside an attempt, its gate's, Red's bdd run or a Definition of Done line's, is
   // the attempt's progress while it runs, so a long one under the repo's limit isn't failed as stalled.
-  const shell: Shell = (command, cwd, limitMs, signal) => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal));
-  const exec = (command: string, cwd = dir, signal?: AbortSignal) => shell(command, cwd, limitMinutes * 60_000, signal);
+  const shell: Shell = (command, cwd, limitMs, signal, onOutput) => meter.working(() => (d.shell ?? sh)(command, cwd, limitMs, signal, onOutput));
+  const exec = (command: string, cwd = dir, signal?: AbortSignal, onOutput?: OnOutput) => shell(command, cwd, limitMinutes * 60_000, signal, onOutput);
+  // PBI 636: the record of the background runs this cell's agents start, which an attempt reads its own runs' output from.
+  const backgroundRuns = new BackgroundRuns();
+  const ownerOf = (c: { stageId: string; attempt: number }): Owner => ({ cell: ctx.branch, stageId: c.stageId, attempt: c.attempt });
   // What a gate command that didn't pass says: that the cell stopped it, or its exit code and output as before.
   const failedRun = (what: string, command: string, r: ShResult) =>
     r.stopped ? stoppedFinding(what, command, limitMinutes, r.out) : `${what} exited ${r.code}: ${r.out.trim()}`;
@@ -1863,8 +1879,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         console.error(`${status} attempt ${c.stageId}-${c.attempt}: ${kind} upload failed, reporting ${status} anyway:`, e);
       });
     };
+    // PBI 636: each request the attempt's agent made to read a background run's output, allowed or denied, with its command.
+    const transcript = m.transcript + backgroundRuns.transcript(ownerOf(c)).map((l) => `${l}\n`).join("");
     const uploads = async () => {
-      if (m.transcript) await upload("transcript", m.transcript);
+      if (transcript) await upload("transcript", transcript);
       if (c.report !== null) await upload("report", c.report);
     };
     if (uploadsFirst) await uploads();
@@ -1927,8 +1945,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // A stop or a lost lease stops them too, even once the call is over and the cell waits on them.
       const runSignal = AbortSignal.any([abort.signal, cancel.signal]);
       let over = false;
-      const backgroundRun = (command: string, cwd?: string) => {
-        const ended = exec(inBashPipefail(command), withinCheckout(cwd), runSignal).then((r) => backgroundRunResult(command, r, limitMinutes));
+      // PBI 636: the call's runs and its reads belong to the attempt open as it starts.
+      const owner = ownerOf(current ?? { stageId, attempt: 0 });
+      const backgroundRun = (command: string, cwd?: string): string => {
+        const id = backgroundRuns.start(owner, command);
+        // sh hands the output on as it comes. A shell that doesn't leaves the record the whole of it once the run ends.
+        let streamed = false;
+        const ended = exec(inBashPipefail(command), withinCheckout(cwd), runSignal, (stream, chunk) => {
+          streamed = true;
+          backgroundRuns.write(id, stream, chunk);
+        }).then((r) => {
+          if (!streamed && r.all) backgroundRuns.write(id, "stdout", r.all);
+          backgroundRuns.end(id, { code: r.code, ...(r.stopped ? { stoppedAtMinutes: limitMinutes } : {}) });
+          return backgroundRunResult(command, r, limitMinutes);
+        });
         runs.push(ended);
         // The call is interrupted first, so it still ends with its result and the stage's meter counts what it spent.
         // Only a call the interrupt doesn't end is aborted, at RUN_GRACE_MS, so the stage still goes on within it.
@@ -1937,6 +1967,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           interrupt.abort();
           return graceSleep(INTERRUPT_GRACE_MS).then(() => { if (!over) call.abort(new Error(`the agent's call was still going ${RUN_GRACE_MS / 60_000} minutes after its test run \`${command}\` ended`)); });
         });
+        return id;
       };
       // The cell's clock may be a test's, which only moves when something moves it, so it's read on a real-time interval.
       let timedOut = false;
@@ -1946,10 +1977,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         call.abort(new TimedOut(stageId, limit.minutes));
       }, LIMIT_CHECK_MS) : undefined;
       watch?.unref?.();
+      const readBackground = (id: string, offset?: number) => backgroundRuns.read(owner, id, offset);
       let r: AgentResult;
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
-          signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, ...(session ? { resume: session } : {}) }).finally(() => { over = true; clearInterval(watch); }));
+          signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}) }).finally(() => { over = true; clearInterval(watch); }));
         // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied.
         if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)]);
       } catch (e) {

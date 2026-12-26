@@ -6985,10 +6985,12 @@ Feature: Export invoices to CSV
     and a judge that failed the line for a reason naming another rule, such as a §6 stage, the state machine, a lease or a policy file, keeps its failure.
     Only a <code>§</code>, or a list such as <code>§§7, 6</code>, makes a number a section, and only a policy file's path is a path, so the other words of an entry such as <code>§6 leases/claims</code> name no rule of their own.
     When every change the judge finds is to §7 or §8 and the item can't pass that line this way, as when an entry or the judge's reason names another rule in words, or the item has a section the engine can't read, the line asks for the section, whatever the judge said of it.
+    An entry that says more than §7 or §8 and names no other place the engine can read, such as <code>§7 and the state machine</code>, needs cover whatever else the judge named, and whether or not the item's section holds.
 
     A rewrite of an item or of a split's child that passed that line with no section isn't given the line to meet,
 
-    and a rules section the coding model adds anyway is dropped from the rewrite.
+    and a rules section the coding model adds anyway is dropped from the rewrite;
+    a rewrite that holds nothing but that section leaves the item's body alone.
 
     An item whose section covers every rule the judge finds,
 

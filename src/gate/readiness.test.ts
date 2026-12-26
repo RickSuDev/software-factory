@@ -532,6 +532,16 @@ describe("gate: split children against dor.md (PBI 264)", () => {
     assert.deepEqual(s.judged, []);
     assert.match((await s.fake.comments(s.id))[0], /The owner has to grant the factory's App the "issues: write" permission/);
   });
+  test("a rewrite that is only a rules section leaves the filed child's body alone (PBI 687)", async () => {
+    const parent = { sourceId: "s", externalId: "9", title: "P", body: "", acceptanceCriteria: ["one"], labels: [], status: "", rank: 1, repo: "o/r", fields: {}, closed: false, updatedAt: "t" };
+    const filed = childBody(parent, { title: "A", body: "What the child does.", criteria: [1], needs: [] }, 1, "Acceptance criteria");
+    const s = await setup("- [ ] Has a title\n- [ ] An item that changes the factory's own rules says so in its section\n", { title: "A", body: filed, acceptanceCriteria: ["one"], repo: "o/r" });
+    const bodies = new Map<string, string>();
+    const agent = async () => answer(JSON.stringify({ body: "## Changes the factory's rules\n\n### Spec §7\n**Before**\n> a\n\n**After**\n> b\n" }));
+    const judge = async () => [JSON.stringify({ index: 1, status: "failed", reason: "title" }), JSON.stringify({ index: 2, status: "passed", reason: "ok" }), JSON.stringify({ flags: [], rules: ["§7"] })].join("\n");
+    await gate(s.item, s.ctx("", { split: { sop: { models: { coding: "c" } }, effort: async () => "medium" as const, agent, file: board(bodies).file }, judge }));
+    assert.equal(bodies.get(s.id), undefined);
+  });
 });
 
 describe("gate's check verdicts (PBI 348)", () => {

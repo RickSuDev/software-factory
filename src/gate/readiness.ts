@@ -293,7 +293,7 @@ const REWRITE_TIMEOUT_MS = 120_000;
  * thrown run throws, so the poller leaves the item Eligible and the next poll asks again.
  * PBI 687: `whole` is the item's whole body as it stands or would be filed, which `subject` may hold only part of. When
  * it has no rules section and passed dor.md's rules line, it needs none: the coding model isn't given that line to
- * meet, and a section it adds anyway is dropped from the body returned.
+ * meet, and a section it adds anyway is dropped from the body returned, or null when nothing else is left.
  */
 async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict[], dor: Policy, ctx: GateContext, deps: SplitDeps, of: RewriteOf = "child", whole = subject.body): Promise<string | null> {
   const rulesLine = dor.criteria.find((c) => RULES_LINE.test(c.text));
@@ -306,7 +306,7 @@ async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict
   }));
   if (!r.ok) throw new Error(`the coding model gave no answer for the rewrite of "${subject.title}"`);
   const text = readRewrite(r.text);
-  return text !== null && needsNoRules ? withoutRulesSection(text) : text;
+  return text !== null && needsNoRules ? withoutRulesSection(text) || null : text;
 }
 
 /** Each failed verdict as the readiness and proposal comments list it, with what the owner has to do when only they can. */

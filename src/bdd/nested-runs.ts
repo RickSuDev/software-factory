@@ -77,6 +77,7 @@ export function beginScenario(name: string): void {
   current = { name, runs: [], oomKills: [] };
 }
 
+export const scenarioName = () => current?.name ?? "?";
 /** The nested runs the scenario running now has started so far. */
 export function scenarioRuns(): number {
   return current?.runs.length ?? 0;

@@ -19,6 +19,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { memoryLimitBytes, nestedSlotsFor } from "../../src/bdd/memory.ts";
 import { processIdentity } from "../../src/bdd/process-identity.ts";
+import { scenarioName } from "../../src/bdd/nested-runs.ts";
+const spike = (kind: string, asked: number, got: number) => process.stderr.write(`\nSPIKE ${kind} pid=${process.pid} wait=${((got - asked) / 1000).toFixed(1)} hold=${((Date.now() - got) / 1000).toFixed(1)} at=${Math.round(asked / 1000)} | ${scenarioName()}\n`);
 
 /**
  * 2 on a machine with more than 6 GiB, as CI's runners have, and 1 on one with 6 GiB or less, as in a factory cell's
@@ -31,6 +33,7 @@ const SLOTS = join(tmpdir(), `bdd-nested-slots-${processIdentity()}`);
 /** Runs `run` once one of the NESTED_SLOTS slots is free, holding it until `run` settles. */
 export async function inNestedSlot<T>(run: () => Promise<T>): Promise<T> {
   mkdirSync(SLOTS, { recursive: true });
+  const asked = Date.now();
   for (;;) {
     for (let i = 0; i < NESTED_SLOTS; i++) {
       const slot = join(SLOTS, String(i));
@@ -40,9 +43,11 @@ export async function inNestedSlot<T>(run: () => Promise<T>): Promise<T> {
         if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
         throw e;
       }
+      const got = Date.now();
       try {
         return await run();
       } finally {
+        spike("one", asked, got);
         rmSync(slot, { recursive: true, force: true });
       }
     }
@@ -59,6 +64,8 @@ export async function inNestedSlot<T>(run: () => Promise<T>): Promise<T> {
 export async function inAllNestedSlots<T>(run: () => Promise<T>): Promise<T> {
   mkdirSync(SLOTS, { recursive: true });
   const held: string[] = [];
+  const asked = Date.now();
+  let got = asked;
   try {
     for (let i = 0; i < NESTED_SLOTS; i++) {
       const slot = join(SLOTS, String(i));
@@ -73,8 +80,10 @@ export async function inAllNestedSlots<T>(run: () => Promise<T>): Promise<T> {
         }
       }
     }
+    got = Date.now();
     return await run();
   } finally {
+    spike("all", asked, got);
     for (const slot of held) rmSync(slot, { recursive: true, force: true });
   }
 }

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
-import { backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type DeniedCall } from "../agent/run.ts";
+import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type DeniedCall } from "../agent/run.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -948,8 +948,14 @@ export function toolCalls(line: string): { opened: string[]; answered: string[] 
  * that takes minutes, so it reports progress every PROGRESS_REPORT_MS the same way until every such tool has answered,
  * even when the agent made several at once and others answered first. A call silent for any other reason, such as a
  * model request that hangs, reports nothing.
+ *
+ * #1247: the call tells `onWaiting` on its own clock while it waits on a tool call, or on a background command once its
+ * agent's turn has ended, and each time is reported as progress when one is due, so an agent that ended its turn to wait
+ * for a build isn't failed as stalled. `now`, the cell's clock, spaces those reports; every other report is spaced by
+ * Date.now(), so a CI wait on a fast clock doesn't report on each poll.
  */
-export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports): {
+export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, uploads?: TranscriptUploads, progress?: ProgressReports,
+  now: () => number = () => Date.now()): {
   open(stageId: string, attempt: number): void;
   close(): MeteredStage | null;
   ask(a: AgentArgs): Promise<AgentResult>;
@@ -968,13 +974,27 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
   let reporting: Promise<void> | null = null;
   let reportedAt: number | null = null;
   let openedAt = 0;
+  // #1247: when the open attempt's last report of any kind went, and when it opened, by `now`, the cell's clock. Only
+  // onWaiting is spaced by the cell's clock: a step or message spaced by it would report on every poll of a CI wait whose
+  // clock runs fast. Every report sets it, so a report a message, step or tool beat sent holds back onWaiting's too, and
+  // the attempt reports at most once a minute while a call waits.
+  let sentAtCell: number | null = null;
+  let openedAtCell = 0;
   const due = () => Date.now() - (reportedAt ?? openedAt) >= PROGRESS_REPORT_MS;
-  const report = (stage: MeteredStage) => {
-    if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
+  const send = (stage: MeteredStage) => {
     reportedAt = Date.now();
-    reporting = progress({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
+    sentAtCell = now();
+    reporting = progress!({ stageId: stage.stageId, attempt: stage.attempt }).catch((e) => {
       console.error(`progress report for ${stage.stageId}-${stage.attempt} failed:`, e);
     }).finally(() => { reporting = null; });
+  };
+  const report = (stage: MeteredStage) => {
+    if (!progress || reporting || (reportedAt !== null && Date.now() - reportedAt < PROGRESS_REPORT_MS)) return;
+    send(stage);
+  };
+  const waited = (stage: MeteredStage) => {
+    if (!progress || reporting || now() - (sentAtCell ?? openedAtCell) < PROGRESS_REPORT_MS) return;
+    send(stage);
   };
 
   const tick = (stage: MeteredStage, calls: Set<string[]>) => {
@@ -1000,6 +1020,8 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
       fresh = false;
       reportedAt = null;
       openedAt = Date.now();
+      sentAtCell = null;
+      openedAtCell = now();
       if (uploads) {
         timer = setInterval(() => tick(stage, calls), TRANSCRIPT_UPLOAD_MS);
         timer.unref?.();
@@ -1035,6 +1057,9 @@ export function stageMeter(agent: (a: AgentArgs) => Promise<AgentResult>, upload
           report(stage);
         }
         a.onMessage?.(l);
+      }, onWaiting: () => {
+        if (open === stage) waited(stage);
+        a.onWaiting?.();
       } }).finally(() => {
         clearInterval(t);
         calls.delete(lines);
@@ -1557,9 +1582,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 739: the attempt's progress goes to the cell API as its `started` report again, which the cell API reads as
   // progress, so the stall check never fails an attempt whose agent is writing.
   let startedReport: StageReport | null = null;
-  const meter = stageMeter((a) => { assertNamed(a); return d.agent(a); }, api, async (s) => {
+  // #1247: a call waits on its agent's background commands on the cell's clock, so the 30 minutes run on it too.
+  const meter = stageMeter((a) => { assertNamed(a); return d.agent({ sleep: graceSleep, ...a }); }, api, async (s) => {
     if (startedReport && current && current.stageId === s.stageId && current.attempt === s.attempt) await api.stage(startedReport);
-  });
+  }, () => d.now().getTime());
   // #1166: a GitHub call the cell makes may wait out a rate-limit hold, a write however long it lasts, so each one is the
   // attempt's progress while it runs, as a wait for CI is: the stall check never fails an attempt whose write is held.
   // Each method is looked up when it's called, so one the deps add or replace later is still metered.
@@ -1851,13 +1877,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw e;
       }
       denied.push(...tookOver(r.deniedTools));
-      if (!runs.length) return { ...r, deniedTools: denied };
+      // #1247: background commands the cell stopped 30 minutes after the agent's turn ended, when the call then ended the
+      // agent's process, so it may not have heard: it hears now, as the session resumes, and the stage goes on.
+      const unheard = r.backgroundStopped?.length ? [BACKGROUND_STOPPED(r.backgroundStopped)] : [];
+      if (!runs.length && !unheard.length) return { ...r, deniedTools: denied };
       // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
       // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
       const interrupted = interrupt.signal.aborted && !r.ok;
       // #1173: it also hears which background commands it left running the cell stopped, so its call could return.
       const stopped = r.stoppedTasks?.length ? [stoppedTasksNote(r.stoppedTasks)] : [];
-      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...stopped, ...await Promise.all(runs)].join("\n\n");
+      const results = [...(interrupted ? [interruptedNote(runs.length)] : []), ...stopped, ...unheard, ...await Promise.all(runs)].join("\n\n");
       // A stop or a lost lease while the cell waited on the runs ends the stage here, with no further call.
       settle(r);
       session = r.sessionId ?? session;

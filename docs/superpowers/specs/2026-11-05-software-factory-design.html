@@ -584,6 +584,28 @@ flowchart LR
 
       If the issue can't be read, its repo answering 404 too or the read failing any other way, the item stays put, the poll logs the failed read and the next poll looks again.
 
+      A Queued, InProgress or InReview item that such a read leaves out while its issue is open and labelled has a first miss recorded (PBI 583).
+
+      If the next such read leaves it out again, the item moves to NeedsInput:
+
+      an InProgress item's cell stops and its WIP slot goes to the next claim, and its PR stays open.
+
+      Its running attempt is closed as stopped, with a message saying the item was taken off the board, and when the item is claimed again that stage starts over rather than resuming.
+
+      Its question shows on Floor and as a comment on its issue, naming both ways out:
+
+      put the item back on the board to carry on its run, or close the issue or remove the opt-in label to withdraw it.
+
+      The board mirror sets no board status for this move, since the issue is no longer on the project for a status to land on, and posts no second waiting comment, since the question is already on the issue.
+
+      A read that holds the item clears its miss.
+
+      Once a read holds an item waiting this way, the factory answers its question,
+
+      and the item goes back to InReview if it came from there, or the scheduler claims it at its run's next stage.
+
+      While it's still off the board, the scheduler doesn't claim it, whoever answered its question.
+
       A read that holds fewer than 90% of the items the last read held ends the poll with an error naming both counts,
 
       before anything is withdrawn or closed,
@@ -854,14 +876,17 @@ stateDiagram-v2
   Queued --> InProgress: WIP slot + claim
   InProgress --> SignOff: scenarios written
   SignOff --> InProgress: approved, or changes asked
-  InProgress --> NeedsInput: agent blocked
+  InProgress --> NeedsInput: agent blocked, or off the board on two polls in a row with its issue open and labelled
+  Queued --> NeedsInput: off the board on two polls in a row with its issue open and labelled
+  InReview --> NeedsInput: off the board on two polls in a row with its issue open and labelled
+  NeedsInput --> InReview: back on the board, after it left InReview for being off it
   InProgress --> FeatureChangeRequest: a stage after sign-off asks to change a locked feature file
   FeatureChangeRequest --> Accepted: PR merged by a person while waiting
   FeatureChangeRequest --> Abandoned: label removed, item closed, or PR closed unmerged
   FeatureChangeRequest --> Queued: acceptance criteria changed
   FeatureChangeRequest --> Queued: the Product Owner approves or turns down the request, and the run resumes at the stage that asked
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
-  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed
+  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed, or once the item is back on the board after it went to Needs input for being off it
   InProgress --> InReview: PR open, CI green
   InReview --> Queued: changes requested, a conflict, or a failed merge check
   InReview --> Accepted: approvals met, or merged by the factory or a person
@@ -914,6 +939,8 @@ stateDiagram-v2
     PBI 379).
 
     So does a withdrawal that takes an InProgress item to Abandoned, with a message saying the item was withdrawn while the attempt ran (PBI 574).
+
+    So does a second board miss that takes an InProgress item to NeedsInput, with a message saying the item was taken off the board while the attempt ran (PBI 583).
 
     Like any stopped attempt,
 
@@ -983,6 +1010,9 @@ stateDiagram-v2
     An agent call waiting on a tool call it made, such as a test run of the repo's full suite,
     sends that report again once a minute until every tool call it has open has its result,
     even when the agent made several at once and some answered first.
+    An agent call whose turn has ended while a background command it started still runs sends that report again once a minute,
+    for up to 30 minutes from the turn's end.
+    The cell then stops the command, tells the agent which one it stopped, and the stage goes on in the same session.
     An agent call silent for any other reason, such as a model request that hangs, sends none.
 
     A lease renewal isn't progress.
@@ -1747,6 +1777,32 @@ stateDiagram-v2
     closes the factory's PR with a comment,
 
     keeps the branch and moves the item to Abandoned.
+
+    A Queued, InProgress or InReview item that two board reads in a row leave out,
+
+    while its issue is open and carries the opt-in label,
+
+    goes to Needs input instead.
+
+    The factory stops the run and frees the slot the same way,
+
+    keeps the PR open,
+
+    and asks the owner on Floor and on the issue whether to withdraw the item.
+
+    Closing the issue or removing its label withdraws it as above.
+
+    Putting it back on the board answers the question:
+
+    an item that left InReview returns to InReview,
+
+    and any other is claimed again at its run's next stage.
+
+    Until a board read holds it again,
+
+    an answer typed on the question doesn't resume it.
+
+    With no answer in 5 days it is Abandoned like any Needs input item.
 
     An Eligible or NotReady item that loses its label or closes is withdrawn to Abandoned the same way,
 
@@ -7339,6 +7395,14 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
 
+    The agent hears when such a command ends, and its stage goes on in the same session.
+
+    A command still running 30 minutes after the agent's turn ended, such as a <code>tail -f</code> on a log, is stopped by the cell,
+
+    and the agent's next message, in the same session, names each command the cell stopped and says its stage goes on (#1247).
+
+    A turn that ends with no background command running returns at once.
+
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 
     and a run that sent its output to a file is told to read that file.
@@ -7943,6 +8007,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       The factory's own note on an attempt whose cell's lease ran out isn't an agent message,
 
       nor is its note on an attempt a withdrawal stopped (PBI 574),
+
+      nor its note on an attempt stopped because its item was taken off the board (PBI 583),
 
       so Floor skips them and Run detail shows them.
 
@@ -9418,7 +9484,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     unless the claim it ended was a restart's (PBI 239).
 
-    Nor is one a withdrawal closed (PBI 574).</li>
+    Nor is one a withdrawal closed (PBI 574),
+
+    nor one closed because its item was taken off the board (PBI 583).</li>
 
     <li><b>Stale branches.</b>
 

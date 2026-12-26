@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { BACKGROUND_STOPPED } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
@@ -651,6 +652,80 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.equal(reported.length, 31, "once every tool call has answered, a call silent after that reports nothing");
     calls[0].finish("");
     await call;
+    meter.close();
+  });
+
+  test("a call that tells onWaiting reports progress when one is due on the cell's clock (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    let waiting!: () => void;
+    let finish!: () => void;
+    const agent = (a: AgentArgs) => new Promise<AgentResult>((resolve) => {
+      waiting = () => a.onWaiting?.();
+      finish = () => resolve({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    now = PROGRESS_REPORT_MS - 1;
+    waiting();
+    assert.deepEqual(reported, [], "not before PROGRESS_REPORT_MS from the attempt's opening");
+    now = PROGRESS_REPORT_MS;
+    waiting();
+    await turn();
+    assert.deepEqual(reported, ["green-1"]);
+    waiting();
+    await turn();
+    assert.equal(reported.length, 1, "not again at the same time");
+    for (let i = 2; i <= 30; i++) { now = i * PROGRESS_REPORT_MS; waiting(); await turn(); }
+    assert.equal(reported.length, 30, "every PROGRESS_REPORT_MS of the cell's clock the call waits");
+    finish();
+    await call;
+    meter.close();
+  });
+
+  test("a report a message sent holds back onWaiting's, so a waiting call reports at most once a minute (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    let waiting!: () => void;
+    let say!: (l: string) => void;
+    let finish!: () => void;
+    const agent = (a: AgentArgs) => new Promise<AgentResult>((resolve) => {
+      waiting = () => a.onWaiting?.();
+      say = (l) => a.onMessage?.(l);
+      finish = () => resolve({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    now = PROGRESS_REPORT_MS;
+    say("a");
+    await turn();
+    assert.equal(reported.length, 1, "the first message reports at once");
+    now = 2 * PROGRESS_REPORT_MS - 1;
+    waiting();
+    await turn();
+    assert.equal(reported.length, 1, "onWaiting doesn't report within PROGRESS_REPORT_MS of the message's report");
+    now = 2 * PROGRESS_REPORT_MS;
+    waiting();
+    await turn();
+    assert.equal(reported.length, 2);
+    say("b");
+    await turn();
+    assert.equal(reported.length, 2, "a message just after onWaiting's report doesn't report again");
+    finish();
+    await call;
+    meter.close();
+  });
+
+  test("only onWaiting is spaced by the cell's clock: a CI wait's steps are still spaced by real time (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    const agent = async () => ({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("address", 1);
+    for (let i = 1; i <= 60; i++) { now = i * PROGRESS_REPORT_MS; await meter.working(async () => {}); await turn(); }
+    assert.ok(reported.length <= 1, `a 60-minute CI wait on the cell's clock reported ${reported.length} times`);
     meter.close();
   });
 
@@ -5637,6 +5712,20 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.ok(next.prompt.startsWith(`${interruptedNote(1)}\n\n${stoppedTasksNote(["tail -f test.log", "while true; do sleep 10; done"])}\n\n`), next.prompt);
     assert.equal(next.resume, "s-green");
     assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("a call whose agent's process the cell ended past a background command it stopped resumes the session naming it, and the stage goes on (#1247)", async () => {
+    let first = true;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !first) return;
+      first = false;
+      return { ok: true, text: "I'll wait for the build.", sessionId: "s-green", backgroundStopped: ["tail -f build.log"] };
+    } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.equal(next.prompt, BACKGROUND_STOPPED(["tail -f build.log"]));
+    assert.equal(next.resume, "s-green");
   });
 
   test("stoppedTasksNote says the cell stopped each command, in one paragraph (#1173)", () => {

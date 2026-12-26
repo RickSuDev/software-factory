@@ -2841,11 +2841,19 @@ stateDiagram-v2
 
       as when a person cancelled the run,
 
-      the cell waits as it does for pending CI,
+      the cell ends the claim as it does for pending CI, without charging the attempt,
 
-      for a re-run or a push,
+      and the item goes back to Queued at the same stage to wait for a re-run or a push.
 
-      and after a fixed hour, whatever the repo's <code>ci_pending_minutes</code>, asks a person instead.
+      After a fixed hour, whatever the repo's <code>ci_pending_minutes</code>,
+
+      counted from the earlier of when the run was cancelled and when the stage began waiting on the commit,
+
+      the cell asks a person instead, on the first read past that hour.
+
+      The item goes back through <code>ci_pending</code>, which records when the run was cancelled (#1040).
+
+      The next claim reads CI on the same commit, so a re-run that passed goes on as after any pass.
 
       A pass on the re-run counts as green,
 
@@ -3107,6 +3115,12 @@ stateDiagram-v2
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.
+
+      An item that went back on a run a person cancelled is passed over while that run stays cancelled and the branch still points at the commit,
+
+      for the hour from the earlier of when the stage began waiting and when the run was cancelled (#1040).
+
+      A re-run of that run still going holds it as pending CI does, under the repo's <code>ci_pending_minutes</code> from when the stage began waiting.
 
       It reads CI for every item waiting on it at once, once per commit however many items wait on it,
 
@@ -10409,6 +10423,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     It never remembers an answer over 256 KiB, such as a job log, a compare diff or a file's contents, nor one that came through a redirect, and passes either on as it came.
     The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
     An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
+    A failed job's log is too big to remember that way, so when the factory reads a commit's checks it remembers the failing tests the log named instead (#1410).
+    A finished job's log doesn't change and a re-run gets a job id of its own, so each process downloads the log once, however often the Floor page and the scheduler read the commit.
+    Each process remembers the last 500 jobs, by repo and job id.
+    A read that failed, was refused or came back empty isn't remembered, so the next one downloads the log again.
 
     The worker, the API and the cell API each count their GitHub requests by route, so the reads that spend the hourly limit can be found and cut (#1318).
     A route is its template, such as <code>GET /repos/{owner}/{repo}/commits/{ref}/check-runs</code>, never a filled-in path.

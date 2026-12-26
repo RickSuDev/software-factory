@@ -1829,6 +1829,13 @@ A task that touches one of them follows this section and does not restate it.
       `fileOne` in `src/control/retro-filing.ts` counts no try when every improvement that failed was refused with `RateLimited`, and sets `filing_due_at` to the latest reset.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
+    - **A rate-limited push waits for the reset (#1320).**
+      `push` in `src/cell/engine.ts` catches the first `RateLimitedCall` from `git.push` and calls `waitForReset`, which sleeps on the cell's clock until the refusal's `resetAt`, or `RESET_WAIT_CAP_MS` (an hour) from then if that comes first, at most `RENEW_MS` (a minute) at a time.
+      After each sleep it calls `lease` and sends the attempt's `started` report again, as the meter's progress reports do, so the lease is renewed and the stall check reads progress.
+      A `stop` answer, or the renewal loop's abort with a `Stop`, throws `StoppedWaiting`, which `finish` takes before any other stop: the attempt ends `stopped` with nothing pushed, not through `wrapUp`.
+      A lost lease throws `LeaseLost`, which pushes nothing either.
+      After the wait `push` checks the lease with `guard` and runs `git.push` once more; a second `RateLimitedCall` goes through to `finish` as #1167 has it.
+      The worker prints the line in `src/worker/start-lines/1320.ts` as it starts.
     - **Cells pace their GitHub calls through the one tracker (#1166).**
       `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/rate-limit.ts`.
       Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, refreshed from the hold store before the route's transaction as for every route.

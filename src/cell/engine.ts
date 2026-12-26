@@ -184,6 +184,8 @@ export type ShResult = { code: number; out: string; all: string; stopped?: boole
 export type Shell = (command: string, cwd: string, limitMs: number, signal?: AbortSignal) => Promise<ShResult>;
 
 const RENEW_MS = 60_000;
+/** #1320: the longest a push refused for GitHub's rate limit waits for the reset, whatever reset the refusal names. */
+export const RESET_WAIT_CAP_MS = 60 * 60_000;
 const RENEW_GIVE_UP = 3; // a cell stops itself after 3 minutes of failed renewals
 const CHECKS_POLL_MS = 60_000;
 /** The limit `sh` gives a command when its caller names none: the default `command_timeout_minutes` (PBI 399). */
@@ -298,6 +300,11 @@ class Limited extends Error {
   }
 }
 class RenewalFailed extends Error {}
+/**
+ * #1320: the control plane said stop while a push waited for GitHub's rate limit to reset. Unlike any other stop, the
+ * wait ends with nothing pushed: the push is what waited, and a further try would ask for a token the limit refuses.
+ */
+class StoppedWaiting extends Stop {}
 /**
  * The branch's PR merged already, so open-pr has nothing to open and address nothing to address. The poller or the
  * webhook moves the item (PBI 142, PBI 194).
@@ -1690,11 +1697,50 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // isn't a failure, so its RateLimitedCall goes through as it is and the attempt stops.
     let checked: unknown;
     const beforeRetry = () => guard().catch((e: unknown) => { checked = e; throw e; });
-    await git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
+    const once = () => git.push({ signal: fence.signal, beforeRetry }).catch((e: unknown) => {
       throw e === checked || fence.signal.aborted || e instanceof RateLimitedCall ? e : new PushFailed(e);
+    });
+    // #1320: a push still refused for GitHub's rate limit after all its tries waits for the reset, an hour at most,
+    // and is made once more with the same commit, so the stage's work isn't lost. Refused again, it stops as #1167 does.
+    await once().catch(async (e: unknown) => {
+      if (!(e instanceof RateLimitedCall)) throw e;
+      await waitForReset(e);
+      await guard();
+      await once();
     });
     pushedTip = head;
     return head;
+  };
+  // #1320: waits on the cell's clock until the reset `e` names, or RESET_WAIT_CAP_MS from now if that comes first. Each
+  // minute it renews the lease and reports the attempt's progress, so the lease never runs out and the stall check
+  // doesn't fail the attempt. It asks for no token meanwhile. A stop ends the wait at once with StoppedWaiting, and a
+  // lost lease with LeaseLost, so nothing is pushed.
+  const waitForReset = async (e: RateLimitedCall): Promise<void> => {
+    const until = Math.min(e.resetAt.getTime(), d.now().getTime() + RESET_WAIT_CAP_MS);
+    console.error(`cell: a push was refused because GitHub's rate limit was reached; waiting until ${new Date(until).toISOString()} to push the same commit again (#1320)`);
+    const halted = () => {
+      if (fence.signal.aborted) throw fence.signal.reason instanceof Error ? fence.signal.reason : new LeaseLost("the lease was lost");
+      if (abort.signal.aborted) throw new StoppedWaiting("stopped by the control plane while a push waited for GitHub's rate limit to reset");
+    };
+    for (let left = until - d.now().getTime(); left > 0; left = until - d.now().getTime()) {
+      halted();
+      await new Promise<void>((resolve, reject) => {
+        const onHalt = () => { try { halted(); } catch (x) { reject(x); } };
+        fence.signal.addEventListener("abort", onHalt, { once: true });
+        abort.signal.addEventListener("abort", onHalt, { once: true });
+        sleep(Math.min(RENEW_MS, left)).then(resolve, reject).finally(() => {
+          fence.signal.removeEventListener("abort", onHalt);
+          abort.signal.removeEventListener("abort", onHalt);
+        });
+      });
+      halted();
+      const r = await api.lease();
+      restarting = r.restarting === true;
+      mainRed = r.mainRed === true;
+      if (r.stop) throw new StoppedWaiting("stopped by the control plane while a push waited for GitHub's rate limit to reset");
+      if (startedReport && current && current.stageId === startedReport.stageId && current.attempt === startedReport.attempt) await api.stage(startedReport);
+    }
+    halted();
   };
 
   /** Starts the stage's next attempt and returns its number. */
@@ -4060,6 +4106,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (current && current.failure?.timeoutMinutes === undefined) current.failure = { ...current.failure, error: e instanceof Error ? e.message : String(e) };
     if (e instanceof RenewalFailed) throw e;
     if (e instanceof ReportRejected) return refused(e);
+    // #1320: a stop while a push waited for the reset pushes nothing: the attempt ends stopped with what it had.
+    if (e instanceof StoppedWaiting) {
+      if (!current) {
+        await release();
+        return "stopped";
+      }
+      current.message = e.message;
+      await end("stopped");
+      return "stopped";
+    }
     if (e instanceof Stop) return wrapUp();
     // PBI 301: the claim ends at a stage boundary with no attempt open, so there's no work in progress to push. The
     // release sends the item back to Queued until the restart is done, at the stage the run records. That is the next

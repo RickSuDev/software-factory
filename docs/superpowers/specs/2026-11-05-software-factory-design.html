@@ -10196,6 +10196,11 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The scheduler passes the item over until that reset, as it does an item waiting on CI, but never for more than an hour after the report, the longest GitHub takes to reset a limit, since the cell is untrusted and a far-off reset would hold the item for good.
     The attempt's work so far is pushed first, as a stop's is, and the next claim resumes it only when that push went through; otherwise it starts the stage afresh.
     A refused CI read or re-run of failed checks inside the attempt is such a call too, so it never leaves a red CI standing.
+    A stage's push is the exception (#1320): its commit is ready and only the push is missing, so a push still refused for the rate limit after all of the cell's tries waits for the reset and then pushes the same commit again, and the stage's agent isn't run again.
+    It waits an hour at most, even when the refusal names a later reset, a minute at a time: after each minute it renews the run's lease and reports the attempt's progress, so its lease never runs out and the stall check never fails the attempt for the wait.
+    It asks for no GitHub token while it waits.
+    A stop the lease answer brings ends the wait at once with nothing pushed, and the attempt is recorded as stopped; a lease that moved on ends it with nothing pushed too.
+    The cell waits once per push: a push refused for the rate limit again after the reset stops the attempt as above.
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.

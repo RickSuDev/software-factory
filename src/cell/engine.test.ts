@@ -6049,6 +6049,79 @@ describe("a call refused for GitHub's rate limit", () => {
   });
 });
 
+// #1320: a stage's push still refused for GitHub's rate limit waits for the reset and is made again with the same commit.
+describe("a stage's push refused for GitHub's rate limit", () => {
+  const t0 = Date.parse("2026-12-25T14:26:30Z");
+  // A clock that moves only when the cell sleeps, and a push refused until `okFrom` with a refusal naming `reset`.
+  const rig = (o: { reset: string; okFrom?: string; lease?: (at: number) => { stop: boolean } | Error }) => {
+    let t = t0;
+    const pushes: number[] = [];
+    const leases: number[] = [];
+    const h = harness({ nextStage: "green", ctx: { prNumber: null },
+      deps: { now: () => new Date(t), sleep: async (ms) => { t += ms; } },
+      lease: async () => {
+        leases.push(t);
+        const a = o.lease?.(t) ?? { stop: false };
+        if (a instanceof Error) throw a;
+        return a;
+      } });
+    const real = h.deps.git.push;
+    h.deps.git = { ...h.deps.git, push: async (f) => {
+      pushes.push(t);
+      if (o.okFrom === undefined || t < Date.parse(o.okFrom)) throw new RateLimitedCall("POST /github-token", 5, new Date(o.reset));
+      return real(f);
+    } };
+    const greenEnd = () => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status !== "started").at(-1)?.body;
+    const started = () => h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started").length;
+    return { h, pushes, leases, greenEnd, started, now: () => t };
+  };
+
+  test("waits for the reset, renewing its lease and reporting progress each minute, then pushes and the attempt passes", async () => {
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z" });
+    assert.equal(await x.h.run(), "done");
+    assert.deepEqual(x.pushes.slice(0, 2).map((p) => new Date(p).toISOString()), ["2026-12-25T14:26:30.000Z", "2026-12-25T14:40:00.000Z"]);
+    assert.equal(x.greenEnd()?.status, "passed");
+    const during = x.leases.filter((l) => l > t0 && l <= Date.parse("2026-12-25T14:40:00Z"));
+    assert.ok(during.length >= 13, `the lease was renewed ${during.length} times during a 13.5-minute wait`);
+    for (let i = 1; i < during.length; i++) assert.ok(during[i] - during[i - 1] <= 60_000);
+    assert.ok(x.started() >= 14, `the attempt reported progress ${x.started() - 1} times while it waited`);
+  });
+
+  test("waits an hour at most when the refusal names a later reset", async () => {
+    const x = rig({ reset: "2026-12-25T16:26:30Z", okFrom: "2026-12-25T15:00:00Z" });
+    assert.equal(await x.h.run(), "done");
+    assert.deepEqual(x.pushes.slice(0, 2).map((p) => new Date(p).toISOString()), ["2026-12-25T14:26:30.000Z", "2026-12-25T15:26:30.000Z"]);
+  });
+
+  test("a push refused again after the reset stops the attempt, as #1167's does", async () => {
+    const x = rig({ reset: "2026-12-25T14:40:00Z" });
+    assert.equal(await x.h.run(), "stopped");
+    assert.equal(x.greenEnd()?.status, "stopped");
+    assert.equal(x.greenEnd()?.rateLimitedUntil, "2026-12-25T14:40:00.000Z");
+    // The refused push, the one after the reset, and the work in progress #1167 tries to keep: no second wait.
+    assert.equal(x.pushes.length, 3);
+    assert.ok(x.now() < Date.parse("2026-12-25T14:41:00Z"));
+  });
+
+  test("a stop during the wait ends it at once with nothing pushed", async () => {
+    const stopAt = Date.parse("2026-12-25T14:30:00Z");
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z", lease: (at) => ({ stop: at >= stopAt }) });
+    assert.equal(await x.h.run(), "stopped");
+    assert.equal(x.pushes.length, 1);
+    assert.equal(x.greenEnd()?.status, "stopped");
+    assert.ok(x.now() <= stopAt + 60_000, `the wait went on to ${new Date(x.now()).toISOString()}`);
+  });
+
+  test("a lease lost during the wait pushes nothing", async () => {
+    const lostAt = Date.parse("2026-12-25T14:30:00Z");
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z",
+      lease: (at) => (at >= lostAt ? new LeaseLost("POST /lease: the lease generation moved on") : { stop: false }) });
+    assert.equal(await x.h.run(), "stopped");
+    assert.equal(x.pushes.length, 1);
+    assert.notEqual(x.greenEnd()?.status, "passed");
+  });
+});
+
 test("#1166: a review held for 20 minutes by GitHub's rate limit reports the attempt's progress while it waits", async () => {
   const { cellRepoHost } = await import("../adapters/github/repo-host.ts");
   mock.timers.enable({ apis: ["setInterval", "Date"], now: new Date("2026-12-24T14:10:00Z") });

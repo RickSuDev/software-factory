@@ -202,7 +202,7 @@ Feature: The coding model is a setting on the Configuration page beside the effo
       And the control plane asks for a split
       Then the split call names the model "claude-sonnet-5-5"
 
-    @ac-6 @db @regression
+    @ac-6 @db
     Scenario: The readiness judge still names the SOP's triage model after the coding model changes
       Given the coding model is set to "claude-opus-5-6"
       And a new item on the board that the readiness judge checks

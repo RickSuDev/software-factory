@@ -50,7 +50,7 @@ Node 26.13.0 LTS running `.ts` files directly through type stripping,
 TypeScript 7.0.2 for type checks only,
 `pg` 8.23.1,
 `yaml` 2.9.1,
-`@anthropic-ai/claude-agent-sdk` 0.3.318,
+`@anthropic-ai/claude-agent-sdk` 0.3.358,
 `@octokit/app` 16.1.4,
 `@azure/identity` 4.14.1,
 `@azure/arm-appcontainers` 4.0.0,
@@ -6179,7 +6179,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     user or plugin config starts;
   - `disallowedTools: ["*"]`,
     which the SDK reference gives as the way "to deny every tool" ([TypeScript reference](https://code.claude.com/docs/en/agent-sdk/typescript)).
-    The pinned 0.3.318 types don't mention `"*"`,
+    The pinned 0.3.358 types don't mention `"*"`,
     so judge mode sets all three.
     A live judge-mode run on Haiku succeeded,
     and its `init` message listed no tools and no MCP servers.

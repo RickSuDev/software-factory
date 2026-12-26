@@ -148,14 +148,21 @@ Given(/^a stand-in for sh that (answers only once the process the command left r
 });
 
 Given("sh as it is", function () {
-  ctx(this).asItIs = true;
+  const c = ctx(this);
+  assert.equal(c.standIn, undefined, "the scenario already names a stand-in for sh");
+  c.asItIs = true;
 });
 
+/** The stand-in's `/proc` modes read `/proc/<pid>/stat`, so a machine without it can't run them. */
+const procReadable = () => assert.ok(existsSync(`/proc/${process.pid}/stat`), "this machine has no /proc to show a process in");
+
 Given(/^`\/proc` still shows (?:that|the) killed process as running when (?:sh answers|the test asks whether it outlived the SIGTERM|the test asks)$/, function () {
+  procReadable();
   ctx(this).proc = "shown";
 });
 
 Given(/^`\/proc` no longer shows that process when sh answers$/, function () {
+  procReadable();
   ctx(this).proc = "gone";
 });
 

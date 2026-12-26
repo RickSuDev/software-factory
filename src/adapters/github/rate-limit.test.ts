@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { githubFailed } from "./errors.ts";
+import { GitHubRequestCounts } from "./request-counts.ts";
 import { boardKey, GitHubRateLimits, githubOctokit, holdOf, jwtApp, scopeHold, RATE_LIMIT_LINE, RateLimited, rateLimited, SHARED_REFRESH_MS, type HoldStore, type RateLimitHold } from "./rate-limit.ts";
 
 const at = (hhmm: string, s = 0) => new Date(new Date(`2026-12-24T${hhmm}:00Z`).getTime() + s * 1000);
@@ -334,4 +335,19 @@ test("#1168: the JWT-only App refuses to hand out an installation's client, whic
   await assert.rejects(app.getInstallationOctokit(1), /only signs as the App itself/);
   const Kit = (app.octokit as unknown as { constructor: new (o: unknown) => unknown }).constructor;
   assert.throws(() => new Kit({ auth: { appId: "1", privateKey: "x", installationId: 1 } }), /only signs as the App itself/);
+});
+
+test("#1318: a request made with the owner's board token isn't counted in the installation's count line", async () => {
+  const clock = { now: at("14:00") };
+  const logs: string[] = [];
+  const tally = new GitHubRequestCounts({ process: "worker", now: () => clock.now, log: (l) => logs.push(l) });
+  const github = (async () => json({ data: {} }, 200, counts(4000))) as typeof fetch;
+  const limits = new GitHubRateLimits({ now: () => clock.now, log: () => {}, counts: tally });
+  const board = new (githubOctokit({ limits, installation: boardKey("owner"), fetch: github }))({ auth: "test" });
+  await board.request("POST /graphql", { query: "{ viewer { login } }" });
+  const app = new (githubOctokit({ limits, installation: "826", fetch: github }))({ auth: "test" });
+  await app.request("GET /repos/{owner}/{repo}", { owner: "o", repo: "r" });
+  clock.now = at("15:00");
+  tally.tick();
+  assert.deepEqual(logs, ["github requests (worker, hour): GET /repos/{owner}/{repo} 1 used 0 free; the rest 0 used; 0 ETag answers dropped"]);
 });

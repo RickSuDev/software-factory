@@ -382,7 +382,8 @@ export function githubOctokit(opts: {
       }
       const answer = { status: res.status, headers: res.headers, ...(message === undefined ? {} : { message }) };
       const route = routes.getStore();
-      if (limits.counts && route !== undefined && !refusal(answer)) limits.counts.count(route, res.status);
+      // The owner's board token spends the owner's own budget, not the installation's, so its requests aren't counted.
+      if (limits.counts && route !== undefined && !installation.startsWith(BOARD_PREFIX) && !refusal(answer)) limits.counts.count(route, res.status);
       limits.record(installation, answer);
     }
     return res;

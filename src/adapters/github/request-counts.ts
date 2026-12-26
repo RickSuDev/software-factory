@@ -7,8 +7,8 @@
 // refusal, is used. A refusal uses nothing.
 //
 // The counts are kept by clock hour, in UTC. Each process logs a count line:
-// - once each hour ends, for that hour (`tick`, which the process runs on a timer, logs the line of each hour that has
-//   ended since it last ran);
+// - once each hour ends, for that hour (`tick`, which the process runs on a timer, logs the line of the hour under way
+//   when it last ran, once the clock is past that hour; an hour with no tick or count in it logs no line);
 // - once, for the hour so far, when the background reads stop at 10% or less of the budget (the tracker's low hold);
 // - once more, for the hour so far, when GitHub says the limit is reached.
 // After a stop that ended at the reset, the process's first answer after the reset logs a reset line naming how many
@@ -108,7 +108,10 @@ export class GitHubRequestCounts {
     return { start, routes: new Map(), droppedAtStart: this.etag?.dropped() ?? 0 };
   }
 
-  /** Logs the count line of each clock hour that has ended since the last tick. */
+  /**
+   * Once the clock is past the hour being counted, logs that hour's count line and starts counting the current one. It
+   * logs one line however many hours have passed: an hour in which nothing ticked or counted logs none.
+   */
   tick(): void {
     const start = this.hourOf(this.now());
     if (start <= this.hour.start) return;

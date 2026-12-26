@@ -784,6 +784,21 @@ A task that touches one of them follows this section and does not restate it.
    Each issue and comment carries a hidden `flakyMarker` for each check run and test, by the first run's URL or else the check on the commit,
    so a check run found in any flaky issue naming the test, open or closed, or in one of its comments, files nothing again.
    The worker prints `FLAKY_RERUN_LINE` as it starts, from `src/worker/start-lines/1065.ts`, as #1065's live evidence.
+   Since #1137 the re-runs the worker asks for itself file flaky tests too: on the head of an In review PR (PBI 233) and on a merge check (#1073).
+   When it records such a re-run in `ci_rerun`, the ledger's `claim` stores each re-run check's `firstRuns` in its `first_runs` column,
+   which a cell's `POST /rerun-checks` leaves null, since the cell files its own.
+   `fileWorkerReruns` in `src/watcher/flaky-reruns.ts` reads the rows for a commit in the repo with first runs and no `flaky_filed_at`.
+   Once every re-run check has finished, it sets `flaky_filed_at` and runs `fileFlaky` on the checks that passed, under the route's lock, in the item's repo.
+   A first run whose log named no test files nothing and logs one line naming the check and the commit,
+   a check that failed again files nothing, and a filing GitHub refuses is logged and not tried again.
+   Once `RERUN_DEADLINE_MS` has passed, a check still showing its old failed run counts as finished and not passed, so the others are filed.
+   GitHub failing rolls `flaky_filed_at` back and sets `flaky_failed_at`.
+   It's logged, and never stops the merge or the send-back.
+   Each poll tries such a filing again for 24 hours from its first failure (`retryFailedFilings`), whatever state the item is in by then.
+   The poller runs it on an In review PR's head after `headCiFailure`, whether or not the item goes back,
+   `mergeCheck` runs it through `onPass` on the merged commit before the PR merges, and a `checks_completed` delivery runs it on the delivered commit.
+   The worker and the API pass `githubFlakyTracker` as `flakyTracker` to the poller and the webhook handler.
+   The worker prints `WORKER_FLAKY_RERUN_LINE` as it starts, from `src/worker/start-lines/1137.ts`, as #1137's live evidence.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.

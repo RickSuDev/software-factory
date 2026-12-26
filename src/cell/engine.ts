@@ -3721,7 +3721,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const head = await git.head();
       // PBI 838: the PR's title and body as they are now, read afresh each round so a person's edit reaches the brief.
       // A read that fails after the client's retries fails the attempt here, before the reviewer is called.
-      const prText = api.prText ? prTextBrief(pr.number, await readPrText(api.prText, pr.number)) : "";
+      const prText = prTextBrief(pr.number, await readPrText(api.prText, pr.number));
       let r = await say("pr-review", brief(await promptOf("pr-review"), reviewItem(),
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         prText, await prSuiteNote(head),

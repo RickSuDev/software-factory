@@ -15,7 +15,7 @@ export class PrTextUnread extends Error {
  * claim as a lost lease, and a read GitHub's rate limit still refused on the last try goes through as it is, so the
  * attempt stops and spends no retry (#1167). Any other failure is a PrTextUnread naming the read.
  */
-export async function readPrText(prText: NonNullable<CellApi["prText"]>, prNumber: number): Promise<PrText> {
+export async function readPrText(prText: CellApi["prText"], prNumber: number): Promise<PrText> {
   try {
     return await prText(prNumber);
   } catch (e) {

@@ -1149,7 +1149,6 @@ const routes: Record<string, Route> = {
     const pr = prTextNumber(query);
     if (run.pr_number === null) throw new BadRequest("the run has no PR");
     if (pr !== run.pr_number) throw new BadRequest(`PR ${pr} isn't this run's PR`);
-    if (!deps.repoHost.prText) throw new BadRequest("the repo host can't read a PR's title and body");
     const { title, body } = await deps.repoHost.prText(repoOf(run), pr);
     return { title, body };
   },

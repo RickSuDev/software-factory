@@ -136,6 +136,7 @@ function harness(o: { nextStage?: string; signedOff?: boolean; script?: Script; 
       pr: async (b) => rec("/pr", b),
       checks: async (sha) => (rec("/checks", { sha }), { status: "success", failedChecks: [] }),
       release: async () => void rec("/release"),
+      prText: async () => ({ title: "Item 482", body: "Refs #482" }),
       upload: async (b) => {
         rec("/upload-url", { kind: b.kind, stageId: b.stageId, attempt: b.attempt });
         if (o.failUpload) throw new Error(`upload ${b.kind} ${b.stageId}-${b.attempt}: 503`); // as the blob PUT failing does

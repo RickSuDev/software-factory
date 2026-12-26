@@ -159,20 +159,20 @@ test("prText reads the run's own PR's title and body from GET /pr-text, word for
     return json(200, { title: "Fix `x` — naïve", body: "" });
   }) as typeof globalThis.fetch;
   const api = httpCellApi(cfg, { fetch, sleep: async () => {}, log: () => {} });
-  assert.deepEqual(await api.prText!(57), { title: "Fix `x` — naïve", body: "" });
+  assert.deepEqual(await api.prText(57), { title: "Fix `x` — naïve", body: "" });
   assert.deepEqual(urls, ["http://cell-api.test/internal/cells/r1/pr-text?pr=57"]);
 });
 
 test("prText is tried again after a 5xx, and a 4xx turns it down at once (PBI 838)", async () => {
   const s = scripted([503, 400]);
-  await assert.rejects(s.api.prText!(57), (e: unknown) => e instanceof Rejected && e.route === "GET /pr-text" && e.status === 400);
+  await assert.rejects(s.api.prText(57), (e: unknown) => e instanceof Rejected && e.route === "GET /pr-text" && e.status === 400);
   assert.equal(s.tries.length, 2);
   assert.equal(s.slept.length, 1);
 });
 
 test("prText turns down an answer that holds no title and body (PBI 838)", async () => {
   const s = scripted([200]);
-  await assert.rejects(s.api.prText!(57), /no title and body/);
+  await assert.rejects(s.api.prText(57), /no title and body/);
 });
 
 test("#1167: the cell API's 503 for GitHub's rate limit on every try ends with RateLimitedCall naming the reset", async () => {

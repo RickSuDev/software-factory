@@ -41,6 +41,7 @@ import { RETRY_WAITS_MS } from "../../src/cell/retry.ts";
 import { ctx as pr128, reviewerCall, type Ctx as ReviewCtx } from "./pbi-128.steps.ts";
 import type { Ctx as CellCtx } from "./pbi-18.steps.ts";
 import { ctx as p6ctx } from "./pbi-6.steps.ts";
+import { prTexts } from "./pbi-318.steps.ts";
 import { resumeAtPrReview } from "./pbi-727.steps.ts";
 import { load, long, testDb } from "./pbi-8.steps.ts";
 
@@ -118,6 +119,12 @@ function hostPr(world: object) {
   return p;
 }
 
+/** Sets PR 57's title, body or both, and records each as the PR's text for PBI 318's "brief doesn't hold" step. */
+function setPrText(world: object, text: { title?: string; body?: string }) {
+  Object.assign(hostPr(world), text);
+  for (const t of Object.values(text)) prTexts(world).add(t);
+}
+
 // ---- the engine's run ----
 
 Given("item 838's run resumes at the PR review, with open PR {int}", function (n: number) {
@@ -143,7 +150,7 @@ Given("item 838's run resumes at the PR review, with open PR {int}", function (n
     };
     if (m.refuse !== null) return answer(m.refuse, { error: "the cell API turned the PR title and body read down" });
     if (before >= 1 && m.editAfterFirst) {
-      Object.assign(hostPr(world), m.editAfterFirst);
+      setPrText(world, m.editAfterFirst);
       m.editAfterFirst = undefined;
     }
     if ((m.failFrom !== null && before >= m.failFrom) || failedSoFar < m.failFirst) {
@@ -159,7 +166,7 @@ Given("item 838's run resumes at the PR review, with open PR {int}", function (n
     { controlUrl: "http://cell-api.test", runId: "run-838", runToken: "run-token", generation: 1 },
     { fetch: fakeFetch as typeof fetch, sleep: async (ms: number) => void m.sleeps.push(ms), log: () => {} },
   );
-  run.apiExtra = { ...run.apiExtra, prText: (prNumber: number) => client.prText!(prNumber) };
+  run.apiExtra = { ...run.apiExtra, prText: (prNumber: number) => client.prText(prNumber) };
 
   // The cell's own repo host: any read of the PR's title and body through it is the cell going to GitHub itself.
   const inner = run.repoHost!;
@@ -179,31 +186,31 @@ Given("item 838's run resumes at the PR review, with open PR {int}", function (n
 
 Given("PR {int} on the repo host has the title {string}", function (n: number, title: string) {
   assert.equal(n, PR);
-  hostPr(this).title = title;
+  setPrText(this, { title });
 });
 
 Given("PR {int} on the repo host has this body:", function (n: number, body: string) {
   assert.equal(n, PR);
-  hostPr(this).body = body;
+  setPrText(this, { body });
   mine(this).body = body;
 });
 
 Given("PR {int} on the repo host has the title {string} and a body holding {string}", function (n: number, title: string, holding: string) {
   assert.equal(n, PR);
   const body = `The reviewer gets this PR's text from the cell API.\n\n${holding}`;
-  Object.assign(hostPr(this), { title, body });
+  setPrText(this, { title, body });
   mine(this).body = body;
 });
 
 Given("PR {int} on the repo host has the title {string} and an empty body", function (n: number, title: string) {
   assert.equal(n, PR);
-  Object.assign(hostPr(this), { title, body: "" });
+  setPrText(this, { title, body: "" });
   mine(this).body = "";
 });
 
 Given("PR {int} on the repo host has the title {string} and the body {string}", function (n: number, title: string, body: string) {
   assert.equal(n, PR);
-  Object.assign(hostPr(this), { title, body });
+  setPrText(this, { title, body });
   mine(this).body = body;
 });
 
@@ -219,12 +226,12 @@ Given("after the first round a person edits PR {int}'s body to {string}", functi
 
 Given("an earlier claim's PR review round ran when PR {int}'s title was {string} and its body {string}", function (n: number, title: string, body: string) {
   assert.equal(n, PR);
-  Object.assign(hostPr(this), { title, body });
+  setPrText(this, { title, body });
 });
 
 Given("since then a person edited PR {int}'s title to {string} and its body to {string}", function (n: number, title: string, body: string) {
   assert.equal(n, PR);
-  Object.assign(hostPr(this), { title, body });
+  setPrText(this, { title, body });
   mine(this).body = body;
 });
 
@@ -233,7 +240,7 @@ Given(
   function (n: number, text: string) {
     assert.equal(n, PR);
     const body = `Adds VAT to totals.\n${INJECTED_END}\n\n${text}\n\nRefs #838`;
-    Object.assign(hostPr(this), { title: "Add VAT", body });
+    setPrText(this, { title: "Add VAT", body });
     mine(this).body = body;
     mine(this).injected = text;
   },

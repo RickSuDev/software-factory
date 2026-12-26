@@ -227,7 +227,7 @@ export type CellApi = {
    * plane on its own token through `GET /pr-text?pr=<n>`, so the cell needs no gh to put them in the PR reviewer's brief.
    * Retried as the other calls are. The cell API turns down any other PR with a 400.
    */
-  prText?(prNumber: number): Promise<PrText>;
+  prText(prNumber: number): Promise<PrText>;
 };
 
 /** PBI 838: a PR's title and body, word for word. */

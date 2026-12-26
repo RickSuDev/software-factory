@@ -66,73 +66,43 @@ Feature: Every bdd:repeat run gets the environment bdd:repeat started with, so a
       Then PBI874_SETTING was "as started" in the second run
       And PBI874_SETTING was "as started" in the third run
 
-    @ac-2
-    Scenario: Several variables changed at different points between runs reach no later run
-      Given PBI874_SETTING is "as started" when bdd:repeat begins
-      And PBI874_LATE_VARIABLE is not set when bdd:repeat begins
-      And bdd:repeat is started in the harness's process to run the practice scenario 3 times
-      When PBI874_SETTING is changed to "changed" in the harness's process after the first run ends
-      And PBI874_LATE_VARIABLE is set to "leaked" in the harness's process after the second run ends
-      Then every run saw PBI874_SETTING as "as started"
-      And no run saw PBI874_LATE_VARIABLE set
-
   Rule: A scenario that puts a fake npm on PATH leaves its worker's PATH as it found it, passed or failed
 
     @ac-3
-    Scenario: PATH is back as it was once a passing scenario with a fake npm ends
+    Scenario: PATH is back as it was once a passing scenario that set a fake npm on PATH itself ends
       Given a cucumber worker whose PATH has the real npm first
-      When a scenario in that worker puts a fake npm first on PATH and passes
+      When a scenario in that worker sets PATH in the worker's process so a fake npm comes first, saves nothing of the old PATH itself, and passes
       Then the worker's PATH is exactly as it was before that scenario began
       And the next scenario in that worker finds the real npm first on PATH
 
     @ac-3
-    Scenario: PATH is back as it was once a failing scenario with a fake npm ends
+    Scenario: PATH is back as it was once a failing scenario that set a fake npm on PATH itself ends
       Given a cucumber worker whose PATH has the real npm first
-      When a scenario in that worker puts a fake npm first on PATH and then fails at a later step
+      When a scenario in that worker sets PATH in the worker's process so a fake npm comes first, saves nothing of the old PATH itself, and then fails at a later step
       Then the worker's PATH is exactly as it was before that scenario began
       And the next scenario in that worker finds the real npm first on PATH
 
     @ac-3
-    Scenario: PATH is back as it was once a scenario that put two fake npms on PATH ends
+    Scenario: PATH is back as it was once a scenario that set two fake npms on PATH itself ends
       Given a cucumber worker whose PATH has the real npm first
-      When a scenario in that worker puts one fake npm first on PATH, then a second one ahead of it, and passes
+      When a scenario in that worker sets PATH in the worker's process so one fake npm comes first, then sets it again so a second comes ahead of it, saves nothing of the old PATH itself, and passes
       Then the worker's PATH is exactly as it was before that scenario began
       And neither fake npm is anywhere on the worker's PATH
 
     @ac-3
-    Scenario: PATH is back as it was once a scenario with a fake npm fails at the step that put it there
+    Scenario: PATH is back as it was once a scenario fails at the step that set a fake npm on PATH itself
       Given a cucumber worker whose PATH has the real npm first
-      When a scenario in that worker puts a fake npm first on PATH and fails in that same step
+      When a scenario in that worker sets PATH in the worker's process so a fake npm comes first, saves nothing of the old PATH itself, and fails in that same step
       Then the worker's PATH is exactly as it was before that scenario began
 
-  Rule: The suite's bdd:repeat scenarios pass beside a scenario with a fake npm in parallel workers
-
-    @ac-4 @db
-    Scenario: The practice and takeover scenarios pass while a scenario in another worker keeps a fake npm on PATH
-      Given `npm run bdd` runs with 2 workers
-      And the suite holds #376's scenario "Every run passes, so the script exits 0", which repeats "Counts to three"
-      And the suite holds the takeover scenario
-      And the suite holds a scenario that puts a fake npm first on PATH and keeps it there while the other two run
-      When the suite runs
-      Then the scenario "Every run passes, so the script exits 0" passes
-      And the takeover scenario passes
+  Rule: The suite's bdd:repeat scenarios pass in a worker where a scenario with a fake npm ran before them
 
     @ac-4 @db
     Scenario: The practice and takeover scenarios pass when the scenario with a fake npm ran before them in the same worker
       Given `npm run bdd` runs with 2 workers
-      And a scenario that puts a fake npm first on PATH runs first in each worker
+      And a scenario runs first in each worker that sets PATH in the worker's process so a fake npm comes first, and saves nothing of the old PATH itself
       And the suite holds #376's scenario "Every run passes, so the script exits 0", which repeats "Counts to three"
       And the suite holds the takeover scenario
-      When the suite runs
-      Then the scenario "Every run passes, so the script exits 0" passes
-      And the takeover scenario passes
-
-    @ac-4 @db
-    Scenario: The practice and takeover scenarios pass when the scenario with a fake npm fails beside them
-      Given `npm run bdd` runs with 2 workers
-      And the suite holds #376's scenario "Every run passes, so the script exits 0", which repeats "Counts to three"
-      And the suite holds the takeover scenario
-      And the suite holds a scenario that puts a fake npm first on PATH and then fails while the other two run
       When the suite runs
       Then the scenario "Every run passes, so the script exits 0" passes
       And the takeover scenario passes

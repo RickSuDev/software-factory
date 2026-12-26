@@ -5690,7 +5690,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     When the message says outright that the scenarios fail,
     a sentence that names what refused a read, such as "the hook denies reading the output file", is about the product,
     unless it names "me", "my", "us" or "our", says the agent's own Read or Bash tool was refused, or names the run's results, output, report or logs as the run's.
-    So "The Read tool was denied on the output file. All three scenarios fail on their Then." still goes to Needs input.
+    So a message that says "the Read tool was denied on the output file" still goes to Needs input,
+    even when it also says "all three scenarios fail on their Then".
   - `greenGate(results): { ok: boolean; findings: string[] }`,
     which is ok only when every scenario in the suite is green.
   - `traceability(results, criteriaCount: number, pbiTag: string): string[]`,

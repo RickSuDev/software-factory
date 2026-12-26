@@ -89,7 +89,8 @@ type Kind =
   | "pbi1317-filler"
   | "pbi1317-keeps-512"
   // And the case where nothing is held back: a scenario that takes 450 MiB in its worker just after the nested-run
-  // scenario "pbi1317-keeps-nothing" starts, and one that only waits 1.5 seconds, so that scenario starts after it.
+  // scenario "pbi1317-keeps-nothing" starts, and one that waits in the other worker until the taker has started, so that
+  // scenario starts after it, in the other worker.
   | "pbi1317-takes-450"
   | "pbi1317-waits"
   | "pbi1317-keeps-nothing";
@@ -426,26 +427,43 @@ Given("the PBI 1317 practice scenario hears {string}'s worker's new size", { tim
 });
 
 // The case where no report is held back: the other worker takes 450 MiB as soon as the nested-run scenario has started,
-// well before its next report a second later, and holds it while that scenario runs.
-Given("the PBI 1317 practice scenario takes 450 MiB into its worker's own memory once {string} has started, until it is done", { timeout: 3 * WAIT_MS }, async function (first) {
+// well before its next periodic report, and holds it until the harness has recorded that scenario's finish. Every wait
+// here ends on an event, so a slow machine only makes the run longer.
+Given("the PBI 1317 practice scenario takes 450 MiB into its worker's own memory once {string} has started, until it has finished", { timeout: 3 * WAIT_MS }, async function (first) {
+  writeFileSync(join(dir, slug(this.pbi661practice) + ".thread"), JSON.stringify({ thread: threadId }));
   await waitFor(slug(first) + ".started", JSON.stringify(first) + " to start", 20);
+  // The harness's ask was posted before the start file was written, so it is already queued for this thread. Two turns
+  // of the event loop let the harness's listener here answer it before the memory is taken.
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
   let held = Buffer.alloc(450 * MIB, 1);
-  await waitFor(slug(first) + ".done", JSON.stringify(first) + " to be done", 20);
+  await finished(first);
   if (held.length !== 450 * MIB) throw new Error("the practice scenario lost what it held");
   held = null;
 });
 
-Given("the PBI 1317 practice scenario waits {int} ms", async function (ms) {
-  await sleep(ms);
+Given("the PBI 1317 practice scenario waits until {string} has started", { timeout: 2 * WAIT_MS }, async function (taker) {
+  await waitFor(slug(taker) + ".thread", JSON.stringify(taker) + " to start");
 });
 
-Given("the PBI 1317 practice scenario runs a nested run for 4 seconds and keeps nothing", { timeout: 120000 }, async function () {
+// The nested run lasts until this scenario has heard the taker's worker's size with its 450 MiB in it, twice, so the
+// harness's listener in this thread has heard it too before the scenario ends.
+Given("the PBI 1317 practice scenario runs a nested run until {string}'s worker has told its 450 MiB, and keeps nothing", { timeout: 2 * WAIT_MS }, async function (taker) {
   const me = slug(this.pbi661practice);
+  const end = join(dir, me + ".end");
+  const { thread } = JSON.parse(readFileSync(join(dir, slug(taker) + ".thread"), "utf8"));
+  const heard = hear((d) => d.thread === thread && d.bytes >= 450 * MIB, "the new size of the worker running " + JSON.stringify(taker));
   writeFileSync(join(dir, me + ".started"), "");
-  const r = await runNested({ command: process.execPath, args: ["-e", "setTimeout(() => {}, 4000)"] });
+  const program = "const { existsSync } = require('node:fs'); const end = Date.now() + " + WAIT_MS + "; " +
+    "const t = setInterval(() => { if (existsSync(process.argv[1])) { clearInterval(t); process.exit(0); } if (Date.now() > end) process.exit(4); }, 50);";
+  const run = runNested({ command: process.execPath, args: ["-e", program, end] });
+  try {
+    await heard;
+  } finally {
+    writeFileSync(end, "");
+  }
+  const r = await run;
   if (r.code !== 0 || r.signal) throw new Error("the practice nested run ended with code " + r.code + " and signal " + r.signal);
-  // Done only after the harness's After hook has measured this scenario, so the other worker still holds its 450 MiB.
-  setTimeout(() => writeFileSync(join(dir, me + ".done"), ""), 1500);
 });
 `;
 
@@ -512,15 +530,19 @@ function practiceText(p: Practice, all: Practice[]): string {
     }
     case "pbi1317-takes-450": {
       const first = all.find((q) => q.kind === "pbi1317-keeps-nothing");
-      steps.push(`Given the PBI 1317 practice scenario takes 450 MiB into its worker's own memory once "${first?.name ?? p.name}" has started, until it is done`);
+      steps.push(`Given the PBI 1317 practice scenario takes 450 MiB into its worker's own memory once "${first?.name ?? p.name}" has started, until it has finished`);
       break;
     }
-    case "pbi1317-waits":
-      steps.push("Given the PBI 1317 practice scenario waits 1500 ms");
+    case "pbi1317-waits": {
+      const taker = all.find((q) => q.kind === "pbi1317-takes-450");
+      steps.push(`Given the PBI 1317 practice scenario waits until "${taker?.name ?? p.name}" has started`);
       break;
-    case "pbi1317-keeps-nothing":
-      steps.push("Given the PBI 1317 practice scenario runs a nested run for 4 seconds and keeps nothing");
+    }
+    case "pbi1317-keeps-nothing": {
+      const taker = all.find((q) => q.kind === "pbi1317-takes-450");
+      steps.push(`Given the PBI 1317 practice scenario runs a nested run until "${taker?.name ?? p.name}"'s worker has told its 450 MiB, and keeps nothing`);
       break;
+    }
     case "holds-256-together": {
       const other = all.find((q) => q.kind === "holds-256-together" && q.name !== p.name);
       steps.push(`Given the PBI 661 practice scenario holds 256 MiB until "${other?.name ?? p.name}" has started too`);

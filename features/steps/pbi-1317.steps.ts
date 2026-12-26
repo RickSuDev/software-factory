@@ -16,7 +16,9 @@
 //
 // A third case holds nothing back: the other worker takes 450 MiB just after a nested-run scenario that keeps nothing has
 // started, before that worker's next periodic size report. The harness asks every thread for its size as a scenario
-// starts, so that 450 MiB counts as the other worker's growth and the scenario passes.
+// starts, so that 450 MiB counts as the other worker's growth and the scenario passes. Each wait in it ends on an event:
+// the nested run lasts until the other worker has told its size with the 450 MiB in it, and that worker holds the
+// 450 MiB until the harness has recorded the first scenario's finish.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import * as harness from "../../src/bdd/memory.ts";
@@ -79,11 +81,11 @@ Given("the harness hears that worker's new size only after the first scenario st
 });
 
 // The case where nothing is held back: the other worker takes 450 MiB just after the nested-run scenario starts. The
-// practice scenarios run in this order: the one that takes the 450 MiB, which waits in one worker; one that waits 1.5
-// seconds in the other worker; then the nested-run scenario, in that worker once it's free.
-Given("a practice scenario that starts a nested run for 4 seconds and keeps nothing in the test process", function () {
+// practice scenarios run in this order: the one that takes the 450 MiB, which waits in one worker; one that waits in the
+// other worker until the taker has started; then the nested-run scenario, in that worker once it's free.
+Given("a practice scenario that keeps nothing in the test process, and whose nested run ends only once the other worker holds its 450 MiB and has told its size again", function () {
   const c = ctx(this);
-  c.practices.push({ kind: "pbi1317-keeps-nothing", name: "Starts a nested run for 4 seconds and keeps nothing in the test process" });
+  c.practices.push({ kind: "pbi1317-keeps-nothing", name: "Runs a nested run until the other worker has told its 450 MiB, and keeps nothing in the test process" });
   // Held to the threshold as a cell holds it, on GitHub Actions too, as #661's 512 MiB scenario is.
   c.env[MEMORY_BUDGET_ENV] ??= String(harness.MEMORY_BUDGET_BYTES / MIB);
 });
@@ -94,7 +96,7 @@ Given("a second practice scenario running in the other worker at the same time, 
   const first = c.practices.find((p) => p.kind === "pbi1317-keeps-nothing");
   assert.ok(first, "no practice scenario that starts a nested run and keeps nothing was set up");
   const taker: Practice = { kind: "pbi1317-takes-450", name: "Takes 450 MiB into its worker's own memory just after the first practice scenario starts" };
-  const waiter: Practice = { kind: "pbi1317-waits", name: "Waits 1.5 seconds before the first practice scenario starts" };
+  const waiter: Practice = { kind: "pbi1317-waits", name: "Waits until the second practice scenario has started" };
   c.practices = [taker, waiter, ...c.practices.filter((p) => p !== first), first];
   c.target = first.name;
 });

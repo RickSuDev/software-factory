@@ -198,6 +198,7 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       return {
         merged: Boolean(pr.merged), mergeSha: pr.merged ? pr.merge_commit_sha : null, open: pr.state === "open",
         mergeable: pr.mergeable ?? null, headSha: pr.head?.sha ?? null, lastChangesRequestedAt: cause?.submittedAt ?? null, lastChangesRequested: cause,
+        body: typeof pr.body === "string" ? pr.body : null,
       };
     },
 

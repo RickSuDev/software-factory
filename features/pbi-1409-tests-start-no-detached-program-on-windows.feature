@@ -1,16 +1,20 @@
 @pbi-1409
 Feature: Tests that start a detached program open no console windows on Windows, and leave no process running there
-  A step file can start a program with `detached: true`, so that on Linux one signal stops the program and everything
+  A file can start a program with `detached: true`, so that on Linux one signal stops the program and everything
   it started. On Windows the same setting gives the program a console window of its own, and that signal doesn't
   reach it, so the program is left running.
-  With this item, a unit test reads the step files and fails on each program started detached whatever the platform.
+  With this item, a unit test reads every `.ts`, `.mjs` and `.js` file under `src/` and `features/`, not only the step
+  files, and fails on each program started detached whatever the platform. That covers a start inside the text of a
+  program that a test writes and runs.
   It names the file and the line that holds `detached: true`. Two ways of starting a program pass: detached on every
-  platform but Windows, and `detached: true` with a comment on the same line that says why.
+  platform but Windows, and `detached: true` with a comment on the same line that says why. A start meant for Windows
+  alone passes the second way.
   `sh()` in the cell's engine still stops a command and every process it started on Linux.
   A step file is a file under `features/steps/`. "The detached-start unit test" is the unit test this item adds.
-  The scenarios with a scratch repo run that test's check over the scratch repo's step files, and over nothing else.
+  The scenarios with a scratch repo run that test's check over the scratch repo's files under `src/` and `features/`,
+  and over nothing else.
 
-  Rule: A step file that starts a program detached whatever the platform fails the unit test, which names the file and the line
+  Rule: A file under `src/` or `features/` that starts a program detached whatever the platform fails the unit test, which names the file and the line
 
     @ac-1
     Scenario: A step file that starts a program with `detached: true` fails, and the failure names its file and line
@@ -80,7 +84,52 @@ Feature: Tests that start a detached program open no console windows on Windows,
         | features/steps/second.steps.ts | 3    |
 
     @ac-1
-    Scenario: This repo's own step files pass
+    Scenario: A file under `src/` that starts a program with `detached: true` fails
+      Given a scratch repo whose file "src/server/start.ts" reads:
+        """
+        import { spawn } from "node:child_process";
+
+        export const start = () => spawn("node", ["server.js"], { detached: true, stdio: "ignore" });
+        """
+      When the detached-start unit test runs over the scratch repo
+      Then the detached-start unit test fails
+      And its failure names only these places:
+        | file                | line |
+        | src/server/start.ts | 3    |
+
+    @ac-1
+    Scenario: A `.mjs` file under `features/fixtures/` that starts a program with `detached: true` fails
+      Given a scratch repo whose file "features/fixtures/server/holder.mjs" reads:
+        """
+        import { spawn } from "node:child_process";
+
+        const child = spawn("sleep", ["600"], { detached: true, stdio: "ignore" });
+        """
+      When the detached-start unit test runs over the scratch repo
+      Then the detached-start unit test fails
+      And its failure names only these places:
+        | file                                | line |
+        | features/fixtures/server/holder.mjs | 3    |
+
+    @ac-1
+    Scenario: A test file fails when the start is inside the text of a program it writes, and the line is the test file's own
+      Given a scratch repo whose file "src/server/start.test.ts" reads:
+        """
+        import { writeFileSync } from "node:fs";
+
+        writeFileSync("program.mjs", `
+        import { spawn } from "node:child_process";
+        spawn("sleep", ["600"], { detached: true, stdio: "ignore" }).unref();
+        `);
+        """
+      When the detached-start unit test runs over the scratch repo
+      Then the detached-start unit test fails
+      And its failure names only these places:
+        | file                     | line |
+        | src/server/start.test.ts | 5    |
+
+    @ac-1
+    Scenario: This repo's own files under `src/` and `features/` pass
       When the detached-start unit test runs over this repo
       Then the detached-start unit test passes
 

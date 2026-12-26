@@ -403,7 +403,7 @@ test("#1318: a fault in the counting fails no request", async () => {
   const error = console.error;
   console.error = () => {};
   try {
-    await kit.request("POST /repos/{owner}/{repo}/pulls", { owner: "o", repo: "r" });
+    await kit.request("POST /repos/{owner}/{repo}/pulls", { owner: "o", repo: "r", head: "h", base: "main" });
   } finally {
     console.error = error;
   }

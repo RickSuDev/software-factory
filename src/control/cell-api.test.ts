@@ -828,6 +828,24 @@ describe("cell API", dbTest, () => {
     }
   });
 
+  // #1040: a stage whose CI run a person cancelled ends its claim through ci_pending, with when the run was cancelled.
+  test("a stopped attempt on a run a person cancelled records when it was cancelled on its ci_pending transition, and a bad time is turned down", async () => {
+    const cell = await claimed("open-pr");
+    const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    for (const cancelledAt of ["not a time", 5, null]) {
+      const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-11-06T09:55:00.000Z", cancelledAt } });
+      assert.equal(r.status, 400, JSON.stringify(cancelledAt));
+    }
+    const since = "2026-11-06T09:55:00.000Z";
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since, cancelledAt: "2026-11-06T09:50:00.000Z" }, message: "CI on c0ffee1 was cancelled" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    assert.equal((await runRow(cell.runId)).next_stage, "open-pr");
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'ci_pending'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => [r.payload.sha, r.payload.since, r.payload.cancelledAt]), [["c0ffee1", since, "2026-11-06T09:50:00.000Z"]]);
+  });
+
   test("a ciPending that names no commit or no time is turned down", async () => {
     const cell = await claimed("open-pr");
     const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);

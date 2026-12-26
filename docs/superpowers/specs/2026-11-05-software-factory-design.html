@@ -2839,11 +2839,23 @@ stateDiagram-v2
 
       as when a person cancelled the run,
 
-      the cell waits as it does for pending CI,
+      the cell ends its claim as it does for pending CI, without waiting in it (#1040).
 
-      for a re-run or a push,
+      The attempt counts against no retries,
 
-      and after a fixed hour, whatever the repo's <code>ci_pending_minutes</code>, asks a person instead.
+      the item goes back to Queued at the same stage through <code>ci_pending</code>, which records when the run was cancelled,
+
+      and the scheduler doesn't claim it again until CI on the commit is re-run and finishes,
+
+      a newer commit is pushed to the item's branch,
+
+      or a fixed hour has passed, whatever the repo's <code>ci_pending_minutes</code>.
+
+      The hour counts from the earlier of when the stage began waiting on the commit and when the run was cancelled.
+
+      The next claim reads CI on the same commit, so a re-run that passed goes on as after any pass,
+
+      and once the hour has passed the cell asks a person the cancelled-run question on its first read of CI.
 
       A pass on the re-run counts as green,
 
@@ -3091,6 +3103,10 @@ stateDiagram-v2
       The scheduler passes the item over while CI on that commit is still running,
 
       and claims it in its own place in the claim order once that run finishes.
+
+      An item that went back on a run a person cancelled is passed over while that run stays cancelled and the branch still points at the commit,
+
+      for the hour from the earlier of when the stage began waiting and when the run was cancelled (#1040).
 
       It reads CI for every item waiting on it at once, once per commit however many items wait on it,
 

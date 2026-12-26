@@ -814,8 +814,14 @@ A task that touches one of them follows this section and does not restate it.
    which ends the claim and sends the item back to Queued at the same stage.
    It goes to no Green pass and counts against no retry.
    When the branch still points at the commit,
-   the cell waits as for `pending`,
-   and at the cap it's `blocked` with a question that says the run was cancelled and nothing was pushed after it.
+   as when a person cancelled the run,
+   the attempt is reported `stopped` with `ciPending`, as for `pending`, and the claim ends without waiting in it (#1040).
+   `ciPending.cancelledAt` is the latest `completedAt` of a check `GET ci-checks` names as cancelled,
+   or the time CI was read when none says.
+   The hour such a run waits is `PENDING_CI_CAP_MS`, whatever the repo's `ci_pending_minutes`,
+   counted from the earlier of the wait's `since` and `cancelledAt`.
+   Once it has passed, the first read of CI is `blocked` with a question that says the run was cancelled and nothing was pushed after it.
+   Under `holdClaimOnPendingCi` the cell still waits in its claim until then.
    A `dod.md` line whose named check was only cancelled on the commit gets no verdict from it and falls back to its command or the judge,
    with a note saying the check was cancelled.
    A `dod.md` line that names a CI check reads the checks by name through `GET /internal/cells/:runId/ci-checks?sha=<sha>` in the same way (PBI 229).
@@ -6541,6 +6547,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and keeps an earlier `since` as given,
     since a wait carried over from an earlier claim began before this attempt.
     It turns down a report's `capMinutes` that isn't a whole number above zero with a 400, and keeps none (PBI 853).
+    A report whose stage ended its claim on a run a person cancelled, while the branch still pointed at the commit,
+    carries `ciPending.cancelledAt`, when the run was cancelled, the latest `completedAt` of a check `/ci-checks` names as cancelled,
+    or the time CI was read when none says.
+    `ciPendingOf` turns down one that isn't an ISO time with a 400, takes one later than `now` as `now`,
+    and the ci_pending transition records it as `cancelledAt` (#1040).
     It keeps at most 100 `fixed` threads and 100 `seen` ones,
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,
@@ -6569,6 +6580,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose transition's `rerun.old` names a check that still shows that old run,
     by the same URL and no later finish, when `checksOnSha` answers `failure` with no check `pending`,
     since the claim that re-ran the failed checks counts that as the re-run still running (#974).
+    It skips one whose transition records `cancelledAt` while `checksOnSha` answers `cancelled`
+    and `commitsAfter` on the run's branch names no commit after the waited one,
+    for `PENDING_CI_CAP_MS` from the earlier of `since` and `cancelledAt`, whatever the cap (`cancelledWaitEnds`).
+    A re-run still running holds it as pending CI does, and one that finished, a newer commit on the branch,
+    or a branch read that fails frees it (#1040).
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.

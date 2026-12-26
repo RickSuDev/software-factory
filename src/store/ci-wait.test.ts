@@ -137,3 +137,48 @@ describe("capsOf and withinCap", () => {
     assert.deepEqual(withinCap(waits, caps, NOW).map((w) => w.itemId), ["A"], "main's lower cap frees none before the cell's");
   });
 });
+
+describe("a wait on a run a person cancelled (#1040)", () => {
+  const branch = "factory/pbi-482-r1";
+  const cancelledWait = (itemId: string, sha: string, since: Date, cancelledAt: Date): CiWait => ({ ...wait(itemId, sha, since), cancelledAt, branch });
+  const withBranch = (host: ReturnType<typeof fakeHost>, after: Record<string, string[] | Error>) => ({
+    ...host,
+    async commitsAfter(repo: string, b: string, sha: string) {
+      const v = after[`${repo}:${b}@${sha}`] ?? [];
+      if (v instanceof Error) throw v;
+      return v;
+    },
+  });
+
+  it("holds the item while CI stays cancelled and the branch still points at the commit", async () => {
+    const host = withBranch(fakeHost({ "acme/shop@c1": "cancelled" }), {});
+    assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5))], host, NOW)], ["A"]);
+  });
+
+  it("frees the item once a newer commit is pushed to the branch, or once the re-run finishes", async () => {
+    const pushed = withBranch(fakeHost({ "acme/shop@c1": "cancelled" }), { [`acme/shop:${branch}@c1`]: ["c2"] });
+    assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5))], pushed, NOW)], []);
+    const passed = withBranch(fakeHost({ "acme/shop@c1": "success" }), {});
+    assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5))], passed, NOW)], []);
+  });
+
+  it("holds the item while a re-run still runs", async () => {
+    const host = withBranch(fakeHost({ "acme/shop@c1": "pending" }), {});
+    assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5))], host, NOW)], ["A"]);
+  });
+
+  it("frees an item whose branch can't be read, and one waiting on cancelled CI with no cancellation recorded, as before", async () => {
+    const host = withBranch(fakeHost({ "acme/shop@c1": "cancelled", "acme/shop@c2": "cancelled" }), { [`acme/shop:${branch}@c1`]: new Error("boom") });
+    assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5)), wait("B", "c2")], host, NOW)], []);
+  });
+
+  it("stays within its hour from the earlier of when the stage began waiting and when the run was cancelled, whatever the repo's cap", () => {
+    const waits = [
+      { ...cancelledWait("A", "c1", ago(5), ago(59)), capMs: 10 * 60_000 },
+      cancelledWait("B", "c2", ago(5), ago(60)),
+      cancelledWait("C", "c3", ago(70), ago(5)),
+      cancelledWait("D", "c4", ago(59), ago(1)),
+    ];
+    assert.deepEqual(withinCap(waits, new Map(), NOW).map((w) => w.itemId), ["A", "D"]);
+  });
+});

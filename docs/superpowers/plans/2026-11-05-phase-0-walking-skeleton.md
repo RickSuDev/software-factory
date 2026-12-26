@@ -6613,11 +6613,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose transition's `rerun.old` names a check that still shows that old run,
     by the same URL and no later finish, when `checksOnSha` answers `failure` with no check `pending`,
     since the claim that re-ran the failed checks counts that as the re-run still running (#974).
-    It skips one whose transition records `cancelledAt` while `checksOnSha` answers `cancelled`
-    and `commitsAfter` on the run's branch names no commit after the waited one,
+    It skips one whose transition records `cancelledAt` while `checksOnSha` answers `cancelled`,
+    `commitsAfter` on the run's branch names no commit after the waited one
+    and `onBranch` says the branch still holds it,
     for `PENDING_CI_CAP_MS` from the earlier of `since` and `cancelledAt`, whatever the cap (`cancelledWaitEnds`).
-    A re-run still running holds it as pending CI does, and one that finished, a newer commit on the branch,
-    or a branch read that fails frees it (#1040).
+    `withinCap` keeps such a wait while either that hour or its pending cap from `since` has time left,
+    and `heldOnCi` chooses by what CI reads: the hour while CI stays `cancelled`, the cap for anything else.
+    So a re-run still running holds it as pending CI does, and one that finished, a newer commit on the branch,
+    a force-push that leaves the commit off it, or a branch read that fails frees it (#1040).
+    The branches of all such items are read at once, with the commits, both reads of each together.
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.

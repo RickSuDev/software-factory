@@ -73,14 +73,21 @@ export async function capsOf(repos: string[], host: ConfigReader): Promise<Map<s
  * PBI 853: the waits whose cap hasn't passed since their stage began waiting. A wait's own `capMs`, the one its cell
  * waited under, comes first, so the scheduler frees the item when the cell would ask, even when main's config has
  * changed since the run pinned its own. `caps`, from main, serves only a wait that recorded none.
- * #1040: a wait on a run a person cancelled is within its hour, PENDING_CI_CAP_MS from the earlier of `since` and
- * `cancelledAt`, whatever the repo's cap, as the cell asks the cancelled-run question from then.
+ * #1040: a wait on a run a person cancelled is kept while either limit has time left: the pending-CI cap from `since`,
+ * or its hour, PENDING_CI_CAP_MS from the earlier of `since` and `cancelledAt`, whatever the repo's cap. Which one
+ * holds it depends on what CI reads now, so heldOnCi chooses: the hour while CI stays cancelled, the cap for a re-run.
+ * Such a wait comes back with the cap it got here as its `capMs`, for heldOnCi to apply.
  */
 export function withinCap(waits: CiWait[], caps: Map<string, number>, now: Date): CiWait[] {
-  return waits.filter((w) => w.cancelledAt
-    ? now.getTime() < cancelledWaitEnds(w.since, w.cancelledAt).getTime()
-    : now.getTime() - w.since.getTime() < (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS));
+  return waits.flatMap((w) => {
+    const capMs = w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS;
+    if (!w.cancelledAt) return now.getTime() - w.since.getTime() < capMs ? [w] : [];
+    return withinPendingCap({ ...w, capMs }, now) || withinCancelledHour(w, now) ? [{ ...w, capMs }] : [];
+  });
 }
+
+const withinPendingCap = (w: CiWait, now: Date) => now.getTime() - w.since.getTime() < (w.capMs ?? PENDING_CI_CAP_MS);
+const withinCancelledHour = (w: CiWait, now: Date) => !!w.cancelledAt && now.getTime() < cancelledWaitEnds(w.since, w.cancelledAt).getTime();
 
 type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "commitsAfter" | "onBranch">>;
 type CiCheck = NonNullable<Awaited<ReturnType<RepoHost["ciChecksOnSha"]>>>[number];
@@ -97,8 +104,9 @@ export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiChec
 }
 
 /**
- * The items of ciWaits, within their repo's cap (PBI 853), on whose commit CI is still running, as the repo host answers now. CI that passed, failed or
- * was cancelled lets the item be claimed, and its claim reads the answer. No checks on the commit yet holds the item for
+ * The items of ciWaits, within their repo's cap (PBI 853), on whose commit CI is still running, as the repo host answers now. CI that passed or
+ * failed lets the item be claimed, and its claim reads the answer, as does CI that was cancelled, apart from the #1040
+ * case below. No checks on the commit yet holds the item for
  * NONE_AFTER_MS from when its stage began waiting, as the cell API reads them as pending that long. A host that can't
  * answer doesn't hold the item back: its claim reads CI itself, and ends again if CI still runs.
  * A failure while other checks on the commit still run is CI still running too: the host answers failure as soon as
@@ -109,7 +117,8 @@ export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiChec
  * does `caps` read the repo's config.yml on main for its `ci_pending_minutes`. The scheduler and Floor pass their repo
  * host. Without it such a wait gets PENDING_CI_CAP_MS and the host is asked only about CI.
  * #1040: CI that was cancelled holds a wait whose stage ended its claim on a run a person cancelled, within its hour,
- * while nothing newer was pushed to the run's branch. A re-run still running holds it as CI still running does.
+ * while nothing newer was pushed to the run's branch. A re-run still running holds it as CI still running does, under
+ * the pending-CI cap from `since`, as the cell reads it.
  */
 export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader | undefined, now: Date, caps?: ConfigReader): Promise<Set<string>> {
   if (!repoHost) return new Set();
@@ -136,13 +145,26 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
     const key = `${w.repo}@${w.sha}`;
     byCommit.set(key, [...(byCommit.get(key) ?? []), w]);
   }
-  const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId)) })));
+  // #1040: the branches of the items on a cancelled run are read with the commits, all at once too.
+  const answers = await Promise.all([...byCommit.values()].map(async (ws) => {
+    const ci = await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId));
+    const still = ci === "cancelled"
+      ? new Set((await Promise.all(ws.filter((w) => withinCancelledHour(w, now)).map(async (w) => await branchStill(repoHost, w) ? [w.itemId] : []))).flat())
+      : new Set<string>();
+    return { ws, ci, still };
+  }));
   const out = new Set<string>();
-  for (const { ws, ci } of answers) {
+  for (const { ws, ci, still } of answers) {
     for (const w of ws) {
+      if (ci === "cancelled") {
+        if (still.has(w.itemId)) out.add(w.itemId);
+        continue;
+      }
+      // #1040: a wait on a run a person cancelled whose CI reads anything else, as a re-run, is held by the pending-CI
+      // cap from `since`, as the cell reads it, not by the cancelled run's hour.
+      if (w.cancelledAt && !withinPendingCap(w, now)) continue;
       if (ci === "running" || (ci === "none" && now.getTime() - w.since.getTime() < NONE_AFTER_MS)) out.add(w.itemId);
       else if (typeof ci === "object" && w.rerunOld && rerunNotShown(w.rerunOld, ci.failed)) out.add(w.itemId);
-      else if (ci === "cancelled" && w.cancelledAt && await branchStill(repoHost, w)) out.add(w.itemId);
     }
   }
   return out;
@@ -158,8 +180,8 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
 async function branchStill(repoHost: CiReader, w: CiWait): Promise<boolean> {
   if (!repoHost.commitsAfter || !repoHost.onBranch || !w.branch) return false;
   try {
-    if ((await repoHost.commitsAfter(w.repo, w.branch, w.sha)).length) return false;
-    return await repoHost.onBranch(w.repo, w.branch, w.sha);
+    const [after, on] = await Promise.all([repoHost.commitsAfter(w.repo, w.branch, w.sha), repoHost.onBranch(w.repo, w.branch, w.sha)]);
+    return after.length === 0 && on;
   } catch (e) {
     if (rateLimited(e)) return true;
     console.error(`reading ${w.branch} after ${w.sha} for item ${w.itemId} failed, so it isn't held back on its cancelled run:`, e);

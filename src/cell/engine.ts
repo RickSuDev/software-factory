@@ -2410,14 +2410,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return head === dodSha ? [] : [`the Definition of Done check committed to the branch: ${dodSha} became ${head}`];
   };
 
+  // #1040: when a person cancelled the run on `sha`: the latest finish of a check `/ci-checks` names as cancelled. Null
+  // when no cancelled check says when it finished, or `/ci-checks` can't be read.
+  const cancelledSince = async (sha: string): Promise<Date | null> => {
+    if (!api.ciChecks) return null;
+    const checks = await api.ciChecks(sha).catch((e: unknown) => {
+      if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
+      console.error(`reading when CI on ${sha} was cancelled failed, so the wait counts from when the stage began waiting:`, e);
+      return null;
+    });
+    return latestCancel(checks ?? []);
+  };
   // A person may merge or close the PR while a stage waits for CI on its push. `GET checks` then refuses the commit,
   // since it's gone from the run's branch or is on main too. Only a PR that is no longer open turns that refusal into
   // a calm stop. While it's open the refusal fails the attempt as before (PBI 212).
   // PBI 233: `stale`, when given, says CI still shows a run that was there before a re-run, so the answer is the old run's
   // and is waited past as pending, under the same cap.
   // PBI 423: a cancelled answer neither failed nor passed. When the branch on origin has moved on from `sha`, a later
-  // push cancelled the run, and the wait ends with Superseded. Otherwise, as when a person cancelled the run, it's waited
-  // past as pending, under the same cap, for a re-run or a push.
+  // push cancelled the run, and the wait ends with Superseded. Otherwise a person cancelled the run (#1040): it waits
+  // for a fixed hour, from the earlier of `since` and when the run was cancelled, for a re-run or a push. With
+  // `endClaim` that wait ends the claim with CiRunning and `cancelledAt`; only with `holdClaimOnPendingCi` is it waited
+  // past inside the claim. Past the hour the cancelled-run question is asked.
   // PBI 515: `first` is the first wait on a commit a stage pushed. Its `since` is when the stage began waiting on the
   // commit, in this claim or an earlier one, and the cap counts from then. With `endClaim`, CI still running there ends
   // the claim with CiRunning instead of waiting, until the cap is up. Its `running`, when given, says a failure CI
@@ -2432,17 +2445,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // `first`, and in the wait for the other checks before a re-run, the stage's first wait, whose `since` and `endClaim`
   // it keeps. A read GitHub kept failing past all the cell's tries counts there as CI still running, under the cap from
   // its `since`.
-  // #1040: when a person cancelled the run on `sha`: the latest finish of a check `/ci-checks` names as cancelled. Null
-  // when no cancelled check says when it finished, or `/ci-checks` can't be read.
-  const cancelledSince = async (sha: string): Promise<Date | null> => {
-    if (!api.ciChecks) return null;
-    const checks = await api.ciChecks(sha).catch((e: unknown) => {
-      if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
-      console.error(`reading when CI on ${sha} was cancelled failed, so the wait counts from when the stage began waiting:`, e);
-      return null;
-    });
-    return latestCancel(checks ?? []);
-  };
   const waitForChecks = async (sha: string, stale?: () => Promise<boolean>, first?: { since: Date; endClaim: boolean; running?: () => Promise<boolean>; rerun?: boolean },
     failing: { since: Date; endClaim: boolean } | undefined = first): Promise<CheckAnswer> => {
     const began = (first?.since ?? d.now()).getTime();

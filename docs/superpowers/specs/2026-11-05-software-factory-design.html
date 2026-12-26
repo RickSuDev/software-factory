@@ -2839,23 +2839,19 @@ stateDiagram-v2
 
       as when a person cancelled the run,
 
-      the cell ends its claim as it does for pending CI, without waiting in it (#1040).
+      the cell ends the claim as it does for pending CI, without charging the attempt,
 
-      The attempt counts against no retries,
+      and the item goes back to Queued at the same stage to wait for a re-run or a push.
 
-      the item goes back to Queued at the same stage through <code>ci_pending</code>, which records when the run was cancelled,
+      After a fixed hour, whatever the repo's <code>ci_pending_minutes</code>,
 
-      and the scheduler doesn't claim it again until CI on the commit is re-run and finishes,
+      counted from the earlier of when the run was cancelled and when the stage began waiting on the commit,
 
-      a newer commit is pushed to the item's branch,
+      the cell asks a person instead, on the first read past that hour.
 
-      or a fixed hour has passed, whatever the repo's <code>ci_pending_minutes</code>.
+      The item goes back through <code>ci_pending</code>, which records when the run was cancelled (#1040).
 
-      The hour counts from the earlier of when the stage began waiting on the commit and when the run was cancelled.
-
-      The next claim reads CI on the same commit, so a re-run that passed goes on as after any pass,
-
-      and once the hour has passed the cell asks a person the cancelled-run question on its first read of CI.
+      The next claim reads CI on the same commit, so a re-run that passed goes on as after any pass.
 
       A pass on the re-run counts as green,
 
@@ -3107,6 +3103,8 @@ stateDiagram-v2
       An item that went back on a run a person cancelled is passed over while that run stays cancelled and the branch still points at the commit,
 
       for the hour from the earlier of when the stage began waiting and when the run was cancelled (#1040).
+
+      A re-run of that run still going holds it as pending CI does, under the repo's <code>ci_pending_minutes</code> from when the stage began waiting.
 
       It reads CI for every item waiting on it at once, once per commit however many items wait on it,
 

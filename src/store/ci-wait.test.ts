@@ -180,13 +180,34 @@ describe("a wait on a run a person cancelled (#1040)", () => {
     assert.deepEqual([...await heldOnCi([cancelledWait("A", "c1", ago(5), ago(5)), wait("B", "c2")], host, NOW)], []);
   });
 
-  it("stays within its hour from the earlier of when the stage began waiting and when the run was cancelled, whatever the repo's cap", () => {
+  it("is held on cancelled CI within its hour from the earlier of when the stage began waiting and when the run was cancelled, whatever the repo's cap", async () => {
     const waits = [
       { ...cancelledWait("A", "c1", ago(5), ago(59)), capMs: 10 * 60_000 },
       cancelledWait("B", "c2", ago(5), ago(60)),
       cancelledWait("C", "c3", ago(70), ago(5)),
       cancelledWait("D", "c4", ago(59), ago(1)),
     ];
-    assert.deepEqual(withinCap(waits, new Map(), NOW).map((w) => w.itemId), ["A", "D"]);
+    const kept = withinCap(waits, new Map(), NOW);
+    assert.deepEqual(kept.map((w) => w.itemId), ["A", "B", "D"], "B is kept for a re-run, under the pending cap from since");
+    const host = withBranch(fakeHost({ "acme/shop@c1": "cancelled", "acme/shop@c2": "cancelled", "acme/shop@c4": "cancelled" }), {});
+    assert.deepEqual([...await heldOnCi(kept, host, NOW)].sort(), ["A", "D"]);
+  });
+
+  it("holds a re-run still running by the pending-CI cap from since, not by the cancelled run's hour", async () => {
+    const host = withBranch(fakeHost({ "acme/shop@c1": "pending" }), {});
+    const held = async (w: CiWait) => [...await heldOnCi(withinCap([w], new Map(), NOW), host, NOW)];
+    assert.deepEqual(await held({ ...cancelledWait("A", "c1", ago(30), ago(28)), capMs: 10 * 60_000 }), [], "a 10-minute cap has passed");
+    assert.deepEqual(await held({ ...cancelledWait("A", "c1", ago(31), ago(61)), capMs: 60 * 60_000 }), ["A"], "the hour has passed, the cap hasn't");
+    assert.deepEqual(await held({ ...cancelledWait("A", "c1", ago(31), ago(61)) }), ["A"], "main's cap serves a wait that recorded none");
+  });
+
+  it("reads the branches of items on cancelled runs all at once (#728)", async () => {
+    let open = 0, most = 0;
+    const slow = async <T>(v: T) => { open++; most = Math.max(most, open); await new Promise((r) => setTimeout(r, 20)); open--; return v; };
+    const host = { checksOnSha: async () => "cancelled" as const, ciChecksOnSha: async () => [],
+      commitsAfter: () => slow([] as string[]), onBranch: () => slow(true) };
+    const waits = Array.from({ length: 5 }, (_, i) => cancelledWait(`i${i}`, `c${i}`, ago(5), ago(5)));
+    assert.equal((await heldOnCi(waits, host, NOW)).size, 5);
+    assert.equal(most, 10, "every commitsAfter and onBranch was open at once");
   });
 });

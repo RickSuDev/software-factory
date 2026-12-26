@@ -15,7 +15,7 @@ import { fileFlaky, type FlakyRerun, type FlakyTracker } from "../control/flaky-
 import { withTx } from "../store/db.ts";
 
 /** A re-run of a main check is rare, so the worker prints this line as it starts, as the item's live evidence. */
-export const MAIN_RERUN_LINE = "worker: a main check that failed where the first parent passed is re-run once on the merge commit before a break is recorded, and a re-run that passes files its tests as flaky (#1019)";
+export const MAIN_RERUN_LINE = "worker: a main check that failed where the first parent passed is re-run once on the merge commit, and a break of main is recorded only when it fails again there (#1019)";
 
 /**
  * How long after the ask a re-run check still showing its first, failed run is waited for. GitHub may show the old run

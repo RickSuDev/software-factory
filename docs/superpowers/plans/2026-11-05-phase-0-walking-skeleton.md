@@ -8352,6 +8352,16 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   ends the attempt failed,
   posts `feature_change_requested` with each such file's `path`, `reason`, `before` and `after`,
   and returns `waiting` (PBI 364).
+  At address and pr-review, `keepLock` is called with `hold` (#962):
+  a request for a locked file whose proposed text differs from the lock commit goes into `heldAsk`, keyed by path, the first version and reason winning,
+  and while `heldAsk` holds anything the locked files aren't restored, so `holdFailingPush` runs the lines at the PR addresser's own commit.
+  Once a commit passes, `settleHeld` restores the locked files, commits the restore and throws `FeatureChange` with the held request, so `finish` pushes as above.
+  A commit still failing fails the attempt with nothing pushed and no request sent.
+  `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
+  A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
+  so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
+  and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).
+  The worker prints `src/worker/start-lines/962.ts`'s line as it starts, as #962's live evidence.
   Every brief after sign-off says how to ask.
   An edit no line asks for is restored silently, as before.
   The restore's note,

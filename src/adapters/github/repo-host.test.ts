@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { fakeRepoHost } from "../fake.ts";
 import { botKey, RerunRefused, FAILED_LOG_CHARS, FAILED_LOG_LINE_CHARS, LOGGED_CHECKS, logTail, loginKey, notApprovedOver, standingSummaries, type Review } from "../types.ts";
-import { cellRepoHost, githubRepoHost, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
+import { cellRepoHost, githubRepoHost, JOB_LOGS_KEPT, hunkRanges, ownersOf, refusedReason, type GitHubClient } from "./repo-host.ts";
 import { githubFailed } from "./errors.ts";
 import { RateLimited } from "./rate-limit.ts";
 
@@ -676,6 +676,62 @@ describe("githubRepoHost", () => {
       "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": () => { throw limited; },
     });
     assert.equal(await host.ciChecksOnSha("o/r", "abc").then(() => null, (e: unknown) => e), limited);
+  });
+
+  // #1410: a finished job's log doesn't change, and a re-run gets a job id of its own, so one download is enough.
+  const failedJob = (id: number) => ({ id, name: "ci", status: "completed", conclusion: "failure", html_url: `https://github.com/o/r/runs/${id}`, app: { slug: "github-actions" } });
+  /** A host whose commit `sha` has the one failed job `Number(sha)`, and the ids of the jobs whose log it downloaded. */
+  function jobLogs(log: (p: Record<string, any>) => unknown) {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": (p) => ({ check_runs: [failedJob(Number(p.ref))] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs": log,
+    });
+    return { host, downloads: () => calls.filter((c) => c.route.endsWith("/logs")).map((c) => c.params.job_id as number) };
+  }
+
+  test("ciChecksOnSha downloads a finished job's log once, however often and however many at once ask (#1410)", async () => {
+    const { host, downloads } = jobLogs(() => "not ok 1 - parses the config\n");
+    const reads = [...await Promise.all([host.ciChecksOnSha("o/r", "2"), host.ciChecksOnSha("o/r", "2")]), await host.ciChecksOnSha("o/r", "2")];
+    for (const r of reads) assert.deepEqual(r?.[0]?.failingTests, ["parses the config"]);
+    assert.deepEqual(downloads(), [2]);
+  });
+
+  test("ciChecksOnSha downloads a log that names no failing test once (#1410)", async () => {
+    const { host, downloads } = jobLogs(() => "the runner lost its disk\n");
+    const first = await host.ciChecksOnSha("o/r", "2");
+    assert.deepEqual(await host.ciChecksOnSha("o/r", "2"), first);
+    assert.equal(first?.[0]?.failingTests, undefined);
+    assert.equal(first?.[0]?.logUnread, undefined);
+    assert.deepEqual(downloads(), [2]);
+  });
+
+  test("ciChecksOnSha downloads a log again after a read that failed, was refused or came back empty (#1410)", async () => {
+    const limited = new RateLimited({ installation: "1410", until: new Date("2026-12-26T09:30:40Z"), remaining: 0, limit: 5000 });
+    for (const [what, first] of [
+      ["failed", () => { throw Object.assign(new Error("gone"), { status: 404 }); }],
+      ["refused", () => { throw limited; }],
+      ["empty", () => ""],
+    ] as const) {
+      let n = 0;
+      const { host, downloads } = jobLogs(() => (n++ ? "not ok 1 - parses the config\n" : first()));
+      await host.ciChecksOnSha("o/r", "2").catch((e: unknown) => assert.equal(e, limited));
+      assert.deepEqual((await host.ciChecksOnSha("o/r", "2"))?.[0]?.failingTests, ["parses the config"], what);
+      assert.deepEqual(downloads(), [2, 2], what);
+    }
+  });
+
+  test("ciChecksOnSha keeps two repos' jobs with the same id apart (#1410)", async () => {
+    const { host } = jobLogs((p) => `not ok 1 - ${p.owner}/${p.repo}\n`);
+    for (const repo of ["o/r", "o/other", "o/r"]) assert.deepEqual((await host.ciChecksOnSha(repo, "2"))?.[0]?.failingTests, [repo]);
+  });
+
+  test("ciChecksOnSha remembers the last JOB_LOGS_KEPT jobs' failing tests, and drops the oldest past that (#1410)", async () => {
+    const { host, downloads } = jobLogs(() => "not ok 1 - a\n");
+    for (let id = 1; id <= JOB_LOGS_KEPT + 1; id++) await host.ciChecksOnSha("o/r", String(id));
+    await host.ciChecksOnSha("o/r", "2");
+    assert.equal(downloads().length, JOB_LOGS_KEPT + 1, "job 2 is still remembered");
+    await host.ciChecksOnSha("o/r", "1");
+    assert.equal(downloads().length, JOB_LOGS_KEPT + 2, "job 1, the oldest, was dropped");
   });
 
   test("rerunChecksOnSha re-runs the failed jobs of each workflow run once, re-requests another app's check, and leaves the rest (PBI 233)", async () => {

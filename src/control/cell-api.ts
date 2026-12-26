@@ -14,10 +14,13 @@ import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
 import { unfinishedOnHead } from "../store/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
+import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
+import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
 import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
@@ -29,6 +32,7 @@ import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
 import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
 import { seconds, SLOW_REQUEST_MS, watch, watched, type Slow } from "./slow-work.ts";
+import type { FailedCheck } from "../scheduler/main-break.ts";
 import { GatewayUnavailable, handleModelRequest, type Grant, type WebTool } from "./model-gateway.ts";
 import { storedFailureReason } from "../core/failure-reason.ts";
 import { answerForBrief, waitAnsweredAt, type RunAttempt } from "../core/answered-question.ts";
@@ -436,6 +440,9 @@ const isoTime = (v: unknown, name: string): Date => {
   if (!d || Number.isNaN(d.getTime())) throw new BadRequest(`${name} must be an ISO time`);
   return d;
 };
+
+/** #950: the most of a hand-back's message the cell API keeps. */
+export const HAND_BACK_MESSAGE_CHARS = 1_000;
 
 /** #1167: the longest GitHub takes to reset a rate limit, and so the longest a stopped report's reset holds its item. */
 export const RATE_LIMIT_HOLD_MAX_MS = 60 * 60_000;
@@ -1032,6 +1039,9 @@ const routes: Record<string, Route> = {
       for (const x of all) if (x.path !== null) threadCommentCounts[x.threadId] = (threadCommentCounts[x.threadId] ?? 0) + 1;
       trustedComments = withoutFactoryThreads(all, run.trusted_bot).filter((x) => trusted.has(loginKey(x.author)));
     }
+    const redMainChecks = (await c.query<{ failed_checks: FailedCheck[] }>(
+      "select failed_checks from main_break where bug_item_id = $1 order by at desc, id desc limit 1", [run.item_id],
+    )).rows[0]?.failed_checks;
     return {
       externalId: run.external_id, title: item?.title ?? run.title, acceptanceCriteria: item?.acceptanceCriteria ?? [],
       nextStage: run.next_stage,
@@ -1059,8 +1069,18 @@ const routes: Record<string, Route> = {
       retry,
       ...(ciWait ? { ciWait } : {}),
       ...(answered ? { answered } : {}),
+      // #638: the item's body as the board holds it now. Its "## Changes the factory's rules" section gives the After
+      // texts Green's and the PR addresser's briefs carry as owner-approved, and self-review checks the branch for
+      // (src/cell/approved-text.ts). The poller ends a run whose section was edited only on its next poll, so a body
+      // whose section isn't the one the owner last approved isn't handed over, as rulesEdited compares them. Absent
+      // then, and for an empty body.
+      ...(item?.body && await rulesApproved(c, run.item_id, item.body) ? { itemBody: item.body } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
+      // #996: a red main's bug item's failed checks, which every stage's brief holds in the item's data. Its newest
+      // break's, cleared or not: a cleared break's bug item stays open until its own change merges. A bug item a person
+      // filed has no main_break row, so none, whatever its body says.
+      ...(redMainChecks?.length ? { redMainChecks } : {}),
     };
   },
 
@@ -1389,6 +1409,35 @@ const routes: Record<string, Route> = {
     return { ok: true };
   },
 
+  // #950: a cell whose request for its context failed on every try, GitHub failing or rate-limited behind the cell API,
+  // hands its claim back here before it ends. The claim is marked as one whose cell stopped and said so, so its lease
+  // running out counts no cell death, and the item goes back to Queued at the stage it was claimed at, its count of
+  // deaths in a row left as it was. With GitHub's reset time, through rate_limited, so the scheduler passes the item over
+  // until then, as after #1167's stop. Otherwise through lease_expired with `reason: "context_failed"`. Either payload
+  // carries the cell's message, which Run detail shows. A cell hands back only before it starts an attempt in this
+  // claim, and an operator's stop on the run keeps the claim, so the scheduler's stop handling holds.
+  "POST hand-back": async (deps, { c, run, body, now }) => {
+    const call = oneOf(body.call, "call", ["GET /context"] as const);
+    const message = str(body.message, "message").slice(0, HAND_BACK_MESSAGE_CHARS);
+    const status = optional(body.status, (v) => int(v, "status"));
+    // A 5xx with an empty body, or one whose body couldn't be read, leaves the cell no error to name: that's none.
+    const error = optional(body.error || null, (v) => str(v, "error"))?.slice(0, HAND_BACK_MESSAGE_CHARS) ?? null;
+    const resetAt = optional(body.resetAt, (v) => rateLimitResetOf(v, now));
+    const started = (await c.query<{ n: number }>(
+      `select count(*)::int as n from stage_run s where s.run_id = $1 and s.started_at >= coalesce(
+         (select max(e.at) from event e where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'claimed'), '-infinity')`,
+      [run.run_id, run.item_id],
+    )).rows[0].n;
+    if (started > 0) throw new BadRequest("the cell started an attempt in this claim, so it can't hand the claim back");
+    await markCellStopped(c, run);
+    if ((await overridesOver(deps, c, run, now)).stopRun) return { ok: true };
+    await closeStartedAttempts(c, run.item_id, now);
+    const detail = { reason: CONTEXT_FAILED, stageId: run.next_stage, call, status, error, message };
+    if (resetAt) await transitionItem(c, run.item_id, "rate_limited", { actor: "agent", actorId: run.run_id }, { ...detail, until: resetAt.toISOString() });
+    else await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id }, detail);
+    return { ok: true };
+  },
+
   // PBI 173: a run pinned to an older SOP moves to the SOP in the cell image, keeping its config commit and stage. The
   // move is a system event on the item. A move the run has already made is a no-op, so a retried call logs it once.
   "POST sop-move": async (_deps, { c, run, body }) => {
@@ -1638,4 +1687,10 @@ export function blobUploadUrl(connectionString: string, cellHost: string | undef
     if (cellHost) url.hostname = cellHost;
     return url.toString();
   };
+}
+
+/** #638: true when `body` changes no rules, or its rules section is the one the owner last approved on the item. */
+async function rulesApproved(c: pg.ClientBase, itemId: string, body: string): Promise<boolean> {
+  const changes = parseRuleChanges(body);
+  return changes.length === 0 || ruleChangesHash(changes) === (await approvedRulesHash(c, itemId));
 }

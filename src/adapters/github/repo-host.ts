@@ -455,7 +455,7 @@ async function requiredOn(gh: GitHubClient, r: { owner: string; repo: string }, 
  * Each check run on the sha, by name: neutral and skipped pass, as checksOn reads them, a cancelled run is `cancelled`
  * (PBI 423), and any other end fails.
  */
-async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<CiCheck[] | null> {
+async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, logs: JobLogs): Promise<CiCheck[] | null> {
   // ponytail: one page of 100 check runs, as checksOn reads.
   const runs = (await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 })).data.check_runs as
     { id?: number; name: string; status: string; conclusion: string | null; html_url: string | null; completed_at?: string | null; app?: { slug?: string } | null }[];
@@ -466,7 +466,7 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
     const check: CiCheck = { name: c.name, url: c.html_url ?? "", conclusion };
     if (conclusion !== "pending" && c.completed_at) check.completedAt = c.completed_at;
     if (conclusion === "failure" && c.app?.slug === "github-actions") {
-      const tests = await failingTestsOfJob(gh, r, c.id);
+      const tests = await failingTestsOfJob(gh, r, c.id, logs);
       if (tests === null) check.logUnread = true;
       else if (tests.length) check.failingTests = tests;
     } else if (conclusion === "failure") check.logUnread = true;
@@ -474,18 +474,40 @@ async function namedChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
   }));
 }
 
+/** #1410: the failing tests of each finished job whose log was read, by repo and job id. One per host, so per process. */
+type JobLogs = Map<string, Promise<string[] | null>>;
+/** How many jobs' failing tests a host remembers. Past that it drops the one it read longest ago. */
+export const JOB_LOGS_KEPT = 500;
+
+/**
+ * #1410: a finished job's failing tests, downloading its log once. The log doesn't change, and a re-run gets a job id of
+ * its own. Reads that ask at once share the download. One that failed, was refused or came back empty isn't kept.
+ */
+function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined, logs: JobLogs): Promise<string[] | null> {
+  if (typeof jobId !== "number") return Promise.resolve(null);
+  const key = `${r.owner}/${r.repo}#${jobId}`;
+  const known = logs.get(key);
+  if (known) return known;
+  const read = readFailingTests(gh, r, jobId, () => logs.delete(key));
+  logs.set(key, read);
+  if (logs.size > JOB_LOGS_KEPT) logs.delete(logs.keys().next().value!);
+  return read;
+}
+
 /**
  * PBI 292: the tests a failed GitHub Actions job's log names as failing. An Actions check run's id is its job's id. The
  * log needs the App's `actions: read`; a log naming no test gives none, and one the factory can't read gives null
  * (#1065), so the check still goes back to Green with its name and URL. A rate-limited read throws instead (#826), so
- * a missing log never skips the comparison with main.
+ * a missing log never skips the comparison with main. `forget` is called when the answer says nothing about the job.
  */
-async function failingTestsOfJob(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number | undefined): Promise<string[] | null> {
-  if (typeof jobId !== "number") return null;
+async function readFailingTests(gh: GitHubClient, r: { owner: string; repo: string }, jobId: number, forget: () => void): Promise<string[] | null> {
   try {
     const { data } = await gh.request("GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs", { ...r, job_id: jobId });
-    return failingTests(logText(data) ?? "");
+    const text = logText(data) ?? "";
+    if (!text) forget();
+    return failingTests(text);
   } catch (e) {
+    forget();
     // #826: a refused read says nothing about the log, so the caller waits for the limit rather than comparing without it.
     if (rateLimited(e)) throw e;
     const why = (e as { status?: unknown })?.status === 403 ? " (the App needs `actions: read`; grant it and accept the new permission on the installation)" : "";
@@ -601,6 +623,7 @@ const RESOLVE = `mutation($thread: ID!) {
 export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
   let cached: Promise<GitHubClient> | undefined;
   const client = () => (cached ??= app.getInstallationOctokit(installationId) as Promise<GitHubClient>);
+  const logs: JobLogs = new Map();
   return {
     ...prMethods(client),
 
@@ -636,7 +659,7 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
     },
 
     async ciChecksOnSha(repo, sha) {
-      return namedChecksOn(await client(), split(repo), sha);
+      return namedChecksOn(await client(), split(repo), sha, logs);
     },
 
     async reportedChecksOnSha(repo, sha) {

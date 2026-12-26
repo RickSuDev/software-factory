@@ -8503,7 +8503,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Any locked file it put back is committed as `<stage>(<tag>): restore the locked feature files`,
   so the edited form is never pushed and the next attempt or round starts from the lock (PBI 152).
   When the stage's answer asks to change a locked file it edited,
-  with a line `FEATURE CHANGE: <path>: <reason>`,
+  with a line `FEATURE CHANGE: <path>: <reason>`
+  in any result of the stage's session (#843),
+  read by `sessionReport` from the call's `earlierResults` and its `text`,
+  which `foldMessages` keeps for each turn of one call and `ask` gathers across the calls it resumes the session with,
+  a path named again keeping the later result's reason,
   the engine reads that file's version before the restore,
   and after the restore's commit it pushes,
   ends the attempt failed,

@@ -17,7 +17,7 @@ import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
 import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
-import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
+import { FEATURE_CHANGE, featureChangeAsks, sessionReport, type FeatureChangeFile } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
@@ -1964,6 +1964,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 545: the tool calls denied in each call of the loop. A background test run the cell took isn't one: the cell
     // runs it for the agent and hands it the result.
     const denied: DeniedCall[] = [];
+    // #843: the text of each result the session gave before this call, in order, so a FEATURE CHANGE line in one isn't lost.
+    const earlier: string[] = [];
     // The hook denies a background test run the cell takes over, so the agent waits for its result. One it refused, as
     // one the command itself also sends to the background with `&` or `nohup`, ran nowhere, and stays a denial.
     const tookOver = (list: DeniedCall[] | undefined) => (list ?? []).filter((x) =>
@@ -2023,10 +2025,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         throw e;
       }
       denied.push(...tookOver(r.deniedTools));
+      const before = [...earlier, ...(r.earlierResults ?? [])];
       // #1247: background commands the cell stopped 30 minutes after the agent's turn ended, when the call then ended the
       // agent's process, so it may not have heard: it hears now, as the session resumes, and the stage goes on.
       const unheard = r.backgroundStopped?.length ? [BACKGROUND_STOPPED(r.backgroundStopped)] : [];
-      if (!runs.length && !unheard.length) return { ...r, deniedTools: denied };
+      if (!runs.length && !unheard.length) return { ...r, deniedTools: denied, ...(before.length ? { earlierResults: before } : {}) };
+      earlier.splice(0, earlier.length, ...before, r.text);
       // PBI 517: a call the cell interrupted hears first that the cell did it, and that no one asked it to stop. An
       // interrupted call ends with an error result, so one that ended on its own as the interrupt came gets no note.
       const interrupted = interrupt.signal.aborted && !r.ok;
@@ -2127,6 +2131,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // at the lock commit, in a commit of its own, so the next attempt or round starts from the signed-off scenarios
   // (PBI 152). Returns the note that names the restore, empty when the lock held. The note joins the attempt's message,
   // and the caller decides whether it fails the attempt. No owner is asked: no answer would change the files.
+  // #843: `report` is every result of the stage's session, by sessionReport, so a line in an earlier result asks too.
   // PBI 364: when `report`, the stage's answer, asks to change a locked file the stage edited, with a
   // `FEATURE CHANGE: <path>: <reason>` line, the restore throws FeatureChange with each such file's version at the lock
   // commit and the stage's, and the item goes to the owner. An edit no line asks for is restored silently, as before.
@@ -2922,7 +2927,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
       const said = await say("red", brief(await promptOf("red"), item(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
-      const undone = await keepLock("red", `red(${tag}): step definitions`, said.text);
+      const undone = await keepLock("red", `red(${tag}): step definitions`, sessionReport(said));
       if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
@@ -3093,7 +3098,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
-        const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
+        const undone = await keepLock("green", `green(${tag}): implementation`, sessionReport(said));
         if (undone.length) return undone;
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi(fix.sha));
       }
@@ -3185,7 +3190,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if ((last === "APPROVED" || /^OPEN:\s*0$/.test(last)) && verdicts.every((v) => v.status === "passed")) {
         scenarioNotes = [...r.text.matchAll(/^\s*SCENARIO NOTE:\s*(.+)$/gm)].map((m) => m[1]!.trim());
         if (current) current.scenarioNotes = scenarioNotes;
-        await keepLock("self-review", `self-review(${tag}): fixes`, r.text);
+        await keepLock("self-review", `self-review(${tag}): fixes`, sessionReport(r));
         await push();
         await end("passed");
         return;
@@ -3205,7 +3210,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (pushedTip && (await git.historyFrom(pushedTip)) === "rewrites") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
       const rewrote = await keepPushed();
       if (rewrote) undone.push(rewrote);
-      undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${r.text}\n${fix.text}`));
+      undone.push(...await keepLock("self-review", `self-review(${tag}): fixes`, `${sessionReport(r)}\n${sessionReport(fix)}`));
       history += `\n\n## Earlier round ${round}\n\nYour findings:\n\n${fenced(r.text)}\n\nThe author's reply:\n\n${fenced(fix.text)}`;
     }
     throw new Blocked(`Self-review didn't approve in ${rounds} rounds`);
@@ -3474,7 +3479,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     for (let tried = from.spent + 1, last: string[] = firstBriefed; ; tried++) {
       holdBody(bodyNow);
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last)));
-      await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
+      await keepLock("open-pr", `open-pr(${tag}): summary`, sessionReport(reply));
       const clean = summaryOf(reply);
       let failed: string[];
       if ("body" in clean) {
@@ -3803,7 +3808,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           const rewrote = await keepPushed();
           if (rewrote) undone.push(`- ${rewrote}`);
           rewroteNote = undone.length ? `## Edits the factory undid\n\n${undone.join("\n")}` : "";
-          await keepLock("pr-review", `pr-review(${tag}): review fixes`, said.text, true);
+          await keepLock("pr-review", `pr-review(${tag}): review fixes`, sessionReport(said), true);
         };
         // #1202: a new summary for the PR's description, checked as address checks one. One that fails goes back to the
         // addresser with the failed check, at most PRE_PUSH_RETURNS times; then it's dropped with a note, and the
@@ -4116,7 +4121,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             else if (!r.text.trim() && current) current.failure = { ...current.failure, findings: [] };
             return [`The PR addresser ended its attempt saying it failed${r.text.trim() ? `: ${r.text.trim()}` : ", with no message"}`];
           }
-          said = r.text;
+          said = sessionReport(r);
           unfinished = e.finished ? null : addressUnfinished(e);
           return [];
         };

@@ -13,7 +13,7 @@ import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
-import type { FeatureChangeFile } from "../core/feature-change.ts";
+import type { FeatureChangeFile, MergeRequest } from "../core/feature-change.ts";
 import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import type { ItemEvent } from "../core/states.ts";
@@ -503,7 +503,7 @@ const featureChange = async (deps: CellApiDeps, run: Run, v: unknown): Promise<F
     const path = str(f.path, `featureChange[${i}].path`);
     if (!locked.includes(path)) throw new BadRequest(`featureChange[${i}].path ${path} isn't a locked feature file`);
     if (typeof f.after !== "string") throw new BadRequest(`featureChange[${i}] needs after as a string`);
-    return { path, reason: str(f.reason, `featureChange[${i}].reason`), after: f.after };
+    return { path, reason: str(f.reason, `featureChange[${i}].reason`), after: f.after, merge: f.merge === true };
   });
   if (!run.features_lock_sha) throw new BadRequest("the run has no lock commit");
   const repo = repoOf(run);
@@ -511,9 +511,21 @@ const featureChange = async (deps: CellApiDeps, run: Run, v: unknown): Promise<F
   for (const f of files) {
     const before = await deps.repoHost.readFile(repo, run.features_lock_sha, f.path);
     if (before === null) throw new BadRequest(`${f.path} isn't in the lock commit ${run.features_lock_sha}`);
-    out.push({ path: f.path, reason: f.reason, before, after: f.after });
+    out.push({ path: f.path, reason: f.reason, before, after: f.after, ...(f.merge ? { merge: true as const } : {}) });
   }
   return out;
+};
+/**
+ * PBI 840: the request a `merge` attempt records before its merge is pushed, with the commit the push puts on the branch
+ * and the lock its texts were read at, so a request made under an older lock is never sent.
+ */
+const mergeRequestOf = async (deps: CellApiDeps, run: Run, stageId: string, v: unknown): Promise<MergeRequest & { lockSha: string }> => {
+  if (stageId !== "merge") throw new BadRequest("mergeRequest belongs to a merge attempt");
+  const r = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  const head = str(r.head, "mergeRequest.head");
+  if (!/^[0-9a-f]{40,64}$/.test(head)) throw new BadRequest("mergeRequest.head must be a commit");
+  const files = await featureChange(deps, run, r.files);
+  return { head, files, lockSha: run.features_lock_sha! };
 };
 const optional = <T>(v: unknown, read: (v: unknown) => T): T | null => (v === undefined || v === null ? null : read(v));
 
@@ -1044,6 +1056,25 @@ const routes: Record<string, Route> = {
       const findings = failed.rows[0]?.findings;
       if (Array.isArray(findings) && findings.length) retry = { stageId: "green", tried: 0, findings };
     }
+    // PBI 840: a feature change request a claim's base merge asked and the Product Owner turned down leaves the note on
+    // the `merge` attempt. The stage the merge came before gets it, until an attempt at any stage has started since the
+    // decision. A Green attempt between the merge and the decision, which sent a held request, never read it. When the claim carries findings already, the note goes in front of them, and the tries they spent stay spent.
+    if (run.next_stage !== null) {
+      const noted = (await c.query<{ retry_carry: { tried: number; findings: string[] } }>(
+        `select m.retry_carry from stage_run m where m.run_id = $1 and m.stage_id = 'merge' and m.retry_carry is not null
+           and not exists (select from stage_run s where s.run_id = m.run_id and s.stage_id <> 'merge'
+             and s.started_at > greatest(m.started_at, (select max(e.at) from event e where e.item_id = $2 and e.kind = 'decision'
+               and e.payload->>'about' = 'feature_change' and e.payload->>'kind' = 'changes' and e.payload->>'byMerge' = 'true')))
+         order by m.started_at desc, m.attempt desc limit 1`,
+        [run.run_id, run.item_id],
+      )).rows[0]?.retry_carry;
+      if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
+    }
+    // PBI 840: the request a merge recorded before its push, not yet sent. One made under another lock no longer holds.
+    const recorded = (await c.query<{ merge_request: MergeRequest & { lockSha: string } }>(
+      `select merge_request from stage_run where run_id = $1 and stage_id = 'merge' and merge_request is not null
+       order by started_at desc, attempt desc limit 1`, [run.run_id])).rows[0]?.merge_request;
+    const mergeRequest = recorded && recorded.lockSha === run.features_lock_sha ? { head: recorded.head, files: recorded.files } : null;
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
     // reads the threads again and leaves open one that gained a comment it never read (PBI 258).
@@ -1092,6 +1123,7 @@ const routes: Record<string, Route> = {
       codingModel: await currentCodingModel(c),
       resume,
       retry,
+      ...(mergeRequest ? { mergeRequest } : {}),
       ...(ciWait ? { ciWait } : {}),
       ...(answered ? { answered } : {}),
       // #638: the item's body as the board holds it now. Its "## Changes the factory's rules" section gives the After
@@ -1322,6 +1354,8 @@ const routes: Record<string, Route> = {
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
     // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
     const prWrittenFrom = body.prWrittenFrom === undefined || status === "started" ? null : JSON.stringify(carriedPrOf(body.prWrittenFrom, "prWrittenFrom"));
+    // PBI 840: a merge's feature change request, read before anything is written.
+    const mergeRequest = body.mergeRequest === undefined ? null : JSON.stringify(await mergeRequestOf(deps, run, stageId, body.mergeRequest));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
@@ -1341,21 +1375,22 @@ const routes: Record<string, Route> = {
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
-      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom];
+      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom, mergeRequest];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
          answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
-         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from)
+         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from),
+         merge_request = coalesce($26::jsonb, merge_request)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, merge_request)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb)`,
         values,
       );
     }
@@ -1393,8 +1428,9 @@ const routes: Record<string, Route> = {
       if (ciStop && supersededBy === null && ciPending === null) {
         // #1167: a call GitHub's rate limit still refused after all of the cell's tries ends the claim at its own stage,
         // charging nothing, as a wait on CI does. The event names the reset GitHub gave.
+        // PBI 840: a merge is no stage a claim can resume at, so the run stays at the stage the merge came before.
         await closeStartedAttempts(c, run.item_id, now);
-        await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
+        if (stageId !== "merge") await c.query("update run set next_stage = $2 where id = $1", [run.run_id, stageId]);
         await transitionItem(c, run.item_id, "rate_limited", { actor: "agent", actorId: run.run_id }, { stageId, attempt, until: rateLimitedUntil!.toISOString(), pushed: workPushed });
       } else if (ciStop && supersededBy === null) {
         await closeStartedAttempts(c, run.item_id, now);

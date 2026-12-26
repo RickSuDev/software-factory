@@ -5035,7 +5035,15 @@ Feature: Export invoices to CSV
 
     So a scenario that resumes at Green, whose agent makes one commit, and goes on to open its PR,
 
-    starts 27 git processes between its setup and the engine, where it started 66 on main at b668862.
+    starts 28 git processes between its setup and the engine, where it started 66 on main at b668862.
+
+    That count holds only the git processes that scenario's own setup and the engine started (#1232):
+
+    each practice scenario passes its name to every process it starts, and a git process that a process an earlier scenario left running starts isn't counted,
+
+    and the stand-in git logs each process's start to the millisecond cut from <code>date +%s%N</code>, since uutils' <code>date</code> drops the leading zeros of <code>%3N</code> and so logged a process up to 0.9 s late, in the wrong scenario's window,
+
+    so the same run gets the same count every time, and a count over its limit lists each counted process with its arguments.
 
     Every worker writes into the one Cucumber Messages report,
 

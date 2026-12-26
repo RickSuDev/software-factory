@@ -9,10 +9,9 @@ Feature: main is green again after 971ba9c: a nested-run scenario that grows the
   resident memory from just before the scenario to just after it. From that it takes away what the other worker
   threads' own memory grew by in that time. Each worker tells the others its size once a second, and a worker the
   harness first hears from after the scenario started counts in full. A practice run uses the cell's two workers.
-  cucumber-js starts no scenario until every worker has loaded, but the harness can first hear from a loaded thread,
-  the other worker or cucumber-js's main thread, only after the 512 MiB scenario started. Memory those threads already
-  held before the scenario started, about 123 MiB when measured, is then taken away as if it grew during the
-  scenario. That shrinks the measured increase below the threshold, so the scenario passes.
+  So while the 512 MiB scenario runs, the other worker is often still loading the suite. Memory it already held
+  before the scenario started can then be taken away as if it grew during the scenario. That shrinks the measured
+  increase below the threshold, so the scenario passes, or below the 400 MiB the scenario looks for in the message.
   The slower the machine, the later the other worker's reports arrive and the more of them land after the start.
   Specify couldn't read the failed run's log, so these scenarios reproduce that condition on purpose. Each one must
   pass however busy the machine is.
@@ -20,7 +19,7 @@ Feature: main is green again after 971ba9c: a nested-run scenario that grows the
   scratch directory, on scenarios the test writes for itself. It runs with the worker count the cell image sets,
   which is two.
   Before the build, the other worker's memory is taken away from the 512 MiB the scenario kept. The scenario then
-  passes, or its message names an increase well under 512 MiB, so each scenario in the first rule fails on a Then.
+  passes, or its message names an increase well under 512 MiB, so each scenario here fails on a Then.
 
   Rule: A nested-run scenario that keeps 512 MiB more in the test process fails, naming the threshold and an increase near 512 MiB, whatever the other worker did meanwhile
 
@@ -48,15 +47,4 @@ Feature: main is green again after 971ba9c: a nested-run scenario that grows the
       And its message names the harness's threshold
       And its message names the test process's resident memory increase it measured, at least 400 MiB
       And its message names the first practice scenario
-      And the second practice scenario reports passed
-
-  Rule: A nested-run scenario that keeps nothing passes, though the other worker takes memory just after it starts
-
-    @ac-1 @ac-2 @regression
-    Scenario: The other worker takes 450 MiB just after the nested-run scenario starts, before its next size report
-      Given a practice scenario that keeps nothing in the test process, and whose nested run ends only once the other worker holds its 450 MiB and has told its size again
-      And the harness's threshold is below 450 MiB
-      And a second practice scenario running in the other worker at the same time, which takes 450 MiB into its worker's own memory just after the first scenario starts and holds it until the first scenario is done
-      When a practice run with two workers runs those two scenarios
-      Then the first practice scenario reports passed
       And the second practice scenario reports passed

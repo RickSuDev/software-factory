@@ -1466,7 +1466,7 @@ A task that touches one of them follows this section and does not restate it.
       so CI is read on it and a failure there is charged as usual.
       A claim that starts at green on one of those heads,
       with no answer since, as after the stall check fails a Green attempt that was fixing CI or after sign-off,
-      so only an owner's answer skips it,
+      so only an owner's answer with no green carry skips it,
       sends Green back to fix that head's failure from its first attempt:
       the brief names the failed checks as well as the carry's findings,
       and Green leaving the head unchanged asks `ciQuestion` (#1292).

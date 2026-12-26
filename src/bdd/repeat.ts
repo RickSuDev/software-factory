@@ -6,7 +6,8 @@
 // Each run lists the processes its scenario starts, such as a BFF, in a directory of its own named in RUN_PROCESSES, as
 // `npm run bdd` does (#468), and once its cucumber-js has ended, however it ended, a kill included, the processes
 // still listed are killed and gone before the next run starts (#721). So no run finds a BFF of the one before it
-// running, or its port taken.
+// running, or its port taken. The wait for a killed process ends after KILL_MS, 10 seconds: a run that leaves one
+// running by then fails, naming it, and the next run still starts.
 //
 // Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
 // (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.
@@ -131,7 +132,8 @@ export function runArgs(name: string): string[] {
 
 /**
  * Runs `fn` with `env` naming a directory of its own in RUN_PROCESSES, where the processes its scenarios start are
- * listed. Once `fn` has settled, however it settled, kills every process still listed and waits until each is gone.
+ * listed. Once `fn` has settled, however it settled, kills every process still listed and waits until each is gone, up to
+ * `waitMs`, or KILL_MS when unset.
  * Gives `fn`'s value and the process ids of any still running when it gave up on them.
  */
 export async function sweepingRun<T>(env: NodeJS.ProcessEnv, fn: (env: NodeJS.ProcessEnv) => Promise<T>, o?: { waitMs: number }): Promise<{ value: T; left: number[] }> {
@@ -142,11 +144,19 @@ export async function sweepingRun<T>(env: NodeJS.ProcessEnv, fn: (env: NodeJS.Pr
   return { value: ran.value, left };
 }
 
-/** One run of the scenario. It passes when cucumber-js exits 0. No process it started is running once it settles. */
+/**
+ * What a run came to, from cucumber-js's exit code and output and the processes the sweep gave up on. It passes when
+ * cucumber-js exits 0 and nothing it started is `left` running, as `npm run bdd` fails when it leaves a BFF (#1180).
+ */
+export function runResult(r: { code: number | null; output: string }, left: number[]): RunResult {
+  if (left.length === 0) return { passed: r.code === 0, output: r.output };
+  return { passed: false, output: `${r.output}\nbdd:repeat: processes ${left.join(", ")} the run started were still running when it gave up on them\n` };
+}
+
+/** One run of the scenario, and the sweep of the processes it started. */
 export async function runScenario(c: Cucumber, name: string): Promise<RunResult> {
-  const { value: r, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name)));
-  const output = left.length > 0 ? `${r.output}\nbdd:repeat: processes ${left.join(", ")} the run started were still running when it gave up on them\n` : r.output;
-  return { passed: r.code === 0, output };
+  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name)));
+  return runResult(value, left);
 }
 
 /** The script: exits 0 only when the scenario exists and every run of it passed. */

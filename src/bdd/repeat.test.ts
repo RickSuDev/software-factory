@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
 import { keepProcess, running, RUN_PROCESSES } from "./scenario-processes.ts";
-import { exactName, notes, parseRepeatArgs, repeat, runArgs, sweepingRun, type RunResult } from "./repeat.ts";
+import { exactName, notes, parseRepeatArgs, repeat, runArgs, runResult, sweepingRun, type RunResult } from "./repeat.ts";
 
 test("--times and --name are read in either order", () => {
   assert.deepEqual(parseRepeatArgs(["--times", "3", "--name", "Counts to three"]), { times: 3, name: "Counts to three" });
@@ -139,4 +139,17 @@ test("a process the run didn't list is left running", async () => {
   } finally {
     other.kill("SIGKILL");
   }
+});
+
+test("a run that leaves a process running fails, naming it, even when its scenario passed", () => {
+  const r = runResult({ code: 0, output: "1 scenario (1 passed)" }, [41, 42]);
+  assert.equal(r.passed, false);
+  assert.match(r.output, /^1 scenario \(1 passed\)\n/);
+  assert.match(r.output, /processes 41, 42 .*still running when it gave up on them/);
+});
+
+test("a run that leaves nothing running passes or fails as cucumber-js did, its output unchanged", () => {
+  assert.deepEqual(runResult({ code: 0, output: "ok" }, []), { passed: true, output: "ok" });
+  assert.deepEqual(runResult({ code: 1, output: "no" }, []), { passed: false, output: "no" });
+  assert.deepEqual(runResult({ code: null, output: "" }, []), { passed: false, output: "" });
 });

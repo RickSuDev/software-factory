@@ -2172,6 +2172,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   where `keepProcess` lists each BFF the run's scenario starts,
   and once cucumber-js has ended, however it ended, `endRunProcesses` kills every process still listed and waits until each is gone,
   before the next run starts.
+  The wait ends after 10 seconds, `KILL_MS` in `src/bdd/scenario-processes.ts`.
+  `runResult` then fails a run that left a process running, even when its scenario passed,
+  as `npm run bdd` exits 1 when that cleanup step fails.
+  The run's output names the processes, and the next run still starts.
   A process the run never listed is left running.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:

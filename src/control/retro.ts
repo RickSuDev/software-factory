@@ -44,6 +44,7 @@ import type pg from "pg";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
+import { repoName } from "../store/runs.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
 import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
@@ -71,6 +72,10 @@ export type DigestEntry = { kind: "agent message" | "tool call"; text: string; a
 /** #1052: a commit a record lists: its sha, its subject, and whether it merged the base branch into the item's branch. */
 export type RecordCommit = { sha: string; subject: string; mergedBase: boolean };
 
+/** #1052: the worker's startup line, the live evidence that the Retro reads stored transcripts and base merges. */
+export const RETRO_READS_TRANSCRIPTS_LINE =
+  "worker: the Retro reads each stage attempt's stored transcript as a digest, and the commits the item's branch gained between attempts with each base merge named, and its findings must agree with them (#1052)";
+
 /** #1052: the most characters a digest's entries' texts hold between them. */
 export const TRANSCRIPT_DIGEST_LIMIT = 40_000;
 
@@ -86,6 +91,31 @@ export type RecordSources = {
   transcript?: (ref: string) => Promise<string | null>;
   branchCommits?: (itemId: string, branch: string) => Promise<BranchCommit[]>;
 };
+
+/**
+ * #1052: the worker's record sources: stored transcripts from the blob store, and the branch's commits from the repo
+ * host, in the repo the item's newest run with that branch ran in, or the item's own repo.
+ */
+export function retroSources(d: {
+  pool: pg.Pool;
+  readBlob: (path: string) => Promise<string | null>;
+  branchCommits?: (repo: string, branch: string) => Promise<BranchCommit[]>;
+}): RecordSources {
+  const read = d.branchCommits;
+  return {
+    transcript: d.readBlob,
+    ...(read ? {
+      branchCommits: async (itemId: string, branch: string) => {
+        const r = (await d.pool.query<{ url: string | null; repo: string | null }>(
+          `select repo.url, i.repo from run r join item i on i.id = r.item_id left join repo on repo.id = r.repo_id
+           where r.item_id = $1 and r.branch = $2 order by r.run_number desc limit 1`, [itemId, branch],
+        )).rows[0];
+        const repo = r ? (r.url ? repoName(r.url) : r.repo) : null;
+        return repo ? read(repo, branch) : [];
+      },
+    } : {}),
+  };
+}
 
 /**
  * One item under "What can be improved". `about` says where the problem lies (PBI 452): the factory's own process, or
@@ -307,7 +337,11 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * The records of the item's runs a Retro cites, in the order they were kept:
  * - Each readiness check, under Readiness, with its verdict and when it ran.
  * - Each stage attempt's transcript, with how it ended, when it started and ended, what it spent and its last message.
- *   The transcript itself stays on the cell, so the agent is given what the factory holds of it.
+ *   (#1052) When `sources.transcript` finds its stored transcript, the record holds its digest (transcriptDigest), and
+ *   when none is stored the record says so.
+ * - (#1052) Each commit the run's branch gained between one stage attempt's end and the next one's start, from
+ *   `sources.branchCommits`, in a record of its own before the later attempt, with its subject and whether it merged
+ *   the base.
  * - (PBI 917) Each review round's findings, after its self-review or pr-review attempt, from the message it ended with,
  *   which is where the factory keeps them. A round is its attempt's number.
  * - Each CI failure an attempt was sent back to fix, under that attempt's stage, with its commit and failed checks.
@@ -316,10 +350,9 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * - (PBI 917) Each feature change request, under "Feature change", with when it was made, each file's reason, before
  *   and after, and the owner's decision on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
  * A record is named by its run when the item has had more than one.
- * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, each base
- * merge, and the stage transcripts themselves.
+ * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
  */
-export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, _sources: RecordSources = {}): Promise<RetroRecord[]> {
+export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, sources: RecordSources = {}): Promise<RetroRecord[]> {
   const out: RetroRecord[] = [];
   const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; ran_at: Date }>(
     "select kind, child, verdict, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
@@ -332,11 +365,25 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, _
   const rows = (await c.query<{
     run_number: number; stage_id: string; attempt: number; status: string; tokens_in: number | null; tokens_out: number | null;
     cost_usd: number | null; message: string | null; started_at: Date; ended_at: Date | null; ci_failure: CiFailure | null;
+    transcript_ref: string | null; branch: string | null;
   }>(
     `select r.run_number, s.stage_id, s.attempt, s.status, s.tokens_in, s.tokens_out, s.cost_usd::float8 as cost_usd, s.message,
-       s.started_at, s.ended_at, s.ci_failure
+       s.started_at, s.ended_at, s.ci_failure, s.transcript_ref, r.branch
      from stage_run s join run r on r.id = s.run_id where r.item_id = $1 order by r.run_number, s.started_at, s.attempt`, [itemId],
   )).rows;
+  // #1052: each run's branch commits, read once per run. A branch that can't be read lists no commit, and says why in the log.
+  const commitsOf = new Map<number, BranchCommit[]>();
+  if (sources.branchCommits) {
+    for (const r of rows) {
+      if (commitsOf.has(r.run_number) || !r.branch) continue;
+      try {
+        commitsOf.set(r.run_number, await sources.branchCommits(itemId, r.branch));
+      } catch (e) {
+        console.error(`The Retro on item ${itemId} couldn't read the commits of ${r.branch}, so its records list none:`, e);
+        commitsOf.set(r.run_number, []);
+      }
+    }
+  }
   const runs = new Set(rows.map((r) => r.run_number)).size;
   const prefix = (n: number | null) => (runs > 1 && n !== null ? `Run ${n} ` : "");
   const asked = (await c.query<{ at: Date; payload: { featureChange?: FeatureChangeFile[] } }>(
@@ -359,13 +406,27 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, _
   const changesBefore = (until: Date | null) => {
     while (changes.length && (until === null || changes[0].at.getTime() < until.getTime())) out.push(changes.shift()!.record);
   };
-  for (const s of rows) {
+  for (const [i, s] of rows.entries()) {
     changesBefore(s.started_at);
     const name = `${prefix(s.run_number)}${s.stage_id} attempt ${s.attempt}`;
+    const before = rows[i - 1];
+    if (before && before.run_number === s.run_number) {
+      const commits = commitsBetween(commitsOf.get(s.run_number) ?? [], before.ended_at ?? before.started_at, s.started_at);
+      const beforeName = `${prefix(before.run_number)}${before.stage_id} attempt ${before.attempt}`;
+      if (commits.length) out.push(commitsRecord(s.stage_id, `${prefix(s.run_number)}Commits before ${s.stage_id} attempt ${s.attempt}`, s.branch ?? "the branch", beforeName, commits));
+    }
     const time = `, started ${iso(s.started_at)}${s.ended_at ? `, ended ${iso(s.ended_at)}` : ", not ended"}`;
     const spent = s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`;
     const said = s.message ? `. Its last message: ${clip(s.message)}` : "";
-    out.push({ stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${said}` });
+    const stored = s.transcript_ref && sources.transcript ? await readTranscript(sources.transcript, s.transcript_ref) : null;
+    const digest = stored === null ? null : transcriptDigest(stored);
+    const kept = digest === null
+      ? ". No transcript was stored"
+      : digest.left > 0 ? `. Its transcript digest leaves out ${digest.left} entries from the middle, to stay within ${TRANSCRIPT_DIGEST_LIMIT} characters` : "";
+    out.push({
+      stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${kept}${said}`,
+      ...(digest ? { digest: digest.entries } : {}),
+    });
     if (REVIEW_STAGES.has(s.stage_id) && s.message) {
       out.push({ stage: s.stage_id, record: `${prefix(s.run_number)}${s.stage_id} round ${s.attempt} findings`, detail: clip(s.message) });
     }
@@ -406,6 +467,75 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, _
   return out;
 }
 
+/** #1052: the longest any one digest entry's text is kept, so one long tool call can't fill a digest. */
+const ENTRY_MAX = 2_000;
+
+/** #1052: a stored transcript, or null when none is stored there or it can't be read, which the log says. */
+async function readTranscript(read: (ref: string) => Promise<string | null>, ref: string): Promise<string | null> {
+  try {
+    return await read(ref);
+  } catch (e) {
+    console.error(`The Retro couldn't read the stored transcript ${ref}, so its record says none was stored:`, e);
+    return null;
+  }
+}
+
+/**
+ * #1052: a stored transcript's digest: each agent message's text and each tool call's command, in order, each with its
+ * time, from runAgent's JSON Lines. A Bash call is its command, and any other tool call its name and input. Each text is
+ * cut to ENTRY_MAX characters. When the texts hold more than TRANSCRIPT_DIGEST_LIMIT characters between them, entries
+ * are kept from the start up to half the limit and from the end for the rest, and `left` counts those left out between.
+ */
+export function transcriptDigest(jsonl: string): { entries: DigestEntry[]; left: number } {
+  const all: DigestEntry[] = [];
+  for (const line of jsonl.split("\n")) {
+    if (!line.trim()) continue;
+    let m: { type?: unknown; timestamp?: unknown; message?: { content?: unknown } };
+    try {
+      m = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (m?.type !== "assistant" || !Array.isArray(m.message?.content)) continue;
+    const at = typeof m.timestamp === "string" && !Number.isNaN(Date.parse(m.timestamp)) ? new Date(m.timestamp).toISOString() : null;
+    for (const b of m.message.content as { type?: unknown; text?: unknown; name?: unknown; input?: unknown }[]) {
+      if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
+        all.push({ kind: "agent message", text: clip(b.text, ENTRY_MAX), at });
+      } else if (b?.type === "tool_use") {
+        const input = (b.input ?? {}) as { command?: unknown };
+        const text = b.name === "Bash" && typeof input.command === "string" ? input.command : `${String(b.name)} ${JSON.stringify(b.input ?? {})}`;
+        all.push({ kind: "tool call", text: clip(text, ENTRY_MAX), at });
+      }
+    }
+  }
+  // clip adds an ellipsis past its max, so an entry is at most ENTRY_MAX + 1 characters, well under half the limit.
+  const size = (e: DigestEntry) => e.text.length;
+  if (all.reduce((n, e) => n + size(e), 0) <= TRANSCRIPT_DIGEST_LIMIT) return { entries: all, left: 0 };
+  let used = 0;
+  let head = 0;
+  while (head < all.length && used + size(all[head]) <= TRANSCRIPT_DIGEST_LIMIT / 2) used += size(all[head++]);
+  let tail = all.length;
+  while (tail > head && used + size(all[tail - 1]) <= TRANSCRIPT_DIGEST_LIMIT) used += size(all[--tail]);
+  return { entries: [...all.slice(0, head), ...all.slice(tail)], left: tail - head };
+}
+
+/** #1052: the commits made after `from` and no later than `to`, by their committer time. */
+function commitsBetween(commits: BranchCommit[], from: Date, to: Date): BranchCommit[] {
+  return commits.filter((k) => k.at.getTime() > from.getTime() && k.at.getTime() <= to.getTime());
+}
+
+/** #1052: a record of the commits the branch gained between one attempt and the next, each with its subject. */
+function commitsRecord(stage: string, record: string, branch: string, before: string, commits: BranchCommit[]): RetroRecord {
+  const each = commits.map((k) => `${k.sha.slice(0, 7)} ${JSON.stringify(k.subject)}${k.mergedBase ? ", a base merge: it merged the base branch into the item's branch" : ""}`);
+  const merges = commits.filter((k) => k.mergedBase).length;
+  const what = merges === 0 ? "none of them merged the base" : merges === commits.length ? "every one merged the base" : `${merges} merged the base`;
+  return {
+    stage, record,
+    detail: `${branch} gained ${commits.length === 1 ? "1 commit" : `${commits.length} commits`} after ${before} ended, and ${what}: ${each.join("; ")}`,
+    commits: commits.map((k) => ({ sha: k.sha, subject: k.subject, mergedBase: k.mergedBase })),
+  };
+}
+
 type Verdict = { outcome?: string; lines?: { criterion?: string; reason?: string }[]; flags?: unknown[] };
 type CiFailure = { sha?: string; checks?: { name?: string; failingTests?: string[] }[] };
 
@@ -439,7 +569,7 @@ function ciFailureText(f: CiFailure): string {
 export function retroPrompt(title: string, records: RetroRecord[]): string {
   const list = records.length === 0
     ? "The factory holds no records of this item's run."
-    : records.map((r) => `- Stage: ${r.stage}. Record: ${r.record}${r.detail ? `. ${r.detail}` : ""}`).join("\n");
+    : records.map((r) => `- Stage: ${r.stage}. Record: ${r.record}${r.detail ? `. ${r.detail}` : ""}${digestText(r.digest)}`).join("\n");
   return [
     "You are running the Retro on a Product Backlog Item the software factory has just closed.",
     `The item: ${JSON.stringify(title)}.`,
@@ -459,11 +589,21 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     "Leave out any such problem a later record shows fixed, since its retro PBI would ask for work main doesn't need.",
     "Still list a problem in the factory's process, such as a stage that cost a retry, even when a later record shows the item's code fixed.",
     "",
+    "A stage attempt's record holds its transcript digest when its transcript was stored: what the agent said and each command it ran, in order, each with its time.",
+    "A finding about what an attempt did must agree with that attempt's transcript digest, so never say an attempt ran or skipped a command its digest shows otherwise.",
+    "A record of the commits the branch gained between two attempts says which of them merged the base. Never call a base merge a fix, or a fix a base merge.",
+    "",
     "Reply with one JSON object and nothing else, in this shape:",
     `{"${WENT_WELL}": [{"text": "..."}], "${CAN_BE_IMPROVED}": [{"text": "...", "kind": "mistake", "stage": "...", "record": "...", "about": "code", "part": "src/...", "lines": "12-18"}]}`,
     `The kind is "mistake" or "inefficiency", and the about is "process" or "code". A process problem has no part and no lines. Both keys are required, and a section with nothing in it holds an empty list.`,
     ISSUE_REFERENCE_RULE,
   ].join("\n");
+}
+
+/** #1052: a record's transcript digest as the prompt lists it, one indented line per entry, or nothing when it has none. */
+function digestText(d: DigestEntry[] | undefined): string {
+  if (!d?.length) return "";
+  return `\n  Transcript digest:${d.map((e) => `\n  - ${e.at ?? "no time"}, ${e.kind}: ${JSON.stringify(e.text)}`).join("")}`;
 }
 
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";

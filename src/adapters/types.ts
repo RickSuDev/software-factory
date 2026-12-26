@@ -324,6 +324,12 @@ export interface RepoHost {
    * when `sha` is the head, or isn't on the branch at all.
    */
   commitsAfter(repo: string, branch: string, sha: string): Promise<string[]>;
+  /**
+   * #1052: the commits `branch` holds that the repo's default branch doesn't, oldest first, on the branch's first-parent
+   * line, each with its subject, its committer time, and whether it merged the default branch into `branch`. Empty when
+   * the branch is gone. Unset, the Retro's records list no commit.
+   */
+  branchCommits?(repo: string, branch: string): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[]>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
   /**

@@ -1886,11 +1886,25 @@ stateDiagram-v2
 
     since only an approved one changed the feature files that merged (PBI 917).
 
-    Each review finding on its own with its verdict,
+    An attempt whose transcript is stored also gets a digest of it,
 
-    base merges and the full transcripts aren't kept apart by the factory yet,
+    each agent message's text and each tool call's command, in order, each with its time,
 
-    so the call doesn't get them.
+    cut to 40,000 characters between them, keeping the transcript's first and last entries,
+
+    and an attempt with no stored transcript says so (#1052).
+
+    Each commit the item's branch gained between one attempt's end and the next one's start is listed with its subject,
+
+    in a record before the later attempt,
+
+    and a commit that merged the base is called a base merge, judged by what it merged and not by its subject.
+
+    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest.
+
+    Each review finding on its own with its verdict isn't kept apart by the factory yet,
+
+    so the call doesn't get it.
 
     A later stage can change what an earlier one made,
 

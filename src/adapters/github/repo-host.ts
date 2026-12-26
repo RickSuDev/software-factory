@@ -53,6 +53,29 @@ export function firstParentLine(commits: CompareCommit[], sha: string): string[]
   return line.reverse();
 }
 
+/** #1052: a compared commit with what branchCommitLine reads of it. */
+type ComparedCommit = CompareCommit & { commit?: { message?: string; committer?: { date?: string } | null } };
+
+/**
+ * #1052: the branch's first-parent line among the commits a compare of the base with the branch lists, oldest first,
+ * each with its subject, its committer time, and whether it merged the base: a merge whose other parent isn't listed,
+ * so the base holds it. ponytail: a compare cut to its newest pages can't list an old parent, so a merge of an old
+ * branch commit would read as a base merge; the Retro only reads it.
+ */
+export function branchCommitLine(commits: ComparedCommit[]): { sha: string; subject: string; at: Date; mergedBase: boolean }[] {
+  const listed = new Set(commits.map((c) => c.sha));
+  const bySha = new Map(commits.map((c) => [c.sha, c]));
+  return firstParentLine(commits, "").map((sha) => {
+    const c = bySha.get(sha)!;
+    return {
+      sha,
+      subject: (c.commit?.message ?? "").split("\n")[0],
+      at: new Date(c.commit?.committer?.date ?? 0),
+      mergedBase: (c.parents ?? []).slice(1).some((p) => !listed.has(p.sha)),
+    };
+  });
+}
+
 /**
  * The new-side line ranges of one file's unified-diff patch, one per hunk, context lines included, since GitHub places
  * a line comment on any line a hunk shows (PBI 266). A hunk that only deletes shows no new-side line.
@@ -616,6 +639,27 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
           commits = (await Promise.all([last - 1, last].filter((p) => p >= 1).map(compare))).flatMap((d) => d.commits ?? []);
         }
         return firstParentLine(commits, sha);
+      } catch (e) {
+        if (notFound(e)) return [];
+        throw e;
+      }
+    },
+
+    async branchCommits(repo, branch) {
+      const gh = await client();
+      const r = split(repo);
+      try {
+        const base = (await gh.request("GET /repos/{owner}/{repo}", r)).data.default_branch;
+        const compare = async (page?: number) =>
+          (await gh.request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...r, basehead: `${base}...${branch}`, ...(page ? { per_page: COMPARE_PAGE, page } : {}) })).data;
+        const first = await compare();
+        let commits: ComparedCommit[] = first.commits ?? [];
+        if ((first.total_commits ?? 0) > commits.length) {
+          // As commitsAfter does: the last two pages hold the newest commits, which the Retro's last attempts read.
+          const last = Math.ceil(first.total_commits / COMPARE_PAGE);
+          commits = (await Promise.all([last - 1, last].filter((p) => p >= 1).map(compare))).flatMap((d) => d.commits ?? []);
+        }
+        return branchCommitLine(commits);
       } catch (e) {
         if (notFound(e)) return [];
         throw e;

@@ -10564,7 +10564,17 @@ from spec §6 rows 1 to 7:
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
   Since PBI 917 it also gives each review round's findings and each feature change request.
-  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, base merges and the full transcripts.
+  #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
+  `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.
+  Each entry is cut to 2,000 characters, and a digest over `TRANSCRIPT_DIGEST_LIMIT` (40,000) characters keeps entries from its start up to half the limit and from its end for the rest, and its record's detail counts those left out.
+  An attempt with no `transcript_ref`, or none in the store, says "No transcript was stored" and otherwise reads as before.
+  `sources.branchCommits(itemId, branch)` lists each run's branch commits once, oldest first, on the first-parent line, and the commits made after one attempt's end and no later than the next one's start in the same run go in a record "Commits before <stage> attempt <n>", whose `commits` give each sha, subject and `mergedBase`.
+  `gitBranchCommits(dir, branch, base)` in `src/control/retro-commits.ts` reads them from a git repo, and a commit merged the base when one of its other parents is a commit the base holds.
+  The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits` in the repo of the item's run, a GitHub compare of the default branch with the item's branch, where a merge whose other parent the compare doesn't list merged the base (`branchCommitLine`).
+  A branch that can't be read lists no commit and logs why.
+  The prompt lists each digest entry under its record, and says that a finding about what an attempt did must agree with that attempt's transcript digest.
+  The worker prints `RETRO_READS_TRANSCRIPTS_LINE` once as it starts, from `src/worker/start-lines/1052.ts`, as #1052's live evidence.
+  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
   The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
   It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.

@@ -44,7 +44,8 @@ import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { retroSources, runDueRetros, stageRecords, type RecordSources, type RetroDeps } from "../control/retro.ts";
 import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
-import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import { githubFlakyTracker, githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { takeoverWatch } from "./takeover.ts";
 import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
@@ -127,6 +128,11 @@ export type WorkerDeps = {
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
   retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
+  /**
+   * #1137: the issue host the poller files flaky-test issues through, for a CI re-run it asked for on a PR in review or
+   * on a merge check that passed. Unset, nothing is filed.
+   */
+  flakyTracker?: FlakyTracker;
   /**
    * PBI 1076: keeps each repo's package cache filled. With it, the worker polls it on each board poll's interval, and
    * each cell of a repo with a filled cache starts with it mounted read-only. Without it, no cell has a cache mount.
@@ -677,6 +683,7 @@ function jobs(
     let last: Promise<unknown> = Promise.resolve();
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
+      ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
       ...(factoryRepo ? { factoryRepo } : {}),
       ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation, ...(s.board ? { board: s.board } : {}) } } : {}),
     })));
@@ -816,6 +823,10 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     },
     // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
     ...(retroFiling ? { retroFiling } : {}),
+    // #1137: flaky-test issues for the poller's own CI re-runs are filed through the same installation.
+    ...(installationId === null ? {} : {
+      flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
+    }),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
     ...(setupCache ? { setupCache } : {}),
     // PBI 519: the worker logs each item whose cell hit its memory cap or its process cap.

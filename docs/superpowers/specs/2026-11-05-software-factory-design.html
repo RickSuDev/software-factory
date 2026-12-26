@@ -3594,6 +3594,8 @@ stateDiagram-v2
 
       a flaky check doesn't cost the item a claim, a base merge and a PR review round.
 
+      A check that passed on its re-run had a flaky first run, so each test that first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065).
+
       The re-run is recorded by run and sha with the cell's,
 
       so a commit's checks are re-run once whichever asks,
@@ -4031,6 +4033,8 @@ stateDiagram-v2
       and the pair as it is now is merged and checked instead.
 
       A failed check is re-run once on GitHub.
+
+      When that re-run passes, each test the first run's log names is filed as a flaky issue, or commented on an open one, as at stage 7 (#1065), and the merge goes on.
 
       A cancelled run proves nothing, so the poller has GitHub merge the same pair again, and the check runs on the new commit.
 

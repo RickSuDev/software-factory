@@ -7669,7 +7669,7 @@ version: 0.1.0
 budget:              # per PBI, across all stages
   usd: 40
   wall_clock: 8h     # runs only while the item holds a WIP slot
-models:              # IDs live here, never in prompts
+models:              # never in prompts; coding is used while the Configuration page sets none
   coding: claude-opus-5-5
   triage: claude-haiku-5-5
 stages:
@@ -10802,9 +10802,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and routing" (<a href="https://platform.claude.com/docs/en/models/overview" target="_blank" rel="noopener">models</a>).
 
-  Both IDs live in SOP config,
+  The triage model's ID lives in SOP config.
 
-  so a model change needs no code change.</p>
+  The coding model is a runtime setting on the Configuration page,
+
+  and the SOP's <code>models.coding</code> is used while none is set there,
+
+  so a model change needs no code change or restart.</p>
 
   <h3>Local run</h3>
 

@@ -827,7 +827,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
     // PBI 960: the live evidence check reads this process's output, its checkout's HEAD, and the API's answers from the
     // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
-    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
+    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env }, sop }) }),
   });
   let worker: Worker;
   try {

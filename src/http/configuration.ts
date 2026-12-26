@@ -32,7 +32,7 @@ export const RUNTIME_SETTINGS: { key: RuntimeKey; label: string; column: string;
   // #1404: the coding model every coding call names, beside the effort. Empty, the SOP's `models.coding` is the one in
   // use. A cell reads it once as it starts, and a split, rewrite or Retro call each time it runs.
   { key: "coding_model", label: "coding model", column: "coding_model", editable: true,
-    note: "Applies to cells that start after the change, and to the next split, rewrite or Retro call. Leave it empty to use the SOP's." },
+    note: "Check the ID: a mistyped one is saved, and each new cell's calls then fail. Applies to cells that start after the change, and to the next split, rewrite or Retro call. Leave it empty to use the SOP's." },
 ];
 
 /** #1404: the SOP whose `models.coding` is the coding model in use while none is set. */

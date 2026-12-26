@@ -79,7 +79,7 @@ const VIEWER_API_REFUSED = /^\/v1\/(blobs|events)(\/|$)/;
  * answer that takes longer than `timeoutMs` fails.
  */
 export function viewerApi(
-  d: Pick<ApiDeps, "pool" | "repoHost" | "readBlob" | "env" | "now">,
+  d: Pick<ApiDeps, "pool" | "repoHost" | "readBlob" | "env" | "now"> & Required<Pick<ApiDeps, "sop">>,
   timeoutMs = 10_000,
 ): (path: string) => Promise<{ status: number; body: string }> {
   const { app } = apiApp({

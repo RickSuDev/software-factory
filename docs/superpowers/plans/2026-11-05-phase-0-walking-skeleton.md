@@ -110,9 +110,8 @@ as revised on this plan's branch with the 14 flow-review fixes.
   Each gets a stand-in for its run and sends model calls to the control plane's model gateway,
   which swaps in the real token (issue #33).
   Cells never run with `--bare`.
-- Model IDs live in the SOP file only:
-  `coding: claude-opus-5-5`,
-  `triage: claude-haiku-5-5`.
+- The triage model's ID lives in the SOP file only: `triage: claude-haiku-5-5`.
+  The SOP's `coding: claude-opus-5-5` is used while no coding model is set on the Configuration page (#1404).
 - Phase 0 dogfoods:
   the target repo is this repo,
   `RickSuDev/software-factory`,

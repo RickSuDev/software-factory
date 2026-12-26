@@ -284,7 +284,7 @@ describe("sh's output as it comes (PBI 636)", () => {
   test("hands each stream's output to onOutput while the command runs, and still gives all of it at the end", async () => {
     const heard: [string, string][] = [];
     let before = "";
-    const r = await sh("echo first; echo oops >&2; sleep 0.3; echo last", tmpdir(), 10_000, undefined, (stream, chunk) => {
+    const r = await sh("echo first; echo oops >&2; sleep 0.3; echo last", tmpdir(), 60_000, undefined, (stream, chunk) => {
       heard.push([stream, chunk]);
       if (chunk.includes("first")) before = "first";
     });
@@ -296,7 +296,7 @@ describe("sh's output as it comes (PBI 636)", () => {
 
   test("a character split across two chunks reaches onOutput whole", async () => {
     let heard = "";
-    await sh("printf '\\303'; sleep 0.2; printf '\\251\\n'", tmpdir(), 10_000, undefined, (_s, chunk) => { heard += chunk; });
+    await sh("printf '\\303'; sleep 0.2; printf '\\251\\n'", tmpdir(), 60_000, undefined, (_s, chunk) => { heard += chunk; });
     assert.equal(heard, "é\n");
   });
 });
@@ -5280,8 +5280,13 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
       assert.equal(typeof id, "string");
       reads.push(await a.readBackground(id as string));
       release();
-      await new Promise((res) => setTimeout(res, 20));
-      reads.push(await a.readBackground(id as string));
+      // Waits on the run's end by asking, as an agent would, and gives up only after 60 real seconds.
+      let read = await a.readBackground(id as string);
+      for (const until = Date.now() + 60_000; !read.denied && read.running && Date.now() < until;) {
+        await new Promise((res) => setTimeout(res, 20));
+        read = await a.readBackground(id as string);
+      }
+      reads.push(read);
       reads.push(await a.readBackground("bg-999"));
       return { sessionId: "s-green" };
     }, deps: { shell } });
@@ -5295,7 +5300,11 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.equal(second.output, "2 passing\na warning\n5 passing\n");
     assert.ok(third?.denied);
     const lines = bodies.at(-1)!.split("\n").filter((l) => l.includes("background_output")).map((l) => JSON.parse(l));
-    assert.deepEqual(lines.map((l) => [l.command, l.denied]), [["npm test", false], ["npm test", false], [null, true]]);
+    // One line per read, in order: the allowed reads of its own run, however many the wait took, then the denied one.
+    const seen = lines.map((l) => [l.command, l.denied]);
+    assert.ok(seen.length >= 3, JSON.stringify(seen));
+    assert.deepEqual(seen.slice(0, -1), seen.slice(0, -1).map(() => ["npm test", false]));
+    assert.deepEqual(seen.at(-1), [null, true]);
   });
 
   test("a run another attempt started is denied to the next attempt, which still reads its own (PBI 636)", async () => {

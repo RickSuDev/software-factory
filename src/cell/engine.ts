@@ -100,9 +100,10 @@ export type CellContext = {
   ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; answeredAt?: string };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
-   * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
+   * attempt pushed (PBI 140). Absent or null when the stage starts fresh. `stop` (#850) is what stopped that attempt, as
+   * the control plane recorded it, so the resume brief can name the factory as the source of the stop, with its reason.
    */
-  resume?: { stageId: string; attempt: number } | null;
+  resume?: { stageId: string; attempt: number; stop?: ResumeStop } | null;
   /**
    * PBI 393: the run's next stage's last attempt failed while the factory drained or a restart was being prepared, with
    * retries left, so its cell ended the claim at that attempt boundary. `tried` is how many of the stage's tries it had
@@ -1090,6 +1091,12 @@ function ciVerdict(c: Criterion, checks: CiCheck[]): Verdict | "pending" | "canc
  * one the Definition of Done names, passed at its run's URL. The cell read no report, so `passed` and `failed` are 0.
  */
 export type GateRun = { sha: string; commands: string[]; passed: number; failed: number; ci?: { name: string; url: string }[] };
+
+/**
+ * #850: what stopped an attempt the next claim resumes: a drain or a pause of the factory, each with the operator's
+ * reason when one was given, a Prepare restart, an operator's stop of the item's run, or the cell's lease being lost.
+ */
+export type ResumeStop = { cause: "drain" | "restart" | "pause" | "operator" | "lease-lost"; reason?: string };
 
 /** PBI 550: what CI's checks that stood in for Green's gate say, such as `the CI check "ci" passed at c0ffee1: <url>`. */
 const ciPassed = (g: GateRun) => (g.ci ?? []).map((c) => `the CI check "${c.name}" passed at ${g.sha.slice(0, 7)}${c.url ? `: ${c.url}` : ""}`).join("; ");

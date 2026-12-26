@@ -18,6 +18,8 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
+import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
+import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
@@ -40,7 +42,7 @@ import { dockerBuilder, pollCellImage, startCellImage, type CellImageDeps } from
 import { factoryRepoAt, factoryRepoName, mainDefaults } from "./main-defaults.ts";
 import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
-import { runDueRetros, stageRecords, type RetroDeps } from "../control/retro.ts";
+import { retroSources, runDueRetros, stageRecords, type RecordSources, type RetroDeps } from "../control/retro.ts";
 import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
 import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import { takeoverWatch } from "./takeover.ts";
@@ -116,7 +118,10 @@ export type WorkerDeps = {
    * The Retro agent and its model (PBI 451). With it, the worker sweeps the queued Retros on each tick, each read on its
    * clock. Without it, Retros stay queued.
    */
-  retro?: Pick<RetroDeps, "agent" | "model">;
+  retro?: Pick<RetroDeps, "agent" | "model"> & {
+    /** #1052: where the Retro's records read stored transcripts and the branch's commits. Unset, they read neither. */
+    sources?: RecordSources;
+  };
   /**
    * Where and how a recorded Retro's improvements are filed as retro PBIs or comments (PBI 452). With it, each Retro
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
@@ -650,7 +655,7 @@ function jobs(
     const now = () => (d.now ? d.now() : clock.now());
     const filing = d.retroFiling;
     loops.push(timedLoop(clock, d.tickMs ?? TICK_MS, "running due Retros", async () => {
-      await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId) });
+      await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId, retro.sources) });
       // PBI 452: each recorded Retro's improvements become retro PBIs, or comments on open ones that cover them.
       // Each goes on the board that maps the repo it's filed in, so the factory picks it up there.
       if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
@@ -756,7 +761,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   const pool = createPool(dbUri);
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
-  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+  // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
+  const counts = new GitHubRequestCounts({ process: "worker", etag: GITHUB_ETAG_CACHE });
+  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
@@ -792,14 +799,21 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     filledVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `label=${CACHE_FILLED_LABEL}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
     log: (line) => console.log(line),
   });
-  return startWorker({
+  // The hourly timer starts with the worker and stops with it, as one that stopped, lost its lock or failed to start;
+  // a request before then is still counted, since a count ends the hour under way itself.
+  const stopCounting = counts.start();
+  const started = startWorker({
     pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
     split: { sop, agent: runAgent, seen: new Map(), effort },
     // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451).
-    retro: { agent: runAgent, model: sop.models.coding },
+    // #1052: its records read each attempt's stored transcript and the commits the item's branch gained between attempts.
+    retro: {
+      agent: runAgent, model: sop.models.coding,
+      sources: retroSources({ pool, readBlob: blobReader(blob), ...(repoHost.branchCommits ? { branchCommits: repoHost.branchCommits.bind(repoHost) } : {}) }),
+    },
     // PBI 452: each Retro's improvements are filed in the factory's repo or the item's, written on the coding model.
     ...(retroFiling ? { retroFiling } : {}),
     killFlag: env.FACTORY_KILL === "1", secret, sopVersion: sop.version,
@@ -812,6 +826,15 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
     runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
   });
+  let worker: Worker;
+  try {
+    worker = await started;
+  } catch (e) {
+    stopCounting();
+    throw e;
+  }
+  worker.done.then(stopCounting, stopCounting);
+  return { ...worker, async stop() { stopCounting(); await worker.stop(); } };
 }
 
 /**

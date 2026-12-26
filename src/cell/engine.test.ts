@@ -14,9 +14,12 @@ import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
 import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
+import type { BackgroundRead } from "./background-runs.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { ciFindings } from "./ci-failure.ts";
+import { stallFindings } from "../scheduler/stall.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, logTail, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
@@ -379,6 +382,27 @@ describe("sh's time limit (PBI 399)", () => {
       killGroup(pid);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("sh's output as it comes (PBI 636)", () => {
+  test("hands each stream's output to onOutput while the command runs, and still gives all of it at the end", async () => {
+    const heard: [string, string][] = [];
+    let before = "";
+    const r = await sh("echo first; echo oops >&2; sleep 0.3; echo last", tmpdir(), 60_000, undefined, (stream, chunk) => {
+      heard.push([stream, chunk]);
+      if (chunk.includes("first")) before = "first";
+    });
+    assert.equal(before, "first");
+    assert.equal(heard.filter(([s]) => s === "stdout").map(([, c]) => c).join(""), "first\nlast\n");
+    assert.deepEqual(heard.filter(([s]) => s === "stderr"), [["stderr", "oops\n"]]);
+    assert.equal(r.code, 0);
+  });
+
+  test("a character split across two chunks reaches onOutput whole", async () => {
+    let heard = "";
+    await sh("printf '\\303'; sleep 0.2; printf '\\251\\n'", tmpdir(), 60_000, undefined, (_s, chunk) => { heard += chunk; });
+    assert.equal(heard, "é\n");
   });
 });
 
@@ -4227,7 +4251,8 @@ describe("runCell", () => {
     const h = harness({ nextStage: "green", ctx: { decision: { kind: "answer", text: "Try once more" } } });
     const head = git(h.dir, "rev-parse", "HEAD");
     const failure = { sha: head, checks: [{ name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] }] };
-    h.deps.ctx.failedCiHeads = [failure];
+    // The owner answered after the earlier claim's failure, so `/context` marks the head answered since (#1292).
+    h.deps.ctx.failedCiHeads = [{ ...failure, answeredSince: true }];
     h.deps.api.checks = async (sha) => (reads.push(sha), h.calls.push({ route: "/checks", body: { sha } }), ({ status: "failure", failedChecks: [] }));
     assert.equal(await h.run(), "waiting");
     assert.deepEqual(reads, []);
@@ -4237,6 +4262,178 @@ describe("runCell", () => {
     const brief = h.agentCalls.filter((a) => a.stage === "green" && !String(a.prompt).startsWith("# Definition of Done")).at(-1)!.prompt;
     assert.ok(brief.includes(`CI failed on ${head}`) && brief.includes("https://ci.example/7201") && brief.includes("totals include VAT"));
     assert.match(h.transitions().at(-1).question.body, /gave up/);
+  });
+
+  // #1292: the claim at green after a stalled attempt that was fixing a CI failure gets that failure from the head it
+  // starts on, even from a carry that holds only the stall's message, and its first brief names both.
+  test("the first brief of a claim at green after a stall names the stall and the CI failure the stalled attempt was fixing (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 2 }, retry: { stageId: "green", tried: 1, findings: ["The attempt stalled: no output for 10 minutes."] } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.failedCiHeads = [{ sha: head, checks: [
+      { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] },
+      { name: "e2e", url: "https://ci.example/7202", failingTests: [] },
+    ] }];
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && !String(a.prompt).startsWith("# Definition of Done"))!.prompt;
+    assert.ok(brief.includes("The attempt stalled"), brief);
+    assert.ok(brief.includes(`CI failed on ${head}`) && brief.includes("https://ci.example/7201") && brief.includes("totals include VAT"), brief);
+    assert.ok(brief.includes("https://ci.example/7202"), brief);
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started")!;
+    assert.equal(started.body.ciFailure?.sha, head);
+    // The stall check hands a retry what its brief held, so the started report names the stall and the failed checks.
+    assert.ok(started.body.briefedFindings[0].includes("The attempt stalled"), JSON.stringify(started.body.briefedFindings));
+    assert.ok(started.body.briefedFindings.some((f: string) => f.includes("https://ci.example/7201")), JSON.stringify(started.body.briefedFindings));
+  });
+
+  // #1292: every stage's `started` report names the findings its brief holds, so a stall hands them to its retry.
+  test("open-pr's second attempt reports the finding its brief holds (#1292)", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "open-pr", script: (a, s) => s === "open-pr" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done") && n++ === 0 ? { text: "All done." } : undefined });
+    await h.run();
+    const started = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "started")[1]!;
+    assert.ok(started.body.briefedFindings?.length, "open-pr attempt 2's started report names no briefed finding");
+  });
+
+  test("address's second attempt reports the Definition of Done line still owed as well as the last attempt's finding (#1292)", async () => {
+    const line = 'Definition of Done line 3 failed: The spec describes any behaviour this change adds.: judged, not run: the judge answered "failed": "the spec omits the retry"';
+    let runs = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, retry: { stageId: "address", tried: 0, findings: [line] } },
+      script: (a) => {
+        if (a.agent !== "factory-pr-addresser" || ++runs > 1) return;
+        commitWork(a.cwd, "app.txt", "half done\n");
+        return { text: "I'll wait for instructions." };
+      } });
+    assert.equal(await h.run(), "done");
+    const started = h.calls.filter((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "started");
+    assert.deepEqual(started[0]!.body.briefedFindings, [line]);
+    const second = started[1]!.body.briefedFindings as string[];
+    assert.ok(second.includes(line), JSON.stringify(second));
+    assert.ok(second.some((f) => /didn't finish/.test(f)), JSON.stringify(second));
+  });
+
+  test("self-review's started report names the note carried to it (#1292)", async () => {
+    const note = "The Product Owner turned down your feature change request.";
+    const h = harness({ nextStage: "self-review", ctx: { retry: { stageId: "self-review", tried: 0, findings: [note] } } });
+    await h.run();
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "started")!;
+    assert.deepEqual(started.body.briefedFindings, [note]);
+  });
+
+  test("a stall carry that names the CI failure, briefed after it, isn't named twice in Green's brief (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 2 } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    const ci = { sha: head, checks: [{ name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] }] };
+    h.deps.ctx.failedCiHeads = [{ ...ci, green: true }];
+    h.deps.ctx.retry = { stageId: "green", tried: 1, findings: ["Stalled: no output.", ...ciFindings(ci, "the PR's head")] };
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && a.mode === "cell")!.prompt;
+    assert.equal(brief.split("https://ci.example/7201").length - 1, 1, brief);
+  });
+
+  // #1292: a claim at open-pr whose base merge moves the head takes the CI failure from green's carry, since the stall
+  // check carries what the stalled attempt was briefed with.
+  test("a stall carry at open-pr after main moved still briefs Green with the CI failure the carry names (#1292)", async () => {
+    const vat = { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] };
+    const h = harness({ nextStage: "open-pr", ctx: { stageAttempts: { "open-pr": 1, green: 2 } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.failedCiHeads = [{ sha: head, checks: [vat], green: true }];
+    h.deps.ctx.retry = { stageId: "green", tried: 1, findings: stallFindings("Stalled: no output.", ciFindings({ sha: head, checks: [vat] })) };
+    const seed = join(h.root, "seed");
+    git(seed, "checkout", "-q", "main");
+    writeFileSync(join(seed, "other.txt"), "main moves\n");
+    git(seed, "add", "-A");
+    git(seed, "commit", "-q", "-m", "main moves");
+    git(seed, "push", "-q", "origin", "main");
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && a.mode === "cell")!.prompt;
+    assert.ok(brief.includes("Stalled: no output.") && brief.includes(vat.url) && brief.includes("totals include VAT"), brief);
+  });
+
+  test("a claim at green on a head the owner answered a question after its CI failure runs on the answer (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 3 }, decision: { kind: "answer", text: "Use the net price." } } });
+    h.deps.ctx.failedCiHeads = [{ sha: git(h.dir, "rev-parse", "HEAD"), checks: [{ name: "ci", url: "https://ci.example/7201", failingTests: [] }], answeredSince: true }];
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && a.mode === "cell")!.prompt;
+    assert.ok(!brief.includes("https://ci.example/7201"), brief);
+  });
+
+  test("a stall of a Green attempt that ran on the owner's answer alone doesn't bring back the CI failure the answer moved past (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 3 }, decision: { kind: "answer", text: "Treat the check as flaky." },
+      retry: { stageId: "green", tried: 1, findings: ["The attempt stalled: no output for 10 minutes."] } } });
+    h.deps.ctx.failedCiHeads = [{ sha: git(h.dir, "rev-parse", "HEAD"), checks: [{ name: "ci", url: "https://ci.example/7201", failingTests: [] }], answeredSince: true, green: true }];
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && a.mode === "cell")!.prompt;
+    assert.ok(brief.includes("The attempt stalled"), brief);
+    assert.ok(!brief.includes("https://ci.example/7201"), brief);
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started")!;
+    assert.equal(started.body.ciFailure ?? null, null);
+  });
+
+  test("a stall of a Green attempt briefed with the head's CI failure keeps fixing it after an owner's answer (#1292)", async () => {
+    const vat = { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] };
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 3 }, decision: { kind: "answer", text: "Use the net price." } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    h.deps.ctx.failedCiHeads = [{ sha: head, checks: [vat], answeredSince: true, green: true }];
+    h.deps.ctx.retry = { stageId: "green", tried: 1, findings: stallFindings("Stalled: no output.", ciFindings({ sha: head, checks: [vat] })) };
+    await h.run();
+    const started = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "started")!;
+    assert.equal(started.body.ciFailure?.sha, head);
+  });
+
+  test("an answer older than the CI failure doesn't hide it from Green (#1292)", async () => {
+    const vat = { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] };
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 3 }, decision: { kind: "answer", text: "Use the net price." } } });
+    h.deps.ctx.failedCiHeads = [{ sha: git(h.dir, "rev-parse", "HEAD"), checks: [vat] }];
+    await h.run();
+    const brief = h.agentCalls.find((a) => a.stage === "green" && a.mode === "cell")!.prompt;
+    assert.ok(brief.includes(vat.url), brief);
+  });
+
+  test("a CI failure only address was sent to fix isn't counted as Green's try (#1292)", async () => {
+    const vat = { name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] };
+    let n = 0;
+    const first = harness({ nextStage: "address", ctx: { trustedComments: [{ threadId: "t1", path: "app.txt", line: 1, author: "owner", body: "rename" }] },
+      script: (a, stage) => {
+        if (stage !== "address" || a.agent !== "factory-pr-addresser") return;
+        writeFileSync(join(a.cwd, "app.txt"), `fix ${++n}\n`);
+        git(a.cwd, "commit", "-qam", `fix ${n}`);
+      } });
+    const checks = async (_sha: string, on?: string) => [{ ...vat, conclusion: on === "base" ? "success" as const : "failure" as const }];
+    let reads = 0;
+    first.deps.api.checks = async () => ({ status: reads++ === 0 ? "failure" : "success", failedChecks: [] });
+    first.deps.api.ciChecks = checks;
+    await first.run();
+    assert.ok(!first.started().includes("green"));
+    const next = harness({ nextStage: "open-pr", ctx: { failedCiHeads: first.calls.filter((c) => c.route === "/stage" && c.body.ciFailure).map((c) => c.body.ciFailure) } });
+    next.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    next.deps.api.ciChecks = checks;
+    await next.run();
+    assert.match(next.transitions().at(-1).question.body, /Green tried to fix the CI failure 1 time,/);
+  });
+
+  test("a claim whose Green leaves the second of two commits earlier claims saw CI fail on unchanged asks about both, without crashing (#1292)", async () => {
+    const h = harness({ nextStage: "green", ctx: { stageAttempts: { green: 4 } } });
+    const head = git(h.dir, "rev-parse", "HEAD");
+    const older = "a".repeat(40);
+    h.deps.ctx.failedCiHeads = [
+      { sha: older, checks: [{ name: "ci", url: "https://ci.example/7201", failingTests: ["totals include VAT"] }], green: true },
+      { sha: head, checks: [{ name: "ci", url: "https://ci.example/7202", failingTests: ["rounds to the cent"] }], green: true },
+    ];
+    assert.equal(await h.run(), "waiting");
+    const t = h.transitions().at(-1);
+    assert.equal(t.event, "blocked");
+    const q: string = t.question.body;
+    assert.ok(!q.includes("Cannot read properties"), q);
+    assert.ok(q.includes(`Green tried to fix the CI failure 2 times, on the commits aaaaaaa and ${head.slice(0, 7)}`), q);
+    assert.ok(q.includes(`left ${head.slice(0, 7)} unchanged`) && q.includes("https://ci.example/7202") && q.includes("rounds to the cent"), q);
+  });
+
+  test("the question asked when Green leaves a commit CI failed on in the same claim unchanged names only that claim's failures (#1292)", async () => {
+    const h = harness();
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [] });
+    h.deps.api.ciChecks = async (_sha, on) => [{ name: "ci", conclusion: on === "base" ? "success" : "failure", url: "https://ci.example/1", failingTests: ["totals"] }];
+    assert.equal(await h.run(), "waiting");
+    assert.match(h.transitions().at(-1).question.body, /Green tried to fix the CI failure 1 time, on the commit \w{7} that CI failed on\./);
   });
 
   // PBI 315: a claim that ends at the boundary after open-pr's CI failure, on a drain or a restart, before Green
@@ -5459,6 +5656,13 @@ describe("the PR review stage", () => {
   });
 });
 
+test("logTail never starts a log's tail with half an emoji (#1292)", () => {
+  assert.equal(logTail("ab\u{1F916}cd", 3), "cd");
+  assert.equal(logTail("ab\u{1F916}cd", 4), "\u{1F916}cd");
+  assert.equal(logTail("abc", 5), "abc");
+  assert.ok(logTail("x\u{1F916}" + "y".repeat(9), 10).isWellFormed());
+});
+
 test("ciLogs fences at most FAILED_LOG_CHARS of a log, from its end", () => {
   const log = `${"a".repeat(FAILED_LOG_CHARS)}END`;
   const finding = ciLogs("CI failed on abc", [{ name: "unit", url: "https://ci/u", log }])!;
@@ -5704,6 +5908,70 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.ok(next.prompt.startsWith(interruptedNote(2)), next.prompt);
     assert.equal(next.prompt.match(/No one asked you to stop/g)?.length, 1);
     assert.match(next.prompt, /`npm run bdd`.*exited 0/s);
+  });
+
+  test("Green's agent reads its own run by the id the cell gave it: the output so far, then all of it with its exit code (PBI 636)", async () => {
+    const reads: BackgroundRead[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((res) => { release = res; });
+    const shell: CellDeps["shell"] = async (command, cwd, limitMs, signal, onOutput) => {
+      if (command !== NPM_TEST) return sh(command, cwd, limitMs, signal);
+      onOutput?.("stdout", "2 passing\n");
+      await gate;
+      onOutput?.("stderr", "a warning\n");
+      onOutput?.("stdout", "5 passing\n");
+      return { code: 0, out: "2 passing\na warning\n5 passing\n", all: "2 passing\na warning\n5 passing\n" };
+    };
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun || !a.readBackground) return;
+      const id = a.backgroundRun("npm test");
+      assert.equal(typeof id, "string");
+      reads.push(await a.readBackground(id as string));
+      release();
+      // Waits on the run's end by asking, as an agent would, and gives up only after 60 real seconds.
+      let read = await a.readBackground(id as string);
+      for (const until = Date.now() + 60_000; !read.denied && read.running && Date.now() < until;) {
+        await new Promise((res) => setTimeout(res, 20));
+        read = await a.readBackground(id as string);
+      }
+      reads.push(read);
+      reads.push(await a.readBackground("bg-999"));
+      return { sessionId: "s-green" };
+    }, deps: { shell } });
+    const bodies: string[] = [];
+    const upload = h.deps.api.upload;
+    h.deps.api.upload = async (b) => { if (b.kind === "transcript" && b.stageId === "green") bodies.push(b.body); return upload(b); };
+    await h.run();
+    const [first, second, third] = reads;
+    assert.ok(first && !first.denied && first.running && first.output === "2 passing\n", JSON.stringify(first));
+    assert.ok(second && !second.denied && !second.running && second.exitCode === 0, JSON.stringify(second));
+    assert.equal(second.output, "2 passing\na warning\n5 passing\n");
+    assert.ok(third?.denied);
+    const lines = bodies.at(-1)!.split("\n").filter((l) => l.includes("background_output")).map((l) => JSON.parse(l));
+    // One line per read, in order: the allowed reads of its own run, however many the wait took, then the denied one.
+    const seen = lines.map((l) => [l.command, l.denied]);
+    assert.ok(seen.length >= 3, JSON.stringify(seen));
+    assert.deepEqual(seen.slice(0, -1), seen.slice(0, -1).map(() => ["npm test", false]));
+    assert.deepEqual(seen.at(-1), [null, true]);
+  });
+
+  test("a run another attempt started is denied to the next attempt, which still reads its own (PBI 636)", async () => {
+    const ids: string[] = [];
+    const reads: BackgroundRead[] = [];
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !a.backgroundRun || !a.readBackground) return;
+      const id = a.backgroundRun(`npm test ${ids.length + 1}`) as string;
+      for (const earlier of ids) reads.push(await a.readBackground(earlier));
+      reads.push(await a.readBackground(id));
+      ids.push(id);
+      return { sessionId: `s-green-${ids.length}` };
+    }, deps: { shell: async (command, cwd, limitMs, signal) => command.startsWith("npm test") ? { code: 0, out: "ok\n", all: "ok\n" } : sh(command, cwd, limitMs, signal) } });
+    // The gate's test command fails the first time, so Green's second attempt begins.
+    const once = join(h.root, "failed-once");
+    h.deps.config.commands.test = `if [ -f "${fwd(once)}" ]; then exit 0; fi; touch "${fwd(once)}"; exit 1`;
+    await h.run();
+    assert.equal(ids.length, 2, "no second attempt began");
+    assert.deepEqual(reads.map((r) => [r.command, r.denied]), [["npm test 1", false], ["npm test 1", true], ["npm test 2", false]]);
   });
 
   test("interruptedNote says the cell interrupted the agent for its runs' results, no person asked it to stop, and it carries on with its stage (PBI 517)", () => {

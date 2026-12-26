@@ -7,11 +7,16 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { appendEvent } from "../store/events.ts";
+import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
+import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
+import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -1098,6 +1103,32 @@ describe("cell API", dbTest, () => {
     assert.equal(r.status, 400);
   });
 
+  test("context hands the item's body as the board holds it, for the approved After texts, and none for an empty body (#638)", async () => {
+    const cell = await claimed("green");
+    const itemBody = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.itemBody;
+    assert.equal(await itemBody(), undefined);
+    const plainBody = "## Why\n\nGreen copies the approved text.\n";
+    await board.seed({ externalId: "7", title: "Cell API", acceptanceCriteria: ["it works"], body: plainBody });
+    assert.equal(await itemBody(), plainBody, "a body that changes no rules is handed over as it is");
+    const section = (after: string) => `## Changes the factory's rules\n\n### Spec §6\n\n**Before**\n\n> A lease lasts ten minutes.\n\n**After**\n\n> ${after}\n`;
+    const approved = section("A lease lasts five minutes.");
+    const rulesHash = ruleChangesHash(parseRuleChanges(approved));
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "human", actorId: "1", itemId: cell.itemId, kind: "rule_change_approved", payload: { rulesHash }, at } as never));
+    await board.seed({ externalId: "7", title: "Cell API", acceptanceCriteria: ["it works"], body: approved });
+    assert.equal(await itemBody(), approved);
+  });
+
+  test("context hands no body whose rules section the owner hasn't approved as it stands (#638)", async () => {
+    const cell = await claimed("green");
+    const itemBody = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.itemBody;
+    const section = (after: string) => `## Changes the factory's rules\n\n### Spec §6\n\n**Before**\n\n> A lease lasts ten minutes.\n\n**After**\n\n> ${after}\n`;
+    await board.seed({ externalId: "7", title: "Cell API", acceptanceCriteria: ["it works"], body: section("A lease never lapses.") });
+    assert.equal(await itemBody(), undefined, "never approved");
+    const rulesHash = ruleChangesHash(parseRuleChanges(section("A lease lasts five minutes.")));
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "human", actorId: "1", itemId: cell.itemId, kind: "rule_change_approved", payload: { rulesHash }, at } as never));
+    assert.equal(await itemBody(), undefined, "edited after the approval");
+  });
+
   test("context says the run fixes the break only for a standing break's bug item", async () => {
     const cell = await claimed("green");
     const fixesBreak = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.fixesBreak;
@@ -1472,7 +1503,50 @@ describe("cell API", dbTest, () => {
          ($1, 'green', 3, 'failed', $2, now() - interval '1 minute'), ($1, 'green', 4, 'failed', $3, now())`,
       [cell.runId, JSON.stringify(a), JSON.stringify(b)],
     );
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [a, b]);
+    // #1292: a green row names each, so each is marked as a failure Green was sent to fix.
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [{ ...a, green: true }, { ...b, green: true }]);
+  });
+
+  test("context marks only a head a green row names as Green's, and only one the owner answered after as answered since (#1292)", async () => {
+    const cell = await claimed("green");
+    const a = { sha: "c0ffee1", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/1", failingTests: ["totals"] }] };
+    const b = { sha: "c0ffee2", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/2", failingTests: ["rounds"] }] };
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, ci_failure, started_at, ended_at) values
+         ($1, 'address', 1, 'failed', $2, now() + interval '1 minute', now() + interval '2 minutes'),
+         ($1, 'open-pr', 1, 'failed', $3, now() + interval '4 minutes', now() + interval '5 minutes'),
+         ($1, 'green', 1, 'failed', $3, now() + interval '6 minutes', now() + interval '7 minutes')`,
+      [cell.runId, JSON.stringify(a), JSON.stringify(b)],
+    );
+    // The owner answered between the two failures: after a's, before b's was recorded.
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_at) values ($1, 'needs_input', 'Which?', 'Net.', 'answer', now() + interval '3 minutes')", [cell.itemId]);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [{ ...a, answeredSince: true }, { ...b, green: true }]);
+  });
+
+  test("a started report's briefed findings are stored, a malformed list gets 400, and other reports keep none (#1292)", async () => {
+    const cell = await claimed("green");
+    const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const briefed = async (attempt: number) => (await db.pool.query("select briefed_findings from stage_run where run_id = $1 and stage_id = 'green' and attempt = $2", [cell.runId, attempt])).rows[0]?.briefed_findings;
+    assert.equal((await report(1, "started", { briefedFindings: ["lint failed", 3] })).status, 400);
+    assert.equal((await report(1, "started", { briefedFindings: ["Stalled: no output.", "CI failed on c0ffee1: the check \"ci\" failed"] })).status, 200);
+    assert.deepEqual(await briefed(1), ["Stalled: no output.", "CI failed on c0ffee1: the check \"ci\" failed"]);
+    assert.equal((await report(1, "failed", { message: "m", briefedFindings: ["other"] })).status, 200);
+    assert.deepEqual(await briefed(1), ["Stalled: no output.", "CI failed on c0ffee1: the check \"ci\" failed"]);
+    assert.equal((await report(2, "started", { briefedFindings: [] })).status, 200);
+    assert.equal(await briefed(2), null);
+  });
+
+  test("a briefed finding with a NUL, an unpaired surrogate or a CI log cut through an emoji is stored (#1292)", async () => {
+    const cell = await claimed("green");
+    const log = "x".repeat(300) + "\u{1F916}" + "y".repeat(FAILED_LOG_CHARS / 2 - 1);
+    const ci = ciLogs("CI failed on c0ffee1, Green's commit", [{ name: "ci", url: "https://ci.example/1", log }, { name: "lint", url: "https://ci.example/2", log: "short" }])!;
+    const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started", model: "m", effort: "medium",
+      tokensIn: 0, tokensOut: 0, costUsd: 0, briefedFindings: [ci, "a\u0000b", "half \uDE16 an emoji"] });
+    assert.equal(r.status, 200);
+    const stored = (await db.pool.query("select briefed_findings from stage_run where run_id = $1 and stage_id = 'green' and attempt = 1", [cell.runId])).rows[0].briefed_findings;
+    assert.deepEqual(stored.slice(1), ["a\uFFFDb", "half \uFFFD an emoji"]);
+    assert.ok(stored[0].includes("y".repeat(100)));
   });
 
   test("context hands the next claim a head CI failed on that only open-pr's failed attempt recorded (PBI 315)", async () => {
@@ -1645,6 +1719,15 @@ describe("cell API", dbTest, () => {
   test("context offers no resume for an attempt stopped when its item was taken off the board (PBI 583)", async () => {
     const cell = await claimed("green");
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 1, 'stopped', $2)", [cell.runId, ITEM_TAKEN_OFF_BOARD]);
+    const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(body.resume, null);
+    assert.equal(body.stageAttempts.green, 1);
+  });
+
+  test("context offers no resume for an attempt stopped while its push waited for the rate limit to reset, which pushed nothing (#1320)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 1, 'stopped', $2)",
+      [cell.runId, `${PUSH_WAIT_STOPPED}\n\nA note after it.`]);
     const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
     assert.equal(body.resume, null);
     assert.equal(body.stageAttempts.green, 1);
@@ -2128,4 +2211,22 @@ test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and reje
   assert.throws(() => rateLimitReportOf({ status: 429, headers: [] }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: { "retry-after": {} } }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
+});
+
+describe("briefedFindingsOf (#1292)", () => {
+  test("keeps a CI failure's log finding whole, so its log's last lines and closing fence reach the retry", () => {
+    const log = Array.from({ length: 400 }, (_, i) => `line ${i} ${"x".repeat(40)}`).join("\n") + "\nError: the real failure";
+    const finding = ciLogs("CI failed on c0ffee1, Green's commit", [{ name: "ci", url: "https://ci.example/1", log: log.slice(-FAILED_LOG_CHARS) }])!;
+    assert.ok(finding.length > 4000, "the finding is longer than a carry's 4,000 characters");
+    const [kept] = briefedFindingsOf("started", [finding])!;
+    assert.equal(kept, finding);
+    assert.ok(kept.includes("Error: the real failure"));
+    assert.equal(kept.split("```").length % 2, 1, "every fence the finding opens is closed");
+  });
+
+  test("leaves out a finding longer than a CI log finding can be rather than cutting it", () => {
+    assert.equal(BRIEFED_FINDING_CHARS, CI_LOGS_CHARS);
+    assert.deepEqual(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1), "lint failed"]), ["lint failed"]);
+    assert.equal(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1)]), null);
+  });
 });

@@ -44,8 +44,9 @@ const PATH_WORD = /^(?:(?:policy|\.factory)\/[\w./-]+|[\w-]+\.md)$/i;
 /**
  * The factory's rules dor.md's rules line names in words: the state machine and its states, leases, the scenario lock,
  * red proof, approval counting, path floors, a stage, and a policy file or its format. Text naming one names a rule.
+ * "State" counts only as a noun, as in "the NotReady state" or "a state", so "The item states it ..." names no rule.
  */
-const RULE_WORDS = /\bstages?\b|\bstates?\b|\bstate[\s-]+machine\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
+const RULE_WORDS = /\bstages?\b|\bstate[\s-]+machine\b|\b(?:a|an|the|its|new|each|every|which|what|another|one)\s+states?\b|\bstates?\s+(?:transitions?|changes?)\b|\b(?:NotReady|InProgress|SignOff|NeedsInput|InReview|FeatureChangeRequest)\b|\b(?:Eligible|Queued|Accepted|Done|Failed|Abandoned|Split)\s+states?\b|\bleases?\b|\bscenario[\s-]+lock|\bred[\s-]+proof|\bapproval[\s-]+count|\bcount(?:s|ing)?\s+(?:of\s+)?approvals?\b|\bpath[\s-]+floors?\b|\bpolicy\b|\.factory\b/i;
 
 /** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
 type EntryPlace = { key: string; match?: string };
@@ -104,11 +105,14 @@ const OUTSIDE_SECTION = /§+\s*[78](?:\.\d+)*(?![\d.]*\d)/g;
 export function onlyOutsideRules(raw: unknown): boolean {
   if (!Array.isArray(raw)) return false;
   const entries = raw.filter((r) => typeof r !== "string" || r.trim() !== "");
-  return entries.length > 0 && entries.every((r) => {
-    if (typeof r !== "string" || r.search(OUTSIDE_SECTION) < 0) return false;
-    const rest = r.replace(OUTSIDE_SECTION, " ");
-    return !/[§\d\/\\]/.test(rest) && !/\.[A-Za-z]/.test(rest) && !RULE_WORDS.test(rest);
-  });
+  return entries.length > 0 && entries.every((r) => typeof r === "string" && outsideAlone(r));
+}
+
+/** True when `entry` names §7 or §8 and nothing else that could name a place, as onlyOutsideRules reads each entry. */
+function outsideAlone(entry: string): boolean {
+  if (entry.search(OUTSIDE_SECTION) < 0) return false;
+  const rest = entry.replace(OUTSIDE_SECTION, " ");
+  return !/[§\d\/\\]/.test(rest) && !/\.[A-Za-z]/.test(rest) && !RULE_WORDS.test(rest);
 }
 
 /**
@@ -121,8 +125,13 @@ export function namesOtherRule(text: string): boolean {
   return /(?:^|[\s`'"(])(?:policy|\.factory)\/|\b[\w-]+\.md\b/i.test(text) || RULE_WORDS.test(text);
 }
 
-/** A rule the judge found, by its place's key, with its name as a finding gives it. */
-export type JudgedRule = { key: string; name: string };
+/**
+ * A rule the judge found, by its place's key, with its name as a finding gives it. `rule` is true when a section has to
+ * cover it: any place but §7 or §8, and §7 or §8 too when its entry says more than §7 or §8 alone, such as
+ * "§7 and the state machine", and names no other place the engine can read (PBI 687). Such an entry may hide another
+ * rule in words, so its key is held to the section like any rule, whatever else the judge named.
+ */
+export type JudgedRule = { key: string; name: string; rule: boolean };
 
 const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
 const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
@@ -137,12 +146,20 @@ const EDGE = /^(?:[\s,:;.()\-–—]|\b(?:and|the|in|of|under|spec|section)\b)+|
 export function judgedRuleNames(raw: unknown): JudgedRule[] {
   if (!Array.isArray(raw)) return [];
   const out: JudgedRule[] = [];
+  // A repeat is dropped, but one that needs cover makes the rule it repeats need cover too.
+  const add = (j: JudgedRule) => {
+    const had = out.find((o) => o.name === j.name);
+    if (had) had.rule ||= j.rule;
+    else out.push(j);
+  };
   for (const r of raw) {
     if (typeof r !== "string" || !r.trim()) continue;
     const places = entryPlaces(r);
+    const hidden = places.every((p) => !isFactoryRule(p.key)) && !outsideAlone(r);
     for (const p of places) {
+      const rule = isFactoryRule(p.key) || hidden;
       if (!p.key.startsWith("§")) {
-        if (!out.some((o) => o.name === p.key)) out.push({ key: p.key, name: p.key });
+        add({ key: p.key, name: p.key, rule });
         continue;
       }
       const place = `spec section ${p.key}`;
@@ -153,7 +170,7 @@ export function judgedRuleNames(raw: unknown): JudgedRule[] {
         const words = r.replace(p.match, " ").replace(/`/g, "").replace(EDGE, "").replace(/\s+/g, " ").trim();
         if (words && words.length <= 60) name = `${place} (${words})`;
       }
-      if (!out.some((o) => o.name === name)) out.push({ key: p.key, name });
+      add({ key: p.key, name, rule });
     }
   }
   return out;

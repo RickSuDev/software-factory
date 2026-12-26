@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { childBody, factoryFiled, fileSplit, priorFiling, withoutSection, type ChildIssue } from "./file-split.ts";
 import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ownerOnly, readRewrite, rewritePrompt, type RewriteOf } from "./repair.ts";
 import { proposedBody } from "./propose.ts";
-import { checkRuleChanges, isFactoryRule, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
+import { checkRuleChanges, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
 import { itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
@@ -246,13 +246,14 @@ async function ruleVerdicts(item: FactoryItem, ctx: GateContext, judged: Verdict
   // PBI 687: an item with no section at all whose judge named only §7 or §8 (`outside`, read from the judge's raw list,
   // each entry naming §7 or §8 and nothing else) changes none of the factory's rules, unless the judge failed the line
   // for a reason that names another rule.
-  const onlyOutside = found.length > 0 && found.every((f) => !isFactoryRule(f.key));
+  const onlyOutside = found.length > 0 && found.every((f) => !f.rule);
   const outsidePass = readable && onlyOutside && outside && rulesSection(item.body) === null && !!line && (line.status === "passed" || !namesOtherRule(line.reason));
-  // WIP and scheduling in spec §7 and the dashboard in §8 aren't the factory's rules, so no section has to cover them
-  // beside a rule that is. When they're all the judge named and the engine can't pass the line on them, as when an
-  // entry or the judge's reason names another rule in words or the item has a section the engine can't read, the line
-  // asks for the section as it would for any rule, whatever the judge said of it.
-  const missing = found.filter((f) => !covered.has(f.key) && (isFactoryRule(f.key) || (onlyOutside && !outsidePass && !sectionHolds)));
+  // WIP and scheduling in spec §7 and the dashboard in §8 aren't the factory's rules, so no section has to cover a
+  // plain "§7" beside a rule that is. An entry that says more of §7 or §8, such as "§7 and the state machine", may name
+  // another rule in words, so its key needs cover (`rule`), whether or not the section holds and whatever else the judge
+  // named. When only plain §7 or §8 entries were named and the engine can't pass the line on them, as when the judge's
+  // reason names another rule or the item has a section the engine can't read, the line asks for the section too.
+  const missing = found.filter((f) => !covered.has(f.key) && (f.rule || (onlyOutside && !outsidePass && !sectionHolds)));
   if (missing.length > 0) {
     const cover = `The item changes ${names(missing.map((m) => m.name))}, so its "${RULES_HEADING.slice(3)}" section has to cover ${missing.length === 1 ? "it" : "each"}, quoting the rule's text on main as Before and giving its After.`;
     if (line) {

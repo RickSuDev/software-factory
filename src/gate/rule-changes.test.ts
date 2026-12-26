@@ -112,7 +112,11 @@ test("the judge's rules are read as spec sections and policy paths", () => {
   assert.deepEqual(judgedRules(undefined), []);
   // PBI 687: a stage in spec §6's stage table keeps its name, and §7 and §8 aren't the factory's rules.
   assert.deepEqual(judgedRuleNames(["§6 address stage", "§6", "the Specify stage in §6"]), [
-    { key: "§6", name: "the address stage in spec section §6" }, { key: "§6", name: "spec section §6" }, { key: "§6", name: "the Specify stage in spec section §6" },
+    { key: "§6", name: "the address stage in spec section §6", rule: true }, { key: "§6", name: "spec section §6", rule: true }, { key: "§6", name: "the Specify stage in spec section §6", rule: true },
+  ]);
+  // A §7 entry that says more than §7 alone, and names no other place the engine reads, needs cover like any rule.
+  assert.deepEqual(judgedRuleNames(["§7", "§7 and the state machine", "§7 and §6 address stage", "policy/dor.md, on WIP in §7"]).map((r) => [r.key, r.rule]), [
+    ["§7", false], ["§7", true], ["§6", true], ["policy/dor.md", true],
   ]);
   assert.deepEqual(["§5", "§6", "§7", "§8", "policy/dor.md"].map(isFactoryRule), [true, true, false, false, true]);
   // Every place an entry names is its own rule, and words naming a §5 or §6 rule are kept in its name.
@@ -132,7 +136,8 @@ test("PBI 687: an entry counts as outside the factory's rules only when it names
   }
   assert.equal(namesOtherRule("The item has no rules section."), false);
   assert.equal(namesOtherRule("It changes the scheduler in spec §7."), false);
-  for (const t of ["It changes the address stage.", "It changes spec §6.", "It changes section 5.", "It edits policy/dor.md.", "It edits .factory/config.yml.", "It edits dor.md.", "The item changes the state machine.", "It changes when a lease ends.", "It changes approval counting.", "It changes the scenario lock.", "It changes red proof.", "It changes the path floors."]) assert.equal(namesOtherRule(t), true, t);
+  assert.equal(namesOtherRule("The item states it implements spec §7 and has no rules section."), false);
+  for (const t of ["It changes the address stage.", "It changes spec §6.", "It changes section 5.", "It edits policy/dor.md.", "It edits .factory/config.yml.", "It edits dor.md.", "The item changes the state machine.", "It changes when a lease ends.", "It changes approval counting.", "It changes the scenario lock.", "It changes red proof.", "It changes the path floors.", "It changes the NotReady state.", "It adds a state.", "It changes a state transition."]) assert.equal(namesOtherRule(t), true, t);
 });
 
 test("the word diff marks only the words that change on each side", () => {

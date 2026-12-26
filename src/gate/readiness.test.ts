@@ -797,6 +797,31 @@ describe("gate on an item's rule changes (PBI 395)", () => {
     }
   });
 
+  test("PBI 687: an entry naming §7 beside another rule in words needs cover even when the section covers something else", async () => {
+    for (const rules of [["§6 leases", "§7 and the state machine"], ["§7 and the state machine"], ["§6 leases", "§7 and section 5"], ["§7", "§7, §8 and leases"]]) {
+      const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+      const hash = ruleChangesHash(parseRuleChanges(s.item.body));
+      for (const ruleApproval of [undefined, hash]) {
+        const out = await gate(s.item, s.ctx(reply(rules), { factoryRules, ruleApproval }));
+        const line = out.results.find((r) => r.index === 2)!;
+        assert.equal(line.status, "failed", `${rules.join()} ${ruleApproval ? "approved" : ""}`);
+        assert.match(line.reason, /spec section §7/, rules.join());
+        assert.equal(out.ready, false);
+      }
+    }
+    // A plain §7 beside a covered §6 still needs nothing.
+    const s = await setup(DOR, { body: body("A lease lasts ten minutes.") });
+    const hash = ruleChangesHash(parseRuleChanges(s.item.body));
+    assert.equal((await gate(s.item, s.ctx(reply(["§6 leases", "§7"]), { factoryRules, ruleApproval: hash }))).ready, true);
+  });
+
+  test("PBI 687: a judge's reason that uses \"states\" as a verb names no rule", async () => {
+    const s = await setup(DOR, { body: "Lead.\n" });
+    const out = await gate(s.item, s.ctx(reply(["§7"], { index: 2, reason: "The item states it implements spec §7 and has no rules section." }), { factoryRules }));
+    assert.equal(out.results.find((r) => r.index === 2)?.status, "passed");
+    assert.equal(out.ready, true);
+  });
+
   test("PBI 687: the finding names the §5 or §6 rule, not only a section number", async () => {
     for (const [rule, name] of [["§5 NotReady state", /NotReady/], ["§6 leases", /leases/]] as const) {
       const s = await setup(DOR, { body: "Lead.\n" });

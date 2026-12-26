@@ -1,5 +1,7 @@
 // The backlog and repo host interfaces every adapter implements (plan Task 6). src/adapters/contract.ts checks backlogs.
 
+import type { IssueClose } from "../core/issue-close.ts";
+
 export type FactoryItem = {
   sourceId: string; externalId: string; title: string; body: string;
   acceptanceCriteria: string[]; labels: string[]; status: string; rank: number;
@@ -27,7 +29,11 @@ export type CloseReason = "completed" | "not_planned" | "duplicate";
  * What an item's own issue says about its place in the backlog (PBI 520), and, once it's closed, how it was closed
  * where the backlog says (PBI 426). A deleted issue counts as closed, with no labels, and says it was deleted (PBI 579).
  */
-export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason; deleted?: true };
+/**
+ * #879: a closed issue's read also gives who closed it and when, and the comments on it, so the withdrawal can record the
+ * person and the comment they closed it with (src/core/issue-close.ts).
+ */
+export type IssueStanding = { closed: boolean; labels: string[]; closedAs?: CloseReason; deleted?: true } & IssueClose;
 
 export type FactoryWebhookEvent =
   | { kind: "item_changed"; externalId: string }

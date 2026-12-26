@@ -216,7 +216,7 @@ onSweep.push(async (world) => {
   await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666 or (@pbi-1167 and @ac-3)" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666 or @pbi-879 or (@pbi-1167 and @ac-3)" }, function () {
   ctx(this);
 });
 
@@ -249,8 +249,15 @@ export async function addPbi(
   c.items.set(title, { id, ext });
   c.records.set(title, records);
   await ranStages(id, records);
+  for (const h of onPbiAdded) await h(world, title, id, records);
   return id;
 }
+
+/**
+ * What runs after addPbi has added a PBI and its stage attempts, in order. #879 seeds the records of its table that
+ * are no stage attempt. Each hook does nothing for a scenario it doesn't belong to.
+ */
+export const onPbiAdded: ((world: object, title: string, itemId: string, records: { stage: string; record: string }[]) => Promise<void>)[] = [];
 
 Given("a PBI {string}, issue {int} in {string}, whose run has these records:", long,
   async function (title: string, number: number, name: string, table: DataTable) {

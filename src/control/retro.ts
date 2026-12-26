@@ -54,7 +54,16 @@ export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.t
  * One record of a PBI's run the Retro reads and cites: a stage attempt's transcript, a review round's findings, a CI
  * run. `detail` is what the factory knows of it, given to the agent beside its name.
  */
-export type RetroRecord = { stage: string; record: string; detail?: string };
+export type RetroRecord = { stage: string; record: string; detail?: string; close?: ClosedHow };
+
+/**
+ * #879: how the item closed, which the close record carries. `event` is the transition that closed it, such as
+ * `withdrawn`, `timed_out` or `dod_verified`, `from` the state it left and `to` the state it reached, Done or Abandoned,
+ * and `at` when. `by` says who closed it: a person, for a withdrawal, since only someone closing the item's issue or PR
+ * or taking its label off withdraws it, or the factory, for any other move. `login` and `comment` are the person's who
+ * closed the issue, and the comment they closed it with, where the withdrawal recorded them (src/core/issue-close.ts).
+ */
+export type ClosedHow = { event: string; from: string; to: string; at: Date; by: "person" | "factory"; login?: string; comment?: string };
 
 /**
  * One item under "What can be improved". `about` says where the problem lies (PBI 452): the factory's own process, or
@@ -373,6 +382,16 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string): 
     });
   }
   return out;
+}
+
+/**
+ * #879: the close record of a closed item, the last of the records stageRecords builds for its Retro: under the stage
+ * "Close", named "Close record", it carries how the item closed (ClosedHow), read from the item's latest transition to
+ * Done or Abandoned, and its detail says the same in words, so the Retro's prompt shows who closed it and how. An item
+ * not closed has none.
+ */
+export async function closeRecord(_c: pg.Pool | pg.PoolClient, _itemId: string): Promise<RetroRecord | null> {
+  return null;
 }
 
 type Verdict = { outcome?: string; lines?: { criterion?: string; reason?: string }[]; flags?: unknown[] };

@@ -756,7 +756,9 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
         return;
       }
       // A check that passed on its re-run still names its tests as flaky when the merge is charged for another reason.
-      const fileFlakyOnes = () => isolated(`filing flaky tests for item ${row.item_id}`, () => fileFlakyReruns(d, row, repo, `#${row.external_id}`, v.mergeRuns));
+      // GitHub failing the filing throws before the charge, since no pass reads a Failed item's merge here: the next pass
+      // files the tests and then charges the merge.
+      const fileFlakyOnes = () => fileFlakyReruns(d, row, repo, `#${row.external_id}`, v.mergeRuns);
       if (!v.failed) {
         await fileFlakyOnes();
         return charge(d, row, v.body, v.mergeRuns);

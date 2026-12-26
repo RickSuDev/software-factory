@@ -7867,7 +7867,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     When the re-run passes, `fileFlakyReruns` files each test its first run named through #1065's `fileFlaky`, with the tick's `flakyTracker`, in the item's repo,
     and sets `flaky_filed_at` so the tests are filed once,
     before the item moves on as after a passing CI,
-    or waits on main because its other failed checks failed on the first parent too.
+    or waits on main because its other failed checks failed on the first parent too,
+    or is charged because another check failed again.
+    GitHub failing that filing, or its rate limit refusing it, holds the move or the charge, and the next pass tries again.
     When the merge is charged, `settleReruns` sets `settled_at` on each re-run check that didn't pass, in the same transaction.
     The merge broke main only when a re-run check fails again.
     The worker's `main` prints `MAIN_RERUN_LINE` once as it starts, from `src/worker/start-lines/1019.ts`, as #1019's live evidence.

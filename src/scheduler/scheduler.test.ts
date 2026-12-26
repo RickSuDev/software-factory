@@ -1099,11 +1099,17 @@ describe("scheduler", dbTest, () => {
   const MIN = 60_000;
   const flakyHost = () => {
     const filed: { title: string; body: string }[] = [];
+    /** What the next filings throw, one each. */
+    const failures: Error[] = [];
     const tracker = {
       issuesWithLabel: async () => [], label: async () => true, createLabel: async () => {}, comment: async () => {}, comments: async () => [],
-      fileIssue: async (_repo: string, issue: { title: string; body: string }) => (filed.push(issue), 1000 + filed.length),
+      fileIssue: async (_repo: string, issue: { title: string; body: string }) => {
+        const failure = failures.shift();
+        if (failure) throw failure;
+        return filed.push(issue), 1000 + filed.length;
+      },
     } as unknown as FlakyTracker;
-    return { filed, tracker };
+    return { filed, failures, tracker };
   };
   const at = (name: string, status: CheckRun["status"], n: number): CheckRun => ({ name, status, url: `https://github.com/${REPO}/runs/${n}` });
   const breaks = async () => (await db.pool.query("select merge_sha, item_id from main_break")).rows;
@@ -1122,7 +1128,7 @@ describe("scheduler", dbTest, () => {
     await poll(0);
     assert.deepEqual(asked, [rerun]);
     now(...rerun.map((n, i) => at(n, "pending", 911 + i)));
-    return { id, poll, now, filed: flaky.filed };
+    return { id, poll, now, filed: flaky.filed, failures: flaky.failures };
   }
 
   test("a re-run still running past an hour after the merge isn't read as main already red, and its second failure is charged (#1019)", async () => {
@@ -1166,6 +1172,41 @@ describe("scheduler", dbTest, () => {
     await db.pool.query("insert into main_break (repo_id, branch, merge_sha, bug_item_id, bug_external_id, failed_checks, at) values ($1, 'main', 'p1', $2, '1', '[]', $3)", [repoId, m.id, NOW]);
     m.now(at("test", "success", 911));
     await m.poll(5);
+    assert.equal((await state(m.id)).state, "Failed");
+    assert.equal(m.filed.length, 1);
+  });
+
+  const badGateway = () => Object.assign(new Error("bad gateway"), { name: "HttpError", status: 502 });
+  const rateLimit = () => Object.assign(new Error("rate limited"), { name: "RateLimited", hold: {} });
+  for (const [what, failure] of [["GitHub failing", badGateway], ["GitHub's rate limit refusing", rateLimit]] as const) {
+    test(`${what} the flaky filing holds the charge for the check that failed again, and the next pass does both (#1019)`, async () => {
+      const m = await rerunning(["test", "bdd"]);
+      m.now(at("test", "success", 911), at("bdd", "failure", 912));
+      m.failures.push(failure());
+      await m.poll(5);
+      assert.deepEqual(m.failures, []);
+      assert.equal(m.filed.length, 0);
+      assert.equal((await state(m.id)).state, "Accepted");
+      assert.deepEqual(await breaks(), []);
+      await m.poll(6);
+      await m.poll(7);
+      assert.equal(m.filed.length, 1);
+      assert.match(m.filed[0].title, /test parses the config/);
+      assert.equal((await state(m.id)).state, "Failed");
+      assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: m.id }]);
+      assert.equal(backlog.filed.length, 1);
+    });
+  }
+
+  test("GitHub failing the flaky filing holds the charge of main's fix that left it red, and the next pass does both (#1019)", async () => {
+    const m = await rerunning(["test"], ["lint"]);
+    await db.pool.query("insert into main_break (repo_id, branch, merge_sha, bug_item_id, bug_external_id, failed_checks, at) values ($1, 'main', 'p1', $2, '1', '[]', $3)", [repoId, m.id, NOW]);
+    m.now(at("test", "success", 911));
+    m.failures.push(badGateway());
+    await m.poll(5);
+    assert.equal((await state(m.id)).state, "Accepted");
+    assert.equal(m.filed.length, 0);
+    await m.poll(6);
     assert.equal((await state(m.id)).state, "Failed");
     assert.equal(m.filed.length, 1);
   });

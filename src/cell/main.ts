@@ -37,6 +37,8 @@ async function main(claim: ClaimWatch): Promise<string> {
   const cell = api();
   // #950: a context request that fails on every try hands the claim back, so the item waits Queued with no death counted.
   const ctx = await contextOrHandBack(cell);
+  // #1347: the claim is at the run's next stage from here, before the engine begins an attempt of it.
+  claim.stage(ctx.nextStage);
   const dir = join(await mkdtemp(join(tmpdir(), "cell-")), "repo");
   const helper = `!"${process.execPath}" "${import.meta.filename}" credential`;
   await cloneRun(`https://github.com/${ctx.repo}.git`, ctx.branch, ctx.base, dir, helper);

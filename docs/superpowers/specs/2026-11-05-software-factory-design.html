@@ -7474,7 +7474,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A claim can instead wait on something that never settles and holds nothing open, so the process would end with status 0 and print nothing.
     Before it ends that way, the cell says on its error output that the claim hadn't ended and names the stage the claim was at,
-    stops what its run left running, and exits with status 1, so the factory can tell it from a cell that finished.
+    stops what its run left running, and exits with status 1, so the failed attempt's message gives a cause instead of saying the cell printed nothing.
     A claim that ends normally still prints <code>done</code> or <code>waiting</code> as its last line and exits 0.
     The worker prints a line saying so once as it starts, as the change's live evidence (#1347).
 

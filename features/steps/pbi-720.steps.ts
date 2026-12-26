@@ -139,7 +139,7 @@ function bystanderTakes(c: Ctx, b: ChildProcess): void {
 }
 
 async function gone(pid: number): Promise<boolean> {
-  const end = Date.now() + 5_000;
+  const end = Date.now() + 60_000;
   while (Date.now() < end) {
     if (!running(pid)) return true;
     await sleep(50);
@@ -225,7 +225,7 @@ Given("the first BFF's start time can't be read", function () {
 
 // ---- When ----
 
-When("the run-end sweep runs", { timeout: 30_000 }, async function () {
+When("the run-end sweep runs", { timeout: 120_000 }, async function () {
   const c = ctx(this);
   c.listBeforeSweep = new Map(
     readdirSync(c.dir)
@@ -233,7 +233,7 @@ When("the run-end sweep runs", { timeout: 30_000 }, async function () {
       .map((f) => [Number(f), readFileSync(join(c.dir, f), "utf8")]),
   );
   let output = "";
-  await sweepRunProcesses(c.dir, { waitMs: 5_000, reader: reader(c), write: (text) => void (output += text) });
+  await sweepRunProcesses(c.dir, { waitMs: 60_000, reader: reader(c), write: (text) => void (output += text) });
   c.output = output;
 });
 

@@ -27,6 +27,7 @@ import { pollOnce } from "../../src/watcher/poller.ts";
 import type { fakeBacklog, fakeRepoHost } from "../../src/adapters/fake.ts";
 import type { Server } from "node:http";
 import { long } from "./pbi-8.steps.ts";
+import { tryWaitFor, waitFor } from "../../src/testing/wait.ts";
 import { headers, usePool } from "./pbi-89.steps.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -77,16 +78,15 @@ async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
 
 /** Waits until Postgres takes connections again. */
 async function ready(): Promise<void> {
-  for (let i = 0; i < 120; i++) {
+  await waitFor("Postgres takes connections again", async () => {
     try {
       await admin((c) => c.query("select 1"));
-      up = true;
-      return;
+      return true;
     } catch {
-      await sleep(500);
+      return false;
     }
-  }
-  throw new Error("Postgres didn't come back");
+  });
+  up = true;
 }
 
 async function stopPg(): Promise<void> {
@@ -329,7 +329,7 @@ async function terminate(c: Ctx): Promise<void> {
   c.endedAt = new Date();
   await admin((a) => a.query("select pg_terminate_backend(pid) from unnest($1::int[]) as pid", [c.ended]));
   // Wait until the pool has seen the ends, or would have crashed on them.
-  for (let i = 0; i < 50 && control(c).pool.totalCount > before - c.ended.length && control(c).crashes.length < c.ended.length; i++) await sleep(100);
+  await tryWaitFor("the pool sees the ends", () => control(c).pool.totalCount <= before - c.ended.length || control(c).crashes.length >= c.ended.length);
 }
 
 When("Postgres ends that idle connection", long, async function () {
@@ -521,11 +521,6 @@ async function openStream(world: object, login: string): Promise<Stream> {
   return s;
 }
 
-async function until(test: () => boolean, ms = 10_000): Promise<boolean> {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (test()) return true;
-  return test();
-}
-
 Given("a viewer has the dashboard open on its live event stream", long, async function () {
   const c = ctx(this);
   await viewer(this, "viewer133");
@@ -546,7 +541,7 @@ Given("two viewers have the dashboard open on its live event stream", long, asyn
 
 Then("the viewer's live event stream is closed, so the browser reconnects", long, async function () {
   const s = ctx(this).streams[0];
-  assert.ok(await until(() => s.done), "the live event stream is still open");
+  assert.ok(await tryWaitFor("the live event stream closes", () => s.done), "the live event stream is still open");
 });
 
 When("the viewer's browser reconnects to the live event stream", long, async function () {
@@ -574,7 +569,7 @@ When("the factory records an event after the restart", long, async function () {
 });
 
 function delivers(c: Ctx, s: Stream | undefined): Promise<boolean> {
-  return until(() => s !== undefined && s.status === 200 && c.eventId !== undefined && s.text.includes(c.eventId));
+  return tryWaitFor("the live event stream delivers the event", () => s !== undefined && s.status === 200 && c.eventId !== undefined && s.text.includes(c.eventId));
 }
 
 Then("the viewer's live event stream delivers that event", long, async function () {

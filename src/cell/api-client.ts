@@ -6,9 +6,10 @@ import type { ItemEvent } from "../core/states.ts";
 import type { CiCheck, FailedCheck, RerunAnswer } from "../adapters/types.ts";
 import type { Verdict } from "../policy/policy.ts";
 import type { CellContext, GateRun } from "./engine.ts";
-import { realSleep, Transient, withRetries } from "./retry.ts";
+import { RateLimitRefusal, realSleep, Transient, withRetries } from "./retry.ts";
 import type { CiFailure } from "../core/ci-findings.ts";
 import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
+import type { FlakyOutcome, FlakyRerun } from "../control/flaky-filing.ts";
 import type { DeniedCall } from "./address-end.ts";
 
 /** How long the cell waits for the cell API to answer one try before it counts as a timeout (PBI 259). */
@@ -76,10 +77,28 @@ export type StageReport = {
    */
   ciFailure?: CiFailure;
   /**
+   * #1292: on a `started` report, the findings the attempt's brief holds, such as the failed CI checks Green was sent to
+   * fix. The stall check hands them to the attempt's retry after its own message. Absent when the brief holds none.
+   */
+  briefedFindings?: string[];
+  /**
    * PBI 393: set on a failed attempt that ends the claim at the attempt boundary, under a drain or a restart being
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    */
   retryCarry?: { tried: number; findings: string[] };
+  /** #1102: set on an attempt whose agent's brief carried the owner's answer: when the owner answered, as an ISO time. */
+  answeredAt?: string;
+  /**
+   * #1075: set on a failed Open PR attempt that goes back to Green on a failed Definition of Done line about the branch
+   * while lines about the PR body failed too: those lines' findings, which the next claim's context hands back as
+   * `heldBodyFindings` for Open PR's next brief.
+   */
+  bodyFindings?: string[];
+  /**
+   * #1202: set on an attempt that wrote the PR's description: what it wrote it from, the summary and the factory's own
+   * parts. The next claim's context hands the newest back as `prWrittenFrom`.
+   */
+  prWrittenFrom?: CarriedPr;
   /**
    * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
    * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.
@@ -106,6 +125,23 @@ export type StageReport = {
    * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, for the next claim.
    */
   ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+  /**
+   * #1167: set on a stopped attempt that ends its claim because a call was still refused for GitHub's rate limit after
+   * all of the cell's tries: the reset time the refusal named, as an ISO time. The report ends the claim without
+   * charging the attempt, and the item goes back to Queued at the same stage.
+   */
+  rateLimitedUntil?: string;
+  /**
+   * #1167: with `rateLimitedUntil`, whether the attempt's work so far was pushed before the report. When it wasn't, the
+   * next claim doesn't resume the attempt, since its work isn't on the branch. Absent counts as pushed.
+   */
+  workPushed?: boolean;
+  /**
+   * #1150: set on a stopped attempt whose last read of CI failed past the pending-CI cap, when the cell's `blocked`
+   * with the pending-CI question follows the report. The cell API keeps the claim for that question, even while a
+   * restart is being prepared or main is red, so the owner is asked and the next claim gets the CI wait.
+   */
+  questionFollows?: true;
   /**
    * PBI 550: set on a passed green attempt, the verdict on each line of Green's gate, with a reason that says where it
    * ran: in the cell, or in CI with the check's name and its run's URL. The control plane doesn't store these lines yet;
@@ -171,6 +207,12 @@ export type CellApi = {
    */
   rerunFailedChecks?(sha: string, checks: string[]): Promise<RerunAnswer | void>;
   /**
+   * #1065: checks that failed on `sha` passed when they were re-run, so each test their first runs named is filed as
+   * flaky in the item's repo, or commented on in the open flaky issue naming it (src/control/flaky-filing.ts). The
+   * checks go together, so a test several of them name is one occurrence. Answers what became of each test.
+   */
+  fileFlaky?(sha: string, reruns: FlakyRerun[]): Promise<FlakyOutcome[]>;
+  /**
    * Ends the claim of a cell a restart stopped with no attempt open (PBI 140), or of one that ended at a stage boundary
    * while a restart was being prepared (PBI 301). Outside a restart it changes nothing.
    */
@@ -183,7 +225,23 @@ export type HttpCellApi = CellApi & {
   context(): Promise<CellContext>; githubToken(): Promise<string>;
   /** Moves the run to SOP `to` from SOP `from` (PBI 173). */
   moveSop(b: { from: string; to: string }): Promise<void>;
+  /**
+   * #1166: the hold GitHub announced to any part of the factory that the run's installation keeps to now, from GET
+   * /rate-limit, or null when its requests may go. The cell sends GitHub nothing for the installation while one stands.
+   */
+  rateLimitHold(): Promise<CellRateLimitHold | null>;
+  /**
+   * #1166: tells the cell API, by POST /rate-limit, that GitHub refused one of the cell's own requests for its rate
+   * limit, with GitHub's answer, so the hold it announced is one the worker keeps to as well.
+   */
+  reportRateLimit(answer: RateLimitReport): Promise<void>;
 };
+
+/** #1166: a hold as the cell API answers it: when requests may go again, as an ISO time, and what GitHub said was left. */
+export type CellRateLimitHold = { until: string; remaining: number | null; limit: number | null };
+
+/** #1166: GitHub's answer refusing a cell's request: its status, its rate-limit headers and its message. */
+export type RateLimitReport = { status: number; headers: Record<string, string>; message?: string };
 
 /**
  * What the HTTP client runs on, for tests: the fetch it calls and the clock it waits on between tries (PBI 259).
@@ -207,11 +265,24 @@ function reasonOf(text: string): string {
   return text;
 }
 
+/** #1167: the reset time a cell API 503 for GitHub's rate limit names in `resetAt` (#826), or null for any other 503. */
+function rateLimitReset(text: string): Date | null {
+  try {
+    const resetAt = (JSON.parse(text) as { resetAt?: unknown } | null)?.resetAt;
+    if (typeof resetAt !== "string") return null;
+    const d = new Date(resetAt);
+    return Number.isNaN(d.getTime()) ? null : d;
+  } catch {
+    return null;
+  }
+}
+
 export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: string; generation: number }, deps: HttpDeps = {}): HttpCellApi {
   const fetch = deps.fetch ?? globalThis.fetch;
   const base = `${cfg.controlUrl.replace(/\/$/, "")}/internal/cells/${encodeURIComponent(cfg.runId)}`;
   const log = deps.log ?? ((line: string) => console.error(line));
-  // One try: a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, and any 4xx goes to the shared
+  // One try: a 5xx or a fetch that rejects (refused, reset, timed out) is Transient, a 503 naming GitHub's rate-limit
+  // reset a RateLimitRefusal (#1167), and any 4xx goes to the shared
   // rejected-report handler (#806), which makes a 409 LeaseLost and any other 4xx Rejected, logged once with the run's
   // id. Any other answer that isn't ok fails as it is. Each try sends the same request.
   const once = async (method: "GET" | "POST", path: string, body?: unknown): Promise<any> => {
@@ -226,7 +297,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     } catch (e) {
       throw new Transient(`${method} ${path}: ${describe(e)}`, { cause: e });
     }
-    if (res.status >= 500) throw new Transient(`${method} ${path}: ${res.status} ${await res.text().catch(() => "")}`);
+    if (res.status >= 500) {
+      const text = await res.text().catch(() => "");
+      const resetAt = res.status === 503 ? rateLimitReset(text) : null;
+      throw resetAt ? new RateLimitRefusal(`${method} ${path}: ${res.status} ${text}`, resetAt) : new Transient(`${method} ${path}: ${res.status} ${text}`);
+    }
     if (res.status >= 400) {
       const e = rejectedReport(`${method} ${path.split("?")[0]}`, res.status, await res.text().catch(() => ""));
       if (e instanceof Rejected) log(`the cell API turned down ${e.route} for run ${cfg.runId} with ${e.status} "${e.why}"`);
@@ -251,6 +326,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     pr: async (b) => void (await call("POST", "/pr", b)),
     release: async () => void (await call("POST", "/release", {})),
     moveSop: async (b) => void (await call("POST", "/sop-move", b)),
+    rateLimitHold: async () => {
+      const a = await call("GET", "/rate-limit");
+      return a?.hold ?? null;
+    },
+    reportRateLimit: async (answer) => void (await call("POST", "/rate-limit", answer)),
     checks: async (sha) => {
       const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`);
       return { status: a.status, failedChecks: Array.isArray(a.failedChecks) ? a.failedChecks : [] };
@@ -260,6 +340,11 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
     rerunFailedChecks: async (sha, checks) => {
       const a = await call("POST", "/rerun-checks", { sha, checks }, { once: true });
       return Array.isArray(a?.rerun) ? { rerun: a.rerun, refused: Array.isArray(a.refused) ? a.refused : [] } : undefined;
+    },
+    // #1065: the control plane files each check run once at most, so a retry files nothing twice.
+    fileFlaky: async (sha, reruns) => {
+      const a = await call("POST", "/flaky", { sha, reruns: reruns.map((r) => ({ check: r.check, firstRunUrl: r.firstRunUrl, tests: r.tests })) });
+      return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
     ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
     async upload({ kind, stageId, attempt, body }) {

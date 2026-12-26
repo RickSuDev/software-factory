@@ -90,6 +90,10 @@ export const pbi754 = {
   fixesTest: (world: object, label: string, base: string, test: string) => fixesTest(world, label, base, test),
   ciPasses: (world: object, label: string, base: string) => ciPasses(world, label, base),
   ownerAnswers: (world: object, n: number) => ownerAnswers(world, n),
+  /** #1073: item `n` claimed at `stage` with PR `pr` open, for a scenario whose claim another feature's steps set up. */
+  claimAt: (world: object, n: number, stage: string, pr: number | null): CellCtx => claimed(world, n, stage, pr).cell,
+  /** #1073: "main" moves on to commit b4se002 for every item set up, as "has moved on to commit" does. */
+  moveMain: (world: object) => { for (const it of items(world)) moveMain(it); },
 };
 
 After(function () {
@@ -554,6 +558,9 @@ Then("when item {int}'s {word} stage begins, its branch doesn't hold commit {str
 
 Then("when the {word} stage begins, the item's branch holds commit {string} of {string}", function (stage: string, name: string, base: string) {
   assert.equal(base, "main");
+  // #1073's claim runs on these items once its poller left the item Queued, and says why when no cell could claim it.
+  const refused = (this as { claimRefused?: string }).claimRefused;
+  if (refused) assert.fail(refused);
   const it = only(this);
   assert.ok(holds(it, stage, name), `when the ${stage} stage began, the item's branch didn't hold ${name}${cellError(it)}`);
 });

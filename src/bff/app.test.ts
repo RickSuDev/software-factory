@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { startProvider, type Provider } from "../../features/fixtures/pbi-288-provider.ts";
 import { startApi, type StandInApi } from "../../features/fixtures/pbi-289-api.ts";
+import { streamTestSettings, writeStreamRecord } from "../../features/fixtures/pbi-819-stream-test.ts";
 import { createBff, MAX_WEBHOOK, SIGNIN_COOKIE } from "./app.ts";
 import { hashSessionId, openRefreshToken, SESSION_COOKIE, type NewSession, type Session, type SessionStore } from "./session.ts";
 
@@ -280,14 +281,20 @@ for (const left of [30, -10]) {
     provider.nextRefresh.accessToken = "at-2";
     provider.nextRefresh.refreshToken = "rt-2";
     provider.nextRefresh.expiresIn = 300;
+    const before = Date.now();
     assert.equal((await get(jar, "/bff/v1/floor")).status, 200);
+    const after = Date.now();
     assert.equal(refreshes().length, 1);
     assert.equal(refreshes()[0].form.refresh_token, old);
     assert.equal(api.calls[0].headers.authorization, "Bearer at-2");
     const now = store.rows.get(hash)!;
     assert.equal(now.accessToken, "at-2");
     assert.equal(openRefreshToken(KEY, now.refreshTokenEncrypted!), "rt-2");
-    assert.ok(Math.abs(now.accessTokenExpiresAt.getTime() - (Date.now() + 300_000)) < 5_000);
+    // #1210: the new token expires the 300 seconds it was given after a time the BFF read during the refresh, which lies
+    // between the clock's readings around the call, however long the call took.
+    const expires = now.accessTokenExpiresAt.getTime();
+    assert.ok(expires >= before + 300_000 && expires <= after + 300_000,
+      `the refreshed token expires at ${new Date(expires).toISOString()}, not 300 seconds after a time between ${new Date(before).toISOString()} and ${new Date(after).toISOString()}`);
     assert.equal((await get(jar, "/bff/v1/floor")).status, 200);
     assert.equal(refreshes().length, 1);
     assert.equal(api.calls[1].headers.authorization, "Bearer at-2");
@@ -492,19 +499,81 @@ test("an event stream outlasts the time an ordinary call gets, and ends when the
   assert.equal(api.streams[0].closedBy, "api");
 });
 
+/** #819's settings for the next test, from its environment. With none set it runs as it always has. */
+const leaving = streamTestSettings();
+
+/**
+ * A BFF whose limit for an ordinary call ends only when the test calls `expire`, so a stand-in API slow to start its
+ * answer on a busy runner doesn't run into it. (That limit answers 502. #819's CI failure came after a 200: the test
+ * left the stream unread, and Node's fetch cancels an unread body when its Response is garbage collected, so the test
+ * now reads it as a browser does.) With `closeAfterMs` (#819's scenarios) it closes its call to the API
+ * that long after the API's answer starts, standing in for a BFF that gives up on a stream before the browser leaves.
+ */
+function withLimit(closeAfterMs?: number) {
+  const limits: AbortController[] = [];
+  const closing: typeof fetch = async (input, init) => {
+    const mine = new AbortController();
+    const r = await fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, mine.signal]) : mine.signal });
+    setTimeout(() => mine.abort(), closeAfterMs).unref();
+    return r;
+  };
+  const bff = createBff({
+    issuer: provider.issuer, clientId: "dashboard", clientSecret: "s", scopes: "openid", origin: ORIGIN, key: Buffer.from(KEY, "base64"),
+    sessions: store, apiUrl: api.url, ...(closeAfterMs === undefined ? {} : { fetch: closing }),
+    timeout: () => {
+      const a = new AbortController();
+      limits.push(a);
+      return a.signal;
+    },
+  });
+  return { bff, expire: () => limits.forEach((a) => a.abort(new DOMException("timed out", "TimeoutError"))) };
+}
+
+/** How long, in real time, a test waits for an outcome before it gives up: well past any machine's slowness (#1210). */
+const WAIT_MS = 90_000;
+
+/** Resolves once `done` holds, checking every 50 ms, or once WAIT_MS of real time has passed. */
+async function until(done: () => boolean): Promise<void> {
+  const giveUp = Date.now() + WAIT_MS;
+  while (!done() && Date.now() <= giveUp) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
+/** Who closed a stream, as a failure message says it. */
+const closer = (by: "api" | "caller" | undefined) => (by === "caller" ? "its caller, the BFF" : by === "api" ? "the API" : "no one recorded");
+
 test("an event stream to the API closes when the browser leaves", async () => {
   const { jar } = await signedIn();
   api.streams.length = 0;
-  api.stream("/v1/events", { events: [] });
-  const leave = new AbortController();
-  const r = await withTimeout(150).request(new URL("/bff/v1/events", ORIGIN).href, { headers: { cookie: cookieHeader(jar) }, signal: leave.signal });
-  assert.equal(r.status, 200);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(api.streams[0].closedAt, undefined);
-  leave.abort();
-  await r.body?.cancel().catch(() => {});
-  for (let i = 0; i < 40 && api.streams[0].closedAt === undefined; i++) await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(api.streams[0].closedBy, "caller");
+  const start = leaving.apiStartAfterMs ?? 0;
+  api.stream("/v1/events", {
+    events: [], startAfterMs: start, ...(leaving.apiEndAfterMs === undefined ? {} : { endAfterMs: start + leaving.apiEndAfterMs }),
+  });
+  let leftAt: number | undefined;
+  try {
+    const { bff, expire } = withLimit(leaving.bffCloseAfterMs);
+    const leave = new AbortController();
+    const r = await bff.request(new URL("/bff/v1/events", ORIGIN).href, { headers: { cookie: cookieHeader(jar) }, signal: leave.signal });
+    assert.equal(r.status, 200);
+    // Read the stream, as a browser does. Node's fetch cancels a body nobody has locked or read once its Response is
+    // garbage collected, and the BFF drops the Response it got from fetch, so an unread stream closes at a collection.
+    const reader = r.body!.getReader();
+    void reader.read().catch(() => {});
+    expire();
+    // Short waits, so a runner that stalls uses up one of them and the rest give a close time to reach the API.
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+    const s = api.streams[0];
+    assert.ok(s, "the stand-in API held no stream for the test");
+    assert.equal(s.closedAt, undefined,
+      `the stream closed before the browser left: it was closed by ${closer(s.closedBy)}, ${s.closedAt! - s.openedAt} ms after the call came`);
+    leftAt = Date.now();
+    leave.abort();
+    await reader.cancel().catch(() => {});
+    // #1210: the close may take as long as the machine needs; the wait gives up only after WAIT_MS.
+    await until(() => s.closedAt !== undefined);
+    assert.equal(s.closedBy, "caller", `once the browser left, the stream was closed by ${closer(s.closedBy)}`);
+  } finally {
+    writeStreamRecord(leaving, { streams: api.streams, leftAt });
+  }
 });
 
 /** A BFF whose API is `apiFetch`, and whose 30 seconds for a call end when the test calls `expire`. */
@@ -566,7 +635,8 @@ test("an ordinary answer that hasn't arrived whole by 30 seconds is cut off", as
   assert.equal(r.status, 200);
   const read = r.text();
   expire();
-  const stillOpen = new Promise<string>((resolve) => setTimeout(() => resolve("still open after 2 s"), 2_000).unref());
+  // #1210: the answer is cut off when the limit ends, however long that takes to reach it; the wait gives up only after WAIT_MS.
+  const stillOpen = new Promise<string>((resolve) => setTimeout(() => resolve(`still open ${WAIT_MS / 1000} s after the limit ended`), WAIT_MS).unref());
   await assert.rejects(Promise.race([read, stillOpen]).then((v) => { throw new Error(v); }), { name: "TimeoutError" });
 });
 

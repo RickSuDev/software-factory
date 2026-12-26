@@ -7,12 +7,22 @@ import { readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import type { JobExecutionTemplate } from "@azure/arm-appcontainers";
 import { cellModelEnv } from "../control/model-gateway.ts";
+import { SETUP_CACHE_ENV } from "../cell/setup-cache.ts";
 
 /** How a cell's container ended (PBI 719): its exit code, and what it printed, stdout and stderr together, oldest first. */
 export type CellExit = { code: number; output: string };
 
+/** PBI 1076: what a cell is started with beside its env. */
+export type CellStart = {
+  /**
+   * The volume holding the repo's filled package cache, which the cell mounts read-only at CELL_CACHE_MOUNT. Left out,
+   * as for a repo that doesn't set `commands.setup_cache` or whose cache is still empty, the cell has no cache mount.
+   */
+  cacheVolume?: string;
+};
+
 export interface Launcher {
-  start(env: Record<string, string>): Promise<string>;
+  start(env: Record<string, string>, opts?: CellStart): Promise<string>;
   stop(executionName: string): Promise<void>;
   /**
    * PBI 719: how the cell named `executionName` ended, or null while it still runs or when the launcher can't tell.
@@ -60,6 +70,102 @@ export const CELL_LABEL = "factory.cell";
 export const CELL_CAPS = { cpus: 2, memory: "6g", pids: 4096 } as const;
 const capArgs = ["--cpus", String(CELL_CAPS.cpus), "--memory", CELL_CAPS.memory, "--memory-swap", CELL_CAPS.memory, "--pids-limit", String(CELL_CAPS.pids)];
 const PROXY = `http://${EGRESS}:3128`;
+
+/** PBI 1076: where a cell mounts its repo's cache volume, read-only, and where a fill container mounts it for writing. */
+export const CELL_CACHE_MOUNT = "/factory-cache";
+/** PBI 1076: every cache volume's name starts with this. */
+export const CACHE_VOLUME_PREFIX = "factory-cache-";
+
+/** PBI 1076: the label every fill container carries, so it's told apart from a cell (it doesn't carry CELL_LABEL). */
+export const CACHE_FILL_LABEL = "factory.cache-fill";
+
+/**
+ * PBI 1076: the label a fill sets on the volume it writes to, as it creates it. Docker creates a missing volume empty for
+ * a cell that mounts it, with no label, so a recorded volume without it, or not on the host, holds no filled cache.
+ */
+export const CACHE_FILLED_LABEL = "factory.cache-filled";
+
+/**
+ * PBI 1076: the name of the volume `repo`'s cache filled from commit `sha` is kept in. Docker allows letters, digits,
+ * `_`, `.` and `-` in a volume's name, so any other character in the repo's name becomes `-`.
+ */
+export function cacheVolume(repo: string, sha: string): string {
+  return `${CACHE_VOLUME_PREFIX}${`${repo}-${sha}`.replace(/[^A-Za-z0-9_.-]/g, "-")}`;
+}
+
+/**
+ * PBI 1076: one fill of a repo's cache: `commands.setup` at `sha`, run so its cache lands on the fresh volume `volume`.
+ * `minutes` is the repo's `command_timeout_minutes`, the limit its cells give the same command.
+ */
+export type CacheFillJob = { repo: string; sha: string; setup: string; folder: string; volume: string; minutes?: number };
+/** Resolves once the fill's container exited 0, and rejects with its reason otherwise. */
+export type CacheFill = (job: CacheFillJob) => Promise<void>;
+
+/**
+ * PBI 1076: the fewest minutes a fill's `commands.setup` may run before the container stops it, whatever limit the job gives.
+ * It's well above the 41 minutes #1076 measured `npm ci` taking on a slow connection: a fill stopped short starts from
+ * an empty cache again at the next poll, so it would never finish while the connection stays slow.
+ */
+export const CACHE_FILL_MINUTES = 120;
+/** PBI 1076: the most minutes a fill's clone may take, so a clone that hangs can't hold the repo's fills for good. */
+export const CACHE_CLONE_MINUTES = 15;
+/** How many of a failed fill's last output lines its reason keeps. */
+const FILL_REASON_LINES = 20;
+
+/**
+ * PBI 1076: what a fill container runs, under `sh`: it clones the repo at the job's commit under a time limit, runs
+ * `commands.setup` in the clone under the job's, and copies the folder under the home folder that
+ * `commands.setup_cache` names onto the cache volume. A setup that leaves no such folder fails the fill, since the cells
+ * would get nothing from it. As in a cell (Run contract 11), setup gets no token: the clone reads GH_TOKEN through a
+ * credential helper given on the command line, so it never lands in .git/config, and GH_TOKEN is unset before setup.
+ */
+export const FILL_SCRIPT = [
+  "set -eu",
+  `timeout ${CACHE_CLONE_MINUTES * 60} git -c credential.helper= -c 'credential.helper=!f() { [ -n "\${GH_TOKEN:-}" ] || exit 0; echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' clone --quiet --no-checkout "https://github.com/\${FILL_REPO}.git" /tmp/fill`,
+  "unset GH_TOKEN",
+  "cd /tmp/fill",
+  'git checkout --quiet "$FILL_SHA"',
+  'timeout "$FILL_SECONDS" sh -c "$FILL_SETUP"',
+  'if [ ! -d "$HOME/$FILL_FOLDER" ]; then echo "commands.setup left no $HOME/$FILL_FOLDER folder to fill the cache from" >&2; exit 1; fi',
+  `cp -a "$HOME/$FILL_FOLDER"/. ${CELL_CACHE_MOUNT}/`,
+].join("\n");
+
+/**
+ * PBI 1076: runs a fill in a container of its own, on the cells' network under CELL_CAPS as a cell is, and the only
+ * container that mounts a cache volume for writing. `token`, when given, is a GitHub token the container clones the
+ * repo with, one that can only read: a fill never pushes. It reaches `docker run` through the environment `run` is given, never its arguments, so no process list
+ * shows it. The fill's reason for failing is the last lines its container printed, never the `docker run` line.
+ */
+export function dockerCacheFill(cfg: {
+  image: string;
+  /** Runs `docker` with `args`, with `env` added to its environment. */
+  run?: (file: string, args: string[], env?: Record<string, string>) => Promise<{ stdout: string; stderr?: string }>;
+  token?: (repo: string) => Promise<string>;
+}): CacheFill {
+  const run = cfg.run ?? ((file, args, env) => execFileAsync(file, args, { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } }));
+  return async (job) => {
+    const token = cfg.token ? await cfg.token(job.repo) : null;
+    // The larger of the repo's limit and CACHE_FILL_MINUTES: a fill holds no cell, and every repo's config gives a
+    // limit (15 minutes when it leaves command_timeout_minutes out), often one shorter than a slow npm ci.
+    const minutes = Math.max(job.minutes ?? 0, CACHE_FILL_MINUTES);
+    const vars = { ...egressEnv, FILL_REPO: job.repo, FILL_SHA: job.sha, FILL_SETUP: job.setup, FILL_FOLDER: job.folder, FILL_SECONDS: String(Math.round(minutes * 60)) };
+    try {
+      await run("docker", [
+        "run", "--rm", "--network", CELL_NETWORK, "--label", `${CACHE_FILL_LABEL}=1`, ...capArgs,
+        "--mount", `type=volume,src=${job.volume},dst=${CELL_CACHE_MOUNT},volume-label=${CACHE_FILLED_LABEL}=1`,
+        ...Object.entries(vars).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+        // A bare `-e NAME` passes the variable from docker's own environment.
+        ...(token ? ["-e", "GH_TOKEN"] : []),
+        "--entrypoint", "sh", cfg.image, "-c", FILL_SCRIPT,
+      ], token ? { GH_TOKEN: token } : {});
+    } catch (e) {
+      const said = String((e as { stderr?: unknown }).stderr ?? "").trim();
+      let reason = said ? said.split("\n").slice(-FILL_REASON_LINES).join("\n") : `docker run exited with ${String((e as { code?: unknown }).code ?? "an error")}`;
+      if (token) reason = reason.split(token).join("***");
+      throw new Error(reason);
+    }
+  };
+}
 const cellVars = ["RUN_ID", "ITEM_ID", "GENERATION", "RUN_TOKEN", "CONTROL_URL", "RESUME_FROM"];
 
 // Both cases of each proxy variable, because curl, and so git, reads http_proxy only in lower case.
@@ -196,9 +302,13 @@ export function dockerLauncher(cfg: { image: string; run?: Run; watch?: (id: str
     );
   };
   return {
-    async start(env) {
-      const vars = Object.entries({ ...cellEnv(env), ...egressEnv }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-      const id = (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...vars, cfg.image])).stdout.trim();
+    async start(env, opts) {
+      // PBI 1076: a cell of a repo with a filled cache mounts its volume read-only, and is told where.
+      const cache = opts?.cacheVolume
+        ? { mount: ["--mount", `type=volume,src=${opts.cacheVolume},dst=${CELL_CACHE_MOUNT},readonly`], env: { [SETUP_CACHE_ENV]: CELL_CACHE_MOUNT } }
+        : { mount: [], env: {} };
+      const vars = Object.entries({ ...cellEnv(env), ...egressEnv, ...cache.env }).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+      const id = (await run("docker", ["run", "-d", "--rm", "--network", CELL_NETWORK, "--label", `${CELL_LABEL}=1`, ...capArgs, ...cache.mount, ...vars, cfg.image])).stdout.trim();
       watch(id);
       return id;
     },

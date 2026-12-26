@@ -5138,13 +5138,18 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
-    `judgedRuleNames` keeps a §6 stage's name from an entry such as `§6 address stage`,
-    so the reason names the stage (PBI 687).
+    `judgedRuleNames` reads every place an entry names, each `§N` and each path, as its own rule,
+    and keeps a §6 stage's name from an entry such as `§6 address stage`,
+    and a few words naming a rule from one such as `§5 NotReady state`,
+    so the reason names the stage or rule (PBI 687).
     A found §7 or §8 is never one to cover, since `isFactoryRule` leaves out WIP and scheduling and the dashboard,
-    and when the item has no section and every found rule is §7 or §8,
+    and when the item has no rules section at all (`rulesSection` is null),
+    `onlyOutsideRules` finds every entry of the judge's raw list names §7 or §8 and nothing else,
+    and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
     the engine sets the rules line to passed with its own reason.
-    `proposeRewrite` then gives the coding model `dor.md` without that line,
-    and drops any rules section from the body it proposes.
+    `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
+    then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
+    and drops any rules section from the body it returns.
     When the section has entries,
     none of them off,
     and it covers every found rule,

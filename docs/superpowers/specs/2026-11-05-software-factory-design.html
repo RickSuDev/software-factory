@@ -6972,18 +6972,21 @@ Feature: Export invoices to CSV
 
     so the judge doesn't name §6 for an item that changes only how a stage does its work.
     The judge names a change to what a stage in the §6 stage table does by its stage, such as <code>§6 address stage</code>,
+    and a §5 or §6 rule in a few words, such as <code>§5 NotReady state</code>,
 
-    and the finding names that stage (PBI 687).
+    and the finding names that stage or rule (PBI 687).
 
     WIP and scheduling in §7 and the dashboard in §8 aren't among the factory's rules,
 
     so a §7 or §8 change the judge finds needs no section,
 
-    and an item with no section whose every change the judge finds is to §7 or §8 passes that line, whatever the judge said of it.
+    and an item with no section whose every change the judge finds is to §7 or §8 passes that line.
+    Each place an entry of the judge's list names counts on its own, so an entry such as <code>§7/§6</code> or <code>policy/dor.md, on WIP in §7</code> isn't §7 alone,
+    and a judge that failed the line for a reason naming another rule, such as a §6 stage or a policy file, keeps its failure.
 
-    A rewrite proposed for an item that passed that line with no section isn't given the line to meet,
+    A rewrite of an item or of a split's child that passed that line with no section isn't given the line to meet,
 
-    and a rules section the coding model adds anyway is dropped from the proposal.
+    and a rules section the coding model adds anyway is dropped from the rewrite.
 
     An item whose section covers every rule the judge finds,
 

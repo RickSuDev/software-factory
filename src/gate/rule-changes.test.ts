@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, withoutRulesSection, wordDiff,
+  checkRuleChanges, isFactoryRule, judgedRuleNames, judgedRules, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeName, ruleChangesHash, rulesSection, ruleText, SPEC_PATH, specSections, withoutRulesSection, wordDiff,
 } from "./rule-changes.ts";
 
 const section = (s: string) => `Lead.\n\n## Acceptance criteria\n\n- One\n\n${s}\n`;
@@ -115,7 +115,22 @@ test("the judge's rules are read as spec sections and policy paths", () => {
     { key: "§6", name: "the address stage in spec section §6" }, { key: "§6", name: "spec section §6" }, { key: "§6", name: "the Specify stage in spec section §6" },
   ]);
   assert.deepEqual(["§5", "§6", "§7", "§8", "policy/dor.md"].map(isFactoryRule), [true, true, false, false, true]);
+  // Every place an entry names is its own rule, and words naming a §5 or §6 rule are kept in its name.
+  assert.deepEqual(judgedRules(["§§7, 6", "§7/§5", "policy/dor.md, on WIP in §7", ".factory/config.yml WIP limits (§7)"]), ["§7", "§6", "§5", "policy/dor.md", ".factory/config.yml"]);
+  assert.deepEqual(judgedRuleNames(["§5 NotReady state", "the leases in §6", "Spec §7.2"]).map((r) => r.name), [
+    "spec section §5 (NotReady state)", "spec section §6 (leases)", "spec section §7",
+  ]);
   assert.equal(placeName({ kind: "spec", section: "§6" }), "spec section §6");
+});
+
+test("PBI 687: an entry counts as outside the factory's rules only when it names §7 or §8 and nothing else", () => {
+  for (const r of [["§7"], ["Spec §7.2"], ["§7 and §8"], ["§8 dashboard", "§7 WIP limits"]]) assert.equal(onlyOutsideRules(r), true, r.join());
+  for (const r of [[], ["§7 and §6 address stage"], ["§7/§6"], ["§§7, 6"], ["§7, §5"], ["policy/dor.md, on WIP in §7"], [".factory/config.yml WIP limits (§7)"], [".factory/config.yml", "§7"], ["section 7"], ["§78"]]) {
+    assert.equal(onlyOutsideRules(r), false, r.join());
+  }
+  assert.equal(namesOtherRule("The item has no rules section."), false);
+  assert.equal(namesOtherRule("It changes the scheduler in spec §7."), false);
+  for (const t of ["It changes the address stage.", "It changes spec §6.", "It changes section 5.", "It edits policy/dor.md.", "It edits .factory/config.yml.", "It edits dor.md."]) assert.equal(namesOtherRule(t), true, t);
 });
 
 test("the word diff marks only the words that change on each side", () => {

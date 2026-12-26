@@ -31,17 +31,41 @@ export function placeKey(p: RulePlace): string {
   return p.kind === "spec" ? p.section : p.path;
 }
 
-const SECTION = /§\s*(\d+)/;
+/** "§N", "§N.M", or "§§N, M" naming more than one: each spec section a run of "§" names. */
+const SECTIONS = /§+\s*(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and|or)\s*\d+(?:\.\d+)*)*)/gi;
+/** A word that reads as a file's path: one with a "/", or a name with an extension such as "dor.md". */
+const PATH_WORD = /^(?:[\w.-]*\/[\w./-]*|\.?[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{1,6})$/;
 
-/** The judge's `rules` list as places' keys: "§N" for anything naming a spec section, the trimmed path otherwise. */
+/** A place one entry of the judge's `rules` list names, by its key, with what the entry's own `§N` match was. */
+type EntryPlace = { key: string; match?: string };
+
+/**
+ * PBI 687: every place one entry of the judge's `rules` list names, each its own rule: each spec section any "§" in it
+ * names, as "§N", and each word in it that reads as a path. An entry naming neither is one place, its trimmed text.
+ */
+function entryPlaces(entry: string): EntryPlace[] {
+  const out: EntryPlace[] = [];
+  const add = (p: EntryPlace) => {
+    if (!out.some((o) => o.key === p.key)) out.push(p);
+  };
+  for (const m of entry.matchAll(SECTIONS)) {
+    for (const n of m[1].split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
+  }
+  for (const w of entry.split(/\s+/)) {
+    const word = w.replace(/^[`'"(\[]+|[`'"),;:\].]+$/g, "");
+    if (!word.includes("§") && PATH_WORD.test(word)) add({ key: word });
+  }
+  if (out.length === 0) add({ key: entry.trim().replace(/^`|`$/g, "") });
+  return out;
+}
+
+/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, and each path in it (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   for (const r of raw) {
     if (typeof r !== "string" || !r.trim()) continue;
-    const m = SECTION.exec(r);
-    const key = m ? `§${Number(m[1])}` : r.trim().replace(/^`|`$/g, "");
-    if (!out.includes(key)) out.push(key);
+    for (const p of entryPlaces(r)) if (!out.includes(p.key)) out.push(p.key);
   }
   return out;
 }
@@ -57,26 +81,68 @@ export function isFactoryRule(key: string): boolean {
   return !NOT_RULES.has(key);
 }
 
+/** "§7" or "§8", with any subsection, as a whole token. */
+const OUTSIDE_SECTION = /§+\s*[78](?:\.\d+)*(?![\d.]*\d)/g;
+
+/**
+ * PBI 687: true when the judge's raw `rules` list names at least one rule, and each entry names §7 or §8 and nothing
+ * else that could name a place: no other number or "§", no path or policy file, no stage. "§7", "Spec §7.2" and
+ * "§7 and §8" are such entries; "§7/§6", "§§7, 6" and "policy/dor.md, on WIP in §7" aren't. It reads the raw list, not
+ * its keys, so a reader that drops a key can't leave §7 alone behind.
+ */
+export function onlyOutsideRules(raw: unknown): boolean {
+  if (!Array.isArray(raw)) return false;
+  const entries = raw.filter((r) => typeof r !== "string" || r.trim() !== "");
+  return entries.length > 0 && entries.every((r) => {
+    if (typeof r !== "string" || r.search(OUTSIDE_SECTION) < 0) return false;
+    const rest = r.replace(OUTSIDE_SECTION, " ");
+    return !/[§\d\/\\]/.test(rest) && !/\.[A-Za-z]/.test(rest) && !/\bstages?\b|\bpolicy\b|\.factory\b/i.test(rest);
+  });
+}
+
+/**
+ * PBI 687: true when `text`, such as the judge's reason for failing the rules line, names a rule other than §7 or §8:
+ * another spec section, by "§N" or "section N", a policy file or ".factory/" path, or a stage.
+ */
+export function namesOtherRule(text: string): boolean {
+  for (const m of text.matchAll(/(?:§+\s*|\bsection\s+)(\d+)/gi)) if (!NOT_RULES.has(`§${Number(m[1])}`)) return true;
+  return /(?:^|[\s`'"(])(?:policy|\.factory)\/|\b[\w-]+\.md\b|\bstages?\b/i.test(text);
+}
+
 /** A rule the judge found, by its place's key, with its name as a finding gives it. */
 export type JudgedRule = { key: string; name: string };
 
 const STAGE = /\b([A-Za-z][\w-]*)\s+stage\b/i;
 const NOT_STAGE = new Set(["the", "a", "an", "each", "every", "any", "one"]);
+const EDGE = /^(?:[\s,:;.()\-–—]|\b(?:the|in|of|under|spec|section)\b)+|(?:[\s,:;.()\-–—]|\b(?:in|of|under|spec|section)\b)+$/gi;
 
 /**
  * The judge's `rules` list as judgedRules reads it, each with its name: "spec section §N", or for a stage in spec §6's
- * stage table, such as "§6 address stage", "the address stage in spec section §6" (PBI 687). Repeats are dropped.
+ * stage table, such as "§6 address stage", "the address stage in spec section §6" (PBI 687). An entry that names one
+ * spec section and says which of its rules in a few words, such as "§5 NotReady state", keeps those words:
+ * "spec section §5 (NotReady state)". Repeats are dropped.
  */
 export function judgedRuleNames(raw: unknown): JudgedRule[] {
   if (!Array.isArray(raw)) return [];
   const out: JudgedRule[] = [];
   for (const r of raw) {
-    const [key] = judgedRules([r]);
-    if (key === undefined) continue;
-    const stage = key === "§6" ? STAGE.exec(String(r)) : null;
-    const place = key.startsWith("§") ? `spec section ${key}` : key;
-    const name = stage && !NOT_STAGE.has(stage[1].toLowerCase()) ? `the ${stage[1]} stage in ${place}` : place;
-    if (!out.some((o) => o.name === name)) out.push({ key, name });
+    if (typeof r !== "string" || !r.trim()) continue;
+    const places = entryPlaces(r);
+    for (const p of places) {
+      if (!p.key.startsWith("§")) {
+        if (!out.some((o) => o.name === p.key)) out.push({ key: p.key, name: p.key });
+        continue;
+      }
+      const place = `spec section ${p.key}`;
+      const stage = p.key === "§6" ? STAGE.exec(r) : null;
+      let name = place;
+      if (stage && !NOT_STAGE.has(stage[1].toLowerCase())) name = `the ${stage[1]} stage in ${place}`;
+      else if (places.length === 1 && p.match) {
+        const words = r.replace(p.match, " ").replace(/`/g, "").replace(EDGE, "").replace(/\s+/g, " ").trim();
+        if (words && words.length <= 60) name = `${place} (${words})`;
+      }
+      if (!out.some((o) => o.name === name)) out.push({ key: p.key, name });
+    }
   }
   return out;
 }

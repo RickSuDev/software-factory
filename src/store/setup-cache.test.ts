@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import { setupCacheKeeper } from "../worker/setup-cache.ts";
+import type pg from "pg";
+import { fakeClock } from "../clock.ts";
+import { LEAST_LIMIT_MS } from "../testing/wait.ts";
+import type { CacheStore } from "../worker/setup-cache.ts";
+import { restartTest } from "./setup-cache-restart.ts";
 import { pgCacheStore } from "./setup-cache.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
@@ -24,21 +28,41 @@ describe("the setup_cache table (#1076)", dbTest, () => {
   });
 
   test("a worker that restarts still gives cells the filled cache on the host", async () => {
-    const onHost = new Set<string>();
-    const world = (head: string, fill: (v: string) => Promise<void>) => setupCacheKeeper({
-      repos: async () => [{ repo: "acme/restart", folder: ".npm", setup: "npm ci" }],
-      mainHead: async () => head, changedFiles: async () => ["README.md"], store: pgCacheStore(db.pool),
-      fill: (j) => fill(j.volume), remove: async (v) => void onHost.delete(v), listVolumes: async () => [...onHost], log: () => {},
-    });
-    const first = world("aaa111", async (v) => void onHost.add(v));
-    await first.poll();
-    await new Promise((r) => setImmediate(r));
-    // main moved on with no lockfile change, and the worker restarts.
-    let filled = false;
-    const second = world("bbb222", async () => { filled = true; });
-    await second.poll();
-    assert.ok(onHost.has("factory-cache-acme-restart-aaa111"), "the filled volume was removed");
-    assert.equal(await second.volumeFor("acme/restart"), "factory-cache-acme-restart-aaa111");
-    assert.equal(filled, false, "the restarted worker filled the cache again");
+    await db.pool.query("delete from setup_cache where repo = 'acme/restart'");
+    await restartTest({ pool: db.pool });
   });
+
+  test("the restart test waits for a record of the fill that reaches the database late (#1243)", async () => {
+    await db.pool.query("delete from setup_cache where repo = 'acme/restart'");
+    const slow = (s: CacheStore): CacheStore => ({
+      ...s, async set(repo, filled) { for (let i = 0; i < 1000; i++) await new Promise((r) => setImmediate(r)); await s.set(repo, filled); },
+    });
+    await restartTest({ pool: db.pool, firstStore: slow });
+  });
+
+  test("the restart test fails, saying what it waited for, when the fill is never recorded (#1243)", async () => {
+    await db.pool.query("delete from setup_cache where repo = 'acme/restart'");
+    const clock = fakeClock(new Date("2026-12-25T00:00:00Z"));
+    let started = false;
+    const run = restartTest({
+      pool: db.pool, clock, firstStore: (s) => ({ ...s, set: () => new Promise<void>(() => {}) }), secondStarted: () => { started = true; },
+    });
+    const outcome = run.then(() => null, (e: unknown) => e);
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    await clock.advance(LEAST_LIMIT_MS + 1000);
+    const error = await outcome;
+    assert.ok(error instanceof Error, "the restart test passed");
+    assert.match(error.message, /waiting until the first worker's fill was recorded/);
+    assert.equal(started, false, "the second worker started");
+  });
+});
+
+test("the restart test fails once its wait runs out, even while the first poll waits on the database (#1243)", async () => {
+  const clock = fakeClock(new Date("2026-12-25T00:00:00Z"));
+  // The first worker's store never answers, as on a stuck database, so its poll never returns.
+  const run = restartTest({ pool: {} as pg.Pool, clock, firstStore: (s) => ({ ...s, all: () => new Promise(() => {}), get: () => new Promise(() => {}) }) });
+  const outcome = run.then(() => "passed", (e: Error) => e.message);
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  await clock.advance(LEAST_LIMIT_MS + 1000);
+  assert.equal(await outcome, "timed out after 60 seconds waiting until the first worker's fill was recorded");
 });

@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   endRunProcesses,
   endScenarioProcesses,
+  GONE_POLL_MS,
   keepProcess,
   keptCount,
   parseWindowsStartTime,
@@ -43,7 +44,10 @@ test("a kept process that ignores being asked to stop is killed once the grace r
   keepProcess(child, {});
   const began = Date.now();
   assert.deepEqual(await endScenarioProcesses({ graceMs: 200, killMs: 5_000 }), []);
-  assert.ok(Date.now() - began >= 200);
+  // A lower limit, which a busy machine can't fail and #1210 leaves alone. It's written as a clock reading against a
+  // time, not a difference against a limit, since #783's guard can't tell a lower limit from an upper one.
+  assert.ok(Date.now() >= began + 200, "the process was killed before its grace ran out");
+  assert.equal(child.signalCode, "SIGKILL", "the process wasn't killed once its grace ran out");
   assert.ok(!running(child.pid!));
 });
 
@@ -217,34 +221,71 @@ test("on this machine, the system reader reads the test's own start time", { ski
 });
 
 // #993: the #649 liveness checks wait for a killed process to be gone, rather than ask once straight after the kill.
-test("waitUntilGone settles once a process that ends a moment later is gone", { skip: process.platform !== "linux" }, async () => {
-  const child = await start("setTimeout(() => {}, 500); console.log('up');");
-  const began = Date.now();
-  await waitUntilGone(child.pid!, 5_000);
+// #1210: the tests count the check's asks and the pauses it asks for, through its hooks, rather than time it, so a busy
+// machine can't fail them.
+
+/** waitUntilGone's hooks, recording each ask and each pause in order, with `onPause` run as each pause is made. */
+function recorder(onPause: (ms: number, n: number) => unknown = () => {}) {
+  const events: (["ask", number, boolean] | ["pause", number])[] = [];
+  const hooks = {
+    running: (pid: number) => {
+      const r = running(pid);
+      events.push(["ask", pid, r]);
+      return r;
+    },
+    sleep: async (ms: number) => {
+      events.push(["pause", ms]);
+      await onPause(ms, events.filter((e) => e[0] === "pause").length);
+    },
+  };
+  const pauses = () => events.flatMap((e) => (e[0] === "pause" ? [e[1]] : []));
+  return { events, hooks, pauses };
+}
+
+test("waitUntilGone settles once a process that ends a moment later is gone, at its next ask", { skip: process.platform !== "linux" }, async () => {
+  const child = await start(PLAIN);
+  let endedAt = -1;
+  const r = recorder(async (_ms, n) => {
+    // The process ends during the check's second pause.
+    if (n !== 2) return;
+    child.kill("SIGKILL");
+    await new Promise((resolve) => child.once("exit", resolve));
+    endedAt = r.events.length;
+  });
+  await waitUntilGone(child.pid!, 60_000, r.hooks);
   assert.ok(!running(child.pid!));
-  assert.ok(Date.now() - began < 3_000, `it took ${Date.now() - began} ms`);
+  assert.ok(endedAt > 0, "the check settled before the process ended");
+  assert.deepEqual(r.events[0]?.[0], "ask", "the check paused before it first asked");
+  assert.deepEqual(r.events.slice(endedAt), [["ask", child.pid!, false]], "the check didn't settle at its first ask after the process ended");
+  const long = r.pauses().filter((ms) => ms > GONE_POLL_MS);
+  assert.deepEqual(long, [], `the check paused longer than the ${GONE_POLL_MS} ms between two asks`);
 });
 
 test("waitUntilGone settles at once for a process that's already gone", async () => {
   const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   await new Promise((resolve) => child.once("exit", resolve));
-  const began = Date.now();
-  await waitUntilGone(child.pid!, 5_000);
-  assert.ok(Date.now() - began < 500, `it took ${Date.now() - began} ms`);
+  const r = recorder();
+  await waitUntilGone(child.pid!, 60_000, r.hooks);
+  assert.deepEqual(r.events, [["ask", child.pid!, false]], "the check didn't settle at its first ask, with no pause");
 });
 
-test("waitUntilGone fails, naming the process as still running, once the deadline passes and not before", async () => {
+test("waitUntilGone fails, naming the process as still running, once the deadline passes and not before", async (t) => {
   const child = await start(PLAIN);
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   try {
-    const began = Date.now();
-    await assert.rejects(waitUntilGone(child.pid!, 600), (e: unknown) => {
+    // Each pause moves the fake clock on by what the check asked for, so its deadline passes with no real wait.
+    const r = recorder((ms) => t.mock.timers.tick(ms));
+    await assert.rejects(waitUntilGone(child.pid!, 60_000, r.hooks), (e: unknown) => {
       assert.ok(e instanceof assert.AssertionError);
       assert.match(e.message, new RegExp(`\\b${child.pid}\\b.*still running`));
       return true;
     });
-    assert.ok(Date.now() - began >= 600, `it failed after ${Date.now() - began} ms`);
+    assert.equal(Date.now(), 1_060_000, "the check failed with the fake clock at another time than its deadline");
+    assert.equal(r.pauses().reduce((a, b) => a + b, 0), 60_000, "the check's pauses don't add up to its deadline");
+    assert.ok(r.events.every((e) => e[0] === "pause" || e[2]), "the check saw the process gone");
     assert.ok(running(child.pid!), "the check killed the process");
   } finally {
+    t.mock.timers.reset();
     child.kill("SIGKILL");
   }
 });

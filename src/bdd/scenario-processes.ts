@@ -32,7 +32,7 @@ export const STOP_GRACE_MS = 2_000;
 /** How long to wait for a killed process to exit before giving up on it. */
 export const KILL_MS = 10_000;
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** The processes this cucumber worker's scenario has started and that haven't exited. */
 const kept = new Set<ChildProcess>();
@@ -243,7 +243,7 @@ export async function endRunProcesses(
   const end = Date.now() + waitMs;
   let left = ours.filter((pid) => running(pid, reader));
   while (left.length > 0 && Date.now() < end) {
-    await sleep(50);
+    await pause(50);
     left = left.filter((pid) => running(pid, reader));
   }
   rmSync(dir, { recursive: true, force: true });
@@ -268,15 +268,25 @@ export async function sweepRunProcesses(
 
 /** How long waitUntilGone waits for a process to be gone before failing (#993). */
 export const GONE_DEADLINE_MS = 5_000;
+/** The longest waitUntilGone pauses between two asks whether the process is running (#1210). */
+export const GONE_POLL_MS = 50;
+
+/**
+ * What waitUntilGone asks whether a process is running with, and pauses with, so a test can count its asks and its
+ * pauses (#1210). Each is the real one when unset.
+ */
+export type GoneHooks = { running?: (pid: number) => boolean; sleep?: (ms: number) => Promise<void> };
 
 /**
  * Waits until no process with `pid` is running, asking again and again, and settles as soon as it's gone. Fails with an
  * AssertionError naming `pid` as still running if it is still running once `deadlineMs` has passed (#993).
  */
-export async function waitUntilGone(pid: number, deadlineMs = GONE_DEADLINE_MS): Promise<void> {
+export async function waitUntilGone(pid: number, deadlineMs = GONE_DEADLINE_MS, hooks: GoneHooks = {}): Promise<void> {
+  const ask = hooks.running ?? running;
+  const sleep = hooks.sleep ?? pause;
   const deadline = Date.now() + deadlineMs;
-  while (running(pid)) {
+  while (ask(pid)) {
     if (Date.now() >= deadline) throw new AssertionError({ message: `the process ${pid} is still running ${deadlineMs} ms after the check began` });
-    await sleep(Math.min(50, Math.max(1, deadline - Date.now())));
+    await sleep(Math.min(GONE_POLL_MS, Math.max(1, deadline - Date.now())));
   }
 }

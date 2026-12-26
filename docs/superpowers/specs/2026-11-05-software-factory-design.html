@@ -9747,9 +9747,10 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     the <code>main</code> commit it was merged onto.
 
-    When a check failed that the first parent passed or never ran,
-
-    the merge broke <code>main</code>.
+    When a check failed that the first parent passed or never ran, the factory re-runs that check once on the merge commit.
+    The merge broke <code>main</code> only when the check fails again on that re-run.
+    While the re-run runs, nothing is charged and nothing drains.
+    When the re-run passes, each test that failed is filed as a flaky issue, or added as a comment to the open one that names it.
 
     A check run that was cancelled proves nothing,
 

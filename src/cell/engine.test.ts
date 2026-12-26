@@ -367,7 +367,7 @@ describe("sh's time limit (PBI 399)", () => {
     }
   });
 
-  test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", async () => {
+  test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", { skip: process.platform === "win32" && "reads /proc, and nothing ends the background sleep it starts on Windows (#1409)" }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-grace-"));
     const pidFile = join(dir, "pid");
     // sh can send its SIGTERM no sooner than the start, so the grace's SIGKILL can land no sooner than STOP_GRACE_MS after it.

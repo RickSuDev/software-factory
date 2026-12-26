@@ -1471,6 +1471,29 @@ A task that touches one of them follows this section and does not restate it.
       a person's push while the item waited or the claim's merge of a newer base,
       is a head CI hasn't failed on,
       so CI is read on it and a failure there is charged as usual.
+      A claim that starts at green on one of those heads,
+      with no owner's answer since its failure was recorded, as after the stall check fails a Green attempt that was fixing CI or after sign-off,
+      sends Green back to fix that head's failure from its first attempt:
+      the brief names the failed checks as well as the carry's findings, naming a failure the carry names already once,
+      and Green leaving the head unchanged asks `ciQuestion` (#1292).
+      `/context` marks a head `answeredSince` when an owner's answer came after the head's first record,
+      and the claim skips that head's failure then, unless green's retry carries a CI finding for that head.
+      It marks a head `green` when a green row names it, since Green's `started` report names the failure it fixes.
+      The question counts the earlier claims' `green` heads first, then this claim's failures,
+      with the commit asked about last, so a claim that read no CI failure itself asks instead of crashing,
+      and a failure only address was sent to fix isn't counted as Green's try (#1292).
+      Each attempt's `started` report names the findings its brief holds, `briefedFindings`,
+      which the cell API stores on `stage_run.briefed_findings` (`briefedFindingsOf` in `src/control/cell-api.ts`).
+      It keeps at most 50, each whole up to 40,000 characters (`BRIEFED_FINDING_CHARS`, the size `CI_LOGS_CHARS` keeps a CI log finding under),
+      and leaves out a longer one rather than cut it,
+      since a cut CI log finding would lose its last lines, which name the error, and leave a fence open, so the rest of the retry's brief would read as CI output.
+      A `briefedFindings` that isn't a list of strings gets a 400 and `/stage` stores nothing.
+      Only a `started` report's list is stored, and a list with none kept stores null.
+      That holds at every stage: Open PR's include the body's findings,
+      Address's the failed Definition of Done lines still owed,
+      and Self-review's and PR review's the note carried to them.
+      The stall check's carry is the stall's message, then those findings, without an earlier stall's message,
+      so a retry after a stall, in any claim and at any stage the run resumes at, keeps them (#1292).
     - **A red CI's failed checks are re-run once before it is charged (PBI 233).**
       `src/cell/ci-rerun.ts` holds the sentences.
       When `readCi` reads `failure` on a head,
@@ -1956,6 +1979,30 @@ A task that touches one of them follows this section and does not restate it.
       go out unchanged.
       The worker's `main` prints `ETAG_LINE` as it starts (`src/worker/start-lines/1106.ts`).
       `githubOctokit` builds the same client pointed at another `baseUrl` with its own cache, for the BDD stand-in.
+    - **Counting requests by route (#1318).**
+      `GitHubRequestCounts` in `src/adapters/github/request-counts.ts` counts one process's requests by route and by clock hour.
+      The worker, the API and the cell API each build one,
+      naming the process and over `GITHUB_ETAG_CACHE`,
+      give it to their `GitHubRateLimits` as `counts`,
+      and run its `tick` each minute with `start`,
+      whose stop each `main` calls where it stops.
+      `githubOctokit`'s request hook passes the route's template (`routeTemplate`, which turns a filled-in path back into one) to its fetch through an `AsyncLocalStorage`.
+      The fetch counts GitHub's answer there, a 304 as free and any answer but a refusal as used,
+      before the tracker's `record`, which hands what the answer said of the budget to `answered`.
+      `tick` logs the ended hour's count line.
+      `answered` logs the line for GitHub's window so far once at the first answer at 10% or less of the limit before a reset (`stop`),
+      once more at the first answer with nothing left, refused or not (`limit`),
+      and after the reset, at the first answer, the reset line with the requests the last answer before it left.
+      The tracker's `refresh` and `keep` hand each hold they take on to `held`,
+      which logs the `limit` line for a hold with nothing left, since the tracker then sends nothing more.
+      The window starts again at each reset of the REST ("core") budget, while the hour line keeps the clock hour.
+      The board token's budget logs none of these.
+      `count`, `answered`, `held` and the timer's `tick` catch their own faults and log the first, so counting fails no request.
+      The line names the top `TOP_ROUTES`,
+      10,
+      by used requests,
+      the rest as one number,
+      and the answers the ETag store's `dropped()` count rose by in the hour.
 
 ---
 
@@ -2084,17 +2131,21 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   an `AbortSignal.timeout(...)`, or a `timeout` or `timeoutMs` option, each with a time written in number literals.
   It takes in each wait that #1211's `checkSource` in `src/testing/wait-check.ts` reads as giving up early, read with its `guard` option:
   a race against a sleep or a timer, in its own block or not, or against a function of the file's own that sleeps,
-  a short limit given to a wait helper that is awaited, a deadline kept in a named constant,
+  a short limit given to a wait helper that is awaited, unless its limit is a name the check can't work out that reads as a limit, such as an imported `WAIT_LIMIT_MS`, `limits.WAIT_LIMIT_MS` or a `limitMs` parameter, so its pause between checks is no limit (#1312), a deadline kept in a named constant,
   and a loop that counts its sleeps and stops early, `for (let i = 0; i < 50 && !done; i++) await sleep(100)`, whose sleeps come to under 60 seconds.
   A date built from `Date.now()`, and a time compared with `Date.now() + slack`, are no waits.
   That finding says to give up after 60 seconds or more, or to wait on a fake clock.
   And it fails on a step definition that sleeps for a fixed time and then asserts something in the same block (#1209):
   with `sleep`, `delay`, a name the file imports `node:timers/promises`'s `setTimeout` under,
-  or a `setTimeout` that resolves an awaited promise, through a name or an arrow, in the promise's statement or its block.
-  A sleep that is the body of a polling loop, bare or in its block, though the loop then asserts it is inside its deadline,
+  or a `setTimeout` that resolves an awaited promise, through the promise's own resolver or a function that only calls it, bare or in a block, `() => { resolve(); }` (#1312), in the promise's statement or its block.
+  A callback that calls anything else, such as `() => { stop(); }`, is no sleep.
+  A sleep that is the body of a polling loop, bare or in its block, looked for from where the sleep is awaited, though the loop then asserts it is inside its deadline,
   a timer in a `Promise.race`, and a fake clock's move, such as `clock.tickAsync(5_000)`, pass.
   `src/bdd/elapsed-guard-allowlist.json` maps each file that broke the rule before the guard read it to its count of breaks, of every kind together, and the written reason it reads the real clock,
   and a file that holds more than its count fails the guard.
+  The count must match the file's breaks, so the allowlist can only shrink (#1312):
+  a file that holds fewer fails the guard with a finding that says the number to write,
+  and an entry for a file with no break, or one the guard doesn't read, such as one that's gone, fails it with a finding that says to remove the entry.
   The briefs of Specify, Red and Green, from `sop/prompts/specify.md`, `red.md` and `tdd.md`, state the rule and say to use a fake clock or a count of the work in flight in place of a time check,
   and the factory's checks in the self-review and PR review briefs make a test whose result depends on how busy the machine is a finding (#1209).
   #1210 takes the files the guard first found in #280, #290, #334, #396, #503, #634, #649, #944, #993 and #1073's names-ambiguous-steps,
@@ -5212,6 +5263,23 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
+    `judgedRuleNames` reads every place an entry names, each `§N` and each path, as its own rule,
+    and keeps a §6 stage's name from an entry such as `§6 address stage`,
+    and a few words naming a rule from one such as `§5 NotReady state`,
+    so the reason names the stage or rule (PBI 687).
+    A found entry that is a plain §7 or §8 is never one to cover, since `isFactoryRule` leaves out WIP and scheduling and the dashboard,
+    but one that says more than §7 or §8 and names no other place the engine can read, such as `§7 and the state machine`, is one to cover, through the `rule` that `judgedRuleNames` sets on it, whatever else the judge named and whether or not the item's section holds;
+    and when the item has no rules section at all (`rulesSection` is null),
+    `onlyOutsideRules` finds every entry of the judge's raw list names §7 or §8 and nothing else,
+    and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
+    the engine sets the rules line to passed with its own reason.
+    When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a word as a path only under `policy/` or `.factory/` or as a bare `.md` name,
+    and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
+    `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
+    then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
+    and drops any rules section from the body it returns,
+    returning null, so the item's body is left alone, when nothing but that section was there.
     When the section has entries,
     none of them off,
     and it covers every found rule,
@@ -5235,7 +5303,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Holding the section's Before to `main` and holding an item that changes the rules for the owner are engine rules,
     so PBI 395 raised `READINESS_VERSION` to 4.
     The engine passing the rules line (PBI 414) is an engine rule too,
-    so `READINESS_VERSION` is 5,
+    so PBI 414 raised `READINESS_VERSION` to 5.
+    PBI 687's pass for a §7 or §8 item is one too,
+    so `READINESS_VERSION` is 6,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -6072,6 +6142,35 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while `ask` waits on the runs,
     stops them too,
     and `ask` then ends the stage with no further call.
+  - Since PBI 636 `backgroundRun` gives back the run's id,
+    and the hook's reason (`BACKGROUND_RUN_TAKEN(command, id)`) names that id
+    and the tool that reads the run's output, `mcp__factory__background_output`.
+    A cell call given `AgentArgs.readBackground` gets that tool from an in-process MCP server named `factory`
+    (`backgroundOutputTool`, made with the SDK's `createSdkMcpServer` and `tool`, its input `{ id, offset? }` a zod shape),
+    whose handler answers with what `readBackground` read,
+    as an error result when the cell denied the request.
+    When the call names a factory agent whose definition lists `tools`, `agentOptions` passes a copy with the tool added,
+    since Claude Code holds the main conversation to a named agent's tools.
+    The engine keeps one `BackgroundRuns` record per cell (`src/cell/background-runs.ts`),
+    each run under its owner, the run's branch with the stage and attempt open when the call started.
+    `sh` takes an optional `onOutput` that hears each chunk of stdout and stderr as it comes,
+    and `ask` writes those chunks into the record in the order printed,
+    or, with a `Shell` that hands none on, the run's whole output once it ends,
+    then the run's end: its exit code, and the limit when the cell stopped it there.
+    A read by the run's own attempt says first that the run is still running,
+    or that it has printed nothing yet,
+    or, once it has ended, its exit code or the time limit the cell stopped it at,
+    then gives at most `MAX_READ_CHARS` (20,000) characters of its stdout and stderr:
+    the end of the output, or the part from `offset` on,
+    with how many characters it has printed and the offset to read the rest or only what comes next,
+    since Claude Code doesn't hand the model a tool result much larger than that.
+    A read of a run another attempt or another cell started, or of an id the cell never gave out, is denied,
+    with a reason that says the agent can only read the output of background processes its own attempt started,
+    and none of the run's output.
+    Each read adds a `{"type":"background_output","id":...,"command":...,"denied":...}` line to the attempt's record,
+    naming the run's id, and its command when this cell started the run (null for an id it never gave out, such as another cell's run),
+    a denied one with its `reason` too,
+    and the engine's `end` appends the attempt's lines to the transcript it uploads.
 - [ ] **Step 2:
   Run the tests.**
   Expected:
@@ -6482,6 +6581,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a denied `Write` never stores its whole file.
     Each NUL and each unpaired surrogate becomes U+FFFD, since Postgres refuses both in `jsonb` and one denied call would otherwise fail the whole report.
     Another stage's report sends neither, and stores null in both.
+    A `started` report's `briefedFindings` is kept as the stall check's carry above says (#1292):
+    at most 50, each whole up to 40,000 characters, a longer one left out rather than cut,
+    and a list that isn't all strings answers 400 with nothing stored.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
     Any other status stores null.
@@ -10711,7 +10813,26 @@ from spec §6 rows 1 to 7:
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
   Since PBI 917 it also gives each review round's findings and each feature change request.
-  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, base merges and the full transcripts.
+  #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
+  `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.
+  Each entry is cut to 2,000 characters, and a digest over its limit keeps entries from its start up to half the limit and from its end for the rest, and its record's detail counts those left out.
+  A digest's size counts each entry as the prompt lists it: its time, kind and quoted text.
+  Every digest of an item shares `RETRO_DIGESTS_LIMIT` (160,000 characters), so an item with many attempts still gets a prompt within the model's context window: `digestLimits` keeps a digest that needs no more than an equal share whole and splits the rest equally among the larger ones, each up to `TRANSCRIPT_DIGEST_LIMIT` (40,000).
+  `trimDigest` first shortens each entry to fit in half its digest's limit, so the first and last entries always fit, and the detail says when it shortened any.
+  An attempt with no `transcript_ref`, or none in the store, says "No transcript was stored" and otherwise reads as before.
+  A stored transcript that can't be read throws, as records that can't be read do, so the Retro sends nothing and its claim running out tries it again.
+  `transcriptEntries` takes each credential shape (`removeCredentials` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
+  The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.
+  `sources.branchCommits(itemId, branch)` lists each run's branch commits once, oldest first, on the first-parent line, and the commits made after one attempt's end and no later than the next one's start in the same run go in a record "Commits before <stage> attempt <n>", whose `commits` give each sha, subject and `mergedBase`.
+  `gitBranchCommits(dir, branch, base)` in `src/control/retro-commits.ts` reads them from a git repo, and a commit merged the base when one of its other parents is a commit the base holds.
+  The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits(repo, branch, prNumber)` in the repo of the item's run.
+  With the run's `pr_number` it reads the PR's commits, paged, up to GitHub's 250, since GitHub deletes a merged PR's branch; with none, or a PR GitHub doesn't know, it compares the default branch with the item's branch.
+  Either way a merge whose other parent the list doesn't hold merged the base (`branchCommitLine`).
+  When neither lists them it answers null, and the log and a record "Commits of <branch>", before the run's second attempt, say the commits are unknown, not none.
+  Any other failure throws.
+  The prompt lists each digest entry under its record, and says that a finding about what an attempt did must agree with that attempt's transcript digest.
+  The worker prints `RETRO_READS_TRANSCRIPTS_LINE` once as it starts, from `src/worker/start-lines/1052.ts`, as #1052's live evidence.
+  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
   The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
   It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.

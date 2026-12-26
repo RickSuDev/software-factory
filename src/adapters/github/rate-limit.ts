@@ -19,10 +19,12 @@
 // A key is an installation's id, or `board:<login>` for the owner's board token (boardKey), which has a budget of its own.
 // A refusal's hold goes to the hold store as well, when the tracker has one, so the worker, the API and the cell API
 // each keep to a hold GitHub announced to any of them. Each learns the remaining count from its own answers.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { App } from "@octokit/app";
 import { Octokit } from "@octokit/core";
 import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
 import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
+import { routeTemplate, type GitHubRequestCounts } from "./request-counts.ts";
 import { RateLimitedCall, Stop } from "../../cell/retry.ts";
 import { LeaseLost } from "../../cell/api-client.ts";
 
@@ -138,6 +140,8 @@ export class GitHubRateLimits {
   readonly now: () => Date;
   readonly log: (line: string) => void;
   readonly sleep: (ms: number) => Promise<void>;
+  /** #1318: where this process counts its GitHub requests by route, or null when it doesn't. */
+  readonly counts: GitHubRequestCounts | null;
   private readonly budgets = new Map<string, Budget>();
   /** The end of the last hold logged for each installation, so each hold is logged once. */
   private readonly logged = new Map<string, number>();
@@ -149,13 +153,15 @@ export class GitHubRateLimits {
 
   /**
    * `now` is the tracker's clock, the real one by default; `log` is where it says it holds an installation back; `sleep`
-   * is how `hold` waits; `store`, when set, shares each refusal's hold with the factory's other processes.
+   * is how `hold` waits; `store`, when set, shares each refusal's hold with the factory's other processes; `counts`, when
+   * set, counts the requests githubOctokit sends on this tracker by route (#1318).
    */
-  constructor(opts: { now?: () => Date; log?: (line: string) => void; sleep?: (ms: number) => Promise<void>; store?: HoldStore } = {}) {
+  constructor(opts: { now?: () => Date; log?: (line: string) => void; sleep?: (ms: number) => Promise<void>; store?: HoldStore; counts?: GitHubRequestCounts } = {}) {
     this.now = opts.now ?? (() => new Date());
     this.log = opts.log ?? ((line) => console.log(line));
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.store = opts.store ?? null;
+    this.counts = opts.counts ?? null;
   }
 
   private budget(key: string): Budget {
@@ -175,6 +181,7 @@ export class GitHubRateLimits {
     this.refreshing ??= (async () => {
       try {
         for (const h of await this.store!.load(now)) {
+          this.told(h);
           const b = this.budget(h.installation);
           if (b.retryUntil && b.retryUntil >= h.until) continue;
           b.retryUntil = h.until;
@@ -216,7 +223,12 @@ export class GitHubRateLimits {
     const resource = header(answer.headers, "x-ratelimit-resource") ?? "core";
     const count = remaining === null ? null : { limit, remaining, reset: reset === null ? null : new Date(reset * 1000) };
     if (count) b.counts.set(resource, count);
-    if (!refusal(answer)) return;
+    const refused = refusal(answer);
+    // #1318: the stop, limit and reset lines are about an installation's budget, not the owner's board token's.
+    if (this.counts && !installation.startsWith(BOARD_PREFIX)) {
+      this.counts.answered(installation, { resource, limit, remaining, reset: count?.reset ?? null, refused });
+    }
+    if (!refused) return;
     const retryAfter = num(header(answer.headers, "retry-after"));
     if (retryAfter !== null) {
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + retryAfter * 1000));
@@ -234,10 +246,20 @@ export class GitHubRateLimits {
    */
   keep(hold: RateLimitHold): void {
     if (hold.until <= this.now()) return;
+    this.told(hold);
     const b = this.budget(hold.installation);
     if (b.retryUntil && b.retryUntil >= hold.until) return;
     b.retryUntil = hold.until;
     b.shared = { remaining: hold.remaining, limit: hold.limit };
+  }
+
+  /**
+   * #1318: tells the counts of a hold another process announced, so this process logs its limit line once the limit is
+   * reached though it never hears GitHub say so: the tracker sends nothing more while the hold stands. The counts log
+   * one line per limit, however often the hold is learnt again.
+   */
+  private told(hold: RateLimitHold): void {
+    if (this.counts && !hold.installation.startsWith(BOARD_PREFIX)) this.counts.held(hold.installation, hold);
   }
 
   /** The hold background reads on `installation` keep to now, or null when they may go. Logs a new hold once. */
@@ -341,6 +363,9 @@ type HookRequest = ((options: Record<string, unknown>) => Promise<{ status: numb
  * #1106: a plain read asks again with the ETag of the answer `cache` remembers, GITHUB_ETAG_CACHE by default, or a cache
  * of its own when the test passes `fetch`. The ETag is asked outside the pacing, so the tracker records GitHub's 304 and
  * its rate-limit headers, not the remembered answer's.
+ * #1318: when the tracker has `counts`, each request GitHub answers is counted under its route's template, a 304 as
+ * free, before the tracker records the answer, so a stop's count line holds the answer that stopped the reads. A
+ * refusal counts nothing.
  */
 export function githubOctokit(opts: {
   limits: GitHubRateLimits;
@@ -351,6 +376,8 @@ export function githubOctokit(opts: {
 }): typeof Octokit {
   const timed = timedFetch(GITHUB_REQUEST_TIMEOUT_MS, opts.fetch ?? fetch, opts.timeout);
   const { limits, installation } = opts;
+  /** The route template of the request under way, which the request hook sets for the fetch below it to count. */
+  const routes = new AsyncLocalStorage<string>();
   const paced = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const res = await timed(input, init);
     if (!appRequest(input)) {
@@ -364,7 +391,11 @@ export function githubOctokit(opts: {
           // Not JSON: the headers say all there is.
         }
       }
-      limits.record(installation, { status: res.status, headers: res.headers, ...(message === undefined ? {} : { message }) });
+      const answer = { status: res.status, headers: res.headers, ...(message === undefined ? {} : { message }) };
+      const route = routes.getStore();
+      // The owner's board token spends the owner's own budget, not the installation's, so its requests aren't counted.
+      if (limits.counts && route !== undefined && !installation.startsWith(BOARD_PREFIX) && !refusal(answer)) limits.counts.count(route, res.status);
+      limits.record(installation, answer);
     }
     return res;
   };
@@ -396,7 +427,7 @@ export function githubOctokit(opts: {
         await limits.hold(installation);
         let res: Awaited<ReturnType<HookRequest>>;
         try {
-          res = await request(options);
+          res = await (limits.counts ? routes.run(routeTemplate(String(options.method ?? "GET"), String(options.url ?? "")), () => request(options)) : request(options));
         } catch (e) {
           const r = (e as { response?: { status: number; headers: Record<string, string | number | undefined>; data: unknown } }).response;
           const limited = r ? refused(r.status, r.headers, r.data) : null;

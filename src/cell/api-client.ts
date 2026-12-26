@@ -83,6 +83,11 @@ export type StageReport = {
    */
   ciFailure?: CiFailure;
   /**
+   * #1292: on a `started` report, the findings the attempt's brief holds, such as the failed CI checks Green was sent to
+   * fix. The stall check hands them to the attempt's retry after its own message. Absent when the brief holds none.
+   */
+  briefedFindings?: string[];
+  /**
    * PBI 393: set on a failed attempt that ends the claim at the attempt boundary, under a drain or a restart being
    * prepared: the tries its stage had spent and the attempt's findings, which the next claim's context hands back.
    */

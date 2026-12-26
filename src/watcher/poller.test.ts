@@ -2231,6 +2231,15 @@ describe("pollOnce", dbTest, () => {
         assert.equal((await question(w.question)).answer, null);
         assert.equal(await state(w.id), "NeedsInput");
       }
+      // Rules that can't be read don't tell that every required check reported, so the question waits for the next poll.
+      const requiredChecks = host.requiredChecks;
+      host.requiredChecks = async () => { throw new Error("boom"); };
+      try {
+        await poll();
+        assert.equal((await question(missing.question)).answer, null);
+      } finally {
+        host.requiredChecks = requiredChecks;
+      }
       host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }, { name: "scenarios", conclusion: "success", url: "https://ci/s" }]);
       host.statuses.set(`${REPO}@c0ffee2`, [{ context: "deploy/preview", state: "success" }]);
       await poll();

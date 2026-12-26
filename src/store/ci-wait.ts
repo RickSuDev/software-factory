@@ -266,9 +266,13 @@ const pastAnswer = (unfinished: Unfinished[], sha: string, answered: AnsweredCi[
  * what `answered` went past, and less a required check that hasn't reported while the PR conflicts with its base. The
  * cell API answers a claim's head wait from this, so the cell and the scheduler read the head the same way, and the
  * pending-CI question names a required check that never reported. The PR is read only when such a check is missing.
+ * Rules that can't be read require nothing, as in heldOnHead, so what has reported still decides, save a read GitHub's
+ * rate limit refused, which rejects. With `needRules` any failed read of them rejects: the poller passes it, since it
+ * would otherwise answer that CI passed while a required check the question named hasn't reported.
  */
-export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "prState">>, repo: string, sha: string, prNumber: number | null, answered: AnsweredCi[]): Promise<string[]> {
-  const required = (await host.requiredChecks?.(repo, BASE)) ?? [];
+export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "prState">>, repo: string, sha: string, prNumber: number | null, answered: AnsweredCi[], needRules = false): Promise<string[]> {
+  const required = needRules ? (await host.requiredChecks?.(repo, BASE)) ?? [] : await requiredChecks(host, repo);
+  if (rateLimited(required)) throw required;
   const unfinished = pastAnswer(await ciOnHead(host, repo, sha, required), sha, answered);
   const conflicts = prNumber !== null && !!host.prState && unfinished.some((x) => x.kind === "missing")
     && (await host.prState(repo, prNumber, [])).mergeable === false;
@@ -289,14 +293,15 @@ export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChe
  * each PR and head once, all at once. While GitHub reports that the PR conflicts with its base, a required check that
  * hasn't reported neither holds nor is overdue: GitHub runs no pull_request workflow on such a PR, so the check can't
  * report until address merges the base and pushes. Nor does what a person's answer went past on that head (pastAnswer).
- * A head, CI or rules that can't be read hold nothing, and the claim
- * reads CI itself, except a read GitHub's rate limit refused, which holds the item as ciOn does (#826).
+ * A head or CI that can't be read holds nothing, and the claim reads CI itself. Rules that can't be read require
+ * nothing, so the check runs and statuses on the head still decide. A read of any of them GitHub's rate limit refused
+ * holds the item as ciOn does (#826).
  */
 export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date, caps: Map<string, number>, since: HeadSince = async (w) => w.since):
   Promise<{ held: Set<string>; overdue: Map<string, { sha: string; since: Date }> }> {
-  const rules = new Map<string, Promise<string[]>>();
+  const rules = new Map<string, Promise<string[] | RateLimited>>();
   const required = (repo: string) => {
-    if (!rules.has(repo)) rules.set(repo, (async () => (await host.requiredChecks?.(repo, BASE)) ?? [])());
+    if (!rules.has(repo)) rules.set(repo, requiredChecks(host, repo));
     return rules.get(repo)!;
   };
   const reads = new Map<string, Promise<{ sha: string; unfinished: Unfinished[] } | "limited" | null>>();
@@ -305,6 +310,7 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
     if (!reads.has(key)) {
       reads.set(key, (async () => {
         const [{ headSha: sha, mergeable }, need] = await Promise.all([host.prState(w.repo, w.prNumber, []), required(w.repo)]);
+        if (rateLimited(need)) return "limited" as const;
         return sha ? { sha, unfinished: await ciOnHead(host, w.repo, sha, mergeable === false ? [] : need) } : null;
       })().catch((e: unknown): "limited" | null => {
         // #826: GitHub's rate limit refused the read, so CI is taken as still running: the item is passed over, not claimed.
@@ -430,9 +436,9 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
 
 /**
  * #759: the checks `repo` requires on main before a merge, or none when the host can't tell them or the read fails. A
- * read GitHub's rate limit refused answers its RateLimited, so the caller holds the items within NONE_AFTER_MS (#826).
+ * read GitHub's rate limit refused answers its RateLimited, so the caller holds the items (#826), heldOnCi only within NONE_AFTER_MS.
  */
-async function requiredChecks(repoHost: CiReader, repo: string): Promise<string[] | RateLimited> {
+async function requiredChecks(repoHost: Pick<CiReader, "requiredChecks">, repo: string): Promise<string[] | RateLimited> {
   if (!repoHost.requiredChecks) return [];
   try {
     return await repoHost.requiredChecks(repo, BASE);

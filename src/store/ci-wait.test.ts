@@ -396,6 +396,29 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     assert.deepEqual(await at(status("deploy/preview"), "h2"), ["A"], "a new head starts a new wait");
   });
 
+  it("goes by the reported check runs and statuses when the base's rules can't be read, and holds when GitHub's rate limit refused that read (#725)", async () => {
+    const at = async (min: number, h: Head, e: Error) => {
+      const host = { ...headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: h }), async requiredChecks(): Promise<string[]> { throw e; } };
+      const out = await heldOnHead([hw("A", ago(min))], host, NOW, new Map());
+      return { got: [[...out.held], [...out.overdue.keys()]], host };
+    };
+    const forbidden = Object.assign(new Error("Resource not accessible by integration"), { status: 403 });
+    const status: Head = { runs: [check("ci")], statuses: [{ context: "deploy/preview", state: "pending" }] };
+    for (const [h, name] of [[{ runs: [check("ci", true)] }, "ci"], [status, "deploy/preview"]] as [Head, string][]) {
+      const { got, host } = await at(5, h, forbidden);
+      assert.deepEqual(got, [["A"], []]);
+      assert.deepEqual((await at(61, h, forbidden)).got, [[], ["A"]]);
+      assert.deepEqual(await unfinishedOnHead(host, R, "h1", 1, []), [name]);
+      await assert.rejects(unfinishedOnHead(host, R, "h1", 1, [], true), forbidden, "the poller needs the rules");
+    }
+    const done = await at(5, { runs: [check("ci")] }, forbidden);
+    assert.deepEqual(done.got, [[], []]);
+    assert.deepEqual(await unfinishedOnHead(done.host, R, "h1", 1, []), []);
+    const limited = await at(5, { runs: [check("ci")] }, new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 60_000), remaining: 0, limit: 5000 }));
+    assert.deepEqual(limited.got, [["A"], []]);
+    await assert.rejects(unfinishedOnHead(limited.host, R, "h1", 1, []), RateLimited);
+  });
+
   it("holds nothing whose head or CI can't be read", async () => {
     const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { fail: true } });
     const out = await heldOnHead([hw("1", ago(5)), hw("2", ago(5), 2)], host, NOW, new Map());

@@ -841,12 +841,13 @@ type OnHead = { prNumber: number | null; answered: AnsweredCi[] };
  * dispatched past its wait on, also gets null while anything on the
  * commit is unfinished by the scheduler's rule (unfinishedOnHead): a pending commit status, or a check the base's rules
  * require that hasn't reported while the PR merges cleanly, unless a person's earlier answer about this commit went past
- * it. The cell asked about those, so the owner answers it, or they finish.
+ * it. The cell asked about those, so the owner answers it, or they finish. Rules that can't be read reject, so the
+ * question waits for the next poll.
  */
 export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string, rerun?: CarriedRerun, head?: OnHead): Promise<"passed" | "failed" | null> {
   const status = await host.checksOnSha(repo, sha);
   if (status !== "success" && status !== "failure") return null;
-  if (head && (await unfinishedOnHead(host, repo, sha, head.prNumber, head.answered)).length) return null;
+  if (head && (await unfinishedOnHead(host, repo, sha, head.prNumber, head.answered, true)).length) return null;
   if (rerun && await rerunUnfinished(host, repo, sha, rerun)) return null;
   if (status === "success") return "passed";
   return (await host.pendingChecksOnSha(repo, sha)).length === 0 ? "failed" : null;

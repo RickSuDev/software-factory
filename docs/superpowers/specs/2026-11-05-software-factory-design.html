@@ -8091,6 +8091,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     A repo host that can't be read for the head or its checks doesn't hold the item, save a read GitHub's rate limit refused, which does.
 
+    When only the base's rules can't be read, no check counts as required, and the check runs and commit statuses on the head still decide.
+
     "Production Line" shows such an item as waiting on CI.</li>
 
   </ul>

@@ -1804,6 +1804,14 @@ A task that touches one of them follows this section and does not restate it.
       such as `RenewalFailed`,
       so `finish` acts on the fence and makes no further control-plane calls.
       The clone in `src/cell/main.ts` isn't retried.
+    - **A process that ends before its claim exits 1 (#1347).**
+      `src/cell/main.ts` starts `watchClaim` from `src/cell/exit.ts` before the claim,
+      and the engine tells it each stage it begins an attempt of through `CellDeps.onStage`.
+      Node emits `beforeExit` once nothing keeps the process running, and never after `process.exit`,
+      so a claim that settles calls `ended()` first and `finish` or `fail` exits as before.
+      A claim still unsettled at `beforeExit` gets one line on stderr saying the claim hadn't ended at its stage, or before any stage,
+      then `stopLeftovers` and exit 1.
+      The worker prints `CLAIM_UNENDED_LINE` as it starts, from `src/worker/start-lines/1347.ts`.
     - **A failed push ends the claim (PBI 634).**
       The engine's `push` wraps a failure of `git.push` in `PushFailed`,
       whose message is the push's own error's:

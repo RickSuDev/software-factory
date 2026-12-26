@@ -7493,6 +7493,12 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A cell that fails still exits non-zero (PBI 503).
 
+    A claim can instead wait on something that never settles and holds nothing open, so the process would end with status 0 and print nothing.
+    Before it ends that way, the cell says on its error output that the claim hadn't ended and names the stage the claim was at,
+    stops what its run left running, and exits with status 1, so the failed attempt's message gives a cause instead of saying the cell printed nothing.
+    A claim that ends normally still prints <code>done</code> or <code>waiting</code> as its last line and exits 0.
+    The worker prints a line saying so once as it starts, as the change's live evidence (#1347).
+
     A stage's agent session keeps its input open after its first result, until no background task it started is left,
     so a turn that a background task's notification starts runs its tool calls through the cell, as the first turn's do,
     and none is cancelled as if a user declined it unless the cell itself refused or interrupted it (#842).

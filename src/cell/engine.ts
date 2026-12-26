@@ -28,12 +28,12 @@ import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from "../config/sop.ts";
 import { failureReason, limitText, type FailureDetail } from "../core/failure-reason.ts";
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
-import { cancelledCiQuestion, pendingCiQuestion } from "./ci-cap.ts";
+import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { quoted } from "../core/ci-findings.ts";
-import type { CarriedPr, CarriedRerun } from "../core/ci-wait.ts";
+import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
 import { commitRulesNote } from "./commit-rules.ts";
@@ -389,9 +389,17 @@ class CiRunning extends Error {
   readonly capMinutes: number;
   /** #1150: the last answer of a read of CI on `sha` that failed after all its tries, which counts as CI still running. */
   readonly failedRead?: string;
+  /**
+   * #1040: when a person cancelled the run on `sha`, while the branch still points at it. A cancelled run ends the claim
+   * as CI still running does, and the scheduler holds the item until CI is re-run and finishes, a newer commit is
+   * pushed, or the hour from the earlier of `since` and this has passed.
+   */
+  readonly cancelledAt?: Date;
   /** #974: the checks the stage just asked the repo host to re-run on `sha`, when that re-run is what still runs. */
-  constructor(sha: string, since: Date, capMinutes: number, rerun?: string[], failedRead?: string) {
-    super(failedRead !== undefined
+  constructor(sha: string, since: Date, capMinutes: number, rerun?: string[], failedRead?: string, cancelledAt?: Date) {
+    super(cancelledAt !== undefined
+      ? `CI on ${sha} was cancelled, and nothing was pushed to the branch after it, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. A cancelled run neither failed nor passed, so this attempt counts against no retries. The item goes back to Queued at this stage, and its next claim reads CI on ${sha} again once CI on it is re-run and finishes or a newer commit is pushed, or asks about the cancelled run ${Math.round(PENDING_CI_CAP_MS / 60_000)} minutes after the earlier of when the stage began waiting on ${sha} and when the run was cancelled.`
+      : failedRead !== undefined
       ? `The cell's read of CI on ${sha} failed on every try: ${failedRead}. A read of CI that GitHub keeps failing counts as CI still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim reads CI on ${sha} again, going on from that read once CI finishes, or asking about it ${capMinutes} minutes after the stage began waiting on ${sha}.`
       : rerun?.length
       ? `The factory re-ran ${rerun.map((n) => `"${n}"`).join(", ")} on ${sha} once, and the re-run is still running, so the cell ended its claim instead of waiting in it, and the WIP slot went to the next item. This attempt counts against no retries. The item goes back to Queued at this stage, and its next claim goes on from what the re-run left once it finishes, without a second re-run, or reads CI once more and asks about it ${capMinutes} minutes after the re-run was asked for.`
@@ -400,6 +408,7 @@ class CiRunning extends Error {
     this.since = since;
     this.capMinutes = capMinutes;
     if (failedRead !== undefined) this.failedRead = failedRead;
+    if (cancelledAt !== undefined) this.cancelledAt = cancelledAt;
   }
 }
 
@@ -2472,14 +2481,27 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return head === dodSha ? [] : [`the Definition of Done check committed to the branch: ${dodSha} became ${head}`];
   };
 
+  // #1040: when a person cancelled the run on `sha`: the latest finish of a check `/ci-checks` names as cancelled. Null
+  // when no cancelled check says when it finished, or `/ci-checks` can't be read.
+  const cancelledSince = async (sha: string): Promise<Date | null> => {
+    if (!api.ciChecks) return null;
+    const checks = await api.ciChecks(sha).catch((e: unknown) => {
+      if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
+      console.error(`reading when CI on ${sha} was cancelled failed, so the wait counts from when the stage began waiting:`, e);
+      return null;
+    });
+    return latestCancel(checks ?? []);
+  };
   // A person may merge or close the PR while a stage waits for CI on its push. `GET checks` then refuses the commit,
   // since it's gone from the run's branch or is on main too. Only a PR that is no longer open turns that refusal into
   // a calm stop. While it's open the refusal fails the attempt as before (PBI 212).
   // PBI 233: `stale`, when given, says CI still shows a run that was there before a re-run, so the answer is the old run's
   // and is waited past as pending, under the same cap.
   // PBI 423: a cancelled answer neither failed nor passed. When the branch on origin has moved on from `sha`, a later
-  // push cancelled the run, and the wait ends with Superseded. Otherwise, as when a person cancelled the run, it's waited
-  // past as pending, under the same cap, for a re-run or a push.
+  // push cancelled the run, and the wait ends with Superseded. Otherwise a person cancelled the run (#1040): it waits
+  // for a fixed hour, from the earlier of `since` and when the run was cancelled, for a re-run or a push. With
+  // `endClaim` that wait ends the claim with CiRunning and `cancelledAt`; only with `holdClaimOnPendingCi` is it waited
+  // past inside the claim. Past the hour the cancelled-run question is asked.
   // PBI 515: `first` is the first wait on a commit a stage pushed. Its `since` is when the stage began waiting on the
   // commit, in this claim or an earlier one, and the cap counts from then. With `endClaim`, CI still running there ends
   // the claim with CiRunning instead of waiting, until the cap is up. Its `running`, when given, says a failure CI
@@ -2532,15 +2554,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         continue;
       }
       let running = s.status === "pending";
+      let cancelledAt: Date | null = null;
       if (s.status === "cancelled") {
         const now = await git.branchHead({ signal: fence.signal });
         if (now && now !== sha) throw new Superseded(sha, now);
+        cancelledAt = await cancelledSince(sha);
       } else if (!running) {
         running = (s.status === "failure" || !!first?.rerun) && !!first?.running && await first.running();
         if (!running && !(stale && await stale())) return s;
       }
-      const waited = d.now().getTime() - began;
-      if (waited >= ciCapMs && !lastRead) {
+      // #1040: a person's cancelled run waits an hour from the earlier of when the stage began waiting and when the
+      // run was cancelled, whatever the repo's `ci_pending_minutes`.
+      const from = s.status === "cancelled" ? cancelledWaitEnds(new Date(began), cancelledAt).getTime() - PENDING_CI_CAP_MS : began;
+      const waited = d.now().getTime() - from;
+      if (waited >= (s.status === "cancelled" ? PENDING_CI_CAP_MS : ciCapMs) && !lastRead) {
         lastRead = true;
         continue;
       }
@@ -2549,6 +2576,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (s.status === "cancelled") {
         const question = cancelledCiQuestion(sha, waited);
         if (question) throw new Blocked([question, ...said].join(" "));
+        // #1040: within the hour, a person's cancelled run ends the claim as CI still running does, instead of
+        // holding the WIP slot while the cell polls for a re-run or a push.
+        if (first?.endClaim) throw new CiRunning(sha, new Date(began), ciCapMinutes, undefined, undefined, cancelledAt ?? d.now());
       } else {
         const question = await pendingCiQuestion(api, sha, waited, ciCapMs);
         if (question) throw new PendingCi([question, ...said].join(" "), sha);
@@ -2736,7 +2766,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (endClaim) {
       rerunWaits.set(sha, asked);
       again = await waitForChecks(sha, undefined, { since: d.now(), endClaim, running: stale, rerun: true }).catch((e: unknown) => {
-        throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun, e.failedRead) : e;
+        throw e instanceof CiRunning ? new CiRunning(sha, e.since, e.capMinutes, rerun, e.failedRead, e.cancelledAt) : e;
       });
       rerunWaits.delete(sha);
     } else {
@@ -4647,7 +4677,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (e.failedRead !== undefined) current.messageFirst = true;
       const pr = carriedPr();
       const rerun = rerunWaits.get(e.sha);
-      current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
+      current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes,
+        ...(e.cancelledAt ? { cancelledAt: e.cancelledAt.toISOString() } : {}), ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
         ...(pendingSeen ? { seen: pendingSeen } : {}),
         ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}) };
       await end("stopped");

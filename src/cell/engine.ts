@@ -1895,7 +1895,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         call.abort(new TimedOut(stageId, limit.minutes));
       }, LIMIT_CHECK_MS) : undefined;
       watch?.unref?.();
-      const readBackground = (id: string) => backgroundRuns.read(owner, id);
+      const readBackground = (id: string, offset?: number) => backgroundRuns.read(owner, id, offset);
       let r: AgentResult;
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,

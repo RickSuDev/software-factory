@@ -7424,13 +7424,19 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     The agent is told the run's id, and can read the run's output by that id with the cell's <code>background_output</code> tool while the run goes on:
 
-    the output printed so far while the run is still running, and its whole stdout and stderr with its exit code once it has ended,
+    each answer says first whether the run is still going or how it ended, with its exit code or the time limit the cell stopped it at,
 
-    or with the time limit when the cell stopped it there.
+    then gives at most 20,000 characters of its stdout and stderr, so it reaches the model whole: the end of the output,
+
+    or the part from an <code>offset</code> the agent names, which reads the start or only what the run printed since the last read.
+
+    Asked in parts, the whole stdout and stderr of an ended run can be read.
+
+    The named agents that limit their tools, such as the PR addresser, get the tool added for the call.
 
     An attempt reads only the runs it started itself: a request for a run another attempt or another cell started is denied,
 
-    and the attempt's transcript gets an entry naming the denied request, the run's command and why (PBI 636).
+    and the attempt's transcript gets an entry naming the denied request, the run's id, why, and the run's command when this cell started it (PBI 636).
 
     <span class="tag call">My call</span></li>
 

@@ -12,7 +12,7 @@ import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { briefLine } from "./brief.ts";
-import { BACKGROUND_OUTPUT_TOOL, type BackgroundRead } from "../cell/background-runs.ts";
+import { BACKGROUND_OUTPUT_TOOL, MAX_READ_CHARS, type BackgroundRead } from "../cell/background-runs.ts";
 import { pipefailed, SHELL_CALL } from "../core/pipefail.ts";
 
 export type AgentResult = {
@@ -70,7 +70,7 @@ export type AgentArgs = {
    * for it: the output so far while the run goes on, and all of it with how the run ended once it has ended. A run that
    * another attempt or another cell started is denied, and the attempt's transcript names the request and its command.
    */
-  readBackground?: (id: string) => BackgroundRead | Promise<BackgroundRead>;
+  readBackground?: (id: string, offset?: number) => BackgroundRead | Promise<BackgroundRead>;
   /**
    * PBI 437: when it aborts, the call is interrupted, not aborted: its turn stops and it still ends with its result
    * message, so its cost and tokens are counted. `signal` stays the hard stop.
@@ -254,18 +254,19 @@ export function shellBackgroundedTestRun(input: unknown): string | null {
  * with the run's `id`, it names the tool that reads the run's output, so far or whole once it has ended.
  */
 export const BACKGROUND_RUN_TAKEN = (command: string, id?: string) =>
-  `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.${id ? ` To read its output yourself, call the \`${BACKGROUND_OUTPUT_TOOL}\` tool with the run's id, \`${id}\`: while it runs you get what it has printed so far, and once it has ended, all of its stdout and stderr and its exit code. The Bash tool's own BashOutput and TaskOutput don't know this run, since the cell started it.` : ""}`;
+  `The cell runs \`${command}\` for you, within the repo's \`command_timeout_minutes\`. Don't start it again or wait on a log for it: once it has ended, the cell tells you its exit status and the last lines of its output in its next message. Carry on with other work meanwhile, or end your turn.${id ? ` To read its output yourself, call the \`${BACKGROUND_OUTPUT_TOOL}\` tool with the run's id, \`${id}\`: you get how it stands first, still running or its exit code, then the end of its output, up to ${MAX_READ_CHARS.toLocaleString("en-US")} characters; pass \`offset\` to read from a given character, such as the start, or only what it printed since your last read.` : ""}`;
 
 /**
  * PBI 636: the tool a cell's agent reads a background run's output with, by the id the cell gave it for the run. A
  * request the cell denies comes back as an error result holding the cell's reason.
  */
-export function backgroundOutputTool(read: (id: string) => BackgroundRead | Promise<BackgroundRead>) {
+export function backgroundOutputTool(read: (id: string, offset?: number) => BackgroundRead | Promise<BackgroundRead>) {
   return tool("background_output",
-    "Reads the output of a test run the cell started for you in the background, by the run id the cell gave you when it took the run: the output printed so far while the run goes on, and, once it has ended, its whole stdout and stderr with its exit code.",
-    { id: z.string().describe("The run id the cell gave you, such as bg-1") },
-    async ({ id }) => {
-      const r = await read(id);
+    `Reads the output of a test run the cell started for you in the background, by the run id the cell gave you when it took the run. The answer says first whether the run is still going or how it ended, with its exit code, then gives up to ${MAX_READ_CHARS.toLocaleString("en-US")} characters of its stdout and stderr: the end of the output, or the part from \`offset\` on when you pass one.`,
+    { id: z.string().describe("The run id the cell gave you, such as bg-1"),
+      offset: z.number().int().min(0).optional().describe("The character of the output to start from: 0 for the start, or the offset the last answer named to get only what is new. Leave it out for the end of the output.") },
+    async ({ id, offset }) => {
+      const r = await read(id, offset);
       return { content: [{ type: "text" as const, text: r.text }], ...(r.denied ? { isError: true } : {}) };
     }, { annotations: { readOnlyHint: true }, alwaysLoad: true });
 }
@@ -328,6 +329,18 @@ function factoryAgent(name: string | undefined): Record<string, AgentDefinition>
   return Object.hasOwn(factoryAgents, name) ? { [name]: factoryAgents[name] } : undefined;
 }
 
+/**
+ * PBI 636: the named agent's definition with the background_output tool added to its `tools`, when the call can read
+ * its background runs and the definition limits its tools. Claude Code holds the main conversation to a named agent's
+ * tools, so without this the self-reviewer, addresser and PR reviewer would be told to call a tool they lack. A copy,
+ * since factoryAgent caches the definitions.
+ */
+function withBackgroundOutput(agents: Record<string, AgentDefinition> | undefined, reads: boolean): Record<string, AgentDefinition> | undefined {
+  if (!agents || !reads) return agents;
+  return Object.fromEntries(Object.entries(agents).map(([n, d]) =>
+    [n, d.tools && !d.tools.includes(BACKGROUND_OUTPUT_TOOL) ? { ...d, tools: [...d.tools, BACKGROUND_OUTPUT_TOOL] } : d]));
+}
+
 export function agentOptions(a: AgentArgs): Options {
   const abortController = new AbortController();
   if (a.signal.aborted) abortController.abort(a.signal.reason);
@@ -342,7 +355,7 @@ export function agentOptions(a: AgentArgs): Options {
   // Safe only because a cell is a throwaway container holding a one-repo token. No sandbox: bubblewrap can't
   // start under Docker Desktop, so the egress proxy enforces the allowlist locally. Azure's probe is Task 19 Step 9.
   // The deny list only stops the model being offered a web tool. The model gateway is the fence (spec §6 "Web tools").
-  const agents = factoryAgent(a.agent);
+  const agents = withBackgroundOutput(factoryAgent(a.agent), a.readBackground !== undefined);
   // #842: the CLI's `idle`, which tells runAgent when a cell's session is done, reaches the caller only with this set.
   return { ...common, settingSources: ["user", "project"], permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true,
     env: { ...process.env, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: "1" },

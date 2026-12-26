@@ -674,7 +674,7 @@ describe("reading a background run's output (PBI 636)", () => {
     assert.equal(BACKGROUND_OUTPUT_TOOL, "mcp__factory__background_output");
     const t = backgroundOutputTool((id) => { asked.push(id); return allowed("still running: 2 passing"); });
     assert.equal(t.name, "background_output");
-    const r = await t.handler({ id: "bg-1" }, {});
+    const r = await t.handler({ id: "bg-1", offset: undefined }, {});
     assert.deepEqual(asked, ["bg-1"]);
     assert.deepEqual(r.content, [{ type: "text", text: "still running: 2 passing" }]);
     assert.ok(!r.isError);
@@ -682,9 +682,31 @@ describe("reading a background run's output (PBI 636)", () => {
 
   test("a denied read answers with the cell's reason, as an error", async () => {
     const t = backgroundOutputTool(() => ({ denied: true, command: "npm run bdd", reason: "not yours", text: "denied: not yours" }));
-    const r = await t.handler({ id: "bg-2" }, {});
+    const r = await t.handler({ id: "bg-2", offset: undefined }, {});
     assert.deepEqual(r.content, [{ type: "text", text: "denied: not yours" }]);
     assert.equal(r.isError, true);
+  });
+
+  test("the tool hands the agent's offset on to readBackground", async () => {
+    const asked: [string, number | undefined][] = [];
+    const t = backgroundOutputTool((id, offset) => { asked.push([id, offset]); return allowed(""); });
+    await t.handler({ id: "bg-1", offset: 1200 }, {});
+    assert.deepEqual(asked, [["bg-1", 1200]]);
+  });
+
+  test("the agent isn't told of BashOutput or TaskOutput, which a cell's call doesn't have", () => {
+    assert.ok(!/BashOutput|TaskOutput/.test(BACKGROUND_RUN_TAKEN("npm test", "bg-1")));
+  });
+
+  test("a named factory agent that limits its tools gets the background_output tool when the call can read its runs", () => {
+    for (const agent of ["factory-pr-addresser", "factory-self-reviewer", "factory-pr-reviewer"]) {
+      const o = agentOptions({ ...base, mode: "cell", agent, backgroundRun: () => "bg-1", readBackground: () => allowed("") });
+      const tools = o.agents?.[agent]?.tools;
+      assert.ok(tools?.includes(BACKGROUND_OUTPUT_TOOL), `${agent} isn't offered the tool: ${tools}`);
+      assert.ok(tools!.includes("Bash"));
+    }
+    const without = agentOptions({ ...base, mode: "cell", agent: "factory-pr-addresser" });
+    assert.ok(!without.agents?.["factory-pr-addresser"]?.tools?.includes(BACKGROUND_OUTPUT_TOOL), "the cached definition was changed");
   });
 
   test("a call given no readBackground, and a judge, get no tool", () => {

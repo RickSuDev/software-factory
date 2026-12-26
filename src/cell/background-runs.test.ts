@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { BackgroundRuns, type Owner } from "./background-runs.ts";
+import { BackgroundRuns, MAX_READ_CHARS, type Owner } from "./background-runs.ts";
 
 const own: Owner = { cell: "cell-a", stageId: "green", attempt: 2 };
 const lines = (runs: BackgroundRuns, o: Owner) => runs.transcript(o).map((l) => JSON.parse(l));
@@ -75,7 +75,8 @@ describe("BackgroundRuns (PBI 636)", () => {
     runs.read(own, mine);
     runs.read(own, theirs);
     const t = lines(runs, own);
-    assert.deepEqual(t[0], { type: "background_output", command: "npm test", denied: false });
+    assert.deepEqual(t[0], { type: "background_output", id: mine, command: "npm test", denied: false });
+    assert.equal(t[1].id, theirs);
     assert.equal(t[1].type, "background_output");
     assert.equal(t[1].command, "npm run bdd");
     assert.equal(t[1].denied, true);
@@ -91,5 +92,41 @@ describe("BackgroundRuns (PBI 636)", () => {
     runs.write("bg-unknown", "stdout", "x");
     const r = runs.read(own, id);
     assert.ok(!r.denied && r.exitCode === 0);
+  });
+
+  test("a read of a run that printed 500 KB or more stays under the cap, with the exit code and the last line", () => {
+    const runs = new BackgroundRuns();
+    const id = runs.start(own, "npm test");
+    runs.write(id, "stdout", "scenario passed\n".repeat(36_000));
+    runs.write(id, "stdout", "1 failing\n");
+    runs.end(id, { code: 1 });
+    const r = runs.read(own, id);
+    assert.ok(!r.denied && r.output.length > 500_000);
+    assert.ok(r.text.length < MAX_READ_CHARS + 2_000, `the answer is ${r.text.length} characters`);
+    assert.match(r.text, /^`npm test` has ended: it exited 1\b/);
+    assert.ok(r.text.includes("1 failing"));
+    assert.ok(r.text.includes(`offset: 0`), "the agent isn't told how to read the start");
+  });
+
+  test("an offset gives the part from it on, and a read from the end gives only what was printed since", () => {
+    const runs = new BackgroundRuns();
+    const id = runs.start(own, "npm test");
+    const big = "x".repeat(MAX_READ_CHARS * 2);
+    runs.write(id, "stdout", `START${big}`);
+    let r = runs.read(own, id, 0);
+    assert.ok(!r.denied && r.text.includes("START") && r.text.includes(`offset: ${MAX_READ_CHARS}`));
+    assert.ok(r.text.length < MAX_READ_CHARS + 2_000);
+    const end = 5 + big.length;
+    r = runs.read(own, id, end);
+    assert.ok(!r.denied && /still running/.test(r.text) && /nothing from character/.test(r.text));
+    runs.write(id, "stdout", "5 passing\n");
+    r = runs.read(own, id, end);
+    assert.ok(!r.denied && r.text.includes("5 passing") && !r.text.includes("START") && !r.text.includes("xxx"));
+  });
+
+  test("a denied read of another cell's run names the id it asked for", () => {
+    const r = new BackgroundRuns();
+    r.read(own, "bg-2");
+    assert.deepEqual(lines(r, own)[0].id, "bg-2");
   });
 });

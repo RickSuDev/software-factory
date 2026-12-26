@@ -18,6 +18,8 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
+import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
+import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
@@ -756,7 +758,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   const pool = createPool(dbUri);
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
-  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+  // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
+  const counts = new GitHubRequestCounts({ process: "worker", etag: GITHUB_ETAG_CACHE });
+  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
@@ -792,7 +796,10 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     filledVolumes: async () => (await execFileAsync("docker", ["volume", "ls", "-q", "--filter", `label=${CACHE_FILLED_LABEL}`])).stdout.split("\n").map((l) => l.trim()).filter(Boolean),
     log: (line) => console.log(line),
   });
-  return startWorker({
+  // The hourly timer starts with the worker and stops with it, as one that stopped, lost its lock or failed to start;
+  // a request before then is still counted, since a count ends the hour under way itself.
+  const stopCounting = counts.start();
+  const started = startWorker({
     pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
@@ -812,6 +819,15 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
     runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
   });
+  let worker: Worker;
+  try {
+    worker = await started;
+  } catch (e) {
+    stopCounting();
+    throw e;
+  }
+  worker.done.then(stopCounting, stopCounting);
+  return { ...worker, async stop() { stopCounting(); await worker.stop(); } };
 }
 
 /**

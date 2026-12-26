@@ -10256,6 +10256,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
     An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
 
+    The worker, the API and the cell API each count their GitHub requests by route, so the reads that spend the hourly limit can be found and cut (#1318).
+    A route is its template, such as <code>GET /repos/{owner}/{repo}/commits/{ref}/check-runs</code>, never a filled-in path.
+    An answer GitHub gives as 304 counts as free, any other answer counts as used, and a refusal counts as neither.
+    At the end of each clock hour each process logs one count line, such as <code>github requests (worker, hour): GET /repos/{owner}/{repo}/commits/{ref}/check-runs 1 used 9 free; the rest 0 used; 0 ETag answers dropped</code>.
+    The line names the ten routes that used the most, most first, gives the other routes' use as one number, and says how many remembered answers the ETag store dropped in the hour.
+    When an installation's answers first report 10% or less of the limit left before a reset, which stops the background reads, each process logs its count once, as <code>stop</code>.
+    When the limit is then reached, each logs it once more, as <code>limit</code>: on an answer with nothing left, refused or not, or on a hold with nothing left that it learns from another process through the hold store or a cell's report, since its tracker then sends nothing for GitHub to refuse.
+    A hold with requests left, such as the secondary limit's, logs no <code>limit</code> line.
+    The <code>stop</code> and <code>limit</code> lines count from GitHub's last reset of the installation's REST budget, not from the clock hour, so the <code>limit</code> line less the <code>stop</code> line is what the process used after the stop, whatever clock hour ends between them.
+    After such a stop, the first answer past the reset logs <code>github requests (worker, reset): 37 left before the reset</code>, with what the last answer before the reset said was left, 0 once the limit was reached.
+    No count line holds a repo name, an issue or pull request number, a commit, a token or a URL.
+    The lines don't add up to what GitHub took off the limit: they leave out the owner's board token's requests, which spend the owner's own budget, the App's own requests on its JWT, such as minting an installation token, a request that got no answer, such as one that timed out, and a cell's own requests, which spend the installation's limit on the cell's own client.
+    <code>POST /graphql</code>, every GraphQL query under that one route, counts as used, but GitHub takes it off a separate GraphQL budget, not the REST limit whose 10% stops the background reads.
+    A fault in the counting is logged once and fails no request.
+
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 
     The lease fences the retries of a push or fetch:

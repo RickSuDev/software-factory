@@ -100,6 +100,95 @@ describe("heldOnCi", () => {
   });
 });
 
+// #759: a required check with no check run or commit status on a commit that otherwise passed or failed counts as CI not having reported yet.
+describe("heldOnCi with required checks", () => {
+  const lint = [{ name: "lint", conclusion: "success", url: "" }] as CiCheck[];
+  const both = [...lint, { name: "ci", conclusion: "success", url: "" }] as CiCheck[];
+  const requiring = (checks: CiCheck[], required: string[] | Error) => {
+    const asked: string[] = [];
+    return Object.assign(fakeHost({ "acme/shop@c1": "success" }, { "acme/shop@c1": checks }), {
+      asked,
+      async requiredChecks(repo: string, branch: string) {
+        asked.push(`${repo}@${branch}`);
+        if (required instanceof Error) throw required;
+        return required;
+      },
+    });
+  };
+
+  it("holds an item within NONE_AFTER_MS while a required check has no run, and frees it past", async () => {
+    const host = requiring(lint, ["ci"]);
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1)), wait("2", "c1", ago(11))], host, NOW)], ["1"]);
+  });
+
+  it("holds an item within NONE_AFTER_MS while a required check has no run after another failed, and frees it past", async () => {
+    const failed = (required: string[]) => Object.assign(requiring([{ name: "lint", conclusion: "failure", url: "" }] as CiCheck[], required),
+      { async checksOnSha() { return "failure" as const; } });
+    const waits = [wait("1", "c1", ago(1)), wait("2", "c1", ago(11))];
+    assert.deepEqual([...await heldOnCi(waits, failed(["ci"]), NOW)], ["1"]);
+    assert.deepEqual([...await heldOnCi(waits, failed(["lint"]), NOW)], [], "every required check has reported");
+  });
+
+  it("still holds a re-run's old failure past NONE_AFTER_MS while a required check is absent (#974)", async () => {
+    const lintFailed = [{ name: "lint", conclusion: "failure", url: "https://ci/lint" }] as CiCheck[];
+    const host = Object.assign(requiring(lintFailed, ["ci"]), { async checksOnSha() { return "failure" as const; } });
+    const rerun = { ...wait("1", "c1", ago(11)), rerunOld: [{ name: "lint", url: "https://ci/lint" }] };
+    assert.deepEqual([...await heldOnCi([rerun, wait("2", "c1", ago(1))], host, NOW)], ["1", "2"]);
+  });
+
+  it("asks no required checks once every wait on the commit is past NONE_AFTER_MS", async () => {
+    const host = Object.assign(requiring(lint, ["ci"]), { async reportedChecksOnSha(): Promise<string[]> { throw new Error("asked"); } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(10)), wait("2", "c1", ago(20))], host, NOW)], []);
+    assert.deepEqual(host.asked, []);
+  });
+
+  it("frees an item once every required check has passed", async () => {
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], requiring(both, ["ci"]), NOW)], []);
+  });
+
+  it("asks each repo's required checks once, on main", async () => {
+    const host = requiring(lint, ["ci"]);
+    await heldOnCi([wait("1", "c1", ago(1)), wait("2", "c1", ago(2))], host, NOW);
+    assert.deepEqual(host.asked, ["acme/shop@main"]);
+  });
+
+  it("counts a required check that reported as a commit status, not a check run, as reported", async () => {
+    const host = Object.assign(requiring(lint, ["ci", "ext/build"]), { async reportedChecksOnSha() { return ["lint", "ci", "ext/build"]; } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], host, NOW)], []);
+    const missing = Object.assign(requiring(both, ["ext/build"]), { async reportedChecksOnSha() { return ["lint", "ci"]; } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], missing, NOW)], ["1"]);
+  });
+
+  it("doesn't ask the required checks of a commit whose CI was cancelled, nor hold its item for them", async () => {
+    const host = Object.assign(requiring(lint, ["ci"]), { async checksOnSha() { return "cancelled" as const; } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], host, NOW)], []);
+    assert.deepEqual(host.asked, []);
+  });
+
+  it("doesn't hold an item when the required checks can't be read, or the host can't tell them", async () => {
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], requiring(lint, new Error("boom")), NOW)], []);
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], fakeHost({ "acme/shop@c1": "success" }, { "acme/shop@c1": lint }), NOW)], []);
+  });
+
+  // Only the wait within NONE_AFTER_MS is held: past it, neither read could hold the item, so a refused one doesn't.
+  const limited = new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 120_000), remaining: 0, limit: 5000 });
+  const twoWaits = [wait("1", "c1", ago(1)), wait("2", "c1", ago(11))];
+
+  it("holds an item when GitHub's rate limit refuses the read of the required checks, only within NONE_AFTER_MS (#826)", async () => {
+    assert.deepEqual([...await heldOnCi(twoWaits, requiring(both, limited), NOW)], ["1"]);
+  });
+
+  it("holds an item when GitHub's rate limit refuses the read of the reported checks, only within NONE_AFTER_MS (#826)", async () => {
+    const host = Object.assign(requiring(both, ["ci"]), { async reportedChecksOnSha(): Promise<string[]> { throw limited; } });
+    assert.deepEqual([...await heldOnCi(twoWaits, host, NOW)], ["1"]);
+  });
+
+  it("doesn't hold an item when the read of the reported checks fails for any other reason", async () => {
+    const host = Object.assign(requiring(lint, ["ci"]), { async reportedChecksOnSha(): Promise<string[]> { throw new Error("boom"); } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], host, NOW)], []);
+  });
+});
+
 // PBI 853: each repo's `ci_pending_minutes`, read from its config.yml on main, caps how long its items are passed over.
 describe("capsOf and withinCap", () => {
   const files = (byRepo: Record<string, string | null | Error>) => {

@@ -40,7 +40,7 @@ import { pathToFileURL } from "node:url";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 import { GROUPS } from "../core/process-group.ts";
 import { exitAfterCleanup, runCleanup } from "./cleanup.ts";
-import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
+import { RUN_PROCESSES, sweepRunProcesses } from "./scenario-processes.ts";
 import { budgetFrom, enforcesBudget, MEMORY_RECORD, memoryRecord, overBudget, REPORTED_ONLY, RUN_MEMORY, sample, SAMPLE_MS, SCENARIO_LINES, underBudget, type MemoryRecord, type Sample, type ScenarioLine } from "./memory.ts";
 import { WATCH_FILE, WATCH_PARENT } from "./watch-file.ts";
 import { descendants, FileTail, idleWindow, IdleClock, IDLE_SETTING, loadingWindow, Progress, STOPPED_EXIT, stopReport, takeReport, workerStacks, type Envelope } from "./watchdog.ts";
@@ -211,9 +211,8 @@ export async function main(argv: string[], cwd: string, env: NodeJS.ProcessEnv):
           // Until here a SIGINT or SIGTERM goes to the exited cucumber-js, so one that comes while the databases stop
           // doesn't end this process before it has stopped the run's BFFs.
           for (const [s, h] of handlers) process.off(s, h);
-          const left = await endRunProcesses(listed, { log: (line) => process.stderr.write(`npm run bdd: ${line}`) });
-          // A BFF left running is the failure #1180 is about, so it fails the run like any other cleanup step.
-          if (left.length > 0) throw new Error(`processes ${left.join(", ")} were still running when it gave up on them`);
+          // A BFF left running is the failure #1180 is about, so the sweep fails the run like any other cleanup step.
+          await sweepRunProcesses(listed);
         },
       },
       { name: "removing the watchdog's files", run: () => rmSync(watch, { recursive: true, force: true }) },

@@ -208,8 +208,10 @@ Given(re(`the cell API answers (5\\d\\d(?: naming GitHub's rate-limit reset time
 
 When("the cell API answers requests for a cell's context normally again", long, function () {
   const c = ctx(this);
+  assert.ok(c.anyCell || c.answers.size > 0, "the cell API wasn't failing any request for a cell's context, so it can't answer normally again");
   c.anyCell = null;
   c.answers.clear();
+  assert.equal(c.anyCell ?? c.answers.size, 0, "the cell API still fails some request for a cell's context");
 });
 
 // ---- the cell's start ----

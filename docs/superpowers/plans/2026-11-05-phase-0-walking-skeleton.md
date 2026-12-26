@@ -1483,7 +1483,12 @@ A task that touches one of them follows this section and does not restate it.
       with the commit asked about last, so a claim that read no CI failure itself asks instead of crashing,
       and a failure only address was sent to fix isn't counted as Green's try (#1292).
       Each attempt's `started` report names the findings its brief holds, `briefedFindings`,
-      which the cell API stores on `stage_run.briefed_findings`.
+      which the cell API stores on `stage_run.briefed_findings` (`briefedFindingsOf` in `src/control/cell-api.ts`).
+      It keeps at most 50, each whole up to 40,000 characters (`BRIEFED_FINDING_CHARS`, the size `CI_LOGS_CHARS` keeps a CI log finding under),
+      and leaves out a longer one rather than cut it,
+      since a cut CI log finding would lose its last lines, which name the error, and leave a fence open, so the rest of the retry's brief would read as CI output.
+      A `briefedFindings` that isn't a list of strings gets a 400 and `/stage` stores nothing.
+      Only a `started` report's list is stored, and a list with none kept stores null.
       That holds at every stage: Open PR's include the body's findings,
       Address's the failed Definition of Done lines still owed,
       and Self-review's and PR review's the note carried to them.
@@ -6426,6 +6431,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a denied `Write` never stores its whole file.
     Each NUL and each unpaired surrogate becomes U+FFFD, since Postgres refuses both in `jsonb` and one denied call would otherwise fail the whole report.
     Another stage's report sends neither, and stores null in both.
+    A `started` report's `briefedFindings` is kept as the stall check's carry above says (#1292):
+    at most 50, each whole up to 40,000 characters, a longer one left out rather than cut,
+    and a list that isn't all strings answers 400 with nothing stored.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
     Any other status stores null.

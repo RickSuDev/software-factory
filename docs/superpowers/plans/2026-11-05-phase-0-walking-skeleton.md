@@ -682,6 +682,7 @@ A task that touches one of them follows this section and does not restate it.
    So does the `ciPending` of a claim that finds there that a person cancelled the run, within its hour (#1040).
    A wait open-pr ended on its read after the session has no `sessionAgain` and takes the shortcut as before,
    and neither has a question that read asked.
+   The worker prints `OPEN_PR_CI_CHECK_LINE` once as it starts, from `src/worker/start-lines/701.ts`, as #701's live evidence.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.
    A pass holds for that commit alone:

@@ -6726,6 +6726,27 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     assert.deepEqual(h.transitions(), []);
   });
 
+  test("the session's CI status tool answers none at once for a local commit that isn't pushed, without reading CI", async () => {
+    const h = atOpenPr({}, () => "success");
+    const answers: unknown[] = [];
+    let reads = -1;
+    let local = "";
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      const r = await base(a);
+      if (a.mode !== "cell" || a.agent || a.prompt.includes('{"index":')) return r;
+      assert.ok(a.ciStatus, "the open-pr session got no CI status tool");
+      git(h.dir, "commit", "--allow-empty", "-m", "local only");
+      local = git(h.dir, "rev-parse", "HEAD");
+      const before = h.calls.length;
+      answers.push(await a.ciStatus(local));
+      reads = h.calls.slice(before).filter((c) => c.route === "/checks").length;
+      return r;
+    })(h.deps.agent);
+    await h.run();
+    assert.deepEqual(answers, [{ sha: local, status: "none" }]);
+    assert.equal(reads, 0);
+  });
+
   test("CI that has finished lets the session start as before", async () => {
     const h = atOpenPr({}, () => "success");
     assert.equal(await h.run(), "done");

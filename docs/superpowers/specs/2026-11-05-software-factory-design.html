@@ -3088,17 +3088,17 @@ stateDiagram-v2
 
       and the freed WIP slot starts the next item.
 
-      Open PR doesn't start its agent session while CI on its commit is queued or in progress (#701).
+      Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
 
-      Before every attempt's session, a first attempt, a retry and a claim that takes the item back after a lease expired, the cell reads CI once on the branch head on GitHub.
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
 
-      CI still pending there ends the claim the same way, with no session, and the stopped report gives the reason "CI pending".
+      CI on the head that has finished starts the agent as before.
 
-      A running session asks about CI through its <code>ci_status</code> tool, which reads CI once and answers at once, never waiting.
+      The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
 
-      A session told CI is pending ends the claim with the reason "CI pending" too, and the attempt isn't failed.
+      An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
 
-      Either stop comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
 
       A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again.
 

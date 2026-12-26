@@ -3375,7 +3375,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   let toldPending: { sha: string; since: Date } | null = null;
   // Read through a call, since the tool sets it during the session, where narrowing can't see it.
   const toldOf = () => toldPending;
+  // A commit that isn't the branch head on GitHub has no CI to read: the control plane would wait for it to reach the
+  // branch and then refuse it, so the tool answers `none` without asking.
   const ciStatus = async (sha: string): Promise<CiStatusAnswer> => {
+    if (!pushedTip || sha !== pushedTip) return { sha, status: "none" };
     const s = await api.checks(sha);
     if (s.status === "pending") toldPending ??= { sha, since: d.now() };
     return { sha, status: s.status };

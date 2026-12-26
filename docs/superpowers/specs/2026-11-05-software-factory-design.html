@@ -4927,6 +4927,10 @@ Feature: Export invoices to CSV
 
     and the server's start rejects then instead of ending the process.
 
+    So do the steps that start the API, the orchestrator API, the cell API services or a stand-in BFF on a port they picked themselves (PBI 1198):
+
+    they try 5 ports at most, and when every one was taken, the step fails saying the port was in use.
+
     PBI 133's Postgres container, bound to one host port so its URL survives a restart, moves to another free port the same way when Docker refuses its pick as taken (PBI 876).
 
     The stand-in a taken-port scenario of PBI 466, PBI 418 or PBI 876 starts to hold the port its program is about to start on takes a port of its own the same way:

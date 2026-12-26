@@ -11,7 +11,7 @@ import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type DeniedCall } from "../agent/run.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
-import { redEndQuestion, redEvidence } from "./red-end.ts";
+import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
@@ -1858,6 +1858,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const uploadsFirst = status === "stopped" || (status === "failed" && endsClaim);
     const c = current;
     if (!c) return;
+    // #820: a Red pass is recorded only with red evidence that proves it. The attempt is still open here, so the item is
+    // blocked with the reason and the attempt reported failed.
+    const refusal = status === "passed" && c.stageId === "red" ? redPassRefusal(c.redEvidence) : null;
+    if (refusal) throw new Blocked(refusal);
     current = null;
     const m = meter.close()!;
     // PBI 209: an upload of the transcript so far that's still going lands before the complete one, never after it.
@@ -2826,7 +2830,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (undone.length) return undone;
       // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
       // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
-      const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "");
+      const titles = [...(await features(dir)).values()].filter((text) => featureTags(text).includes(tag)).flatMap(scenarioTitles);
+      const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "", titles);
       if (asked) {
         await push();
         throw new Blocked(asked);

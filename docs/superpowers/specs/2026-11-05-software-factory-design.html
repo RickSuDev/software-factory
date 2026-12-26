@@ -4547,7 +4547,13 @@ Feature: Export invoices to CSV
 
     and pushes the attempt's work first.
 
-    A <code>?</code> inside code or quoted text asks nothing,
+    Red's prompt asks an agent that couldn't read the results, or needs an answer, for a line that starts <code>QUESTION:</code>,
+
+    and that line always counts.
+
+    A message without one is read for what it says.
+
+    A <code>?</code> inside code, a table, quoted text or the name of one of the item's scenarios asks nothing,
 
     and nor does a failure in which the product, not the agent, couldn't read something.
 
@@ -4561,7 +4567,11 @@ Feature: Export invoices to CSV
 
     the report's path and each expected scenario's verdict from it,
 
-    red, green, crash or not run.
+    red, green, crash or not run,
+
+    with an entry for each row of an outline whose rows share a name.
+
+    The cell never reports Red as passed with no red evidence, or with evidence that holds a crash or not run verdict.
 
     The worker prints a line saying so as it starts.
 

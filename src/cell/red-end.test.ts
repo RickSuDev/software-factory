@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Results, ScenarioResult } from "../bdd/messages.ts";
-import { asks, couldNotRead, redEndQuestion, redEvidence } from "./red-end.ts";
+import { asks, couldNotRead, redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 
 test("a message with a question anywhere in it asks something, not only on its last line", () => {
   assert.equal(asks("I still can't read it.\n\nHow would you like to go on?\n\n1. **Allow the read** of the output file"), true);
@@ -216,6 +216,71 @@ test("a request to the owner in a plain sentence asks, outside code and quoted t
   ]) assert.equal(redEndQuestion(said), null, said);
 });
 
+test("a QUESTION: line asks, whatever its words, unless it's in code or says there is none", () => {
+  const F = "All three scenarios fail on their Then.";
+  for (const said of [`${F}\n\nQUESTION: the totals service has two owners and I picked neither`, `${F}\n**QUESTION:** stub or leave it`]) {
+    assert.match(redEndQuestion(said) ?? "", /asked how to go on/, said);
+    assert.ok(redEndQuestion(said)!.includes(said));
+  }
+  for (const said of [`${F}\n\nQUESTION: none`, `${F}\n\n\`\`\`\nQUESTION: x\n\`\`\``]) assert.equal(redEndQuestion(said), null, said);
+});
+
+test("plain ways of saying the results went unread, or that the owner decides, are told", () => {
+  for (const said of [
+    "I don't have permission to read the output file.",
+    "The output file is outside the workspace, so it could not be read.",
+    "My attempts to read the output file kept failing.",
+    "I couldn't read reports/cucumber.ndjson.",
+    "I couldn't read `reports/cucumber.ndjson`.",
+    "I couldn't read the file with the run's results.",
+    "I can't confirm all four fail.",
+    "I can't tell whether all 12 are red.",
+    "I couldn't verify the results.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+  for (const said of [
+    "I need a decision on whether to stub the totals service.",
+    "Please choose one: stub the totals service, or leave it for Green.",
+    "Should I also stub the totals service?!",
+    "Let me know what you think I should stub.",
+    "Did you mean for me to stub the totals service?",
+    "1. Two ways on:\n\n    Should I stub the totals service?",
+  ]) assert.match(redEndQuestion(said) ?? "", /asked how to go on/, said);
+});
+
+test("a refused read under test, a read that worked on the second try and another kind of test ask nothing", () => {
+  const F = "All three scenarios fail on their Then.";
+  for (const said of [
+    `${F} The hook denies reading the output file, which is the behaviour under test.`,
+    `${F} The permission check blocks any read of the report, and the scenario asserts that.`,
+    `${F} The fake agent ends with: I couldn't read the run's results.`,
+    "I couldn't open the output file directly, but grep shows 3 scenarios (3 failed).",
+    "First the output was cut, so I couldn't see the results. I ran it with tail and all three are red.",
+    `Without Docker I can't tell whether the database tests pass. ${F}`,
+  ]) assert.equal(redEndQuestion(said), null, said);
+  for (const said of [
+    `${F} The sandbox blocked my read of the output file.`,
+    "The sandbox denied access to the run's results. All three scenarios should fail on their Then.",
+    "The sandbox denied access to the run's results, so I can't confirm the scenarios fail.",
+    "I couldn't open the output file. I expect 3 scenarios (3 failed).",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
+test("a ? in a table, a code block of any kind, a compiler error or a scenario's title asks nothing", () => {
+  const F = "All three scenarios fail on their Then.";
+  for (const said of [
+    `${F}\n\n| Scenario | Result |\n|---|---|\n| Who approved it? | red |`,
+    `${F}\n\n    const x = a ? b : c;`,
+    `${F}\n\n~~~ts\nconst x = a ? b : c;\n~~~`,
+    `${F} The stub returns \`\`a ? b : c\`\`.`,
+    `${F} tsc says: Property 'totl' does not exist on type 'Row'. Did you mean 'total'?`,
+    `${F} Let me know what you think.`,
+  ]) assert.equal(redEndQuestion(said), null, said);
+  const titles = scenarioTitles("Feature: Approvals\n\n  Scenario: Who approved it?\n    Given x\n\n  Scenario Outline: Did <who> approve it?\n");
+  assert.deepEqual(titles, ["Who approved it?", "Did <who> approve it?"]);
+  assert.equal(redEndQuestion(`${F}\n\n- Who approved it? fails on its Then\n- Did Ann Lee approve it? fails too`, titles), null);
+  assert.match(redEndQuestion(`${F}\n\n- Who approved it? fails on its Then\n\nShould I go on?`, titles) ?? "", /asked how to go on/);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });
@@ -248,9 +313,19 @@ test("no report gives every expected scenario as not run", () => {
   assert.deepEqual(redEvidence("r.ndjson", null, "@pbi-482", ["A", "B"]).scenarios, [{ name: "A", verdict: "not run" }, { name: "B", verdict: "not run" }]);
 });
 
-test("an outline's rows share a name: fewer rows than expected is not run, and one green row makes it green", () => {
-  assert.equal(redEvidence("r", results(r("A", "red")), "@pbi-482", ["A", "A"]).scenarios[0]!.verdict, "not run");
-  assert.equal(redEvidence("r", results(r("A", "red"), r("A", "green")), "@pbi-482", ["A", "A"]).scenarios[0]!.verdict, "green");
+test("an outline's rows that share a name each keep their own verdict, and each missing one is not run", () => {
+  const verdicts = (rs: Results) => redEvidence("r", rs, "@pbi-482", ["A", "A"]).scenarios;
+  assert.deepEqual(verdicts(results(r("A", "red"))), [{ name: "A", verdict: "red" }, { name: "A", verdict: "not run" }]);
+  assert.deepEqual(verdicts(results(r("A", "green", ["@pbi-482", "@regression"]), r("A", "red"))), [{ name: "A", verdict: "green" }, { name: "A", verdict: "red" }]);
+});
+
+test("a Red pass is refused with no evidence, or with evidence of a scenario that didn't run or crashed", () => {
+  const of = (...verdicts: ("red" | "green" | "crash" | "not run")[]) => ({ report: "r", scenarios: verdicts.map((verdict, i) => ({ name: `S${i}`, verdict })) });
+  assert.match(redPassRefusal(undefined) ?? "", /no red evidence/);
+  assert.match(redPassRefusal(of()) ?? "", /no red evidence/);
+  assert.match(redPassRefusal(of("red", "not run")) ?? "", /"S1" as not run/);
+  assert.match(redPassRefusal(of("red", "crash")) ?? "", /"S1" as crash/);
+  assert.equal(redPassRefusal(of("red", "green")), null);
 });
 
 test("a scenario a cut-short run never finished is not run", () => {

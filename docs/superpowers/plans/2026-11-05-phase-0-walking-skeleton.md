@@ -5669,15 +5669,22 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and every expected scenario is not run.
     Red's attempt keeps `redEvidence` from `redEvidence(...)` in `src/cell/red-end.ts`:
     the report path and each expected scenario's verdict, `not run` for one with none.
-    Before any of that, `redEndQuestion(lastMessage)` reads how the agent ended.
+    An outline's rows that share a name each get their own entry.
+    The engine's `end` refuses to report a Red pass that `redPassRefusal(evidence)` turns down,
+    one with no evidence or with a `not run` or `crash` verdict in it, and blocks the item instead.
+    Before any of that, `redEndQuestion(lastMessage, titles)` reads how the agent ended.
+    `sop/prompts/red.md` asks for a line that starts `QUESTION:`
+    from an agent that couldn't read the run's results or needs an answer, and that line always counts.
+    The rest of the check is for a message without one.
     A last message that says it couldn't read the run's results,
     or was refused them, without going on to say it read them another way or on a later try,
-    or that asks anything outside code and quoted text, on any line,
+    or that asks anything outside code, tables, quoted text and the names in `titles`, the item's own scenarios, on any line,
     with a `?` or a plain request such as "let me know how",
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
     An open-ended offer, such as "let me know if you'd like me to change anything", asks nothing,
     and not being able to confirm a later pass, or one of other items' scenarios or the full suite's tests, isn't an unread result.
+    A refused read that names no "me" or "my" is the product's when the message says outright that the scenarios fail.
   - `greenGate(results): { ok: boolean; findings: string[] }`,
     which is ok only when every scenario in the suite is green.
   - `traceability(results, criteriaCount: number, pbiTag: string): string[]`,

@@ -87,7 +87,12 @@ type Kind =
   // that starts after both and waits to hear the holder's worker's new size (features/steps/pbi-1317.steps.ts).
   | "pbi1317-holder"
   | "pbi1317-filler"
-  | "pbi1317-keeps-512";
+  | "pbi1317-keeps-512"
+  // And the case where nothing is held back: a scenario that takes 450 MiB in its worker just after the nested-run
+  // scenario "pbi1317-keeps-nothing" starts, and one that only waits 1.5 seconds, so that scenario starts after it.
+  | "pbi1317-takes-450"
+  | "pbi1317-waits"
+  | "pbi1317-keeps-nothing";
 
 export type Practice = { name: string; kind: Kind };
 
@@ -346,11 +351,11 @@ Then("the PBI 661 practice scenario passes", function () {});
 const ISOLATES = "bdd-memory-isolates";
 const WAIT_MS = 600000;
 
-async function waitFor(file, what) {
+async function waitFor(file, what, every = 100) {
   const end = Date.now() + WAIT_MS;
   while (!existsSync(join(dir, file))) {
     if (Date.now() > end) throw new Error("the practice scenario waited " + WAIT_MS / 1000 + " seconds for " + what);
-    await sleep(100);
+    await sleep(every);
   }
 }
 
@@ -419,6 +424,29 @@ Given("the PBI 1317 practice scenario hears {string}'s worker's new size", { tim
   const { thread } = JSON.parse(readFileSync(join(dir, slug(holder) + ".thread"), "utf8"));
   await hear((d) => d.thread === thread && d.bytes >= 256 * MIB, "the new size of the worker running " + JSON.stringify(holder));
 });
+
+// The case where no report is held back: the other worker takes 450 MiB as soon as the nested-run scenario has started,
+// well before its next report a second later, and holds it while that scenario runs.
+Given("the PBI 1317 practice scenario takes 450 MiB into its worker's own memory once {string} has started, until it is done", { timeout: 3 * WAIT_MS }, async function (first) {
+  await waitFor(slug(first) + ".started", JSON.stringify(first) + " to start", 20);
+  let held = Buffer.alloc(450 * MIB, 1);
+  await waitFor(slug(first) + ".done", JSON.stringify(first) + " to be done", 20);
+  if (held.length !== 450 * MIB) throw new Error("the practice scenario lost what it held");
+  held = null;
+});
+
+Given("the PBI 1317 practice scenario waits {int} ms", async function (ms) {
+  await sleep(ms);
+});
+
+Given("the PBI 1317 practice scenario runs a nested run for 4 seconds and keeps nothing", { timeout: 120000 }, async function () {
+  const me = slug(this.pbi661practice);
+  writeFileSync(join(dir, me + ".started"), "");
+  const r = await runNested({ command: process.execPath, args: ["-e", "setTimeout(() => {}, 4000)"] });
+  if (r.code !== 0 || r.signal) throw new Error("the practice nested run ended with code " + r.code + " and signal " + r.signal);
+  // Done only after the harness's After hook has measured this scenario, so the other worker still holds its 450 MiB.
+  setTimeout(() => writeFileSync(join(dir, me + ".done"), ""), 1500);
+});
 `;
 
 /** #1317's practice support file, loaded before features/support/memory.ts: it holds back a worker's size reports. */
@@ -427,7 +455,8 @@ const PBI1317_HOLD_REPORTS = `import { BroadcastChannel } from "node:worker_thre
 globalThis.pbi1317HoldReports = process.env.PBI1317_MODE === "unheard";
 const post = BroadcastChannel.prototype.postMessage;
 BroadcastChannel.prototype.postMessage = function (message) {
-  if (this.name === "bdd-memory-isolates" && globalThis.pbi1317HoldReports) return;
+  // A size report is held back; the harness's ask for every thread's size, which carries no size, goes through.
+  if (this.name === "bdd-memory-isolates" && globalThis.pbi1317HoldReports && !message?.ask) return;
   return post.call(this, message);
 };
 `;
@@ -481,6 +510,17 @@ function practiceText(p: Practice, all: Practice[]): string {
       );
       break;
     }
+    case "pbi1317-takes-450": {
+      const first = all.find((q) => q.kind === "pbi1317-keeps-nothing");
+      steps.push(`Given the PBI 1317 practice scenario takes 450 MiB into its worker's own memory once "${first?.name ?? p.name}" has started, until it is done`);
+      break;
+    }
+    case "pbi1317-waits":
+      steps.push("Given the PBI 1317 practice scenario waits 1500 ms");
+      break;
+    case "pbi1317-keeps-nothing":
+      steps.push("Given the PBI 1317 practice scenario runs a nested run for 4 seconds and keeps nothing");
+      break;
     case "holds-256-together": {
       const other = all.find((q) => q.kind === "holds-256-together" && q.name !== p.name);
       steps.push(`Given the PBI 661 practice scenario holds 256 MiB until "${other?.name ?? p.name}" has started too`);
@@ -491,7 +531,7 @@ function practiceText(p: Practice, all: Practice[]): string {
   return `  Scenario: ${p.name}\n${steps.map((s) => `    ${s}\n`).join("")}`;
 }
 
-export function addPractice(world: object, kind: Kind, name: string): void {
+function addPractice(world: object, kind: Kind, name: string): void {
   ctx(world).practices.push({ kind, name });
 }
 

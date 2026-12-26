@@ -2172,6 +2172,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   so #661's practice run of a scenario that keeps 512 MiB sets the suite's budget to stay held to the threshold there.
   cucumber-js's worker threads share the test process, so each thread tells the others the size of its own isolate, its heap and its external memory, every second on a `BroadcastChannel`.
   Each report carries the time the thread measured it.
+  As a scenario starts, its `Before` hook asks every other thread for its size on the same channel, and each answers on its next turn of its event loop, so what a thread takes just after the start still counts as that thread's growth.
+  A thread whose event loop is blocked from the start until after it takes memory answers late, and that memory is charged to the scenario.
   The increase leaves out what the other threads' isolates grew by from each thread's first report measured at or after the scenario's start to its last, as `othersGrowth` in `src/bdd/memory.ts` counts it.
   A thread with no report from after the start counts for nothing, so memory it held before the start, reported late or not at all, never shrinks the increase (#1317),
   and the memory record keeps that amount as the scenario's `othersGrowthBytes`.

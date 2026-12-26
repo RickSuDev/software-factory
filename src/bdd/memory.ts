@@ -479,7 +479,10 @@ export function isolateBytes(m: NodeJS.MemoryUsage = process.memoryUsage()): num
  * thread's growth counts and its shrinking doesn't, since the process keeps pages a heap gives back. A thread with no
  * report measured after the start counts for nothing: a report that arrives late, or one sent before the thread took
  * more memory, doesn't say when that memory came, and counting it would take away from the scenario's increase what the
- * thread held before the scenario started (#1317).
+ * thread held before the scenario started (#1317). The harness asks every thread for its size as the scenario starts,
+ * so the first report comes one turn of the thread's event loop later. What a thread takes before that report, as when
+ * its event loop is blocked from the start until after it takes the memory, is left out of its growth and so charged to
+ * the scenario.
  */
 export function othersGrowth(from: ReadonlyMap<number, number>, to: ReadonlyMap<number, number>): number {
   let sum = 0;

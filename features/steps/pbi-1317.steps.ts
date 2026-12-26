@@ -13,14 +13,19 @@
 // worker's go once the first practice scenario has started: the harness first hears that worker after the start. With
 // "stale", the holder's worker reports as usual until the helper has heard its size, then holds its reports while it
 // takes the 256 MiB, and lets them go once the first practice scenario has started.
+//
+// A third case holds nothing back: the other worker takes 450 MiB just after a nested-run scenario that keeps nothing has
+// started, before that worker's next periodic size report. The harness asks every thread for its size as a scenario
+// starts, so that 450 MiB counts as the other worker's growth and the scenario passes.
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
+import * as harness from "../../src/bdd/memory.ts";
+import { MEMORY_BUDGET_ENV } from "../../src/bdd/memory.ts";
 import {
-  addPractice, assertReports, cleanUpPracticeRuns, ctx, outcomeOf, practiceOf, practiceRun, sizes, threshold, type Practice,
+  assertReports, cleanUpPracticeRuns, ctx, outcomeOf, practiceOf, practiceRun, sizes, type Practice,
 } from "./pbi-661.steps.ts";
 
 const MIB = 1024 ** 2;
-const GIB = 1024 ** 3;
 /** As #661's practice runs: a run's own time, the wait for a nested-run slot, and a minute more. */
 const practiceStep = { timeout: 10 * 60_000 + 30 * 60_000 + 60_000 };
 
@@ -73,6 +78,27 @@ Given("the harness hears that worker's new size only after the first scenario st
   mode(this, "stale");
 });
 
+// The case where nothing is held back: the other worker takes 450 MiB just after the nested-run scenario starts. The
+// practice scenarios run in this order: the one that takes the 450 MiB, which waits in one worker; one that waits 1.5
+// seconds in the other worker; then the nested-run scenario, in that worker once it's free.
+Given("a practice scenario that starts a nested run for 4 seconds and keeps nothing in the test process", function () {
+  const c = ctx(this);
+  c.practices.push({ kind: "pbi1317-keeps-nothing", name: "Starts a nested run for 4 seconds and keeps nothing in the test process" });
+  // Held to the threshold as a cell holds it, on GitHub Actions too, as #661's 512 MiB scenario is.
+  c.env[MEMORY_BUDGET_ENV] ??= String(harness.MEMORY_BUDGET_BYTES / MIB);
+});
+
+Given("a second practice scenario running in the other worker at the same time, which takes {int} MiB into its worker's own memory just after the first scenario starts and holds it until the first scenario is done", function (n: number) {
+  assert.equal(n, 450, "the second practice scenario's worker takes 450 MiB");
+  const c = ctx(this);
+  const first = c.practices.find((p) => p.kind === "pbi1317-keeps-nothing");
+  assert.ok(first, "no practice scenario that starts a nested run and keeps nothing was set up");
+  const taker: Practice = { kind: "pbi1317-takes-450", name: "Takes 450 MiB into its worker's own memory just after the first practice scenario starts" };
+  const waiter: Practice = { kind: "pbi1317-waits", name: "Waits 1.5 seconds before the first practice scenario starts" };
+  c.practices = [taker, waiter, ...c.practices.filter((p) => p !== first), first];
+  c.target = first.name;
+});
+
 // ---- Whens ----
 
 When("a practice run with two workers runs those two scenarios", practiceStep, async function () {
@@ -87,10 +113,10 @@ Then("the first practice scenario reports failed", function () {
 });
 
 Then("its message names the test process's resident memory increase it measured, at least {int} MiB", function (n: number) {
-  const t = threshold();
   const message = firstMessage(this);
-  const increase = sizes(message).filter((b) => b > t * MIB && b >= n * MIB && b <= 2 * GIB);
-  assert.ok(increase.length > 0, `the first practice scenario's message names no increase of at least ${n} MiB:\n${message}`);
+  // The message also names the resident memory before and after, and the growth before the other threads' share came off.
+  const [increase] = sizes(/resident memory by \d+(?:\.\d+)? MiB/.exec(message)?.[0] ?? "");
+  assert.ok(increase !== undefined && increase >= n * MIB, `the first practice scenario's message names no increase of at least ${n} MiB:\n${message}`);
 });
 
 Then("its message names the first practice scenario", function () {
@@ -100,5 +126,12 @@ Then("its message names the first practice scenario", function () {
 });
 
 Then("the second practice scenario reports passed", function () {
-  assertReports(this, practiceOf(this, "pbi1317-holder").name, "PASSED");
+  const c = ctx(this);
+  const second = c.practices.find((p) => p.kind === "pbi1317-holder" || p.kind === "pbi1317-takes-450");
+  assert.ok(second, "no second practice scenario was set up");
+  assertReports(this, second.name, "PASSED");
+});
+
+Then("the first practice scenario reports passed", function () {
+  assertReports(this, practiceOf(this, "pbi1317-keeps-nothing").name, "PASSED");
 });

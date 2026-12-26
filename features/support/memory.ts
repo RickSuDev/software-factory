@@ -14,7 +14,10 @@
 //   isolate's size every second, on a BroadcastChannel, with the time it measured it. This hook takes each thread's
 //   first report measured at or after the scenario's start, and its last report, and counts the growth between them
 //   (othersGrowth in src/bdd/memory.ts). A report measured before the start, however late it arrives, is never the
-//   starting point, so memory a thread held before the start isn't taken away from the scenario's increase (#1317);
+//   starting point, so memory a thread held before the start isn't taken away from the scenario's increase (#1317).
+//   Before asks every other thread for its size at once, and each answers on its next turn of its event loop, so what a
+//   thread takes just after the start is still in its growth. A thread whose event loop is blocked from the start until
+//   after it takes memory answers late, and that memory is charged to the scenario;
 // - writes what it recorded of the scenario to the run's directory, which `npm run bdd` names in RUN_MEMORY, for the
 //   run's memory record.
 import { After, Before } from "@cucumber/cucumber";
@@ -31,7 +34,8 @@ let open: Open | undefined;
 const others = new Map<number, number>();
 const channel = new BroadcastChannel("bdd-memory-isolates");
 channel.onmessage = (e) => {
-  const { thread, bytes, at } = (e as MessageEvent<{ thread: number; bytes: number; at: number }>).data;
+  const { thread, bytes, at, ask } = (e as MessageEvent<{ thread: number; bytes: number; at: number; ask?: boolean }>).data;
+  if (ask) return tell();
   others.set(thread, bytes);
   if (open && at >= open.startedAt && !open.othersFrom.has(thread)) open.othersFrom.set(thread, bytes);
 };
@@ -52,6 +56,9 @@ function write(line: ScenarioLine): void {
 
 Before(function ({ pickle, testCaseStartedId }) {
   open = { id: testCaseStartedId, name: pickle.name, startedAt: Date.now(), rssBeforeBytes: process.memoryUsage.rss(), othersFrom: new Map() };
+  // Asks the other threads for their size now, so each one's starting point is measured one turn of its event loop after
+  // the start, not up to a second later, which would leave out of othersGrowth what it took in that gap.
+  channel.postMessage({ ask: true });
   beginScenario(pickle.name);
   write({ event: "start", id: open.id, name: open.name, startedAt: open.startedAt });
 });

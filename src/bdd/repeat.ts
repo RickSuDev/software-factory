@@ -5,10 +5,10 @@
 //
 // Each run lists the processes its scenario starts, such as a BFF, in a directory of its own named in RUN_PROCESSES, as
 // `npm run bdd` does (#468), and once its cucumber-js has ended, however it ended, a kill included, the processes
-// still listed are killed and gone before the next run starts (#721). So no run finds a BFF of the one before it
-// running, or its port taken. The wait for a killed process ends after KILL_MS, 10 seconds: a run that leaves one
-// running by then fails, naming it, and the next run still starts. A listed process the sweep skips, or leaves running
-// because its start time can't be read, is named on stderr with the reason.
+// still listed are killed and gone before the next run starts (#721). So a run doesn't find a BFF of the one before it
+// running, or its port taken, except in the cases that follow. The wait for a killed process ends after KILL_MS, 10
+// seconds: a run that leaves one running by then fails, naming it, and the next run still starts. A listed process the
+// sweep skips, or leaves running because its start time can't be read, is named on stderr with the reason.
 //
 // Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
 // (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.

@@ -6728,6 +6728,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `reportedChecksOnSha` reads names and states only, never a job's log, so a held item costs the same few requests each tick whether its checks failed or not.
     `heldOnHead` reads each repo's rules once, and each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its wait on the current head began.
     A read GitHub's rate limit refused holds the item too, as `ciOn` does (#826).
+    When every unfinished thing on the head is a required check that hasn't reported and `checksOnSha` reads the head as cancelled, the item is neither held nor overdue, whichever way it came to wait, and `unfinishedOnHead` names nothing there.
+    `heldOnHead` also names in `moved` each `ci_pending` item whose PR's head was read and isn't its commit any more, and `waitingOnCi` drops those from what `heldOnCi` holds.
+    `waitingOnCi` asks the host for each repo's required checks, and each commit's checks, once for both functions.
     A `ci_pending` item is a head wait as well, with its recorded `since` and cap while the head is still the commit it waited on.
     Past that cap it is overdue on that commit too, so `GET checks` reads the commit by `unfinishedOnHead`, and `GET context` hands back the item's own wait whole.
     It isn't overdue while `checksOnSha` reads that commit as cancelled, so its claim asks about the cancelled run (#1040).

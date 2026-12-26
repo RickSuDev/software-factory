@@ -4,6 +4,7 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused, type CheckRun } from "../adapters/types.ts";
 import { runToken } from "../control/cell-api.ts";
 import type { FlakyTracker } from "../control/flaky-filing.ts";
+import { waitingOnCi as itemsOnCi } from "../store/ci-wait.ts";
 import { withTx, withTxOn } from "../store/db.ts";
 import type pg from "pg";
 import { appendEvent } from "../store/events.ts";
@@ -141,6 +142,42 @@ describe("scheduler", dbTest, () => {
     repoHost.ciChecks.set(`${REPO}@h2`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
     await run();
     assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+  });
+
+  /** An item address queued through ci_pending on abc1234, 5 minutes ago, whose PR's head is `headSha`. */
+  const ownWait = async (headSha: string | null) => {
+    const id = await atAddress("Queued", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha });
+    const since = ago(5 * 60_000);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: since,
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: since.toISOString(), capMinutes: 90 } }));
+    return id;
+  };
+
+  test("CI still running on address's old commit doesn't hold it once every check on the PR's new head has passed, but does while the head can't be read (#725)", async () => {
+    const id = await ownWait(null);
+    repoHost.checks.set(`${REPO}@abc1234`, "pending");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "the head can't be read");
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h2" });
+    repoHost.checks.set(`${REPO}@h2`, "success");
+    repoHost.ciChecks.set(`${REPO}@h2`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+  });
+
+  test("one pass reads a repo's required checks and a commit's checks once for an item both CI waits look at (#725)", async () => {
+    const id = await ownWait("abc1234");
+    repoHost.branchRules.set(`${REPO}@main`, ["lint", "ci"]);
+    repoHost.checks.set(`${REPO}@abc1234`, "success");
+    repoHost.ciChecks.set(`${REPO}@abc1234`, [{ name: "lint", conclusion: "success", url: "https://ci/l" }]);
+    const reads: string[] = [];
+    const counting = { ...repoHost,
+      requiredChecks: (r: string, b: string) => { reads.push("requiredChecks"); return repoHost.requiredChecks!(r, b); },
+      reportedChecksOnSha: (r: string, sha: string) => { reads.push("reportedChecksOnSha"); return repoHost.reportedChecksOnSha!(r, sha); },
+      checksOnSha: (r: string, sha: string) => { reads.push("checksOnSha"); return repoHost.checksOnSha(r, sha); } };
+    assert.deepEqual([...await itemsOnCi(db.pool, counting, NOW, counting)], [id]);
+    assert.deepEqual(reads.sort(), ["checksOnSha", "reportedChecksOnSha", "requiredChecks"]);
   });
 
   test("a claim past the limit on a head pushed during address's own wait records the wait on that head (#725)", async () => {

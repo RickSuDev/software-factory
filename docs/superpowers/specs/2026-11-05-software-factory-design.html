@@ -8067,6 +8067,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Only the head commit counts, and a head on which nothing has reported and nothing is required holds nothing.
 
+    CI still running on a commit address waited on stops counting once the PR's head is read as a newer commit.
+
     The wait keeps the repo's <code>ci_pending_minutes</code>, counted from when the item began waiting on the head it waits on now:
 
     the transition or answer that let it be claimed, or its stage's recorded wait, for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
@@ -8075,6 +8077,8 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     So does a claim past the limit that ends before an attempt gets past that wait, as when its cell fails to start, a restart ends it or its lease runs out.
 
     While a run a person cancelled on the commit address waited on still reads cancelled, and that commit is still the head, the cancelled run's own hour holds the item instead, even when a required check never reported.
+
+    When only required checks that haven't reported are left on the head and its run reads cancelled, they neither hold the item nor lead to a pending-CI question, however the item came to wait: those checks can't report without a re-run, and a re-run counts as unfinished again.
 
     Once the repo's <code>ci_pending_minutes</code> have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
 

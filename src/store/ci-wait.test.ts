@@ -361,9 +361,60 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     const held = async (h: ReturnType<typeof host>) => [...(await heldOnHead([w], h, NOW, new Map())).held];
     assert.deepEqual(await held(host("cancelled")), [], "the cancelled run's hour alone holds it");
     assert.deepEqual(await held(host("success")), ["A"], "a re-run between its tests and ci jobs is unfinished");
-    assert.deepEqual(await held(host("cancelled", "h2")), ["A"], "a newer head is held by its own checks");
+    assert.deepEqual(await held(host("success", "h2")), ["A"], "a newer head is held by its own checks");
+    assert.deepEqual(await held(host("cancelled", "h2")), [], "a newer head whose run was cancelled too has nothing to wait for");
     assert.deepEqual(await held(host(new Error("boom"))), [], "a failed read leaves it to heldOnCi");
     assert.deepEqual(await held(host(new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 60_000), remaining: 0, limit: 5000 }))), ["A"]);
+  });
+
+  it("neither holds an item nor names it overdue for a required check a cancelled run never reported, however it came to wait (#725)", async () => {
+    const host = (status: "cancelled" | "success" | "pending" | Error, h: Head = {}) => ({
+      ...headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@main`]: { required: ["lint", "ci"] }, [`${R}@h1`]: { runs: [check("lint"), check("tests (1)")], ...h } }),
+      async checksOnSha() { if (status instanceof Error) throw status; return status; },
+    });
+    const pendingOn = (sha: string) => ({ sha, body: `CI on ${sha} stayed pending. These checks are still pending: "deploy/preview". Look at why.` });
+    const starts: Record<string, Partial<HeadWait>> = {
+      "requested changes, or any other question answered": {},
+      "address's own wait, its run cancelled while it waits": { sha: "h1", capMs: 90 * 60_000 },
+      "a new head pushed during address's own wait": { sha: "h0", capMs: 90 * 60_000 },
+      "a new head pushed after a person cancelled the old commit's run": { sha: "h0", capMs: 90 * 60_000, cancelled: true },
+      "a pending-CI question answered about an older head": { answered: [pendingOn("h0")] },
+      "a pending-CI question answered that didn't name the check": { answered: [pendingOn("h1")] },
+      "a hand-back": { handedBack: true },
+    };
+    const at = async (min: number, h: ReturnType<typeof host>, over: Partial<HeadWait>) => {
+      const out = await heldOnHead([{ ...hw("A", ago(min)), ...over }], h, NOW, new Map([[R, 90 * 60_000]]));
+      return [[...out.held], [...out.overdue.keys()]];
+    };
+    for (const [start, over] of Object.entries(starts)) {
+      for (const min of [1, 89, 91]) {
+        assert.deepEqual(await at(min, host("cancelled"), over), [[], []], `${start}, at minute ${min}`);
+        const waits = min < 90 ? [["A"], []] : [[], ["A"]];
+        assert.deepEqual(await at(min, host("success"), over), waits, `${start}, not cancelled, at minute ${min}`);
+        assert.deepEqual(await at(min, host(new Error("boom")), over), waits, `${start}, unread, at minute ${min}`);
+      }
+      const rerun = host("pending", { runs: [check("lint"), check("tests (1)", true)] });
+      assert.deepEqual(await at(5, rerun, over), [["A"], []], `${start}, re-run`);
+      const status = host("cancelled", { statuses: [{ context: "deploy/other", state: "pending" }] });
+      assert.deepEqual(await at(5, status, over), [["A"], []], `${start}, with a status still pending`);
+    }
+    const limited = host(new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 60_000), remaining: 0, limit: 5000 }));
+    assert.deepEqual(await at(91, limited, {}), [["A"], []]);
+    await assert.rejects(unfinishedOnHead(limited, R, "h1", 1, []), RateLimited);
+    assert.deepEqual(await unfinishedOnHead(host("cancelled"), R, "h1", 1, []), [], "the cell reads the head by the same rule");
+    assert.deepEqual(await unfinishedOnHead(host("success"), R, "h1", 1, []), ["ci"]);
+  });
+
+  it("names a ci_pending wait moved once its PR's head is read and isn't its commit, though CI on that head can't be read (#725)", async () => {
+    const moved = async (head: string | null, fail = false) => {
+      const host = headHost({ [`${R}#1`]: { head }, [`${R}@${head}`]: { runs: [check("ci")], fail } });
+      const out = await heldOnHead([{ ...hw("own", ago(5)), sha: "h1" }, hw("other", ago(5))], host, NOW, new Map());
+      return [...out.moved];
+    };
+    assert.deepEqual(await moved("h2"), ["own"]);
+    assert.deepEqual(await moved("h2", true), ["own"]);
+    assert.deepEqual(await moved("h1"), []);
+    assert.deepEqual(await moved(null), [], "a head that can't be read moves nothing");
   });
 
   it("neither holds an item nor names it overdue for an unreported required check while its PR conflicts with its base, but still does for a pending check (#725)", async () => {

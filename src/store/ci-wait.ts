@@ -128,22 +128,46 @@ export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiChec
  * host. Without it such a wait gets PENDING_CI_CAP_MS and the host is asked only about CI.
  * #725: so are the items of headWaits, at address while anything on their PR's head is unfinished, as ciOnHead
  * reads it, within the repo's cap from when they began waiting on that head (headSince). Those include the items of
- * ciWaits at address, so one whose PR's head moved on from the commit it waited on waits on the new head too.
+ * ciWaits at address, so one whose PR's head moved on from the commit it waited on waits on the new head alone: CI
+ * still running on the old commit no longer holds it. When the head can't be read, the old commit's CI holds it as before.
  * #1040: CI that was cancelled holds a wait whose stage ended its claim on a run a person cancelled, within its hour,
  * while nothing newer was pushed to the run's branch. A re-run still running holds it as CI still running does, under
  * the pending-CI cap from `since`, as the cell reads it.
  */
-export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReader & Partial<HeadReader>) | undefined, now: Date, caps?: ConfigReader): Promise<Set<string>> {
-  if (!repoHost) return new Set();
+export async function waitingOnCi(c: pg.Pool | pg.PoolClient, host: (CiReader & Partial<HeadReader>) | undefined, now: Date, caps?: ConfigReader): Promise<Set<string>> {
+  if (!host) return new Set();
+  const repoHost = readOnce(host);
   const [waits, heads] = await Promise.all([ciWaits(c), repoHost.prState ? headWaits(c) : Promise.resolve([])]);
   if (waits.length === 0 && heads.length === 0) return new Set();
   const uncapped = [...waits.filter((w) => w.capMs === undefined).map((w) => w.repo), ...heads.filter((w) => w.capMs === undefined).map((w) => w.repo)];
   const capped = uncapped.length ? await capsOf(uncapped, caps ?? {}) : new Map<string, number>();
   const [held, onHead] = await Promise.all([
     waits.length ? heldOnCi(withinCap(waits, capped, now), repoHost, now) : Promise.resolve(new Set<string>()),
-    heads.length ? heldOnHead(heads, repoHost as HeadReader, now, capped, headSince(c, now)) : Promise.resolve({ held: new Set<string>() }),
+    heads.length ? heldOnHead(heads, repoHost as HeadReader, now, capped, headSince(c, now)) : Promise.resolve({ held: new Set<string>(), moved: new Set<string>() }),
   ]);
-  return new Set([...held, ...onHead.held]);
+  return new Set([...[...held].filter((id) => !onHead.moved.has(id)), ...onHead.held]);
+}
+
+/** #725: the reads heldOnCi and heldOnHead both make. */
+const SHARED_READS = new Set<string | symbol>(["requiredChecks", "reportedChecksOnSha", "checksOnSha"]);
+
+/**
+ * #725: `host` for one pass, asked each of SHARED_READS once per repo and commit or branch, so an item both heldOnCi and
+ * heldOnHead look at costs one read of each. A read that fails rejects for both, and each treats that its own way.
+ */
+function readOnce<H extends object>(host: H): H {
+  const answers = new Map<string, unknown>();
+  return new Proxy(host, {
+    get(target, key) {
+      const read: unknown = Reflect.get(target, key);
+      if (typeof read !== "function" || !SHARED_READS.has(key)) return read;
+      return (...args: unknown[]) => {
+        const asked = JSON.stringify([key, ...args]);
+        if (!answers.has(asked)) answers.set(asked, read.apply(target, args));
+        return answers.get(asked);
+      };
+    },
+  });
 }
 
 /**
@@ -283,16 +307,26 @@ const pastAnswer = (unfinished: Unfinished[], sha: string, answered: AnsweredCi[
  * pending-CI question names a required check that never reported. The PR is read only when such a check is missing.
  * Rules that can't be read require nothing, as in heldOnHead, so what has reported still decides, save a read GitHub's
  * rate limit refused, which rejects. With `needRules` any failed read of them rejects: the poller passes it, since it
- * would otherwise answer that CI passed while a required check the question named hasn't reported.
+ * would otherwise answer that CI passed while a required check the question named hasn't reported. Nothing is unfinished
+ * either when only such checks are left and the commit's run was cancelled (cancelledShort).
  */
-export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks" | "prState">>, repo: string, sha: string, prNumber: number | null, answered: AnsweredCi[], needRules = false): Promise<string[]> {
+export async function unfinishedOnHead(host: Partial<HeadReader>, repo: string, sha: string, prNumber: number | null, answered: AnsweredCi[], needRules = false): Promise<string[]> {
   const required = needRules ? (await host.requiredChecks?.(repo, BASE)) ?? [] : await requiredChecks(host, repo);
   if (rateLimited(required)) throw required;
   const unfinished = pastAnswer(await ciOnHead(host, repo, sha, required), sha, answered);
   const conflicts = prNumber !== null && !!host.prState && unfinished.some((x) => x.kind === "missing")
     && (await host.prState(repo, prNumber, [])).mergeable === false;
-  return unfinished.filter((x) => !conflicts || x.kind !== "missing").map((x) => x.name);
+  const left = unfinished.filter((x) => !conflicts || x.kind !== "missing");
+  const cancelled = cancelledShort(left) && await readsCancelled(host, repo, sha);
+  if (rateLimited(cancelled)) throw cancelled;
+  return cancelled ? [] : left.map((x) => x.name);
 }
+
+/**
+ * #725: whether all that is `unfinished` on a commit is required checks that haven't reported. If its run was cancelled
+ * too, those can't report without a re-run, which reads as pending again, so there is nothing to wait for or ask about.
+ */
+const cancelledShort = (unfinished: Unfinished[]) => unfinished.length > 0 && unfinished.every((x) => x.kind === "missing");
 
 /**
  * #725: the head waits CI on their PR's head holds, within the repo's cap in `caps` (PENDING_CI_CAP_MS for a repo it
@@ -300,60 +334,66 @@ export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChe
  * began, as `since` tells (headSince in the scheduler; the wait's own `since` without it). An
  * overdue item is claimed, and its claim asks the owner about the pending CI. A wait's own `capMs` comes before the
  * repo's. A `ci_pending` wait is overdue on its own commit too, so its claim reads that commit by ciOnHead's rule and
- * a pending status or a required check that never reported is asked about, not passed over. While CI on that commit
- * still reads cancelled by a person, a wait that says so is neither held nor overdue here, since heldOnCi holds it for
- * #1040's hour, and a check such a run never reached may never report. One cancelled after the stage ended its claim
- * isn't overdue either, so its claim reads the cancelled run and asks about that. Any other answer there, as a re-run
+ * a pending status or a required check that never reported is asked about, not passed over. Whichever way an item came
+ * to wait and whichever head it waits on, when only required checks that haven't reported are left and CI there reads
+ * cancelled, it is neither held nor overdue (cancelledShort). While CI on a `ci_pending` wait's own commit still reads
+ * cancelled by a person, a wait that says so isn't either, whatever is left, since heldOnCi holds it for #1040's hour.
+ * One cancelled after the stage ended its claim isn't overdue there, so its claim reads the cancelled run and asks
+ * about that, though a pending status still holds it within the cap. Any other answer, as a re-run
  * between its jobs, goes by the rule above. Each repo's rules on BASE are read once, and
  * each PR and head once, all at once. While GitHub reports that the PR conflicts with its base, a required check that
  * hasn't reported neither holds nor is overdue: GitHub runs no pull_request workflow on such a PR, so the check can't
  * report until address merges the base and pushes. Nor does what a person's answer went past on that head (pastAnswer).
  * A head or CI that can't be read holds nothing, and the claim reads CI itself. Rules that can't be read require
  * nothing, so the check runs and statuses on the head still decide. A read of any of them GitHub's rate limit refused
- * holds the item as ciOn does (#826).
+ * holds the item as ciOn does (#826). `moved` names each `ci_pending` wait whose PR's head was read and is no longer the
+ * commit it waited on, which that commit's CI no longer holds.
  */
 export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date, caps: Map<string, number>, since: HeadSince = async (w) => w.since):
-  Promise<{ held: Set<string>; overdue: Map<string, { sha: string; since: Date }> }> {
+  Promise<{ held: Set<string>; overdue: Map<string, { sha: string; since: Date }>; moved: Set<string> }> {
   const rules = new Map<string, Promise<string[] | RateLimited>>();
   const required = (repo: string) => {
     if (!rules.has(repo)) rules.set(repo, requiredChecks(host, repo));
     return rules.get(repo)!;
   };
-  const reads = new Map<string, Promise<{ sha: string; unfinished: Unfinished[] } | "limited" | null>>();
+  const reads = new Map<string, Promise<{ sha: string; unfinished: Unfinished[] | "limited" | null } | "limited" | null>>();
   const read = (w: HeadWait) => {
     const key = `${w.repo}#${w.prNumber}`;
     if (!reads.has(key)) {
-      reads.set(key, (async () => {
-        const [{ headSha: sha, mergeable }, need] = await Promise.all([host.prState(w.repo, w.prNumber, []), required(w.repo)]);
-        if (rateLimited(need)) return "limited" as const;
-        return sha ? { sha, unfinished: await ciOnHead(host, w.repo, sha, mergeable === false ? [] : need) } : null;
-      })().catch((e: unknown): "limited" | null => {
+      const failed = (e: unknown): "limited" | null => {
         // #826: GitHub's rate limit refused the read, so CI is taken as still running: the item is passed over, not claimed.
         if (rateLimited(e)) return "limited";
         console.error(`reading CI on the head of ${key} failed, so its address attempt isn't held back for it:`, e);
         return null;
-      }));
+      };
+      reads.set(key, (async () => {
+        const [{ headSha: sha, mergeable }, need] = await Promise.all([host.prState(w.repo, w.prNumber, []), required(w.repo)]);
+        if (rateLimited(need)) return "limited" as const;
+        return sha ? { sha, unfinished: await ciOnHead(host, w.repo, sha, mergeable === false ? [] : need).catch(failed) } : null;
+      })().catch(failed));
     }
     return reads.get(key)!;
   };
+  const moved = new Set<string>();
   const answers = await Promise.all(waits.map(async (w) => {
     const head = await read(w);
     if (head === "limited") return { w, head: "limited" as const };
     if (!head) return { w, head: null };
+    const own = w.sha === head.sha;
+    if (w.sha !== undefined && !own) moved.add(w.itemId);
+    if (head.unfinished === "limited" || !head.unfinished) return { w, head: head.unfinished };
     // A head whose CI has finished is recorded too, so a commit pushed after it starts a wait of its own.
     const from = await since(w, head.sha).catch((e: unknown) => {
       console.error(`reading when item ${w.itemId} began waiting on ${head.sha} failed, so its wait counts from when it was queued:`, e);
       return w.since;
     });
-    if (!pastAnswer(head.unfinished, head.sha, w.answered).length) return { w, head: null };
-    if (w.cancelled && w.sha === head.sha) {
-      const cancelled = await stillCancelled(host, w, head.sha);
-      if (cancelled !== false) return { w, head: cancelled === "limited" ? cancelled : null };
-    }
+    const left = pastAnswer(head.unfinished, head.sha, w.answered);
+    if (!left.length) return { w, head: null };
     const late = now.getTime() - from.getTime() >= (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS);
-    if (late && !w.cancelled && w.sha === head.sha) {
-      const cancelled = await stillCancelled(host, w, head.sha, false);
-      if (cancelled !== false) return { w, head: cancelled === "limited" ? cancelled : null };
+    if (cancelledShort(left) || (own && (w.cancelled || late))) {
+      // A failed read leaves a wait whose transition says a person cancelled its run to heldOnCi alone.
+      const cancelled = await readsCancelled(host, w.repo, head.sha, own && w.cancelled === true);
+      if (cancelled !== false) return { w, head: rateLimited(cancelled) ? "limited" as const : null };
     }
     return { w, head: { sha: head.sha, since: from, late } };
   }));
@@ -365,21 +405,20 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
     else if (!head.late) held.add(w.itemId);
     else overdue.set(w.itemId, { sha: head.sha, since: head.since });
   }
-  return { held, overdue };
+  return { held, overdue, moved };
 }
 
 /**
- * #725: whether CI on `sha`, the commit `w`'s stage waited on, reads cancelled. A read GitHub's rate limit refused is
- * `limited`, and one that fails any other way answers `unread`: true for a wait whose transition says a person cancelled
- * it, so heldOnCi alone decides, and false for any other, so its claim still asks about what is unfinished.
+ * #725: whether CI on `sha` reads cancelled. A read GitHub's rate limit refused answers its RateLimited, and one that
+ * fails any other way answers `unread`.
  */
-async function stillCancelled(host: HeadReader, w: HeadWait, sha: string, unread = true): Promise<boolean | "limited"> {
+async function readsCancelled(host: Partial<Pick<RepoHost, "checksOnSha">>, repo: string, sha: string, unread = false): Promise<boolean | RateLimited> {
   if (!host.checksOnSha) return false;
   try {
-    return await host.checksOnSha(w.repo, sha) === "cancelled";
+    return await host.checksOnSha(repo, sha) === "cancelled";
   } catch (e) {
-    if (rateLimited(e)) return "limited";
-    console.error(`reading whether CI on ${sha} for item ${w.itemId} is cancelled failed, so it is taken as ${unread ? "still cancelled" : "not cancelled"}:`, e);
+    if (rateLimited(e)) return e;
+    console.error(`reading whether CI on ${sha} in ${repo} is cancelled failed, so it is taken as ${unread ? "still cancelled" : "not cancelled"}:`, e);
     return unread;
   }
 }

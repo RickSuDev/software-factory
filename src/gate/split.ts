@@ -35,6 +35,11 @@ export type SplitDeps = {
   agent: (a: AgentArgs) => Promise<AgentResult>;
   /** PBI 319: reads the effort setting as it is now, each time a split or a rewrite is asked for. */
   effort: () => Promise<Effort>;
+  /**
+   * #1404: reads the coding model setting as it is now, each time a split or a rewrite is asked for: the model set, or
+   * null while none is set and the SOP's `models.coding` is the one in use.
+   */
+  codingModel?: () => Promise<string | null>;
   seen?: Map<string, SplitOutcome>;
   /**
    * The coding model's instructions for an item and the dor.md the judge read for it (PBI 159, PBI 202). Unset, the

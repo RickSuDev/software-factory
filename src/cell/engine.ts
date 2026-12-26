@@ -61,6 +61,12 @@ export type CellContext = {
    * cell passes it on every agent call it makes, for every stage, until it ends.
    */
   effort?: Effort;
+  /**
+   * #1404: the coding model setting as the control plane read it when the cell asked for its context, as it starts, or
+   * null while none is set and the SOP's `models.coding` is the one in use. The cell names it on every agent call of
+   * every stage until it ends.
+   */
+  codingModel?: string | null;
   /** The last passed self-review's scenario notes, for a PR body written in a later claim (PBI 152). */
   scenarioNotes?: string[];
   trustedComments: ReviewComment[];

@@ -61,6 +61,8 @@ export type ApiDeps = {
    * Unset, no rewrite can be accepted, and Run detail shows no "Accept rewrite".
    */
   rewrites?: RewriteDeps;
+  /** #1404: the SOP, whose `models.coding` the Configuration page shows as the coding model in use while none is set. */
+  sop?: { models: { coding: string } };
 };
 
 export type Api = { server: Server; stop(): Promise<void> };

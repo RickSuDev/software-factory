@@ -440,6 +440,96 @@ test("saying what the results don't hold isn't saying they went unread", () => {
   ]) assert.match(redEndQuestion(`${F} ${said}`) ?? "", /couldn't read the run's results/, said);
 });
 
+test("a request for the owner's choice, or to run a command for the agent, asks", () => {
+  for (const said of [
+    "Reply with 1 or 2:\n\n1. Stub the totals service\n2. Leave it for Green",
+    "Please confirm the approach before I go on.",
+    "Please confirm I should stub the totals service.",
+    "Pick one: stub the totals service, or leave it for Green.",
+    "Please run `npm run bdd` and paste the output.",
+    "**Choose one of these** and I'll go on.",
+    "Run `npm run bdd` and paste the output here.",
+    "There's no stub for totals, so please confirm the approach.",
+    "Confirm the approach and I'll go on.",
+    "Two ways on: choose between a stub and leaving it for Green.",
+    "Please reply with the option you prefer.",
+  ]) assert.match(redEndQuestion(`The steps are written. ${said}`) ?? "", /asked how to go on/, said);
+  for (const said of [
+    "The stubs take the call, reply with 404 and log it.",
+    "The steps open the page, pick one row and check its total.",
+    "The page asks the user to please confirm the order.",
+    "I run the export and paste its rows into the table.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+});
+
+test("results that were never shown, came back empty, or whose reading command was blocked are unread", () => {
+  for (const said of [
+    "The run's output was not shown to me.",
+    "The output of `npm run bdd` wasn't shown to me.",
+    "The command to read the output file was blocked.",
+    "The command I used to read the output file failed.",
+    "The sandbox blocked the command to read the output file.",
+    "The run's output was empty, so I have no evidence the scenarios fail.",
+    "The run's output was empty.",
+    "The output file came back empty.",
+    "I have no evidence that the scenarios fail.",
+    "I don't have any proof the scenarios fail.",
+    "I was never shown the run's output.",
+    "The run printed no output.",
+    "I got no output from the run.",
+  ]) assert.match(redEndQuestion(`The steps are written. ${said}`) ?? "", /couldn't read the run's results/, said);
+  for (const said of [
+    "The report was empty, as the service isn't built.",
+    "The results were not shown on the page, so the Then fails.",
+    "The command to export the report was blocked by the stub.",
+    "I saw no results with a crash.",
+    "The output file was empty, so I read reports/cucumber.ndjson instead: every scenario is red.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+});
+
+test("something of the product's that needs the owner's approval asks nothing, and the agent's own stop still asks", () => {
+  for (const said of [
+    "The scenario covers an item that can't merge without your approval.",
+    "The merge step refuses to go on without your approval, and the Then checks that.",
+    "I don't stub the check that an item can't merge without your approval.",
+    "I can't see the button yet, so the item can't merge without your approval.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+  for (const said of [
+    "Can't go on without your approval.",
+    "I won't do that without your approval.",
+    "I won't run that command without your permission.",
+    "I'm stuck without your decision.",
+    "I'd rather not stub it without your approval.",
+    "The command can't run without your approval.",
+    "Nothing more can be done without your answer.",
+  ]) assert.match(redEndQuestion(`The steps are written. ${said}`) ?? "", /asked how to go on/, said);
+});
+
+test("a need the agent's own work met asks nothing, and one still open asks", () => {
+  for (const said of [
+    "I need access to the store in the step, so I exported it from the module.",
+    "I need access to the store in the step.",
+    "I need to know which row was written, so the step reads the table.",
+    "I need permission to delete the order in the step, so I seeded an admin.",
+    "I need to know which row was written, so src/store.ts exports it.",
+    "I need access to the report in the step, so I exported it.",
+    "The step reads the table because I need to know which row was written.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+  for (const said of [
+    "I need to know which service to stub, so I can go on.",
+    "I need to know which service to stub, so I stopped.",
+    "I need to know which service to stub, so the step is unfinished.",
+    "The steps are unfinished because I need to know whether to stub the service.",
+    "I've stopped because I need to know which service to stub.",
+    "I need permission to run the command.",
+    "I need permission to stub the totals service.",
+    "I need access to the output file, so I can check the scenarios.",
+    "I need access to `/tmp/run.txt`.",
+    "I need access to the database to go on.",
+    "I need to be given access to the output file.",
+  ]) assert.match(redEndQuestion(`The steps are written. ${said}`) ?? "", /asked how to go on/, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });

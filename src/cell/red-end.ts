@@ -64,15 +64,43 @@ const WHAT = String.raw`what(?!\s+you\s+think\s*(?:[.!,;)]|$|\n))`;
 const ALLOW = String.raw`(?:allow|approve|grant|permit|authori[sz]e|unblock|(?:give|get)\s+(?:me|us)|let\s+(?:me|us)\s+(?!know\b))`;
 const REQUEST = new RegExp(String.raw`(?:(?:^|[.!?:;,—–]\s|\n)[\s*_>\d.)-]*(?:(?:and|so|then|or|but|just)\s+)*|\b(?:please|you\s+to)\s+(?:just\s+)?)`
   + String.raw`(?:(?:let\s+(?:me|us)\s+know|tell\s+(?:me|us))\s+(?:how|whether|which|${WHAT}|${IF_CHOICE}))\b|\bplease\s+(?:(?:just|also|either)\s+)?(?:advise|choose|pick|decide|${ALLOW}|(?:confirm|say)\s+(?:how|whether|which|what|${IF_CHOICE}))\b`, "i");
+// A request in the imperative: "Reply with 1 or 2", "Pick one: …", "Please confirm the approach", "Please run … and paste
+// the output". It must open its sentence, or follow a colon, a dash or an "if …," so "the page asks you to please confirm"
+// and "the stubs take the call, reply with 404" ask nothing.
+const OPENS = String.raw`(?:^|[.!?:;—–]\s|\n)[\s*_>\d.)-]*(?:(?:if|to|before|once|when)\b[^.!?\n]*?,\s+)?(?:(?:and|so|then|or|but|just)\s+)*`;
+const HAND_OVER = String.raw`(?:paste|send|share|post|attach|provide|copy|show\s+(?:me|us)|tell\s+(?:me|us)|let\s+(?:me|us)\s+know)`;
+const IMPERATIVE = new RegExp(String.raw`${OPENS}(?:please\s+)?(?:(?:reply|respond|answer)\s+(?:(?:with|by)\b(?!\s+(?:an?\s+)?\d{3}\b)|here\b|\d\b)`
+  + String.raw`|(?:pick|choose|select)\s+(?:(?:one|an?\s+option|either)(?=[\s*_]*(?:[.!:;,—–]|$|\n|\s(?:of\s+(?:these|them|the\s+(?:\w+\s+)?(?:options|ways|two|three))|and|before|so)\b))|between\b|option\b|from\s+(?:these|the\s+(?:options|list))\b)`
+  + String.raw`|(?:re-?)?run\b[^.!?\n]*?\b(?:and|then)\s+(?:then\s+)?${HAND_OVER}\b|paste\s+(?:me\s+)?(?:the|its|their)\b|confirm\b[^.!?\n]*\b(?:before\s+I|and\s+I['’]ll|so\s+(?:that\s+)?I\s+can)\b)`
+  + String.raw`|(?:${OPENS}|,\s+|\b(?:so|and|then|but)\s+)please\s+(?:(?:just|also|either)\s+)?(?:confirm|reply|respond|answer|select|(?:re-?)?run|${HAND_OVER})\b`, "i");
 // A need the agent states for itself: "I need your decision on …", "I'd like to know whether …".
 const NEEDS = String.raw`\b(?:I|we)(?:['’]ll)?\s+(?:(?:still|also|just|now|will|do)\s+)*(?:need|want)|\b(?:I|we)(?:['’]d|\s+would)\s+(?:(?:still|also|just)\s+)*(?:like|need)|\b(?:I|we)(?:['’](?:m|re)|\s+am|\s+are)\s+(?:(?:still|now)\s+)*(?:waiting\s+(?:for|on)|awaiting)`;
 const YOURS = String.raw`your\s+(?:[\w'’-]+\s+)?(?:decision|answer|go[-\s]ahead|approval|permission|input|guidance|call|choice|reply|confirmation|sign-off|say-so|ok(?:ay)?)`;
-const NEED = new RegExp(String.raw`(?:${NEEDS})\s+(?:${YOURS}|(?:a|an|some)\s+(?:decision|answer|go-ahead|approval|guidance)\s+(?:on|about|from|before)|(?:(?:the|some)\s+)?(?:permission|access|approval)\s+(?:to|for)|to\s+(?:be\s+(?:allowed|permitted|granted|given)|have\s+(?:permission|access))|to\s+know\s+(?:how|whether|which|what|if)|you\s+to\s+(?:decide|choose|pick|confirm|say|${ALLOW}))(?!\w)`, "i");
+// Access or permission is the agent's to ask for only when it's for its own read, command or work: "access to the output
+// file", "permission to run it". "I need access to the store in the step" describes a step.
+const ITS_FILE = String.raw`(?:(?:(?!(?:in|on|from|for|with|so)\b)[\w'’./-]+\s+){0,5}?(?:results?|output|report|logs?|[\w./-]*\.ndjson)\b|(?:the|that|this|my)\s+(?:[\w'’-]+\s+)?(?:read|commands?|tool|tool\s+call|terminal|shell|sandbox|workspace|files?|directory|folder)\b|\s+(?=[.!]|$|\n))`;
+const TO_GO_ON = String.raw`(?:go\s+(?:on|ahead)|continue|proceed|finish)\b`;
+const ITS_WORK = String.raw`(?:${TO_GO_ON}|(?:re-?run|run|execute|use|stub|install|edit|change|write|add)\b|(?:read|see|open|view|load|access)\s+${ITS_FILE})`;
+const ITS_ACCESS = String.raw`(?:(?:(?:the|some)\s+)?|to\s+(?:have|be\s+(?:given|granted))\s+)(?:access\s+to\s+(?:${ITS_FILE}|[^.!?\n]*\b(?:to|before\s+I(?:\s+can)?|so\s+(?:that\s+)?I\s+can)\s+${TO_GO_ON})|(?:permission|approval)\s+(?:to\s+${ITS_WORK}|for\s+${ITS_FILE}))|to\s+be\s+(?:allowed|permitted)\s+to\s+${ITS_WORK}`;
+// The need was met by the work: "…, so I exported it", "…, so the step reads the table". One that left the agent stopped,
+// or only trying, as "so I stopped" or "so the step is unfinished", wasn't.
+const DID = String.raw`(?:(?:I|we)(?:['’]ve|\s+have)?\s+(?:(?:now|also|just|then)\s+)*(?!(?:stopped|paused|held|left|waited|asked|tried|attempted|ran|re-?ran|skipped|can|could|may|might|must|should|would|will|am|are|was|were|have|had|do|did|need|want|know|cannot|not|never|haven|only)\b|\w+n['’]t\b)\w+|(?:it|(?:the|a|an|each|every|my)\s+(?:[\w'’-]+\s+){0,3}?(?:steps?|stubs?|hooks?|helpers?|fixtures?|Given|When|Then|modules?|support\s+files?)|[\w./-]+\.[cm]?[jt]sx?)\s+(?:(?:now|also|just|then)\s+)*(?!(?:is|are|was|were|has|have|had|can|cannot|could|will|would|should|must|may|might|stays?|waits?|remains?|needs?|fails?|does|do|did|still|only|depends?)\b|\w+n['’]t\b)\w+)`;
+const UNMET = String.raw`(?!(?:[^.!?\n]|[.!?](?=\S))*?\bso\s+${DID}\b)`;
+const MET_BY = String.raw`(?<!(?:^|[.!?,:;]\s|\n|\b(?:and|so)\s)[\s*_>-]*${DID}\b[^.!?\n]*\b(?:because|since|as)\s+)`;
+const NEED = new RegExp(String.raw`(?:${NEEDS})\s+(?:${YOURS}|you\s+to\s+(?:decide|choose|pick|confirm|say|${ALLOW}))(?!\w)`
+  + String.raw`|${MET_BY}(?:${NEEDS})\s+(?:(?:a|an|some)\s+(?:decision|answer|go-ahead|approval|guidance)\s+(?:on|about|from|before)\b|${ITS_ACCESS}|to\s+know\s+(?:how|whether|which|what|if)\b)${UNMET}`, "i");
+// The agent's own read of the run's results, as a subject: "the read of the output file", "reading the report".
+const ITS_READ = String.raw`(?:reads?\s+of|access\s+to|(?:reading|opening|seeing|viewing|accessing))\s+(?:[\w'’./-]+\s+){0,4}?(?:results?|output|report|logs?|[\w./-]*\.ndjson)(?:\s+files?)?`;
 // The agent is stopped until the owner answers: "I won't go on without your go-ahead", "Waiting for your approval", "I'm
 // stopped until you approve". A wait needs the agent as its subject, or none, so "the page is waiting for your answer"
 // asks nothing.
 const WAIT = String.raw`(?:wait(?:ing)?\s+(?:for|on)|awaiting|pending)\s+${YOURS}`;
-const STOPPED = new RegExp(String.raw`\bwithout\s+${YOURS}\b`
+// So does a stop "without your approval": the agent, its command or its read, or no subject at all, as "Can't go on without
+// your approval". The words between may not start a clause about something else, as in "that can't merge without …".
+const NOT_WITHOUT = String.raw`(?:can['’]t|cannot|can\s+not|couldn['’]t|could\s+not|won['’]t|will\s+not|wouldn['’]t|would\s+not|shouldn['’]t|should\s+not|don['’]t|do\s+not|(?:(?:['’](?:m|re)|am|are)\s+)?(?:not|unable|stuck|stopped|blocked|paused)|(?:['’]d|would)\s+rather\s+not)`;
+const SAME_CLAUSE = String.raw`(?:(?!\b(?:why|how|whether|which|where|who|because|since|so|but|if|when|,\s+and\s+(?:the|an?|no|it)|that\s+(?:the|an?|no|it|they|can|cannot|could|is|are|was|will|won|never|stays?|needs?|waits?|\w+n['’]t))\b)[^.!?\n])*?`;
+const STOPPED = new RegExp(String.raw`(?:\b(?:I|we)\s*(?:(?:still|also|just|now|really|simply)\s+)*${NOT_WITHOUT}|(?:^|[.!?]\s|\n)[\s*_>-]*(?:(?:and|so|but|now|still)\s+)*${NOT_WITHOUT}`
+  + String.raw`|\b(?:Red|nothing(?:\s+(?:more|else))?|(?:my|the|that|this)\s+(?:[\w'’-]+\s+)?(?:read|command|tool\s+call)|${ITS_READ})\s+(?:can(?:['’]t|not)?|won['’]t|is|was)|\bno\s+way\s+(?:on|forward))\b${SAME_CLAUSE}\bwithout\s+${YOURS}\b`
   + String.raw`|(?:^|[.!?:;,—–]\s|\n)[\s*_>-]*(?:(?:and|so|but|now|still|just|only|currently)\s+)*${WAIT}\b`
   + String.raw`|\b(?:I|we)\b[^.!?\n]*?(?:\b(?:and|so|am|are|will)|['’](?:m|re|ll))\s+(?:(?:now|still|just|only|currently)\s+)*${WAIT}\b`
   + String.raw`|(?:\b(?:I|we)(?:['’]\w+|\s+(?:am|are|will|won['’]t|can['’]t|cannot|have|do\s+not|don['’]t))\b|(?:^|[.!?]\s|\n)[\s*_>-]*(?:stopped|paused|blocked|holding|waiting)\b)[^.!?\n]*\b(?:until|till|unless|before)\s+you(?:['’]ve|\s+have)?\s+(?:approved?|answer(?:ed)?|decided?|repl(?:y|ied)|confirm(?:ed)?|say|said|choose|chosen|agreed?)\b`, "i");
@@ -80,7 +108,6 @@ const STOPPED = new RegExp(String.raw`\bwithout\s+${YOURS}\b`
 // What needs the owner is the agent's own read: "the read of the output file needs your approval", "allow the read of the
 // output file". A product's order may need an approval too, so the read, or the agent's command, is named,
 // and an approval that isn't called "your" counts only for "the read of …" or "my …".
-const ITS_READ = String.raw`(?:reads?\s+of|access\s+to|(?:reading|opening|seeing|viewing|accessing))\s+(?:[\w'’./-]+\s+){0,4}?(?:results?|output|report|logs?|[\w./-]*\.ndjson)(?:\s+files?)?`;
 const UNBLOCK = new RegExp(String.raw`\b(?:${ITS_READ}|(?:my|the|that|this)\s+(?:[\w'’-]+\s+)?(?:read|command|tool\s+call))\s+(?:(?:still|also|now|first)\s+)*(?:needs?|requires?)\s+(?:${YOURS}|(?<=\b(?:reads?\s+of|my)\s[^.!?\n]*)(?:an?\s+)?(?:approval|permission)|to\s+be\s+(?:allowed|approved|permitted|granted|unblocked))\b`
   + String.raw`|\b${YOURS}\s+is\s+(?:still\s+)?(?:needed|required)\s+(?:to\s+(?:read|open|see|view|access)|(?:for|before)\s+(?:me|my|I|${ITS_READ}))\b`
   + String.raw`|(?:^|[.!?:;,—–]\s|\n)[\s*_>\d.)-]*(?:(?:and|so|then|or|but|just)\s+)*(?:allow|approve|grant|permit|authori[sz]e|unblock)\s+(?:me\b|us\b|my\s+read|(?:the\s+)?${ITS_READ})`, "i");
@@ -88,7 +115,7 @@ const UNBLOCK = new RegExp(String.raw`\b(?:${ITS_READ}|(?:my|the|that|this)\s+(?
 /** Whether a message asks something, on any line of it, outside code and quoted text: a `?` that ends a sentence, or a plain request such as "let me know how" "I need your decision" or "please allow the read", or a stop until the owner answers. */
 export const asks = (text: string): boolean => {
   const said = prose(text);
-  return /\?(?=[\s*_)"'»”’!]|$)/.test(said) || REQUEST.test(said) || NEED.test(said) || UNBLOCK.test(said) || STOPPED.test(said);
+  return /\?(?=[\s*_)"'»”’!]|$)/.test(said) || REQUEST.test(said) || IMPERATIVE.test(said) || NEED.test(said) || UNBLOCK.test(said) || STOPPED.test(said);
 };
 
 const CANNOT = String.raw`(?:couldn['’]t|could not|can['’]t|cannot|can not|(?:(?:was|were|am|are|is|been)\s+)?(?:still\s+)?unable to|(?:(?:wasn|weren|haven|hadn|isn|aren)['’]t|(?:was|were|am|are|have|had)? ?not)\s+(?:been\s+)?(?:able|allowed|permitted) to|(?:(?:didn|haven|hadn)['’]t|(?:did|have|had)\s+not|never)\s+managed?\s+to|failed to)`;
@@ -113,7 +140,7 @@ const RUNS_OWN_NOUN = String.raw`(?:(?:the|its|their|my|this|that|these|those|an
 const GOT_NOUN = String.raw`(?:${RUNS_OWN_NOUN}|(?:the|its|their|those|these|that|any)\s+(?:(?:actual|full|whole|final|real)\s+)?${NOUN}(?!${PRODUCT}|\s+to\b))`;
 // "I haven't seen the run's results", "I've not read them", "I have yet to see the output".
 const HAVE_NOT = String.raw`(?:(?:haven|hadn)['’]t|(?:(?:have|had)\s+)?(?:not|never))\s+${ADVERBS}(?:seen|read|opened|viewed|accessed|got(?:ten)?|received|obtained|retrieved)`;
-const NO_GET = String.raw`(?:${HAVE_NOT}|(?:have\s+)?yet\s+to\s+(?:see|read|open|view|get|receive)|${CANNOT}\s+${ADVERBS}(?:get(?:\s+(?:to|hold\s+of))?|retrieve|obtain|find|fetch|receive)|(?:didn['’]t|did\s+not)\s+${ADVERBS}(?:get|see|read|receive|obtain)|never\s+(?:got|saw|received|obtained))\s+${GOT_NOUN}`;
+const NO_GET = String.raw`(?:${HAVE_NOT}|(?:have\s+)?yet\s+to\s+(?:see|read|open|view|get|receive)|${CANNOT}\s+${ADVERBS}(?:get(?:\s+(?:to|hold\s+of))?|retrieve|obtain|find|fetch|receive)|(?:didn['’]t|did\s+not)\s+${ADVERBS}(?:get|see|read|receive|obtain)|never\s+(?:got|saw|received|obtained)|(?:(?:was|were)n['’]t|(?:was|were)\s+(?:not|never))\s+${ADVERBS}(?:shown|given|sent))\s+${GOT_NOUN}`;
 // The agent is the subject: "I" or "we", also as in "I ran them but couldn't read …", or left out at a sentence's start.
 const AGENT_COULD_NOT = new RegExp(String.raw`(?:\b(?:I|we)(?:['’](?:m|ve|re|d))?\s+(?:[^.!?\n]*?\b(?:but|and|so|yet)\s+)?|(?:^|[.!?]\s|\n)[\s*_>-]*)${ADVERBS}(?:${NO_READ}|${NO_GET})`, "gi");
 // In the passive no agent is named, so the noun must be the run's: "the run's results", "the output of the run", or a bare
@@ -125,13 +152,21 @@ const RUNS_RESULTS_UNREAD = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}\s+${ADVE
 // be the product's own, so the noun must be named as the run's.
 const NOT_AVAILABLE = String.raw`(?:(?:(?:is|are|was|were)\s+(?:not|never)|(?:is|are|was|were)n['’]t)\s+${ADVERBS}(?:made\s+)?available|(?:is|are|was|were)\s+${ADVERBS}unavailable)`;
 const RUNS_RESULTS_MISSING = new RegExp(String.raw`${CLAUSE}(?:${GOT_NOUN}\s+${ADVERBS}${NOT_AVAILABLE}\s+to\s+(?:me|us)|${RUNS_OWN_NOUN}\s+${ADVERBS}(?:${NOT_AVAILABLE}|${CANNOT}\s+${ADVERBS}be\s+(?:retrieved|obtained|fetched|found)))\b`, "gi");
+// "The run's output was not shown to me", "the run's output was empty", "the run printed no output". Without "to me", the
+// noun must be named as the run's here too.
+const NOT_SHOWN = String.raw`(?:(?:(?:is|are|was|were)\s+(?:not|never)|(?:is|are|was|were)n['’]t)\s+${ADVERBS}(?:shown|given|returned|displayed|printed|passed|sent|provided|visible)|never\s+(?:came\s+back|reached))`;
+const RUNS_RESULTS_EMPTY = new RegExp(String.raw`${CLAUSE}(?:(?:${GOT_NOUN}|${RUNS_NOUN}(?!${PRODUCT}))\s+${ADVERBS}(?:${NOT_SHOWN}\s+(?:back\s+)?to|never\s+reached)\s+(?:me|us)|${RUNS_OWN_NOUN}\s+${ADVERBS}(?:${NOT_SHOWN}|(?:is|are|was|were|came\s+(?:back|out))\s+(?:(?:completely|entirely|all)\s+)?${ADVERBS}(?:empty|blank|missing|lost))`
+  + String.raw`|(?:the|my)\s+(?:[\w'’-]+\s+)?run\s+(?:returned|printed|gave|showed|produced|wrote)\s+(?:(?:me|us)\s+)?no\s+(?:results|output|report)(?=\s*(?:[.,;:!)—–]|$|\n)|\s+(?:so|and|at\s+all)\b)|(?:I|we)\s+(?:got|saw|received)\s+no\s+(?:results|output|report)(?=\s*(?:[.,;:!)—–]|$|\n)|\s+(?:so|and|at\s+all|from\s+(?:the|my)\s+(?:\w+\s+)?run)\b))(?!\w)`, "gi");
 // "The output file is outside the workspace, so it could not be read."
 const RESULTS_THEN_IT = new RegExp(String.raw`${CLAUSE}${RUNS_NOUN}(?!${PRODUCT})\s+(?:[^.!?\n]|[.!?](?=\S))*?\b(?:it|they)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}be\s+(?:read|seen|opened|accessed|viewed|loaded)\b`, "gi");
 // "My attempts to read the output file kept failing", and "I couldn't verify the results".
 const MY_READ_FAILED = new RegExp(String.raw`\b(?:my|our)\s+(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|(?:attempts?|tries)\s+(?:to\s+(?:read|see|open|access|view|load)|at\s+reading))\s+${RUNS_NOUN}\s+(?:all\s+|both\s+|each\s+)?(?:kept\s+(?:on\s+)?failing|(?:have\s+|has\s+)?failed)\b`, "gi");
 const UNVERIFIED = new RegExp(String.raw`\b(?:I|we)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:confirm|verify|check|vouch\s+for|be\s+(?:sure|certain)\s+(?:of|about))\s+${RUNS_NOUN}(?!${PRODUCT})`, "gi");
+// The command that would have read them: "the command to read the output file was blocked", or failed.
+const READ_COMMAND = String.raw`(?:commands?|(?:tool\s+)?calls?)\s+(?:(?:that\s+)?I\s+(?:used|ran|tried|wrote|needed)\s+)?(?:to\s+(?:read|see|open|access|view|load|print|show)|for\s+${READING}|(?:that|which)\s+(?:reads?|opens?|shows?|prints?|would\s+(?:read|open|show|print)))`;
 // "The read of the output file was refused", "access to the run's results is blocked".
-const READ_REFUSED = new RegExp(String.raw`${CLAUSE}(?:(?:the|my|a|any|each|every|that)\s+)?(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|access\s+to|${READING}(?:\s+of)?|(?:permission|attempts?|requests?)\s+to\s+(?:read|see|open|access|view|load))\s+${RUNS_NOUN}\s+(?:(?:has|have|had)\s+)?(?:was|were|is|are|been|got)\s+${ADVERBS}${REFUSED}\b`, "gi");
+const READ_REFUSED = new RegExp(String.raw`${CLAUSE}(?:(?:the|my|a|any|each|every|that)\s+)?(?:[\w'’-]+\s+){0,2}?(?:reads?\s+of|access\s+to|${READING}(?:\s+of)?|(?:permission|attempts?|requests?)\s+to\s+(?:read|see|open|access|view|load)|${READ_COMMAND})\s+${RUNS_NOUN}\s+(?:(?:has|have|had)\s+)?(?:was|were|is|are|been|got)\s+${ADVERBS}(?:not\s+(?:allowed|permitted|approved)|${REFUSED})\b`
+  + String.raw`|${CLAUSE}(?:the|my|a|any|each|every|that)\s+${READ_COMMAND}\s+${RUNS_NOUN}\s+(?:(?:has|have|had)\s+)?(?:failed|timed\s+out)\b`, "gi");
 // The noun comes first: "the run wrote its output to a file I can't read", "the results are there, but I can't read them".
 const NOUN_FIRST = new RegExp(String.raw`\b${NOUN}(?!${PRODUCT})(?:(?:[^.!?\n]|[.!?](?=\S))*?\b(?:files?|paths?|place|directory|folder|location|one|results?|output|report|logs?))?\s+(?:(?:that|which)\s+)?(?:I|we)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:read|open|access|view|load)(?=\s*(?:[.,;:!?)—–]|$|\n)|\s+(?:so|but|and|because|since|as|from|here|again|either|yet)\b)`, "gi");
 // A report or results page is the product's own.
@@ -140,7 +175,7 @@ const NOUN_THEN_THEM = new RegExp(String.raw`\b${NOUN}(?!${PRODUCT})(?:[^.!?\n]|
 // read of the output file". "Me" or "my" makes the read the agent's; without one, the subject must be the agent's own
 // surroundings, as "the Read tool was denied on the output file" or "the sandbox denied access to the run's results".
 const REFUSES = String.raw`(?:refus(?:e[sd]?|ing)|den(?:y|ies|ied|ying)|(?:block|reject|prevent|disallow)(?:s|ed|ing)?|stop(?:s|ped|ping)?|bar(?:s|red|ring)?|ke(?:eps?|pt)|forb(?:ids?|ade)|(?:wo|would|did|does|do)(?:n['’]t|\s+not)\s+(?:let|allow|permit))`;
-const A_READ = String.raw`(?:reads?\s+of|access(?:\s+to)?|${READING}(?:\s+of)?|(?:permission|attempts?|requests?|calls?)\s+to\s+(?:read|see|open|access|view|load))`;
+const A_READ = String.raw`(?:reads?\s+of|access(?:\s+to)?|${READING}(?:\s+of)?|(?:permission|attempts?|requests?|calls?|commands?)\s+to\s+(?:read|see|open|access|view|load))`;
 const RUNS_OWN = String.raw`${NOUN}(?!${PRODUCT})`;
 const SURROUNDINGS = String.raw`(?:tool|sandbox|harness|classifier|hook|permissions?|permission\s+(?:mode|check|system|rules?|settings?))`;
 const READ_BLOCKED = new RegExp(String.raw`\b${REFUSES}\s+(?:to\s+(?:let|allow|permit)\s+)?(?:(?:me|us)\s+(?:(?:to|from)\s+)?(?:read|see|open|view|load|permission\s+to\s+(?:read|open|access|view)|${A_READ})|(?:my|our)\s+(?:[\w'’-]+\s+){0,2}?${A_READ})\s+${GAP}${RUNS_OWN}`
@@ -149,7 +184,7 @@ const READ_BLOCKED = new RegExp(String.raw`\b${REFUSES}\s+(?:to\s+(?:let|allow|p
 const COUNT = String.raw`one|two|three|four|five|six|seven|eight|nine|ten|\d+`;
 // An agent that can't say how the scenarios ended hasn't read the results, however it puts what stopped it.
 const SURE = String.raw`(?:sure|certain|confident|positive)`;
-const CANT_CONFIRM = new RegExp(String.raw`\b(?:I|we)(?:(?:['’](?:m|re)|\s+(?:am|are))\s+${ADVERBS}(?:not\s+${ADVERBS}(?:(?:entirely|completely|fully|absolutely|100%)\s+)?${SURE}|unsure|uncertain)|\s+${ADVERBS}(?:(?:${CANNOT}|have\s+no\s+way\s+(?:to|of))\s+${ADVERBS}(?:confirm|tell|say|know|verify|check|see|vouch|be\s+(?:(?:entirely|completely|fully|absolutely|100%)\s+)?${SURE})(?:ing)?|(?:don['’]t|do\s+not)\s+${ADVERBS}know))\s+`
+const CANT_CONFIRM = new RegExp(String.raw`\b(?:I|we)(?:(?:['’](?:m|re)|\s+(?:am|are))\s+${ADVERBS}(?:not\s+${ADVERBS}(?:(?:entirely|completely|fully|absolutely|100%)\s+)?${SURE}|unsure|uncertain)|\s+${ADVERBS}(?:(?:${CANNOT}|have\s+no\s+way\s+(?:to|of))\s+${ADVERBS}(?:confirm|tell|say|know|verify|check|see|vouch|be\s+(?:(?:entirely|completely|fully|absolutely|100%)\s+)?${SURE})(?:ing)?|(?:don['’]t|do\s+not)\s+${ADVERBS}know|(?:have\s+no|(?:don['’]t|do\s+not)\s+${ADVERBS}have\s+(?:any\s+)?)\s*(?:evidence|proof|confirmation|idea)))\s+`
   + String.raw`(?:(?!(?:why|and|so|but|until|because|since|as|when|unless|without|in|on)\b)[\w'’-]+\s+){0,5}?(?:scenarios?|tests|they|(?:all|both|each|any|none)(?:\s+of\s+(?:them|these))?(?:\s+(?:${COUNT}))?)\s+(?:(?!(?:why|and|so|but|until|because|since|as|when)\b)[\w'’-]+\s+){0,3}?(?:fail(?:s|ed|ing)?|red|pass(?:es|ed)?|ended|went)\b`, "gi");
 // A pass it can't confirm is a true caveat, not an unread result, when it's one for Green to bring about, as "until Green
 // builds the service", or one of scenarios or tests that Red never runs, as "other items' scenarios" or "the full suite's
@@ -181,7 +216,7 @@ const withoutCaveats = (text: string): string => {
   const ownRed = saysRed(text, ALL_RED);
   return text.replace(CANT_CONFIRM, (m: string, at: number) => isCaveat(m, text.slice(0, at), text.slice(at + m.length), ownRed) ? blank(m) : m);
 };
-const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, RUNS_RESULTS_MISSING, RESULTS_THEN_IT, READ_REFUSED, MY_READ_FAILED, UNVERIFIED, NOUN_FIRST, NOUN_THEN_THEM, CANT_CONFIRM];
+const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, RUNS_RESULTS_MISSING, RUNS_RESULTS_EMPTY, RESULTS_THEN_IT, READ_REFUSED, MY_READ_FAILED, UNVERIFIED, NOUN_FIRST, NOUN_THEN_THEM, CANT_CONFIRM];
 
 // How an agent says it got round the unread result. Either it read the results another way, "so I read
 // reports/cucumber.ndjson instead", or says what they show, "reports/cucumber.ndjson shows all three red", or it ran them

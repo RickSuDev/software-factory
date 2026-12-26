@@ -1,9 +1,7 @@
 // GitHub as a RepoHost. The control plane runs it on the App's installation token; a cell gets only the PR methods
 // it needs, on the short-lived token from /github-token (Run contract 6).
-import { TimedOctokit } from "./timed.ts";
-import { cellOctokit, type CellPacing } from "./cell-pacing.ts";
-export type { CellPacing } from "./cell-pacing.ts";
-import { rateLimited } from "./rate-limit.ts";
+export type { CellPacing } from "./rate-limit.ts";
+import { cellClient, rateLimited, type CellPacing } from "./rate-limit.ts";
 import { githubFailed } from "./errors.ts";
 import { matchesPath } from "../../core/glob.ts";
 import { failingTests } from "../../core/failing-tests.ts";
@@ -55,6 +53,29 @@ export function firstParentLine(commits: CompareCommit[], sha: string): string[]
   return line.reverse();
 }
 
+/** #1052: a compared commit with what branchCommitLine reads of it. */
+type ComparedCommit = CompareCommit & { commit?: { message?: string; committer?: { date?: string } | null } };
+
+/**
+ * #1052: the branch's first-parent line among the commits a compare of the base with the branch lists, oldest first,
+ * each with its subject, its committer time, and whether it merged the base: a merge whose other parent isn't listed,
+ * so the base holds it. ponytail: a compare cut to its newest pages can't list an old parent, so a merge of an old
+ * branch commit would read as a base merge; the Retro only reads it.
+ */
+export function branchCommitLine(commits: ComparedCommit[]): { sha: string; subject: string; at: Date; mergedBase: boolean }[] {
+  const listed = new Set(commits.map((c) => c.sha));
+  const bySha = new Map(commits.map((c) => [c.sha, c]));
+  return firstParentLine(commits, "").map((sha) => {
+    const c = bySha.get(sha)!;
+    return {
+      sha,
+      subject: (c.commit?.message ?? "").split("\n")[0],
+      at: new Date(c.commit?.committer?.date ?? 0),
+      mergedBase: (c.parents ?? []).slice(1).some((p) => !listed.has(p.sha)),
+    };
+  });
+}
+
 /**
  * The new-side line ranges of one file's unified-diff patch, one per hunk, context lines included, since GitHub places
  * a line comment on any line a hunk shows (PBI 266). A hunk that only deletes shows no new-side line.
@@ -68,6 +89,9 @@ export function hunkRanges(path: string, patch: string): DiffRange[] {
   }
   return out;
 }
+
+/** GitHub lists at most this many of a PR's commits. */
+const PR_COMMITS = 250;
 
 /** GitHub's compare lists at most this many files, so a diff that reaches it may be cut short. */
 const COMPARE_FILES = 300;
@@ -200,6 +224,7 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
       return {
         merged: Boolean(pr.merged), mergeSha: pr.merged ? pr.merge_commit_sha : null, open: pr.state === "open",
         mergeable: pr.mergeable ?? null, headSha: pr.head?.sha ?? null, lastChangesRequestedAt: cause?.submittedAt ?? null, lastChangesRequested: cause,
+        body: typeof pr.body === "string" ? pr.body : null,
       };
     },
 
@@ -666,6 +691,41 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
       }
     },
 
+    async branchCommits(repo, branch, prNumber) {
+      const gh = await client();
+      const r = split(repo);
+      // GitHub deletes a merged PR's branch, but its PR still lists every commit it held, base merges included, up to 250.
+      if (prNumber !== null) {
+        try {
+          const commits: ComparedCommit[] = [];
+          for (let page = 1; ; page++) {
+            const data = (await gh.request("GET /repos/{owner}/{repo}/pulls/{pull_number}/commits", { ...r, pull_number: prNumber, per_page: 100, page })).data as ComparedCommit[];
+            commits.push(...data);
+            if (data.length < 100 || commits.length >= PR_COMMITS) break;
+          }
+          return branchCommitLine(commits);
+        } catch (e) {
+          if (!notFound(e)) throw e; // a PR GitHub no longer knows: the branch may still be there
+        }
+      }
+      try {
+        const base = (await gh.request("GET /repos/{owner}/{repo}", r)).data.default_branch;
+        const compare = async (page?: number) =>
+          (await gh.request("GET /repos/{owner}/{repo}/compare/{basehead}", { ...r, basehead: `${base}...${branch}`, ...(page ? { per_page: COMPARE_PAGE, page } : {}) })).data;
+        const first = await compare();
+        let commits: ComparedCommit[] = first.commits ?? [];
+        if ((first.total_commits ?? 0) > commits.length) {
+          // As commitsAfter does: the last two pages hold the newest commits, which the Retro's last attempts read.
+          const last = Math.ceil(first.total_commits / COMPARE_PAGE);
+          commits = (await Promise.all([last - 1, last].filter((p) => p >= 1).map(compare))).flatMap((d) => d.commits ?? []);
+        }
+        return branchCommitLine(commits);
+      } catch (e) {
+        if (notFound(e)) return null; // the branch is gone and no PR lists its commits
+        throw e;
+      }
+    },
+
     async closePr(repo, prNumber, comment) {
       const gh = await client();
       const r = split(repo);
@@ -878,10 +938,6 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
  * #1166: with `pacing`, every request keeps to the factory's rate-limit holds, learnt and reported through the cell API.
  */
 export function cellRepoHost(getToken: () => Promise<string>, pacing?: CellPacing): PrMethods {
-  if (pacing) {
-    // The token comes after the pacing wait, inside the request hook: the cell API refuses it while a hold stands.
-    const Kit = cellOctokit(pacing);
-    return prMethods(async () => new Kit({ cellToken: getToken } as never) as unknown as GitHubClient);
-  }
-  return prMethods(async () => new TimedOctokit({ auth: await getToken() }) as unknown as GitHubClient);
+  const client = cellClient(getToken, pacing);
+  return prMethods(async () => (await client()) as unknown as GitHubClient);
 }

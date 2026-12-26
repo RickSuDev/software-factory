@@ -7,18 +7,19 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
-import { botKey, loginKey, RerunRefused, withoutFactoryThreads, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
+import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
+import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
-import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
+import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
 import { loanOf } from "../store/loans.ts";
 import { saveHold } from "../store/rate-holds.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
@@ -113,6 +114,28 @@ export function retryCarryOf(v: unknown): { tried: number; findings: string[] } 
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
   return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map((f) => Array.from(f).slice(0, 4000).join("")) };
+}
+
+/**
+ * #1292: the most characters one briefed finding keeps, CI_LOGS_CHARS in `src/cell/engine.ts`: the size a CI failure's
+ * log finding is built to stay under, so the stall check hands Green's retry that finding whole.
+ */
+export const BRIEFED_FINDING_CHARS = 40_000;
+
+/**
+ * #1292: a `started` report's `briefedFindings`, the findings the attempt's brief holds, at most 50, so the stall check
+ * can hand them to the attempt's retry. Each is kept whole: a CI failure's log finding ends in its log's last lines,
+ * which name the error, inside fenced blocks, and a cut copy would lose that tail and leave a fence open, so the rest of
+ * the retry's brief would read as CI output (PBI 232). A finding longer than BRIEFED_FINDING_CHARS is left out rather
+ * than cut. Each NUL or unpaired surrogate is replaced by U+FFFD. Null on any other report, or when the brief holds none.
+ */
+export function briefedFindingsOf(status: string, v: unknown): string[] | null {
+  if (v === undefined || status !== "started") return null;
+  if (!Array.isArray(v) || !v.every((f) => typeof f === "string")) throw new BadRequest("briefedFindings must be a list of strings");
+  // Postgres refuses NUL and unpaired surrogates in jsonb, as half an emoji left where a CI log was cut, so each becomes
+  // U+FFFD before the finding is measured: one such finding never fails the whole `started` report with a 500.
+  const kept = (v as string[]).map((f) => withoutNul(f.toWellFormed())).filter((f) => Array.from(f).length <= BRIEFED_FINDING_CHARS).slice(0, 50);
+  return kept.length ? kept : null;
 }
 
 /**
@@ -260,19 +283,19 @@ async function pinnedCiCapMinutes(deps: CellApiDeps, run: { config_sha: string |
   }
 }
 
-function carriedPrOf(v: unknown): CarriedPr {
-  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown } | null;
+function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
+  const p = v as { summary?: unknown; tier?: unknown; reasons?: unknown; selfReviewRounds?: unknown; scenarios?: unknown; byPerson?: unknown } | null;
   const str = (s: unknown): s is string => typeof s === "string";
   if (!p || !str(p.summary) || !(p.tier === "Low" || p.tier === "Medium" || p.tier === "High")
     || !Array.isArray(p.reasons) || !p.reasons.every(str)
     || !Number.isInteger(p.selfReviewRounds) || (p.selfReviewRounds as number) < 0
     || !Array.isArray(p.scenarios) || !p.scenarios.every((s) => Array.isArray(s) && s.length === 3 && str(s[0]) && (s[1] === null || str(s[1])) && str(s[2]))) {
-    throw new BadRequest("ciPending.pr must be { summary, tier, reasons, selfReviewRounds, scenarios }");
+    throw new BadRequest(`${field} must be { summary, tier, reasons, selfReviewRounds, scenarios }`);
   }
   const scenarios = (p.scenarios as [string, string | null, string][]).slice(0, 500)
     .map(([n, red, green]): [string, string | null, string] => [cut(n)!, cut(red), cut(green)!]);
   return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
-    selfReviewRounds: p.selfReviewRounds as number, scenarios };
+    selfReviewRounds: p.selfReviewRounds as number, scenarios, ...(p.byPerson === true ? { byPerson: true } : {}) };
 }
 
 /**
@@ -812,13 +835,24 @@ const routes: Record<string, Route> = {
     // PBI 315: each head CI failed on in the run's earlier claims, oldest first, so the next claim neither reads CI on
     // it again nor charges an attempt for it. Any stage's row counts: open-pr, address and pr-review report the failure
     // they found on their failed attempt, which a claim ending before Green starts would otherwise lose.
-    const failed = await c.query<{ ci_failure: CiFailure }>(
-      `select ci_failure from stage_run where run_id = $1 and ci_failure is not null
+    // #1292: a head a green row names, since Green's `started` report names the failure it was sent to fix, is marked
+    // `green`, so the question counts only the failures Green tried. One the owner answered a question after, since its
+    // failure was first recorded, is marked `answeredSince`, so a claim at green runs on the answer instead.
+    const failed = await c.query<{ ci_failure: CiFailure; stage_id: string; at: Date }>(
+      `select ci_failure, stage_id, coalesce(ended_at, started_at) as at from stage_run where run_id = $1 and ci_failure is not null
        order by started_at, attempt`,
       [run.run_id],
     );
-    const failedCiHeads: CiFailure[] = [];
-    for (const r of failed.rows) if (!failedCiHeads.some((f) => f.sha === r.ci_failure.sha)) failedCiHeads.push(r.ci_failure);
+    const answers = decided.rows.filter((r) => r.decision === "answer" && r.answered_at).map((r) => r.answered_at!.getTime());
+    const failedCiHeads: (CiFailure & { green?: true; answeredSince?: true })[] = [];
+    for (const r of failed.rows) {
+      let f = failedCiHeads.find((g) => g.sha === r.ci_failure.sha);
+      if (!f) {
+        f = { ...r.ci_failure, ...(answers.some((t) => t > r.at.getTime()) ? { answeredSince: true as const } : {}) };
+        failedCiHeads.push(f);
+      }
+      if (r.stage_id === "green") f.green = true;
+    }
     // PBI 680: each gate run a passed attempt reported, oldest first, so a self-review claim after a hand-back can tell
     // its reviewer where the full suite passed at the commit under review.
     const gateRuns = (await c.query<{ gate_run: GateRun }>(
@@ -834,6 +868,12 @@ const routes: Record<string, Route> = {
        order by started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.body_findings ?? [];
+    // #1202: what the factory last wrote the PR's description from: the newest attempt that wrote it, whatever its end.
+    const prWrittenFrom = (await c.query<{ pr_written_from: CarriedPr }>(
+      `select pr_written_from from stage_run where run_id = $1 and pr_written_from is not null
+       order by coalesce(ended_at, started_at) desc, started_at desc, attempt desc limit 1`,
+      [run.run_id],
+    )).rows[0]?.pr_written_from ?? null;
     // PBI 140: when the next stage's last attempt was stopped, by a cell wrapping up for a restart or by the launcher,
     // the cell resumes it from the work in progress on the branch instead of starting the stage over. The factory also
     // closes as stopped, with a message starting LEASE_RAN_OUT, an attempt whose cell died (PBI 239, PBI 719). No stop
@@ -845,7 +885,7 @@ const routes: Record<string, Route> = {
     // A later claim's lease_expired says nothing about this attempt: that cell may have opened no attempt at this stage.
     // event.at and stage_run.started_at both come from the database's clock, so they compare.
     // PBI 574: an attempt a withdrawal stopped, with ITEM_WITHDRAWN, is started fresh for the same reason: its cell was
-    // fenced mid-attempt, not stopped at a boundary.
+    // fenced mid-attempt, not stopped at a boundary. PBI 583: so is one stopped with ITEM_TAKEN_OFF_BOARD.
     // PBI 423: an attempt a later push superseded, cancelling CI on its commit, was stopped with nothing left in
     // progress: the commit it waited on is pushed and the branch moved on. The next claim starts the stage afresh.
     // PBI 358: an attempt an unlock stopped worked against the scenarios the unlock threw away. Specify rewrote them and
@@ -855,6 +895,7 @@ const routes: Record<string, Route> = {
     // stage began waiting on it, so the pending-CI cap runs from then.
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
+    // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
     const lastAt = (stageId: string | null) => c.query<{ attempt: number; status: string; message: string | null; restarted: boolean; superseded: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; pr: CarriedPr | null; rerun: CarriedRerun | null } | null; answered_at: Date | null }>(
       `select s.attempt, s.status, s.message, s.retry_carry, s.answered_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun') from event e
@@ -874,7 +915,7 @@ const routes: Record<string, Route> = {
       [run.run_id, stageId, run.item_id],
     );
     const resumable = (x: { status: string; superseded: boolean; unpushed: boolean; message: string | null; restarted: boolean; ci_wait: unknown } | undefined) =>
-      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && (!saysLeaseRanOut(x.message) || x.restarted);
+      x?.status === "stopped" && !x.superseded && !x.unpushed && !x.ci_wait && x.message !== UNLOCK_STOPPED && x.message !== ITEM_WITHDRAWN && x.message !== ITEM_TAKEN_OFF_BOARD && !x.message?.startsWith(PUSH_WAIT_STOPPED) && (!saysLeaseRanOut(x.message) || x.restarted);
     const l = (await lastAt(run.next_stage)).rows[0];
     // #1102: every attempt of the run that started, for the answer a brief gets and the answer a CI wait names.
     const runAttempts: RunAttempt[] = (await c.query<{ stage_id: string; attempt: number; status: string; answered_at: Date | null; ci_pending: boolean; ci_pending_sha: string | null }>(
@@ -994,6 +1035,7 @@ const routes: Record<string, Route> = {
       failedCiHeads,
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
+      ...(prWrittenFrom ? { prWrittenFrom } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
@@ -1190,6 +1232,8 @@ const routes: Record<string, Route> = {
       : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
         ? JSON.stringify(body.bodyFindings)
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
+    // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
+    const prWrittenFrom = body.prWrittenFrom === undefined || status === "started" ? null : JSON.stringify(carriedPrOf(body.prWrittenFrom, "prWrittenFrom"));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
     const model = text(body.model);
     if (model === null || model.trim() === "") throw new BadRequest("model must name the attempt's model");
@@ -1198,6 +1242,8 @@ const routes: Record<string, Route> = {
     if (body.finished !== undefined && typeof body.finished !== "boolean") throw new BadRequest("finished must be true or false");
     const finished = body.finished === undefined ? null : body.finished;
     const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
+    // #1292: read before anything is written, so a malformed list changes nothing.
+    const briefed = briefedFindingsOf(status, body.briefedFindings);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
       text(body.transcriptRef), text(body.reportRef), status === "started" ? null : now, cut(text(body.message)), restates, ciFailure, retryCarry,
       body.effort, gateRun,
@@ -1207,20 +1253,21 @@ const routes: Record<string, Route> = {
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
-      bodyFindings, finished, deniedTools];
+      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
-         answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools)
+         answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
+         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb)`,
         values,
       );
     }

@@ -35,6 +35,7 @@
 // PBI 917: a retro PBI or comment about the item's feature files or code quotes the part of the item's merged diff the
 // problem names, so a reader can see it on `main`. The diff is read once per Retro, through `mergedDiff`, and a process
 // problem quotes none of it.
+import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
 import type pg from "pg";
@@ -638,14 +639,14 @@ async function fileImprovement(
   const covered = others.filter((i) => covering.has(i.number)).sort((a, b) => b.number - a.number);
   const open = covered.find((i) => i.open);
   if (open) {
-    await d.tracker.comment(repo, open.number, retroComment({ imp, source, marker, diff }));
+    await d.tracker.comment(repo, open.number, removeCredentials(retroComment({ imp, source, marker, diff })));
     return { repo, action: "commented", number: open.number };
   }
   // PBI 1028: the owner closed the newest covering retro issue as not planned, so it gets the comment, stays closed, and
   // nothing is filed. A higher number is a later issue. Closed as completed, or with no recorded reason, files as before.
   const newestClosed = covered.find((i) => !i.open && i.labels.includes(RETRO_LABEL));
   if (newestClosed?.closedAs === "not_planned") {
-    await d.tracker.comment(repo, newestClosed.number, retroComment({ imp, source, marker, diff }));
+    await d.tracker.comment(repo, newestClosed.number, removeCredentials(retroComment({ imp, source, marker, diff })));
     // This line holds the Retro's title and the issue's number, so no PR names it as live evidence: the worker never
     // prints it word for word ahead of time. RETRO_NOT_PLANNED_LINE, printed as main() starts, is the one check.
     console.log(`The Retro on ${JSON.stringify(source.title)} commented on ${repo}#${newestClosed.number}, closed as not planned, and filed nothing.`);
@@ -666,7 +667,8 @@ async function fileImprovement(
   if (holdsPlaceholder(written)) throw new Error(`the writer's PBI holds a "${PLACEHOLDER}" placeholder`);
   if (!(await d.tracker.label(repo, RETRO_LABEL))) await d.tracker.createLabel(repo, { ...RETRO_LABEL_DEF });
   const number = await d.tracker.fileIssue(repo, {
-    title: written.title, body: retroPbiBody({ written, imp, source, closed, marker, diff }), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
+    // #1052: the Retro's records hold agents' commands, so a credential is taken out before a repo that may be public holds it.
+    title: removeCredentials(written.title), body: removeCredentials(retroPbiBody({ written, imp, source, closed, marker, diff })), labels: [...new Set([board?.optInLabel || d.optInLabel, RETRO_LABEL])],
   });
   if (!board) console.warn(`No backlog board maps ${repo}, so retro PBI ${repo}#${number} is on no board and the factory won't pick it up.`);
   // An add that fails leaves the improvement unhandled: the next try finds the issue by its marker and adds it then.

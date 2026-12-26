@@ -282,6 +282,19 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(d.writes.length, 3);
   });
 
+  test("a credential in an improvement is taken out of the retro PBI and the comment before they're filed (#1052)", async () => {
+    const token = `ghs_${"A1b2".repeat(9)}`;
+    await recorded([{ ...imp, text: `It ran curl -H "Authorization: Bearer ${token}"` }, { ...imp, text: `Again ${token}`, about: "process" }]);
+    const t = fake();
+    t.issues.push({ repo: "acme/factory", number: 300, title: "Other", body: "b", open: true, labels: [RETRO_LABEL], comments: [] });
+    await fileDueRetros(deps(t, [300], at, {}, `Why: ${token}`));
+    const filed = t.issues.find((i) => i.repo === "acme/shop")!;
+    const comment = t.issues.find((i) => i.number === 300)!.comments.join("\n");
+    for (const text of [filed.title, filed.body, comment]) assert.ok(!text.includes(token), text);
+    assert.match(filed.body, /\[removed\]/);
+    assert.match(comment, /\[removed\]/);
+  });
+
   test("the item page's Retro: pending while open or waiting, then both sections with the PBI each improvement went to (PBI 453)", async () => {
     const open = (await db.pool.query<{ id: string }>(
       "insert into item (source_id, external_id, title, state) values ($1, '121', 'Open', 'InProgress') returning id", [sourceId],

@@ -408,8 +408,8 @@ async function requeue(d: TickDeps, itemId: string) {
 
 /** Times out questions older than 5 days, and reminds at 2 and 4 days, once each. */
 async function chaseQuestions(d: TickDeps) {
-  const r = await d.pool.query<{ id: string; item_id: string; asked_at: Date; reminders_sent: number; source_id: string; external_id: string }>(
-    `select q.id, q.item_id, q.asked_at, q.reminders_sent, i.source_id, i.external_id from question q join item i on i.id = q.item_id
+  const r = await d.pool.query<{ id: string; item_id: string; asked_at: Date; reminders_sent: number; source_id: string; external_id: string; repo: string | null }>(
+    `select q.id, q.item_id, q.asked_at, q.reminders_sent, i.source_id, i.external_id, i.repo from question q join item i on i.id = q.item_id
      where q.answer is null and q.closed_at is null and i.state in ('SignOff', 'NeedsInput')`,
   );
   for (const q of r.rows) {
@@ -420,7 +420,8 @@ async function chaseQuestions(d: TickDeps) {
       if (due <= q.reminders_sent) return;
       const body = `Reminder: this item is still waiting for you. With no answer it's abandoned ${Math.ceil((TIMEOUT_MS - age) / DAY_MS)} days from now.`;
       // asked_at is in the key, because a re-queue resets it and the reminders start again under new keys.
-      await d.backlogFor(q.source_id).comment(q.external_id, body, `reminder:${q.id}:${q.asked_at.toISOString()}:${due}`);
+      // The item's stored repo takes the reminder straight to its issue, which an item off the board needs (PBI 583).
+      await d.backlogFor(q.source_id).comment(q.external_id, body, `reminder:${q.id}:${q.asked_at.toISOString()}:${due}`, q.repo);
       await d.pool.query("update question set reminders_sent = $2 where id = $1", [q.id, due]);
     });
   }

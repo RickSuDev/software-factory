@@ -10,13 +10,25 @@ const ago = (min: number) => new Date(NOW.getTime() - min * 60_000);
 const wait = (itemId: string, sha: string, since = ago(5), repo = "acme/shop"): CiWait => ({ itemId, repo, sha, since });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function fakeHost(status: Record<string, string>, checks: Record<string, CiCheck[]> = {}, delay = 0, fail = new Set<string>()) {
+/** Reads held open until `release`: every read waits on `wait` until then, and goes straight on after. */
+function heldOpen() {
+  let release!: () => void;
+  const open = new Promise<void>((r) => { release = r; });
+  return { wait: () => open, release: () => release() };
+}
+
+/** Lets every callback and promise already queued run, so every read that can start now has started. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+}
+
+function fakeHost(status: Record<string, string>, checks: Record<string, CiCheck[]> = {}, delay = 0, fail = new Set<string>(), hold?: () => Promise<void>) {
   const calls: string[] = [];
   return {
     calls,
     async checksOnSha(repo: string, sha: string) {
       calls.push(`checksOnSha ${repo}@${sha}`);
-      await sleep(delay);
+      await (hold ? hold() : sleep(delay));
       if (fail.has(`checksOnSha ${repo}@${sha}`)) throw new Error("boom");
       return status[`${repo}@${sha}`] as "pending";
     },
@@ -33,14 +45,18 @@ const pendingCi = [{ name: "ci", conclusion: "pending" }, { name: "lint", conclu
 
 describe("heldOnCi", () => {
   it("reads every commit at once", async () => {
+    // #1210: each read is held open until the test lets it go, so the reads in flight together are counted, not timed.
     const waits = Array.from({ length: 10 }, (_, i) => wait(String(i), `sha${i}`));
     const status = Object.fromEntries(waits.map((w) => [`acme/shop@${w.sha}`, "failure"]));
     const checks = Object.fromEntries(waits.map((w) => [`acme/shop@${w.sha}`, pendingCi]));
-    const host = fakeHost(status, checks, 100);
-    const from = Date.now();
-    const held = await heldOnCi(waits, host, NOW);
-    assert.ok(Date.now() - from < 350, `took ${Date.now() - from} ms`);
-    assert.equal(held.size, 10);
+    const gate = heldOpen();
+    const host = fakeHost(status, checks, 0, new Set(), gate.wait);
+    const held = heldOnCi(waits, host, NOW);
+    await settle();
+    const started = host.calls.filter((c) => c.startsWith("checksOnSha")).length;
+    gate.release();
+    assert.equal(started, 10, `only ${started} of the 10 commits' reads had started before any was let go`);
+    assert.equal((await held).size, 10);
   });
 
   it("reads a commit once in each repo, however many items wait on it", async () => {

@@ -1457,8 +1457,8 @@ stateDiagram-v2
     A re-run counts as still running while a check it re-ran is pending, or still shows its old failed run, by the same URL and no later finish,
     as the item's claim counts it, so the item isn't claimed again on CI GitHub hasn't updated yet (#974).
 
-    A commit with no checks yet holds the item for 10 minutes from when its stage began waiting, and so does a commit whose checks have all passed while a check the repo requires on <code>main</code>, by its branch protection or rulesets, hasn't reported on it yet, as a check run or a commit status.
-    So a fast check such as <code>lint</code> passing before <code>ci</code> has started doesn't let the item be claimed by a cell that would find CI still running (#759).
+    A commit with no checks yet holds the item for 10 minutes from when its stage began waiting, and so does a commit whose checks have all finished, passed or failed, while a check the repo requires on <code>main</code>, by its branch protection or rulesets, hasn't reported on it yet, as a check run or a commit status.
+    So a fast check such as <code>lint</code> finishing before <code>ci</code> has started doesn't let the item be claimed by a cell that would find CI still running (#759).
 
     The control plane takes a start of waiting later than its own clock as its own clock,
 

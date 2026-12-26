@@ -2106,6 +2106,23 @@ describe("cell API", dbTest, () => {
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body, { status: "none", failedChecks: [] });
   });
 
+  test("checks: a commit with no checks until its PR opens is pending for 10 minutes again from when the PR is first recorded (#701)", async () => {
+    const cell = await claimed();
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    const status = async () => (await send(cell.runId, cell.token, "GET", "/checks?sha=abc1234")).body.status;
+    const pr = async () => assert.equal((await send(cell.runId, cell.token, "POST", "/pr", { prNumber: 9 })).status, 200);
+    assert.equal(await status(), "pending");
+    clock = new Date(at.getTime() + 600_000);
+    assert.equal(await status(), "none");
+    await pr();
+    assert.equal(await status(), "pending");
+    clock = new Date(at.getTime() + 1_199_000);
+    await pr();
+    assert.equal(await status(), "pending");
+    clock = new Date(at.getTime() + 1_200_000);
+    assert.equal(await status(), "none", "recording the PR again doesn't start the 10 minutes again");
+  });
+
   test("checks: a commit already on the branch is answered without waiting (PBI 617)", async () => {
     const cell = await claimed();
     host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);

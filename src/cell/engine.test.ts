@@ -7075,6 +7075,21 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
       assert.equal(lastOpenPr(h).ciPending.since, since);
     });
 
+    // CI that runs only on `pull_request`: the commit has no checks until its PR opens, which isn't the earlier wait.
+    test("a commit with no checks until its PR opens is waited on from then, not from the earlier claim's since", async () => {
+      for (const minutes of [30, 70]) {
+        const { h, since } = resumedAfter(minutes, () => "none");
+        h.deps.ctx.prNumber = null;
+        h.deps.api.checks = async () => ({ status: h.routes().includes("/pr") ? "pending" : "none", failedChecks: [] });
+        assert.equal(await h.run(), "stopped");
+        assert.equal(sessions(h).length, 1);
+        assert.deepEqual(h.transitions(), [], "nothing is asked of the owner");
+        const { ciPending } = lastOpenPr(h);
+        assert.ok(Date.parse(ciPending.since) > Date.parse(since), "the wait counts from the earlier claim's");
+        assert.equal("sessionAgain" in ciPending, false, "the session is done, so its wait isn't marked");
+      }
+    });
+
     test("a session told CI is pending inside the cap ends the claim with the earlier claim's since", async () => {
       const { h, since } = resumedAfter(30, (n) => (n === 1 ? "success" : "pending"));
       readsCiInSession(h);

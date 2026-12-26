@@ -1139,6 +1139,9 @@ const routes: Record<string, Route> = {
   // PR review runs still counts once the item is InReview. A retried open-pr attempt records it again, keeping the clock.
   "POST pr": async (_deps, { c, run, body, now }) => {
     const prNumber = int(body.prNumber, "prNumber");
+    // #701: open-pr reads CI before its PR is open, and CI that runs only on `pull_request` starts once it is. So the
+    // time a commit with no checks reads as pending counts again from when the run's PR is first recorded.
+    if (run.pr_number === null) await c.query("update check_watch set first_asked_at = $2 where run_id = $1", [run.run_id, now]);
     await c.query("update run set pr_number = $2, pr_url = $3, reviews_seen_at = coalesce(reviews_seen_at, $4) where id = $1", [
       run.run_id, prNumber, prUrlFor(run, prNumber, body.prUrl), now,
     ]);

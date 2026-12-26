@@ -3470,15 +3470,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (e instanceof CiRunning && current && spent > 0) current.retryCarry = { tried: spent, findings };
       throw e;
     });
-  const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]) => {
-    if (d.holdClaimOnPendingCi) return;
+  // Returns true when no CI ran on the commit at all, as in a repo whose CI runs only on `pull_request`, before the PR
+  // is open. The wait an earlier claim ended on is over then: CI that starts once the PR opens is waited on from then.
+  const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]): Promise<boolean> => {
+    if (d.holdClaimOnPendingCi) return false;
     let head = await git.head();
     if (head !== pushedTip) {
       const undone = await keepLock("open-pr", `open-pr(${tag}): work before the summary`);
       if (current && undone.length) current.notes = [...(current.notes ?? []), ...undone];
       head = await push();
     }
-    if (failedHeads.has(head)) return;
+    if (failedHeads.has(head)) return false;
     const since = waited?.sha === head ? new Date(waited.since) : d.now();
     const pastCap = d.now().getTime() - since.getTime() >= ciCapMs;
     const s = await (pastCap ? readPastCap(head, since, spent, findings) : api.checks(head).catch((e: unknown) => {
@@ -3494,7 +3496,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       console.error(`reading CI on ${head} before open-pr's session failed, so the session starts:`, e);
       return null;
     });
-    if (!s || pastCap) return;
+    if (!s) return false;
+    if (pastCap) return s.status === "none";
     if (await pendingOn(head, s)) {
       // PBI 809: a resumed wait that left a clean base unmerged says so, naming the commit CI was read on.
       keptNote(head);
@@ -3506,6 +3509,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const now = await git.branchHead({ signal: fence.signal });
       if (now && now !== head) throw new Superseded(head, now);
     }
+    return s.status === "none";
   };
   // #701: the CI status tool an open-pr session gets. It reads CI on the commit once and answers at once: it never
   // waits, sleeps or polls, so each read is tried once and a failed one is the tool's error. A pending answer is kept,
@@ -3531,7 +3535,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // claim that ended on that CI checked nothing and opened no PR. Its next claim runs open-pr again, from that CI read.
     // #701: a wait open-pr ended on before its summary was done (`sessionAgain`) never takes this shortcut, even with
     // the PR open: the session, the Definition of Done check and the PR body update haven't run on the head yet.
-    const waited = takeWait("open-pr");
+    let waited = takeWait("open-pr");
     if (waited && !waited.sessionAgain && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
     // PBI 315: a head CI already failed on, in an earlier claim of the run, goes back to Green before open-pr starts,
     // so CI isn't read on it again and no attempt is charged for the failure the run already knows about.
@@ -3586,7 +3590,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       holdBody(bodyNow);
       // #701: every attempt, a first one, a retry in this claim or one carried from an earlier claim, and one that takes
       // the item back after a lease expired, reads CI before its session. CI still pending ends the claim with no session.
-      await holdIfCiPending(waited, tried - 1, last);
+      if (await holdIfCiPending(waited, tried - 1, last)) waited = null;
       toldPending = null;
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
@@ -3680,7 +3684,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     prSummary = pr.summary;
     await rejecting(api.pr({ prNumber: pr.number, prUrl: pr.url }), () => `its report of PR #${pr.number}`, { stageId: "open-pr" });
     opened = { number: pr.number, url: pr.url, summary: pr.summary, risk };
-    // #701: the wait an earlier claim ended on before its session began then, so the cap counts from that claim's `since`.
+    // #701: the wait an earlier claim ended on before its session began then, so the cap counts from that claim's `since`,
+    // unless no CI had run on the head before the PR opened.
     return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head, waited?.sha === head ? waited.since : undefined));
   };
 

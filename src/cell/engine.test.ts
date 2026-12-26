@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, mock, test } from "node:test";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
+import { BACKGROUND_STOPPED } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { parseCriteria, type Policy, type PolicyName } from "../policy/policy.ts";
 import { LeaseLost, Rejected, type CheckAnswer } from "./api-client.ts";
@@ -17,8 +18,9 @@ import { inBashPipefail } from "../core/pipefail.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { ciFindings } from "./ci-failure.ts";
 import { stallFindings } from "../scheduler/stall.ts";
-import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
+import { backgroundRunResult, isDodFinding, ClaimUnreported, toolCalls, interruptedNote, stoppedTasksNote, bddRunUnfinished, itemRun, changedFiles, CI_LOGS_CHARS, ciLogs, factoryThreadsOnPr, lastFactoryRound, LOGGED_CHECKS, NAMED_CHECKS, commandEnv, loadInputs, placeFindings, prReviewSuiteNote, readReview, reviewBody, runCell, sh, stageMeter, stopLeftovers, STOP_GRACE_MS, stoppedFinding, threadsBrief, TRANSCRIPT_UPLOAD_MS, PROGRESS_REPORT_MS, type CellContext, type CellDeps, type GateRun, type ReviewThread } from "./engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
+import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
 
@@ -224,60 +226,160 @@ describe("sh's time limit (PBI 399)", () => {
     assert.deepEqual(r, { code: 3, out: "out\nerr\n", all: "out\nerr\n", stopped: false });
   });
 
-  test("a command still running at its limit is stopped, with what it printed by then", async () => {
-    const t = Date.now();
-    const r = await sh("echo working; sleep 30", cwd, 300);
-    assert.equal(r.stopped, true);
-    assert.notEqual(r.code, 0);
-    assert.equal(r.all, "working\n");
-    assert.ok(Date.now() - t < 10_000, "sh waited for the command instead of stopping it");
+  // #1210: these tests check what sh did, not how long it took. The limit runs on node:test's fake setTimeout, which
+  // the test moves to the limit, and process.kill is watched, so a stop shows as the kill sh sent. A process a command
+  // left running is held open by the test until it has seen sh's result. A wait for something real to happen, a file a
+  // command writes or a process going, ends as soon as it happens and gives up only after 60 seconds.
+
+  /** Waits on the real clock, setInterval's, which no test here fakes, until `ok` holds, giving up after 60 seconds. */
+  async function until(ok: () => boolean, what: string): Promise<void> {
+    const end = performance.now() + 60_000;
+    while (!ok()) {
+      if (performance.now() > end) assert.fail(`${what}, after 60 seconds`);
+      await new Promise<void>((r) => {
+        const t = setInterval(() => (clearInterval(t), r()), 10);
+      });
+    }
+  }
+
+  const pidIn = (file: string) => (existsSync(file) ? Number(readFileSync(file, "utf8").trim()) || undefined : undefined);
+  const running = (pid: number) => {
+    try {
+      return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    } catch {
+      return false;
+    }
+  };
+  const killGroup = (pid: number | undefined) => {
+    try {
+      if (pid !== undefined) process.kill(-pid, "SIGKILL");
+    } catch {
+      // Gone.
+    }
+  };
+
+  /** The signals sh sent through process.kill while `fn` ran, each as [pid, signal], with setTimeout faked. */
+  async function watched(fn: (kills: () => [number, string][]) => Promise<void>): Promise<void> {
+    const kill = mock.method(process, "kill");
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await fn(() => kill.mock.calls.map((c) => [Number(c.arguments[0]), String(c.arguments[1])]));
+    } finally {
+      mock.timers.reset();
+      kill.mock.restore();
+    }
+  }
+
+  test("a command still running at its limit is stopped when the clock reaches the limit, with what it printed by then", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-limit-"));
+    const pidFile = join(dir, "pid");
+    let pid: number | undefined;
+    try {
+      await watched(async (kills) => {
+        const r = sh(`echo working; echo $$ > "${pidFile}"; sleep 30`, cwd, 300);
+        await until(() => (pid = pidIn(pidFile)) !== undefined, "the command never started");
+        mock.timers.tick(299);
+        assert.deepEqual(kills().filter(([p]) => Math.abs(p) === pid), [], "sh stopped the command before the clock reached its limit");
+        mock.timers.tick(1);
+        assert.ok(kills().some(([p, s]) => Math.abs(p) === pid && s === "SIGTERM"), "sh didn't stop the command when the clock reached its limit");
+        const res = await r;
+        assert.equal(res.stopped, true);
+        assert.notEqual(res.code, 0);
+        assert.equal(res.all, "working\n");
+      });
+    } finally {
+      killGroup(pid);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  test("the stop reaches what the command started, so a child holding its output doesn't keep it waiting", async () => {
-    const t = Date.now();
-    const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 300);
-    assert.equal(r.stopped, true);
-    assert.ok(Date.now() - t < 10_000, "sh waited for the command's children");
+  test("the stop reaches what the command started, its whole process group, so a child holding its output doesn't keep it waiting", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-group-"));
+    const pidFile = join(dir, "pid");
+    const childFile = join(dir, "child");
+    let pid: number | undefined;
+    try {
+      await watched(async (kills) => {
+        const r = sh(`sh -c 'sleep 30' & echo $! > "${childFile}"; echo $$ > "${pidFile}"; sleep 30`, cwd, 300);
+        await until(() => (pid = pidIn(pidFile)) !== undefined, "the command never started");
+        mock.timers.tick(300);
+        assert.ok(kills().some(([p, s]) => p === -pid! && s === "SIGTERM"), `sh's stop went to ${JSON.stringify(kills())}, not to the command's process group -${pid}`);
+        const res = await r;
+        assert.equal(res.stopped, true);
+        const child = pidIn(childFile)!;
+        await until(() => !running(child), "the command's child was still running after sh's stop");
+      });
+    } finally {
+      killGroup(pid);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a command ends when its shell exits, though a process it left running still holds its output (PBI 503)", async () => {
-    const t = Date.now();
-    const r = await sh("echo begun; (trap '' TERM; while :; do echo still here; sleep 0.1; done) & echo ended", cwd, 60_000);
-    assert.equal(r.code, 0);
-    assert.equal(r.stopped, false);
-    assert.match(r.all, /^begun$/m);
-    assert.match(r.all, /^ended$/m);
-    assert.ok(Date.now() - t < 10_000, "sh waited for the process the command left running");
-    stopLeftovers();
+    const dir = mkdtempSync(join(tmpdir(), "sh-left-"));
+    const leftFile = join(dir, "left");
+    try {
+      const r = await sh(`echo begun; (trap '' TERM PIPE; while :; do echo still here; sleep 0.1; done) & echo $! > "${leftFile}"; echo ended`, cwd, 60_000);
+      // The process the command left running never ends by itself: it is still running now that sh has given its result.
+      const left = pidIn(leftFile);
+      assert.ok(left !== undefined, "the command left no process running");
+      assert.equal(running(left), true, "sh gave its result only once the process the command left running had ended");
+      assert.equal(r.code, 0);
+      assert.equal(r.stopped, false);
+      assert.match(r.all, /^begun$/m);
+      assert.match(r.all, /^ended$/m);
+    } finally {
+      stopLeftovers();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-grace-"));
     const pidFile = join(dir, "pid");
-    const r = await sh(`(trap '' TERM; exec sleep 31) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
-    assert.equal(r.stopped, true);
-    const pid = Number(readFileSync(pidFile, "utf8").trim());
-    rmSync(dir, { recursive: true, force: true });
-    const alive = () => {
+    // sh can send its SIGTERM no sooner than the start, so the grace's SIGKILL can land no sooner than STOP_GRACE_MS after it.
+    const start = Date.now();
+    let pid: number | undefined;
+    try {
+      const r = await sh(`(trap '' TERM; exec sleep 600) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
+      assert.equal(r.stopped, true);
+      pid = Number(readFileSync(pidFile, "utf8").trim());
+      assert.equal(running(pid), true, "the process that ignores SIGTERM should outlive the SIGTERM");
+      // The process would sleep 600 seconds, long past the wait's 60, so it is gone in time only if sh's grace SIGKILL
+      // killed it: without that kill the wait fails. A busy machine slows the SIGKILL but can't fail this, since the
+      // wait gives up only after 60 seconds (#1210).
+      await waitUntilGone(pid, 60_000);
+      const goneAfter = Date.now() - start;
+      assert.ok(goneAfter >= STOP_GRACE_MS, `the process was gone ${goneAfter} ms after the start, before the ${STOP_GRACE_MS} ms grace had passed`);
+    } finally {
       try {
-        return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+        if (pid !== undefined) process.kill(pid, "SIGKILL");
       } catch {
-        return false;
+        // Gone.
       }
-    };
-    assert.equal(alive(), true, "the process that ignores SIGTERM should outlive the SIGTERM");
-    await new Promise((res) => setTimeout(res, 11_000));
-    assert.equal(alive(), false, "the SIGKILL after the grace never reached the command's group");
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
-  test("a command whose signal aborts is stopped, its children too, and isn't counted stopped at its limit (PBI 437)", async () => {
-    const t = Date.now();
-    const ac = new AbortController();
-    setTimeout(() => ac.abort(), 200);
-    const r = await sh("sh -c 'sleep 30' & sleep 30", cwd, 60_000, ac.signal);
-    assert.equal(r.stopped, false);
-    assert.notEqual(r.code, 0);
-    assert.ok(Date.now() - t < 10_000, "sh kept running after its signal aborted");
+  test("a command whose signal aborts is stopped as the signal aborts, its whole group, and isn't counted stopped at its limit (PBI 437)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sh-abort-"));
+    const pidFile = join(dir, "pid");
+    let pid: number | undefined;
+    try {
+      await watched(async (kills) => {
+        const ac = new AbortController();
+        const r = sh(`echo $$ > "${pidFile}"; sh -c 'sleep 30' & sleep 30`, cwd, 60_000, ac.signal);
+        await until(() => (pid = pidIn(pidFile)) !== undefined, "the command never started");
+        ac.abort();
+        assert.ok(kills().some(([p, s]) => p === -pid! && s === "SIGTERM"), `sh's stop on the abort went to ${JSON.stringify(kills())}, not to the command's process group -${pid}`);
+        const res = await r;
+        assert.equal(res.stopped, false);
+        assert.notEqual(res.code, 0);
+      });
+    } finally {
+      killGroup(pid);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -552,6 +654,80 @@ describe("stageMeter's uploads of a running stage's transcript (PBI 209)", () =>
     assert.equal(reported.length, 31, "once every tool call has answered, a call silent after that reports nothing");
     calls[0].finish("");
     await call;
+    meter.close();
+  });
+
+  test("a call that tells onWaiting reports progress when one is due on the cell's clock (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    let waiting!: () => void;
+    let finish!: () => void;
+    const agent = (a: AgentArgs) => new Promise<AgentResult>((resolve) => {
+      waiting = () => a.onWaiting?.();
+      finish = () => resolve({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    now = PROGRESS_REPORT_MS - 1;
+    waiting();
+    assert.deepEqual(reported, [], "not before PROGRESS_REPORT_MS from the attempt's opening");
+    now = PROGRESS_REPORT_MS;
+    waiting();
+    await turn();
+    assert.deepEqual(reported, ["green-1"]);
+    waiting();
+    await turn();
+    assert.equal(reported.length, 1, "not again at the same time");
+    for (let i = 2; i <= 30; i++) { now = i * PROGRESS_REPORT_MS; waiting(); await turn(); }
+    assert.equal(reported.length, 30, "every PROGRESS_REPORT_MS of the cell's clock the call waits");
+    finish();
+    await call;
+    meter.close();
+  });
+
+  test("a report a message sent holds back onWaiting's, so a waiting call reports at most once a minute (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    let waiting!: () => void;
+    let say!: (l: string) => void;
+    let finish!: () => void;
+    const agent = (a: AgentArgs) => new Promise<AgentResult>((resolve) => {
+      waiting = () => a.onWaiting?.();
+      say = (l) => a.onMessage?.(l);
+      finish = () => resolve({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("green", 1);
+    const call = meter.ask(args);
+    now = PROGRESS_REPORT_MS;
+    say("a");
+    await turn();
+    assert.equal(reported.length, 1, "the first message reports at once");
+    now = 2 * PROGRESS_REPORT_MS - 1;
+    waiting();
+    await turn();
+    assert.equal(reported.length, 1, "onWaiting doesn't report within PROGRESS_REPORT_MS of the message's report");
+    now = 2 * PROGRESS_REPORT_MS;
+    waiting();
+    await turn();
+    assert.equal(reported.length, 2);
+    say("b");
+    await turn();
+    assert.equal(reported.length, 2, "a message just after onWaiting's report doesn't report again");
+    finish();
+    await call;
+    meter.close();
+  });
+
+  test("only onWaiting is spaced by the cell's clock: a CI wait's steps are still spaced by real time (#1247)", async () => {
+    let now = 0;
+    const reported: string[] = [];
+    const agent = async () => ({ ok: true, text: "", costUsd: 0, tokensIn: 0, tokensOut: 0, model: "m", limit: null, usage: null, transcript: "" });
+    const meter = stageMeter(agent, undefined, async (s) => void reported.push(`${s.stageId}-${s.attempt}`), () => now);
+    meter.open("address", 1);
+    for (let i = 1; i <= 60; i++) { now = i * PROGRESS_REPORT_MS; await meter.working(async () => {}); await turn(); }
+    assert.ok(reported.length <= 1, `a 60-minute CI wait on the cell's clock reported ${reported.length} times`);
     meter.close();
   });
 
@@ -896,9 +1072,281 @@ describe("runCell", () => {
   test("open-pr with no PR yet doesn't ask about one", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
     await h.run();
-    assert.ok(!h.routes().includes("/repo/prState"));
+    // #1202: only the passing PR review reads the PR, for a person's edit to its summary, once open-pr has opened it.
+    const routes = h.routes();
+    assert.ok(routes.indexOf("/repo/openOrUpdatePr") >= 0);
+    assert.ok(!routes.slice(0, routes.indexOf("/repo/openOrUpdatePr")).includes("/repo/prState"));
     // Opened once, then written again with the PR review's rounds.
     assert.equal(h.prs.length, 2);
+  });
+
+  test("open-pr and the passing PR review each report what they wrote the PR's description from (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    assert.equal(await h.run(), "done");
+    const written = h.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).map((c) => [c.body.stageId, c.body.prWrittenFrom.summary, c.body.prWrittenFrom.tier]);
+    assert.deepEqual(written, [["open-pr", "## Problem\n\nItem 482 asked for it.", "Low"], ["pr-review", "## Problem\n\nItem 482 asked for it.", "Low"]]);
+  });
+
+  test("the passing PR review keeps a person's edit to the summary and writes the factory's own parts again (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null,
+      body: `${edited}\n\nRefs #481\n\n## Shadow risk tier\n\n**High**. A person's edit.` });
+    assert.equal(await h.run(), "done");
+    const last = h.prs.at(-1)!.body;
+    assert.ok(last.startsWith(`${edited}\n\nRefs #482\n`), last);
+    assert.ok(!last.includes("Refs #481") && !last.includes("**High**"), last);
+    assert.ok(last.includes("**Low**"), last);
+  });
+
+  test("open-pr writing the description of a PR that's already open keeps a person's edit to the summary (#1202)", async () => {
+    const written = "## Problem\n\nItem 482 asked for it.";
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null,
+      body: `${edited}\n\nRefs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**Low**.\n\n## Screenshots\n\n![Floor](floor.png)` });
+    assert.equal(await h.run(), "done");
+    for (const { body } of h.prs) {
+      assert.ok(body.startsWith(`${edited}\n\nRefs #482\n`), body);
+      assert.ok(body.trimEnd().endsWith("## Screenshots\n\n![Floor](floor.png)"), body);
+    }
+  });
+
+  test("a read of the PR GitHub refuses on every try leaves its description as it was, with a note (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    let reads = 0;
+    h.deps.repoHost.prState = async () => { reads++; throw Object.assign(new Error("502 Bad Gateway"), { status: 502 }); };
+    assert.equal(await h.run(), "done");
+    assert.equal(h.prs.length, 1, "only open-pr's write, before the PR was open, went out");
+    assert.ok(reads > 1, "the read is tried again");
+    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "pr-review" && c.body.status === "passed")!.body;
+    assert.match(passed.message ?? "", /couldn't read PR #7's description, so it left the description as it was.*502/);
+  });
+
+  test("a new summary PR review's addresser writes goes on the PR before the next round (#1202)", async () => {
+    let reviews = 0;
+    const said = "## Problem\n\nItem 482 asked for it. Each batch holds 50 orders.";
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a) => {
+      if (a.agent === "factory-pr-reviewer") return { text: ++reviews === 1 ? '{"finding":"Say the batch size.","path":"app.txt","line":1}\nOPEN: 1' : "APPROVED" };
+      if (a.agent === "factory-pr-addresser") {
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, `${JSON.stringify({ prSummary: said, threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+      }
+    } });
+    let onHost = "";
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: onHost });
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => { onHost = p.body; return write(p); };
+    await h.run();
+    const addresser = h.agentCalls.find((a) => a.agent === "factory-pr-addresser");
+    assert.ok(addresser?.prompt.includes("## The PR's description"), "PR review's addresser is briefed on the description");
+    assert.ok(addresser!.prompt.includes("Item 482 asked for it."), "with the summary the PR holds now");
+    assert.ok(h.prs.some((p) => p.body.startsWith(`${said}\n\nRefs #482`)), h.prs.map((p) => p.body).join("\n----\n"));
+  });
+
+  // The PR reviewer finds `finding` on its first review, and settles each thread its brief names on the next.
+  const ownReview = (prompt: string, finding: string, path: string) => {
+    const threads = [...prompt.matchAll(/"threadId": "([^"]+)"/g)].map((m) => JSON.stringify({ thread: m[1], settled: true, reason: "ok" }));
+    return { text: threads.length ? [...threads, "APPROVED"].join("\n") : `${JSON.stringify({ finding, path, line: 1 })}\nOPEN: 1` };
+  };
+  // A host whose PR description is the last one written, starting from `first`.
+  const liveHost = (h: ReturnType<typeof harness>, first: string) => {
+    const pr = { body: first };
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: pr.body });
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => { pr.body = p.body; return write(p); };
+    return pr;
+  };
+
+  test("a person's kept edit is kept on every later write, Open PR's again in a later claim included (#1202)", async () => {
+    const written = "## Problem\n\nItem 482 asked for it.";
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    const first = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    const pr = liveHost(first, `${edited}\n\nRefs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**Low**.`);
+    assert.equal(await first.run(), "done");
+    const record = first.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).at(-1)!.body.prWrittenFrom;
+    assert.deepEqual([record.summary, record.byPerson], [edited, true]);
+    const again = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: record } });
+    liveHost(again, pr.body);
+    assert.equal(await again.run(), "done");
+    assert.ok(again.prs.length >= 2);
+    for (const { body } of [...first.prs, ...again.prs]) assert.ok(body.startsWith(`${edited}\n\nRefs #482\n`), body);
+  });
+
+  test("a section a person adds after the factory's end marker, with no heading, is kept (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const shot = "![Floor](https://github.com/user-attachments/assets/floor.png)";
+    let onHost = "";
+    h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: true, lastChangesRequestedAt: null, body: onHost });
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => { onHost = `${p.body}\n\n${shot}`; return write(p); };
+    assert.equal(await h.run(), "done");
+    assert.equal(h.prs.length, 2);
+    assert.ok(h.prs[0].body.trimEnd().endsWith("<!-- factory:end -->"), h.prs[0].body);
+    assert.ok(h.prs[1].body.trimEnd().endsWith(`<!-- factory:end -->\n\n${shot}`), h.prs[1].body);
+  });
+
+  test("a summary PR review's addresser writes that renames the live evidence line passes the Definition of Done, without going back to Open PR (#1202)", async () => {
+    const line = `The PR body's "Live evidence" section names a log line that proves the change.`;
+    let writes = 0;
+    const said = "## Problem\n\nx\n\n## Live evidence\n\nThe worker prints `orders saved in batches`.";
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a, s) => {
+      const judge = a.prompt.startsWith("# Definition of Done");
+      if (a.agent === "factory-pr-reviewer") return ownReview(a.prompt, "Rename the log line.", "app.ts");
+      if (a.agent === "factory-pr-addresser") {
+        writeFileSync(join(a.cwd, "app.ts"), 'console.log("orders saved in batches");\n');
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, `${JSON.stringify({ prSummary: said, threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+        return;
+      }
+      if (s === "open-pr" && a.mode === "cell" && !a.agent && !judge) {
+        writes++;
+        return { text: "## Problem\n\nx\n\n## Live evidence\n\nThe worker prints `orders saved at once`." };
+      }
+    } });
+    commitWork(h.dir, "app.ts", 'console.log("orders saved at once");\n');
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] ${line}\n`);
+    liveHost(h, "");
+    await h.run();
+    assert.deepEqual(h.started().filter((st) => st === "open-pr"), ["open-pr"], h.started().join(" "));
+    assert.equal(writes, 1);
+    assert.ok(h.prs.at(-1)!.body.startsWith(said), h.prs.at(-1)!.body);
+  });
+
+  test("a summary turned down for a person's edit is never written over it when the addresser writes none again (#1202)", async () => {
+    let calls = 0;
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a) => {
+      if (a.agent === "factory-pr-reviewer") return ownReview(a.prompt, "Say the batch size.", "app.txt");
+      if (a.agent === "factory-pr-addresser" && ++calls === 1) {
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        writeFileSync(file, `${JSON.stringify({ prSummary: "## Problem\n\nItem 482 asked for it. Each batch holds 50.", threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+        // A person makes the change on GitHub while the addresser works.
+        pr.body = pr.body.replace("Item 482 asked for it.", "Item 482 asked for it, 50 to a batch, as support said.");
+      }
+    } });
+    const pr = liveHost(h, "");
+    await h.run();
+    assert.equal(calls, 2, "the edit is handed back to the addresser");
+    assert.ok(pr.body.includes("as support said"), pr.body);
+    assert.ok(!h.prs.some((p) => p.body.includes("Each batch holds 50.")), "the turned-down summary is never written");
+  });
+
+  test("a PR review claim with no record of the description checks a new summary against the one its CI wait carried (#1202)", async () => {
+    const written = "## Problem\n\nItem 482 asked for it.";
+    const edited = "## Problem\n\nItem 482 asked for it, as support said.";
+    const h = harness({ nextStage: "pr-review", script: (a) => {
+      if (a.agent === "factory-pr-reviewer") return ownReview(a.prompt, "Say the batch size.", "app.txt");
+      if (a.agent === "factory-pr-addresser") {
+        const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+        const id = /"threadId": "([^"]+)"/.exec(a.prompt)![1]!;
+        const summary = a.prompt.includes("as support said") ? `${edited} Each batch holds 50.` : `${written} Each batch holds 50.`;
+        writeFileSync(file, `${JSON.stringify({ prSummary: summary, threadIds: [id] })}\n${JSON.stringify({ threadId: id, fixed: true })}\n`);
+      }
+    } });
+    h.deps.ctx.ciWait = { stageId: "pr-review", sha: git(h.origin, "rev-parse", BRANCH), since: new Date().toISOString(),
+      pr: { summary: written, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } };
+    const pr = liveHost(h, `${edited}\n\nRefs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**Low**.`);
+    await h.run();
+    assert.ok(!h.prs.some((p) => p.body.startsWith(`${written} Each`)), h.prs.map((p) => p.body).join("\n----\n"));
+    assert.ok(pr.body.startsWith(`${edited} Each batch holds 50.`), pr.body);
+  });
+
+  test("a summary handed back for its log line goes on the PR once the addresser commits the line (#1202)", async () => {
+    const say = (line: string) => `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${line}\`.`;
+    const wanted = say("orders saved in batches");
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: say("orders saved at once"), tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say it saves in batches, in the log line and the description." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      // The first call forgets the code. The second commits it and gives the same summary again.
+      if (++calls === 2) {
+        writeFileSync(join(a.cwd, "app.ts"), 'console.log("orders saved in batches");\n');
+        git(a.cwd, "commit", "-qam", "rename the log line");
+      }
+      appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
+        `${JSON.stringify({ prSummary: wanted, threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+    } });
+    commitWork(h.dir, "app.ts", 'console.log("orders saved at once");\n');
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line that proves the change.\n`);
+    const pr = liveHost(h, `${say("orders saved at once")}\n\nRefs #482\n\nReviewed against x.`);
+    assert.equal(await h.run(), "done");
+    assert.equal(calls, 2);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread").map((c) => c.body.threadId), ["t1"]);
+    assert.ok(pr.body.startsWith(wanted), pr.body);
+  });
+
+  test("a person's edit is kept when the summary also failed its live evidence check (#1202)", async () => {
+    const say = (line: string) => `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${line}\`.`;
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: say("orders saved at once"), tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say it saves in batches, in the log line and the description." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      if (++calls === 1) {
+        // The addresser forgets the code, and a person edits the description on GitHub while it works.
+        appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
+          `${JSON.stringify({ prSummary: say("orders saved in batches"), threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+        pr.body = pr.body.replace("\n\nx\n", "\n\nx, as support said\n");
+        return;
+      }
+      // Handed back with both findings, it commits the log line and writes no new summary.
+      writeFileSync(join(a.cwd, "app.ts"), 'console.log("orders saved in batches");\n');
+      git(a.cwd, "commit", "-qam", "rename the log line");
+    } });
+    commitWork(h.dir, "app.ts", 'console.log("orders saved at once");\n');
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line that proves the change.\n`);
+    const pr = liveHost(h, `${say("orders saved at once")}\n\nRefs #482\n\nReviewed against x.`);
+    await h.run();
+    assert.equal(calls, 2);
+    assert.ok(pr.body.includes("as support said"), pr.body);
+  });
+
+  test("a summary that still fails its check after the hand-backs fails the attempt and resolves no thread, though the addresser committed code (#1202)", async () => {
+    const before = "## Problem\n\nItem 482 asked for it.";
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: before, tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say the batch size, in the code and the description." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      const file = /reply file is `([^`]+)`/.exec(a.prompt)![1]!;
+      // The first call writes a summary with no `## Problem` heading. Later calls only commit code.
+      if (++calls === 1) appendFileSync(file, `${JSON.stringify({ prSummary: "Each batch holds 50.", threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+      writeFileSync(join(a.cwd, "app.ts"), `const batch = ${calls};\n`);
+      git(a.cwd, "commit", "-qam", `batch ${calls}`);
+    } });
+    commitWork(h.dir, "app.ts", "const batch = 0;\n");
+    const pr = liveHost(h, `${before}\n\nRefs #482\n\nReviewed against x.`);
+    await h.run();
+    assert.ok(calls > 1, "the failed check is handed back");
+    assert.ok(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser")[1]!.prompt.includes("fails the cell's check"), "in the same attempt");
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/resolveThread"), []);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.ok(failed, "the attempt fails on the summary");
+    assert.ok(pr.body.startsWith(`${before}\n\nRefs #482`), pr.body);
+  });
+
+  test("a description a person wrote over whole is kept (#1202)", async () => {
+    const theirs = "## Problem\n\nMy own description, as support said.";
+    const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: "## Problem\n\nx", tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    const pr = liveHost(h, theirs);
+    assert.equal(await h.run(), "done");
+    assert.ok(pr.body.startsWith(`${theirs}\n\nRefs #482\n`), pr.body);
+  });
+
+  test("a summary a person emptied stays empty, with the factory's own parts written again (#1202)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prWrittenFrom: { summary: "## Problem\n\nx", tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [] } } });
+    const pr = liveHost(h, "Refs #482\n\nReviewed against x.\n\n## Shadow risk tier\n\n**High**.");
+    assert.equal(await h.run(), "done");
+    assert.ok(h.prs.length >= 2);
+    for (const { body } of h.prs) assert.ok(body.startsWith("Refs #482\n"), body);
+    assert.ok(pr.body.includes("**Low**") && !pr.body.includes("**High**"), pr.body);
   });
 
   test("open-pr briefs its agent with the PR body's findings an earlier claim's Open PR held while it went back to Green (#1075)", async () => {
@@ -5382,6 +5830,20 @@ describe("a test run a stage's agent starts in the background (PBI 437)", () => 
     assert.ok(next.prompt.startsWith(`${interruptedNote(1)}\n\n${stoppedTasksNote(["tail -f test.log", "while true; do sleep 10; done"])}\n\n`), next.prompt);
     assert.equal(next.resume, "s-green");
     assert.match(next.prompt, /`npm test`.*exited 0/s);
+  });
+
+  test("a call whose agent's process the cell ended past a background command it stopped resumes the session naming it, and the stage goes on (#1247)", async () => {
+    let first = true;
+    const h = harness({ nextStage: "green", signedOff: true, script: async (a, stage) => {
+      if (stage !== "green" || a.agent || a.mode !== "cell" || !a.prompt.includes("# Green") || !first) return;
+      first = false;
+      return { ok: true, text: "I'll wait for the build.", sessionId: "s-green", backgroundStopped: ["tail -f build.log"] };
+    } });
+    await h.run();
+    const green = h.agentCalls.filter((a) => a.stage === "green" && a.mode === "cell" && !a.agent && !a.prompt.startsWith("# Definition of Done"));
+    const next = green[green.findIndex((a) => a.prompt.includes("# Green")) + 1]!;
+    assert.equal(next.prompt, BACKGROUND_STOPPED(["tail -f build.log"]));
+    assert.equal(next.resume, "s-green");
   });
 
   test("stoppedTasksNote says the cell stopped each command, in one paragraph (#1173)", () => {

@@ -8462,7 +8462,13 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and one that doesn't merges the base again and asks afresh.
   A GitHub rate limit on that push pushes nothing more,
   and the run stays at the stage the merge came before.
-  Then it ends the `merge` attempt failed,
+  When the claim is at address or PR review,
+  the request is held and nothing is pushed until the merge, its locked files restored,
+  passes the Definition of Done lines that name no CI check,
+  which run after `commands.setup` (#1074).
+  A failed line ends the `merge` attempt failed and goes back to Green with the request still held,
+  and Green sends the request, before its gate, once its commit passes those lines.
+  Then it ends the `merge` attempt failed, or Green's when Green sent the held request,
   with a message that says the merge of the base asks to change them,
   pushes the rest of the merge,
   posts `feature_change_requested` with each file's text at the lock commit as `before`,

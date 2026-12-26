@@ -1160,6 +1160,50 @@ describe("runCell", () => {
       assert.equal(h.agentCalls.length, ran);
     });
 
+    for (const nextStage of ["address", "pr-review"] as const) {
+      const failing = (green: Script) => {
+        const h = harness({ nextStage, conflict: true, script: (a, stage) => {
+          if (stage === "merge") writeFileSync(join(a.cwd, "bad.txt"), "bad\n");
+          mergeEdits(a, stage);
+          return green(a, stage);
+        } });
+        h.deps.ctx.prNumber = 7;
+        h.deps.repoHost.prState = async () => ({ merged: false, mergeSha: null, open: true, mergeable: false, lastChangesRequestedAt: null });
+        h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+        h.deps.shell = async (c) => ({ code: c === "test ! -f bad.txt" && existsSync(join(h.dir, "bad.txt")) ? 1 : 0, out: "", all: "", stopped: false });
+        const pushed: string[] = [];
+        const real = h.deps.git;
+        h.deps.git = { ...real, push: async (f) => { pushed.push(git(h.dir, "ls-tree", "--name-only", "HEAD")); return real.push(f); } };
+        return { h, pushed };
+      };
+
+      test(`at ${nextStage}, a merge that asks and fails a line naming no CI check is held, and Green sends the request once it passes (#1074)`, async () => {
+        let greens = 0;
+        const { h, pushed } = failing((a, stage) => {
+          if (stage !== "green" || ++greens < 2) return;
+          git(a.cwd, "rm", "-q", "bad.txt");
+          git(a.cwd, "commit", "-qm", "remove the bad file");
+        });
+        assert.equal(await h.run(), "waiting");
+        assert.equal(greens, 2);
+        assert.equal(pushed.length, 1);
+        assert.doesNotMatch(pushed[0]!, /bad\.txt/);
+        assert.deepEqual(h.transitions().map((x) => x.event), ["feature_change_requested"]);
+        assert.match(h.transitions()[0].featureChange[0].after, /# fits the base/);
+        assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:${FEATURE}`), git(h.dir, "show", `${h.lockSha}:${FEATURE}`));
+        const merge = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "failed")!;
+        assert.match(JSON.stringify(merge.body), /Prose rules hold/);
+        assert.match(h.agentCalls.find((a) => a.prompt.includes("asks to change a locked feature file"))!.prompt, /Prose rules hold/);
+      });
+
+      test(`at ${nextStage}, a merge that asks and never passes the line is never pushed (#1074)`, async () => {
+        const { h, pushed } = failing(() => undefined);
+        assert.equal(await h.run(), "failed");
+        assert.deepEqual(pushed, []);
+        assert.deepEqual(h.transitions().map((x) => x.event), ["retries_exhausted"]);
+      });
+    }
+
     test("a clean merge that changes a locked file asks too, naming main's own change", async () => {
       const h = harness({ nextStage: "open-pr" });
       mainChanges(h);

@@ -2133,6 +2133,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #962: the request a stage made while its push is held, by path, until settleHeld. Another stage drops it.
   let heldAsk = new Map<string, FeatureChangeFile>();
   let heldAt: Recorded | null = null;
+  // PBI 840: the request the claim's base merge made at address or PR review, held until a commit passes the Definition
+  // of Done lines that name no CI check, since those stages push no merge that fails one (#1074). `note` is the message
+  // of the attempt that sends it. sendMergeAsk throws it as FeatureChange, so `finish` pushes and asks.
+  let mergeAsk = null as { files: FeatureChangeFile[]; note: string } | null;
+  const sendMergeAsk = (): void => {
+    if (!mergeAsk) return;
+    const { files, note: said } = mergeAsk;
+    mergeAsk = null;
+    if (current) current.message = current.message ? `${current.message}\n\n${said}` : said;
+    throw new FeatureChange(files, said);
+  };
   // From red on, whatever the agent left is committed, then any locked feature file it changed is put back as it was
   // at the lock commit, in a commit of its own, so the next attempt or round starts from the signed-off scenarios
   // (PBI 152). Returns the note that names the restore, empty when the lock held. The note joins the attempt's message,
@@ -3068,6 +3079,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [finding];
   };
 
+  // PBI 840: what Green is told while the merge's request is held, so it leaves the scenarios the owner is asked about.
+  const mergeAskNote = () => mergeAsk
+    ? `## The merge of the base asks to change a locked feature file\n\nThe merge of \`${ctx.base}\` changed ${mergeAsk.files.map((f) => `\`${f.path}\``).join(", ")}. The factory restored the signed-off text and asks the owner for the change once your commit passes the Definition of Done lines below that failed. Fix only those lines. The item's scenarios may fail on the merged base until the owner answers, so leave them as they are.`
+    : "";
+
   // Green's attempts are counted across the run, so open-pr sending the item back to green spends the same budget.
   let greenTries = 0;
   const green = async (carried: string[]) => {
@@ -3100,11 +3116,24 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       wait = null;
       if (!waited) {
         const tree = await treeSnapshot();
-        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
+        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
-        const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
+        const undone = await keepLock("green", `green(${tag}): implementation`, said.text).catch((e: unknown) => {
+          // A request of Green's own joins the merge's held one, which wins for a file both name.
+          if (!mergeAsk || !(e instanceof FeatureChange)) throw e;
+          const has = new Set(mergeAsk.files.map((f) => f.path));
+          mergeAsk.files.push(...e.files.filter((f) => !has.has(f.path)));
+          return [];
+        });
         if (undone.length) return undone;
+        // PBI 840: Green is here to fix the line the held merge fails. Once a commit passes, the request goes out before
+        // the gate, since the signed-off scenarios may not fit the merged base until the owner answers.
+        if (mergeAsk) {
+          const held = await holdFailingPush(async (failed) => failed);
+          if (held.length) return held;
+          sendMergeAsk();
+        }
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi(fix.sha));
       }
       // A claim that ends while CI on Green's commit still runs carries Green's budget over, as an attempt boundary does
@@ -4317,6 +4346,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // The request is recorded on the `merge` attempt before that push, with the commit the push will put on the branch: a
   // claim that ends between the push and the transition leaves the base merged, so no later merge would ask again. The
   // next claim sends the recorded request when its branch holds that commit, and merges and asks afresh when it doesn't.
+  // At address and PR review the request is held in `mergeAsk` instead, with the `merge` attempt left open: the
+  // Definition of Done lines that name no CI check need the repo's setup, so they run after it, before the push.
   const askMergedLock = async (before: string, baseAt: string): Promise<void> => {
     if (!ctx.lockSha || !ctx.lockedFiles.length) return;
     const merged = new Map<string, string>();
@@ -4348,8 +4379,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const head = await git.dropSkipMarkers(pushedTip);
       await sendStage({ ...startedReport!, mergeRequest: { head, files: asked } });
     }
+    if (asked.length) {
+      mergeAsk = { files: asked, note };
+      if (ctx.nextStage !== "address" && ctx.nextStage !== "pr-review") sendMergeAsk();
+      return;
+    }
     if (current) current.message = current.message ? `${current.message}\n\n${note}` : note;
-    if (asked.length) throw new FeatureChange(asked, note);
   };
   // Merges the base into the branch. A conflict gets one agent pass, then blocks with its paths. The pass is an
   // attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
@@ -4403,14 +4438,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
       await askMergedLock(before, baseAt);
-      await end("passed");
+      if (!mergeAsk) await end("passed");
     } else if (ctx.lockSha && ctx.lockedFiles.length && (await git.head()) !== before
       && !(await matchesLock(dir, before, ctx.lockedFiles)) && !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles))) {
       // PBI 840: git merged the base's own change to a locked file with no conflict, so no agent ran. The merge asks all
       // the same, on a `merge` attempt of its own. One that changed no locked file records no attempt.
       await begin("merge");
       await askMergedLock(before, baseAt);
-      await end("passed");
+      if (!mergeAsk) await end("passed");
     }
     return (await git.head()) !== before;
   };
@@ -4505,7 +4540,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
     const start = ctx.nextStage;
     let carried: string[] = ciOnHead ? backToGreen(ciOnHead) : [];
-    if (start === "address") {
+    // PBI 840: the held merge runs the Definition of Done lines that name no CI check, as any merge at address or PR
+    // review does before its push (#1074). One that passes is pushed and asks now. One that fails stays unpushed and goes
+    // back to Green, which sends the request once its commit passes.
+    const mergeHeld = mergeAsk !== null;
+    if (mergeAsk) {
+      const held = await holdFailingPush(async (failed) => failed);
+      if (!held.length) sendMergeAsk();
+      note(`The merge of ${ctx.base} asks to change ${mergeAsk.files.map((f) => f.path).join(", ")}. The factory restored the locked files and holds the request until a commit passes the failed Definition of Done lines.`);
+      carried = await failOn(held);
+      await atBoundary();
+    }
+    if (start === "address" && !mergeHeld) {
       // A PR review after address whose fix CI fails on goes back to green, as one after open-pr does.
       const back = await address();
       if (!back) return "done";
@@ -4521,11 +4567,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // would hand the PR over with the body that failed, and only Open PR reads the held findings, so the claim starts at
     // Open PR. Open PR checks every line, so a line about the branch that fails there still goes to Green. A pr-review
     // CI wait is taken by PR review first, since that fix's CI decides where the run goes.
-    const staleBody = start === "pr-review" && heldBodyFindings.length > 0 && ctx.ciWait?.stageId !== "pr-review";
+    const staleBody = !mergeHeld && start === "pr-review" && heldBodyFindings.length > 0 && ctx.ciWait?.stageId !== "pr-review";
     if (staleBody) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       bodyBack = true;
-    } else if (start === "pr-review") {
+    } else if (start === "pr-review" && !mergeHeld) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
       const handBack = async () => { await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
@@ -4631,6 +4677,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     } catch {
       return { leased: false, pushed: false };
     }
+    // PBI 840: a merge whose request is held hasn't passed the lines its push waits on. The next claim merges afresh.
+    if (mergeAsk && current?.stageId === "merge") return { leased: true, pushed: false };
     const locked = ctx.lockSha ? !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles).catch(() => false)) : false;
     if (locked) {
       console.error(`not pushing the work in progress: a locked feature file differs from the lock commit: ${ctx.lockedFiles.join(", ")}`);

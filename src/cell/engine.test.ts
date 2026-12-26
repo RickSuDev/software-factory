@@ -4088,6 +4088,49 @@ describe("runCell", () => {
     assert.deepEqual([second.attempt, second.passedReview.attempt, second.passedReview.sha], [3, 3, reviewedAt[0]]);
   });
 
+  // The branch on GitHub is then at a commit the cell's checkout never fetched, and git answers for one as for a clash.
+  for (const [why, declined] of [["its second push is rejected too", false], ["a repository rule declines its push after the branch moved", true]] as const) {
+    test(`a self-review keeps its passed review when ${why}, and the retry reuses it (#713)`, async () => {
+      const h = harness({ nextStage: "self-review" });
+      const other = join(h.root, "other");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+      commitWork(h.dir, "reviewed.txt", "reviewed\n");
+      const sha = git(h.dir, "rev-parse", "HEAD");
+      // Another commit lands on the branch just before each of the cell's pushes.
+      const own = h.deps.git;
+      let pushes = 0;
+      h.deps.git = { ...own, push: async (f) => {
+        commitWork(other, `moved-${++pushes}.txt`, "moved\n");
+        git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+        if (declined) throw Object.assign(new Error("Command failed: git push"), { stderr: ` ! [remote rejected] HEAD -> ${BRANCH} (pre-receive hook declined)` });
+        await own.push(f);
+      } };
+      await assert.rejects(h.run(), (e) => e instanceof PushFailure && !e.clash);
+      assert.equal(pushes, declined ? 1 : 2);
+      const tip = git(other, "rev-parse", "HEAD");
+      assert.throws(() => git(h.dir, "cat-file", "-e", tip), "the checkout holds the branch's newest commit, so this test proves nothing");
+      const failed = h.calls.findLast((c) => c.route === "/stage" && c.body.stageId === "self-review" && c.body.status === "failed")!.body;
+      const ref = `refs/factory/${BRANCH}/self-review-1`;
+      assert.deepEqual(failed.passedReview, { attempt: 1, sha, scenarioNotes: [], ref });
+      assert.equal(git(h.origin, "rev-parse", ref), sha);
+
+      // The retry is a new claim, in a fresh clone of the branch.
+      const dir = join(h.root, "retry");
+      git(h.root, "clone", "-q", "-b", BRANCH, h.origin, dir);
+      git(dir, "config", "user.email", "c@example.com");
+      git(dir, "config", "user.name", "c");
+      Object.assign(h.deps, { dir, git: shellGit(dir, BRANCH) });
+      Object.assign(h.deps.ctx, { passedReview: failed.passedReview, stageAttempts: { red: 1, green: 1, "self-review": 1 } });
+      h.agentCalls.length = 0;
+      assert.equal(await h.run(), "done");
+      assert.equal(h.agentCalls.filter((a) => a.agent === "factory-self-reviewer").length, 0, "the retry reviewed again");
+      assert.equal(selfReviewsPassed(h)[0].passedReview.sha, sha);
+      for (const c of [sha, tip]) git(h.origin, "merge-base", "--is-ancestor", c, `refs/heads/${BRANCH}`);
+    });
+  }
+
   test("a claim that starts at Green never reuses an earlier review (#713)", async () => {
     const h = harness({ nextStage: "green" });
     keptReview(h);

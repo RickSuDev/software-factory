@@ -21,11 +21,17 @@ export class PushFailure extends Error {
   readonly branch: string;
   readonly local: string;
   readonly remote: string | null;
-  constructor(branch: string, local: string, remote: string | null, detail: string) {
+  /**
+   * True only when the step fetched the remote commit and its integration clashed with the local one. After any other
+   * rejection `remote` may be a commit the checkout never fetched, so nothing may be read into it about a clash.
+   */
+  readonly clash: boolean;
+  constructor(branch: string, local: string, remote: string | null, detail: string, clash = false) {
     super(`The push of ${branch} failed: the local commit ${local.slice(0, 7)}${remote ? `, the remote commit ${remote.slice(0, 7)}` : ""}. ${detail}`);
     this.branch = branch;
     this.local = local;
     this.remote = remote;
+    this.clash = clash;
   }
 }
 
@@ -103,10 +109,10 @@ export async function pushBranch(step: PushStep): Promise<string> {
   onEvent({ kind: "integrate", branch, local: first.sha, remote, outcome: clean ? "clean" : "conflict" });
   if (!clean) {
     throw new PushFailure(branch, first.sha, remote,
-      "GitHub rejected the push as non-fast-forward, and the branch on GitHub holds commits that clash with the local ones, so the factory pushed nothing.");
+      "GitHub rejected the push as non-fast-forward, and the branch on GitHub holds commits that clash with the local ones, so the factory pushed nothing.", true);
   }
   const left = await git.mergeAt(branch, remote);
-  if (left.length) throw new PushFailure(branch, first.sha, remote, `Taking in the branch on GitHub left paths in conflict: ${left.join(", ")}.`);
+  if (left.length) throw new PushFailure(branch, first.sha, remote, `Taking in the branch on GitHub left paths in conflict: ${left.join(", ")}.`, true);
 
   const second = await once();
   if (second.outcome === "pushed") return second.sha;

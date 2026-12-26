@@ -43,19 +43,19 @@ test("a non-fast-forward push takes in the remote's commits once and pushes the 
 test("a clashing remote merges nothing, pushes nothing more, and names the branch and both commits", async () => {
   const f = fake([nff()], { clean: false });
   await assert.rejects(pushBranch({ git: f.git, branch: "b" }), (e) =>
-    e instanceof PushFailure && e.message.includes("b") && e.message.includes(L.slice(0, 7)) && e.message.includes(R.slice(0, 7)));
+    e instanceof PushFailure && e.clash && e.message.includes("b") && e.message.includes(L.slice(0, 7)) && e.message.includes(R.slice(0, 7)));
   assert.deepEqual(f.calls, ["push", "fetch b", "mergesCleanly"]);
 });
 
 test("a second rejection after the integration ends the step: it never pushes a third time", async () => {
   const f = fake([nff(), nff(), null]);
-  await assert.rejects(pushBranch({ git: f.git, branch: "b" }), PushFailure);
+  await assert.rejects(pushBranch({ git: f.git, branch: "b" }), (e) => e instanceof PushFailure && !e.clash);
   assert.equal(f.calls.filter((c) => c === "push").length, 2);
 });
 
 test("a rejection other than non-fast-forward fails at once, with no integration", async () => {
   const f = fake([rule()]);
-  await assert.rejects(pushBranch({ git: f.git, branch: "b" }), (e) => e instanceof PushFailure && /declined/.test(e.message));
+  await assert.rejects(pushBranch({ git: f.git, branch: "b" }), (e) => e instanceof PushFailure && !e.clash && /declined/.test(e.message));
   assert.deepEqual(f.calls, ["push"]);
 });
 

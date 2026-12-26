@@ -197,7 +197,8 @@ export function shellGit(dir: string, branch: string, deps: GitDeps = {}): Git {
         await git("merge-tree", "--write-tree", "--no-messages", "HEAD", commit);
         return true;
       } catch (e) {
-        // Exit code 1 is a conflict. Anything else, such as an unknown commit, is a failure of its own.
+        // Exit code 1 is a conflict, but git also exits 1 for a commit the checkout doesn't hold, so callers fetch it first.
+        // Anything else is a failure of its own.
         if ((e as { code?: unknown }).code === 1) return false;
         throw e;
       }

@@ -3178,9 +3178,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
    * the side ref can't be pushed, the review isn't handed on, and the retry reviews again.
    */
   const keepForRetry = async (e: unknown, review: PassedReview) => {
-    // Nor is a commit that clashes with the branch on GitHub kept: the retry couldn't take it in without a new review.
-    const clash = e instanceof PushFailed && e.error instanceof PushFailure && e.error.remote !== null
-      && !await git.mergesCleanly(e.error.remote).catch(() => false);
+    // Nor is a commit whose integration clashed kept: the retry couldn't take it in without a new review. Only the push
+    // step can say so: after its other failures the branch on GitHub may be at a commit this checkout never fetched, and
+    // takeReviewed asks whether that one merges, in the retry's fresh clone.
+    const clash = e instanceof PushFailed && e.error instanceof PushFailure && e.error.clash;
     const keep = e instanceof PushFailed && !(e.error instanceof HistoryRewritten) && !clash && !fence.signal.aborted;
     if (keep) {
       review.ref = await guard()

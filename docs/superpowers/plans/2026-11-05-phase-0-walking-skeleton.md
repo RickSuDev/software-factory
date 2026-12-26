@@ -1829,8 +1829,10 @@ A task that touches one of them follows this section and does not restate it.
       it pushes `sha`, without force, to the side ref `refs/factory/<branch>/self-review-<attempt>`,
       and `ref` names it.
       It keeps nothing when the cell refused the push for rewriting the branch's history (PBI 741),
-      when `sha` clashes with the branch on GitHub,
+      when the push step's integration clashed, which `PushFailure.clash` says,
       or when the cell was fenced off.
+      After a second rejection or a repository rule's, it keeps `sha`,
+      and the retry asks in its fresh clone whether `sha` merges.
       A side ref it can't push drops `passedReview` from the report, so the retry reviews again.
       The cell API keeps it in `stage_run.passed_review`,
       added by `db/migrations/035_stage_run_passed_review.sql`,

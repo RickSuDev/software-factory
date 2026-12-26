@@ -50,7 +50,7 @@ Node 26.13.0 LTS running `.ts` files directly through type stripping,
 TypeScript 7.0.2 for type checks only,
 `pg` 8.23.1,
 `yaml` 2.9.1,
-`@anthropic-ai/claude-agent-sdk` 0.3.318,
+`@anthropic-ai/claude-agent-sdk` 0.3.358,
 `@octokit/app` 16.1.4,
 `@azure/identity` 4.14.1,
 `@azure/arm-appcontainers` 4.0.0,
@@ -517,6 +517,19 @@ A task that touches one of them follows this section and does not restate it.
      true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
      and false otherwise,
      so the cell skips the base check of PBI 215 and PBI 292 for a standing break's bug item (PBI 564);
+   - `redMainChecks`,
+     the `failed_checks` of the newest `main_break` row that names the run's item as its `bug_item_id`,
+     cleared or not,
+     and absent for any other item,
+     so every stage's brief holds them in the item's data as `failedChecks`,
+     each check's name, URL and `failingTests`, after the acceptance criteria (#996).
+     A check lists at most `TESTS_PER_CHECK` (20) failing tests, as the item's body does,
+     and counts the rest in `moreFailingTests`.
+     The self-review and PR review briefs, which hold no item data for any other item, hold it for this one;
+   - `itemBody`,
+     the item's body as the board holds it,
+     left out when it's empty,
+     so Green's and the PR addresser's briefs carry the After texts of its `## Changes the factory's rules` section and self-review checks the branch for them (#638);
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
@@ -814,8 +827,14 @@ A task that touches one of them follows this section and does not restate it.
    which ends the claim and sends the item back to Queued at the same stage.
    It goes to no Green pass and counts against no retry.
    When the branch still points at the commit,
-   the cell waits as for `pending`,
-   and at the cap it's `blocked` with a question that says the run was cancelled and nothing was pushed after it.
+   as when a person cancelled the run,
+   the attempt is reported `stopped` with `ciPending`, as for `pending`, and the claim ends without waiting in it (#1040).
+   `ciPending.cancelledAt` is the latest `completedAt` of a check `GET ci-checks` names as cancelled,
+   or the time CI was read when none says.
+   The hour such a run waits is `PENDING_CI_CAP_MS`, whatever the repo's `ci_pending_minutes`,
+   counted from the earlier of the wait's `since` and `cancelledAt`.
+   Once it has passed, the first read of CI is `blocked` with a question that says the run was cancelled and nothing was pushed after it.
+   Under `holdClaimOnPendingCi` the cell still waits in its claim until then.
    A `dod.md` line whose named check was only cancelled on the commit gets no verdict from it and falls back to its command or the judge,
    with a note saying the check was cancelled.
    A `dod.md` line that names a CI check reads the checks by name through `GET /internal/cells/:runId/ci-checks?sha=<sha>` in the same way (PBI 229).
@@ -1918,6 +1937,19 @@ A task that touches one of them follows this section and does not restate it.
       `fileOne` in `src/control/retro-filing.ts` counts no try when every improvement that failed was refused with `RateLimited`, and sets `filing_due_at` to the latest reset.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
+    - **A cell whose context request fails hands back its claim (#950).**
+      `contextOrHandBack` in `src/cell/context-claim.ts` wraps the cell's first call, `GET /context`, in `src/cell/main.ts`.
+      When that call ends in `NetworkError` or `RateLimitedCall`, every try failed on the network or a 5xx, so `contextHandBack` builds the hand-back from the last try: the client's `Transient` now carries the cell API's `status` and `why`, and `RateLimitedCall` keeps the last `RateLimitRefusal` as its cause.
+      The client's `handBack` sends it to the cell API's `POST hand-back` as `{ call, status, error, resetAt, message }`, and the cell then ends with the call's error as before; a hand-back that fails is logged, and the lease runs out as it did.
+      A lost lease or any other 4xx hands back nothing.
+      While the call and the hand-back are tried, `contextOrHandBack` renews the lease with `lease({ once: true })` every `CONTEXT_RENEW_MS` (60 seconds), ignoring a renewal that fails, since slow 5xx answers and the waits between tries can outlast the 300-second lease.
+      The route turns down a call other than `GET /context` and a claim whose cell started an attempt since its `claimed` move.
+      An empty `error`, from a 5xx with no body, is taken as none.
+      It sets `run.cell_stopped_generation` through `markCellStopped`, so `countDeath` counts nothing should the lease run out, and under an operator's `stop_run` keeps the claim.
+      Otherwise it moves the item to Queued, leaving `run.next_stage`, `cell_deaths` and `cell_death_stage` as they were: through `rate_limited` with `until` cut by `rateLimitResetOf` when the cell named a reset, so `waitingOnRateLimit` holds it, and through `lease_expired` otherwise.
+      Either payload carries `reason: "context_failed"` (`CONTEXT_FAILED` in `src/core/hand-back.ts`), the stage, the call, the status, the error and the message, cut to `HAND_BACK_MESSAGE_CHARS`.
+      `itemDetail` answers `handedBack`, that message and when, while that move is the item's last, and Run detail shows it.
+      The worker prints the line in `src/worker/start-lines/950.ts` as it starts.
     - **A rate-limited push waits for the reset (#1320).**
       `afterReset` in `src/cell/engine.ts` catches a push's first `RateLimitedCall` and calls `waitForReset`, which sleeps on the cell's clock until the refusal's `resetAt`, or `RESET_WAIT_CAP_MS` (an hour) from then if that comes first, at most `RENEW_MS` (a minute) at a time.
       `push` uses it, and so does `pushWorkInProgress` for Green's work before the base question.
@@ -1979,6 +2011,15 @@ A task that touches one of them follows this section and does not restate it.
       go out unchanged.
       The worker's `main` prints `ETAG_LINE` as it starts (`src/worker/start-lines/1106.ts`).
       `githubOctokit` builds the same client pointed at another `baseUrl` with its own cache, for the BDD stand-in.
+    - **Downloading a job's log once (#1410).**
+      `githubRepoHost` remembers the failing tests of each finished job whose log `ciChecksOnSha` read,
+      by repo and job id,
+      so a log too big for `GITHUB_ETAG_CACHE` is still downloaded once per process.
+      Reads that ask for the same job at once share the download.
+      It holds `JOB_LOGS_KEPT`,
+      500,
+      jobs and drops the one it read longest ago past that.
+      A read that failed, was refused or came back empty isn't kept.
     - **Counting requests by route (#1318).**
       `GitHubRequestCounts` in `src/adapters/github/request-counts.ts` counts one process's requests by route and by clock hour.
       The worker, the API and the cell API each build one,
@@ -5300,6 +5341,15 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 closes its open PR, then ends its open run with outcome `rules_edited` and closes its open questions in the move's transaction,
     and step 2 doesn't merge the PR of an item whose rules section no longer reads as approved,
     so nothing built from the edited section ships.
+    #638: `GET /internal/cells/:runId/context` hands the cell the item's body as `itemBody`, read from the board item, only while its rules section's hash is the one the owner last approved,
+    and `src/cell/approved-text.ts` gives Green's and the PR addresser's briefs an `## Owner-approved text` block,
+    one `### <label>` entry per heading with its After exactly as the item gives it, its quote lines kept (`ruleChangeAfters`),
+    and a `## Using approved wording` section that says owner-approved text is used word for word, never split or added to, and reported when it can't be used as written.
+    `missingApprovedText` holds each After to the spec section or policy file in the cell's work tree with `placeHolds`,
+    read as a Before is read,
+    and `missingTextBlock` puts each one the branch lacks under `## Owner-approved text the branch lacks` in the self-reviewer's and the PR addresser's briefs,
+    asking for a finding or a fix and saying the branch keeps `main`'s newer words where `main` changed the same sentence after the approval and adds what the After adds.
+    The block doesn't change how self-review passes.
     Holding the section's Before to `main` and holding an item that changes the rules for the owner are engine rules,
     so PBI 395 raised `READINESS_VERSION` to 4.
     The engine passing the rules line (PBI 414) is an engine rule too,
@@ -6225,7 +6275,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     user or plugin config starts;
   - `disallowedTools: ["*"]`,
     which the SDK reference gives as the way "to deny every tool" ([TypeScript reference](https://code.claude.com/docs/en/agent-sdk/typescript)).
-    The pinned 0.3.318 types don't mention `"*"`,
+    The pinned 0.3.358 types don't mention `"*"`,
     so judge mode sets all three.
     A live judge-mode run on Haiku succeeded,
     and its `init` message listed no tools and no MCP servers.
@@ -6652,6 +6702,11 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     and keeps an earlier `since` as given,
     since a wait carried over from an earlier claim began before this attempt.
     It turns down a report's `capMinutes` that isn't a whole number above zero with a 400, and keeps none (PBI 853).
+    A report whose stage ended its claim on a run a person cancelled, while the branch still pointed at the commit,
+    carries `ciPending.cancelledAt`, when the run was cancelled, the latest `completedAt` of a check `/ci-checks` names as cancelled,
+    or the time CI was read when none says.
+    `ciPendingOf` turns down one that isn't an ISO time with a 400, takes one later than `now` as `now`,
+    and the ci_pending transition records it as `cancelledAt` (#1040).
     It keeps at most 100 `fixed` threads and 100 `seen` ones,
     and cuts `pr`'s summary to 60,000 characters,
     its reasons to 20 and its scenarios to 500,
@@ -6680,6 +6735,15 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     It skips one whose transition's `rerun.old` names a check that still shows that old run,
     by the same URL and no later finish, when `checksOnSha` answers `failure` with no check `pending`,
     since the claim that re-ran the failed checks counts that as the re-run still running (#974).
+    It skips one whose transition records `cancelledAt` while `checksOnSha` answers `cancelled`,
+    `commitsAfter` on the run's branch names no commit after the waited one
+    and `onBranch` says the branch still holds it,
+    for `PENDING_CI_CAP_MS` from the earlier of `since` and `cancelledAt`, whatever the cap (`cancelledWaitEnds`).
+    `withinCap` keeps such a wait while either that hour or its pending cap from `since` has time left,
+    and `heldOnCi` chooses by what CI reads: the hour while CI stays `cancelled`, the cap for anything else.
+    So a re-run still running holds it as pending CI does, and one that finished, a newer commit on the branch,
+    a force-push that leaves the commit off it, or a branch read that fails frees it (#1040).
+    The branches of all such items are read at once, with the commits, both reads of each together.
     `waitingOnCi` in `src/store/ci-wait.ts` asks these questions for every such item at once,
     once per repo and commit however many items wait on it (PBI 728),
     so with ten items waiting the Floor and the scheduler's tick wait about one answer, not ten.
@@ -8293,6 +8357,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
+  redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
+  itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
@@ -8387,6 +8453,16 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   ends the attempt failed,
   posts `feature_change_requested` with each such file's `path`, `reason`, `before` and `after`,
   and returns `waiting` (PBI 364).
+  At address and pr-review, `keepLock` is called with `hold` (#962):
+  a request for a locked file whose proposed text differs from the lock commit goes into `heldAsk`, keyed by path, the first version and reason winning,
+  and while `heldAsk` holds anything the locked files aren't restored, so `holdFailingPush` runs the lines at the PR addresser's own commit.
+  Once a commit passes, `settleHeld` restores the locked files, commits the restore and throws `FeatureChange` with the held request, so `finish` pushes as above.
+  A commit still failing fails the attempt with nothing pushed and no request sent.
+  `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
+  A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
+  so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
+  and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).
+  The worker prints `src/worker/start-lines/962.ts`'s line as it starts, as #962's live evidence.
   Every brief after sign-off says how to ask.
   An edit no line asks for is restored silently, as before.
   The restore's note,

@@ -101,7 +101,7 @@ function cell(world: object): Pbi18 {
 const pool = () => need().pool;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-Before({ tags: "@pbi-634 and @db", ...long }, async function () {
+Before({ tags: "(@pbi-634 or @pbi-962) and @db", ...long }, async function () {
   const d = await testDb();
   if (!d) return;
   await d.pool.query(`truncate item, "user", backlog_source, repo, webhook_delivery, override cascade`);
@@ -119,7 +119,7 @@ After({ tags: "@pbi-634" }, function ({ result }) {
   assert.ok(c.leases.some((l) => l > first && l < last), "the cell API took no renewal of the lease while the cell retried the push");
 });
 
-After({ tags: "@pbi-634" }, async function () {
+After({ tags: "@pbi-634 or @pbi-962" }, async function () {
   const s = (this as { pbi634?: Ctx }).pbi634?.server;
   if (!s) return;
   s.closeAllConnections();
@@ -223,12 +223,18 @@ function cellGit(world: object, c: Ctx): GitExec {
 }
 
 Given("a run for item {int} at {word}, claimed by a cell whose lease runs for another {int} minutes", long, async function (_item: number, stage: string, minutes: number) {
-  const c = ctx(this);
   const r = setUp(this, stage, true);
   // Address has a trusted reviewer's comment to fix, so it changes the code and pushes.
   if (stage === "address") r.trusted.push({ author: "owner", body: "Please say what the app does." });
   await claimedItem(this, stage, minutes);
-  const base = await serve(this);
+  await connect(this, 1);
+});
+
+/** The cell's HTTP client to the cell API, at lease generation `generation`, and its git, on the scenario's clock. */
+async function connect(world: object, generation: number): Promise<void> {
+  const c = ctx(world);
+  const r = cell(world);
+  const base = await serve(world);
   const clock = {
     now: () => new Date(c.t),
     sleep: async (ms: number) => {
@@ -236,22 +242,26 @@ Given("a run for item {int} at {word}, claimed by a cell whose lease runs for an
       await new Promise((res) => setImmediate(res));
     },
   };
-  r.api = httpCellApi({ controlUrl: base, runId: c.runId!, runToken: runToken(CELL_SECRET, c.runId!, 1), generation: 1 },
+  r.api = httpCellApi({ controlUrl: base, runId: c.runId!, runToken: runToken(CELL_SECRET, c.runId!, generation), generation },
     { fetch: cellFetch(c, r), sleep: clock.sleep });
-  r.gitDeps = { exec: cellGit(this, c), sleep: clock.sleep };
+  r.gitDeps = { exec: cellGit(world, c), sleep: clock.sleep };
   r.now = clock.now;
   r.sleep = clock.sleep;
-});
+}
 
 // ---- Given: the push ----
+
+let movesOn = 0;
 
 /** Someone else's commit on the run's branch on the origin, pushed after the cell cloned it. */
 function branchMovesOn(world: object) {
   const r = cell(world);
   const seed = join(r.root, "seed");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: seed, encoding: "utf8" }).trim();
-  git("checkout", "-q", BRANCH);
-  writeFileSync(join(seed, "someone-else.txt"), "a commit pushed after the cell cloned the branch\n");
+  // On top of whatever the branch holds on the origin, as a step may have pushed to it since the seed was made (#962).
+  git("fetch", "-q", "origin", BRANCH);
+  git("checkout", "-q", "-B", BRANCH, "FETCH_HEAD");
+  writeFileSync(join(seed, "someone-else.txt"), `a commit pushed after the cell cloned the branch, ${++movesOn}\n`);
   git("add", "-A");
   git("commit", "-q", "-m", "someone else's commit");
   git("push", "-q", "origin", BRANCH);
@@ -501,3 +511,25 @@ Then("item {int}'s history says its claim ended because the cell's lease ran out
   assert.ok(last, `item 482's history holds no entry ending its claim: ${show(events)}`);
   assert.equal(last.payload.event, "lease_expired", `item 482's claim ended by ${last.payload.event}: ${show([last])}`);
 });
+
+// ---- #962: the same harness, for a stage that asks to change a locked feature file ----
+
+export const pbi634 = {
+  /** Item 482, InProgress and claimed by cell-482 until `minutes` from now, with its run at `stage`. */
+  claimedItem,
+  /** The cell's client and git to the cell API, at lease generation `generation`. */
+  connect,
+  branchMovesOn,
+  history,
+  claimEnds,
+  show,
+  attemptOf,
+  stateOf,
+  failedReport,
+  clockNotMovedSince,
+  until,
+  ctx: (world: object) => ctx(world),
+  pool,
+  waits,
+  REJECTED,
+};

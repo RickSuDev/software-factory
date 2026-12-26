@@ -1928,6 +1928,10 @@ stateDiagram-v2
 
     what it spent and its last message,
 
+    and, when the factory stored the transcript, a clipped digest of what its agent wrote and each tool call it made, with when,
+
+    each commit the item's branch gained between two stage attempts, with its subject and whether it merged the base,
+
     each CI failure an attempt was sent back to fix,
 
     each question with its answer,
@@ -1942,11 +1946,31 @@ stateDiagram-v2
 
     since only an approved one changed the feature files that merged (PBI 917).
 
-    Each review finding on its own with its verdict,
+    One attempt's digest is cut to 40,000 characters, keeping the transcript's first and last entries,
 
-    base merges and the full transcripts aren't kept apart by the factory yet,
+    and every digest of the item shares 160,000 characters, so an item with many attempts still fits the model's context,
 
-    so the call doesn't get them.
+    and an attempt with no stored transcript says so (#1052).
+
+    An agent's commands can hold a credential, and the Retro files what it finds in a repo that may be public,
+
+    so each digest entry has its credentials replaced with <code>[removed]</code> before it's cut:
+
+    GitHub and Anthropic tokens, a run credential or bare run token, a storage account key, an Authorization or Bearer value, and a URL's password.
+
+    The call is told never to quote a credential from a record,
+
+    and a retro PBI's title and body, and a retro comment, go through the same removal again just before the tracker files them.
+
+    A merged item's commits are read from its PR, since its branch is deleted on merge,
+
+    and when neither the PR nor the branch lists them, the records say they're unknown.
+
+    The call is told that a finding about what an attempt did must agree with that attempt's transcript digest.
+
+    Each review finding on its own with its verdict isn't kept apart by the factory yet,
+
+    so the call doesn't get it.
 
     A later stage can change what an earlier one made,
 
@@ -2958,7 +2982,31 @@ stateDiagram-v2
 
       each commit CI failed on,
 
-      and how many times Green tried.
+      and how many times Green tried,
+
+      counting every CI failure a Green attempt was sent to fix across the run's claims,
+
+      and none that only the PR addresser was sent to fix in its own retries (#1292).
+
+      An attempt the stall check fails hands its retry the stall's message, then the findings its own brief held,
+
+      such as the CI failure Green was fixing or its last attempt's lint failure,
+
+      so no later claim, merge or start stage loses them (#1292).
+
+      The cell API keeps at most 50 such findings for an attempt, each whole up to 40,000 characters, and leaves out a longer one rather than cut it,
+
+      since a cut CI log would lose the last lines that name the error and leave its fenced block open;
+
+      a report whose findings aren't all text is refused, and nothing from it is stored (#1292).
+
+      A claim at Green that starts on a commit an earlier claim saw CI fail on,
+
+      with no owner's answer given since that failure was recorded, or with Green's retry carrying that commit's CI failure,
+
+      briefs Green with that failure,
+
+      and asks that question when Green leaves the commit unchanged (#1292).
 
       It also carries what the stage noted about re-running that commit's checks,
 
@@ -4991,6 +5039,8 @@ Feature: Export invoices to CSV
     A wait on a fake clock passes it.
 
     Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
+
+    Each file's count must match the breaks it holds, so the allowlist can only shrink: a count above them fails the guard and says what number to write, and an entry for a file with no break, or one that's gone, fails it and says to remove the entry.
 
     The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
@@ -7421,6 +7471,22 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     so no run outlives its call in the checkout.
 
     A stop or a lost lease that comes once the call is over, while the cell waits on its runs, stops them too.
+
+    The agent is told the run's id, and can read the run's output by that id with the cell's <code>background_output</code> tool while the run goes on:
+
+    each answer says first whether the run is still going or how it ended, with its exit code or the time limit the cell stopped it at,
+
+    then gives at most 20,000 characters of its stdout and stderr, so it reaches the model whole: the end of the output,
+
+    or the part from an <code>offset</code> the agent names, which reads the start or only what the run printed since the last read.
+
+    Asked in parts, the whole stdout and stderr of an ended run can be read.
+
+    The named agents that limit their tools, such as the PR addresser, get the tool added for the call.
+
+    An attempt reads only the runs it started itself: a request for a run another attempt or another cell started is denied,
+
+    and the attempt's transcript gets an entry naming the denied request, the run's id, why, and the run's command when this cell started it (PBI 636).
 
     <span class="tag call">My call</span></li>
 

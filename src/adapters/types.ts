@@ -329,6 +329,14 @@ export interface RepoHost {
    * when `sha` is the head, or isn't on the branch at all.
    */
   commitsAfter(repo: string, branch: string, sha: string): Promise<string[]>;
+  /**
+   * #1052: the commits `branch` holds that the repo's default branch doesn't, oldest first, on the branch's first-parent
+   * line, each with its subject, its committer time, and whether it merged the default branch into `branch`. Read from
+   * PR `prNumber` when it's set, since GitHub deletes a merged PR's branch, and from the branch when it isn't or GitHub
+   * no longer knows the PR. Null when neither can be read, as when the branch is gone and no PR lists its commits.
+   * Unset, the Retro's records list no commit.
+   */
+  branchCommits?(repo: string, branch: string, prNumber: number | null): Promise<{ sha: string; subject: string; at: Date; mergedBase: boolean }[] | null>;
   /** CODEOWNERS first, then `fallback`. */
   requestReviewers(repo: string, prNumber: number, fallback: string[]): Promise<string[]>;
   /**

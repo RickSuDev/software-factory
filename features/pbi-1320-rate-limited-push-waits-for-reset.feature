@@ -13,9 +13,10 @@ Feature: A cell whose push GitHub's rate limit refuses waits for the reset and p
   is today.
   Item 482 is an issue in the repo "acme/widgets". The scenarios run the cell engine against a fake control plane, a
   fake cell API, a fake agent, a fake git remote and a fake clock that the test moves, so waiting minutes or hours
-  takes none. A step that checks something happened "with the clock not moved on" checks it before the test moves
-  the clock again. Unless a scenario says otherwise, the stall timeout is 10 minutes and a lease lasts 5 minutes
-  from its last renewal. Scenarios tagged @regression check behaviour that already exists, so they pass before this
+  takes none. The cell's tries of a push take 150 seconds, so with the time at 14:24 its last try is at 14:26:30 and
+  its wait for the reset starts then. The cell renews its lease once a minute, and learns from a renewal that the
+  owner stopped the item. Unless a scenario says otherwise, the stall timeout is 10 minutes and a lease lasts 5
+  minutes from its last renewal. Scenarios tagged @regression check behaviour that already exists, so they pass before this
   item is built.
 
   Background:
@@ -84,9 +85,10 @@ Feature: A cell whose push GitHub's rate limit refuses waits for the reset and p
       And the cell API refuses every request for a GitHub token with 503, saying GitHub's rate limit was reached and that it resets at 14:30
       And from 14:30 the cell API answers requests for a GitHub token normally
       When the cell runs, with the clock moving on as the cell waits
-      Then the cell renewed item 482's lease at least once between 14:25 and 14:30
+      Then the cell renewed item 482's lease at least once between 14:27 and 14:30
       And item 482's lease was never past its expiry time while the cell waited
       And item 482's history says nothing about a lease running out
+      And the green attempt is recorded as passed
 
   Rule: A wait for the reset doesn't count as a stall
 
@@ -148,14 +150,15 @@ Feature: A cell whose push GitHub's rate limit refuses waits for the reset and p
     Scenario: The owner stops the item during the wait, and the cell ends without pushing
       Given a run for item 482 at green
       And green's agent commits its work as commit "c0ffee1" and finishes
-      And the cell API refuses every request for a GitHub token with 503, saying GitHub's rate limit was reached and that it resets at 14:30
-      And from 14:30 the cell API answers requests for a GitHub token normally
-      When the cell has made all its tries of the push and the clock moves on to 14:26
+      And the cell API refuses every request for a GitHub token with 503, saying GitHub's rate limit was reached and that it resets at 14:40
+      And from 14:40 the cell API answers requests for a GitHub token normally
+      When the cell has made all its tries of the push and the clock moves on to 14:30
       And the owner stops item 482
       Then the cell was still waiting for the reset, with its attempt not ended, when the owner stopped the item
-      And the cell's wait has ended, with the clock not moved on since the owner stopped the item
+      When the clock moves on to 14:31
+      Then the cell's wait has ended
       And the run's branch on the git remote doesn't hold commit "c0ffee1"
-      When the clock moves on to 14:40
+      When the clock moves on to 14:50
       Then the cell API got no request for a GitHub token after the owner stopped the item
       And the run's branch on the git remote doesn't hold commit "c0ffee1"
       And the green attempt is not recorded as passed
@@ -166,26 +169,26 @@ Feature: A cell whose push GitHub's rate limit refuses waits for the reset and p
     Scenario: The cell's lease renewal is refused during the wait, and the cell pushes nothing after the reset
       Given a run for item 482 at green
       And green's agent commits its work as commit "c0ffee1" and finishes
-      And the cell API refuses every request for a GitHub token with 503, saying GitHub's rate limit was reached and that it resets at 14:30
-      And from 14:30 the cell API answers requests for a GitHub token normally
-      And from 14:26 the control plane refuses the cell's lease renewals because the cell no longer holds item 482's lease
-      When the cell runs, with the clock moving on to 14:40 as the cell waits
-      Then the cell renewed item 482's lease at least once after the push's last refused try and before 14:26
+      And the cell API refuses every request for a GitHub token with 503, saying GitHub's rate limit was reached and that it resets at 14:40
+      And from 14:40 the cell API answers requests for a GitHub token normally
+      And from 14:30 the control plane refuses the cell's lease renewals because the cell no longer holds item 482's lease
+      When the cell runs, with the clock moving on to 14:50 as the cell waits
+      Then the cell renewed item 482's lease at least once after the push's last refused try and before 14:30
       And the run's branch on the git remote doesn't hold commit "c0ffee1"
-      And the cell API got no request for a GitHub token at 14:26 or later
+      And the cell API got no request for a GitHub token at 14:30 or later
       And the green attempt is not recorded as passed
 
     @ac-6
     Scenario: Another cell holds the item's lease when the reset comes, and the waiting cell pushes nothing
       Given a run for item 482 at green
       And green's agent commits its work as commit "c0ffee1" and finishes
-      And the cell API refuses every request for a GitHub token with 503, saying GitHub's rate limit was reached and that it resets at 14:30
-      And from 14:30 the cell API answers requests for a GitHub token normally
-      And at 14:27 item 482's lease is taken from the cell and given to another cell
-      When the cell runs, with the clock moving on to 14:40 as the cell waits
-      Then the cell renewed item 482's lease at least once after the push's last refused try and before 14:27
+      And the cell API refuses every request for a GitHub token with 503, saying GitHub's rate limit was reached and that it resets at 14:40
+      And from 14:40 the cell API answers requests for a GitHub token normally
+      And at 14:30 item 482's lease is taken from the cell and given to another cell
+      When the cell runs, with the clock moving on to 14:50 as the cell waits
+      Then the cell renewed item 482's lease at least once after the push's last refused try and before 14:30
       And the run's branch on the git remote doesn't hold commit "c0ffee1"
-      And the cell API got no request for a GitHub token from the cell after 14:27
+      And the cell API got no request for a GitHub token from the cell after 14:30
 
   Rule: A push refused for the rate limit again after the reset stops the attempt without spending a retry
 

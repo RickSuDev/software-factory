@@ -1098,6 +1098,15 @@ describe("cell API", dbTest, () => {
     assert.equal(r.status, 400);
   });
 
+  test("context hands the item's body as the board holds it, for the approved After texts, and none for an empty body (#638)", async () => {
+    const cell = await claimed("green");
+    const itemBody = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.itemBody;
+    assert.equal(await itemBody(), undefined);
+    const body = "## Changes the factory's rules\n\n### Spec §6\n\n> After: Green copies the approved text.\n";
+    await board.seed({ externalId: "7", title: "Cell API", acceptanceCriteria: ["it works"], body });
+    assert.equal(await itemBody(), body);
+  });
+
   test("context says the run fixes the break only for a standing break's bug item", async () => {
     const cell = await claimed("green");
     const fixesBreak = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.fixesBreak;

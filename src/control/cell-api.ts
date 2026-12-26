@@ -991,6 +991,10 @@ const routes: Record<string, Route> = {
       retry,
       ...(ciWait ? { ciWait } : {}),
       ...(answered ? { answered } : {}),
+      // #638: the item's body as the board holds it now, which only the owner can change once the item is signed off.
+      // Its "## Changes the factory's rules" section gives the After texts Green's and the PR addresser's briefs carry
+      // and self-review checks the branch for (src/cell/approved-text.ts). Absent for an empty body.
+      ...(item?.body ? { itemBody: item.body } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
     };

@@ -138,9 +138,10 @@ export type CellContext = {
    */
   answered?: AnsweredQuestion | null;
   /**
-   * #638: the item's body, as the owner last approved it. Its "## Changes the factory's rules" section gives the After
+   * #638: the item's body, as GET /context reads it from the board item. An edit to its rules section ends the run, so
+   * the section a run sees is the one the owner approved. Its "## Changes the factory's rules" section gives the After
    * texts Green's and the PR addresser's briefs carry, and self-review checks the branch for (src/cell/approved-text.ts).
-   * Absent when the control plane hands none.
+   * Absent when the item's body is empty.
    */
   itemBody?: string;
 };

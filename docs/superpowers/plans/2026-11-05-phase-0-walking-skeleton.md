@@ -517,6 +517,10 @@ A task that touches one of them follows this section and does not restate it.
      true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
      and false otherwise,
      so the cell skips the base check of PBI 215 and PBI 292 for a standing break's bug item (PBI 564);
+   - `itemBody`,
+     the item's body as the board holds it,
+     left out when it's empty,
+     so Green's and the PR addresser's briefs carry the After texts of its `## Changes the factory's rules` section and self-review checks the branch for them (#638);
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
@@ -5158,7 +5162,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 closes its open PR, then ends its open run with outcome `rules_edited` and closes its open questions in the move's transaction,
     and step 2 doesn't merge the PR of an item whose rules section no longer reads as approved,
     so nothing built from the edited section ships.
-    #638: `src/cell/approved-text.ts` gives Green's and the PR addresser's briefs an `## Owner-approved text` block,
+    #638: `GET /internal/cells/:runId/context` hands the cell the item's body as `itemBody`, read from the board item,
+    and `src/cell/approved-text.ts` gives Green's and the PR addresser's briefs an `## Owner-approved text` block,
     one `### <label>` entry per heading with its After exactly as the item gives it,
     and a `## Using approved wording` section that says owner-approved text is used word for word and reported when it can't be used as written.
     `missingApprovedText` holds each After to the spec section or policy file in the cell's work tree with `placeHolds`,
@@ -8125,6 +8130,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
+  itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's

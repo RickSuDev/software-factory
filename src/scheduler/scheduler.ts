@@ -774,6 +774,9 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
       const onlyHere = failedOnlyOnMerge(v.failed, v.parentRuns ?? []);
       const fresh = failedAgain(reruns, onlyHere) ? [] : onlyHere.filter((r) => !reruns.some((x) => x.check === r.name));
       const mayWait = row.merged_at !== null && d.now.getTime() - row.merged_at.getTime() <= NO_CI_AFTER_MS + MAIN_RERUN_PENDING_MS;
+      // GitHub refuses a re-run until the check's workflow run ends, so while a check still runs here none is asked for:
+      // each pass would read the logs and be refused again. Past the limit the ask is made anyway, and its answer stands.
+      if (fresh.length && mayWait && d.repoHost.rerunChecksOnSha && v.mergeRuns?.some((r) => r.status === "pending")) return;
       if (fresh.length && (await askRerun(d, row, repo, fresh, mayWait))) return;
       await fileFlakyOnes();
       const checks: FailedCheck[] = [];

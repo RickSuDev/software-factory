@@ -7914,7 +7914,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     Once a re-run check has failed again (`failedAgain`), no other check is re-run there, since GitHub's re-run would run the failed one a second time, and the merge is charged.
     A merge whose first parent is itself waiting for such a re-run, one due, not yet shown or still running, isn't judged until that settles (`parentRerunOpen`).
     A check the host refuses to re-run, or GitHub refusing the ask with an error other than a failure or the rate limit, leaves its first run standing as it failed.
-    A refusal while another check still runs on the commit, or once the check no longer shows its first run, deletes the row instead, so a later pass asks again, until `MAIN_RERUN_PENDING_MS` past the merge's first hour.
+    While another check still runs on the commit, `settleMerges` waits without asking, until `MAIN_RERUN_PENDING_MS` past the merge's first hour, since GitHub refuses a re-run until the workflow run ends.
+    A refusal while a check runs that started after that read, or once the check no longer shows its first run, deletes the row instead, so a later pass asks again, until that same limit.
     GitHub failing the ask, or its rate limit refusing it, deletes the rows, so the next pass asks again.
     GitHub failing the read of a first run's log, or its rate limit refusing it, stops the ask before any row is written, since the re-run replaces that log.
     The GitHub adapter marks a check whose re-run request failed so with `askAgain`, so a partly failed ask keeps only the rows of the checks GitHub re-ran or turned down.

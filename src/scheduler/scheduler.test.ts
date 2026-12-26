@@ -1310,7 +1310,7 @@ describe("scheduler", dbTest, () => {
     assert.equal(m.filed.length, 1);
   });
 
-  test("a re-run refused while another check still runs is asked for again, until two hours after the merge (#1019)", async () => {
+  test("a re-run isn't asked for while another check still runs, until two hours after the merge, when a refusal is charged (#1019)", async () => {
     let asked = 0;
     repoHost.rerunChecksOnSha = async (_repo, _sha, checks) => {
       asked++;
@@ -1321,12 +1321,28 @@ describe("scheduler", dbTest, () => {
     await db.pool.query("update wip_policy set current_wip = 0");
     await run(later(0));
     await run(later(59 * MIN));
-    assert.equal(asked, 2);
+    assert.equal(asked, 0);
     assert.equal((await state(id)).state, "Accepted");
     assert.deepEqual(await breaks(), []);
     await run(later(60 * MIN));
+    assert.equal(asked, 1);
     assert.equal((await state(id)).state, "Failed");
     assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: id }]);
+  });
+
+  test("a re-run held while another check still runs past the hour is asked for once that check ends (#1019)", async () => {
+    const asked: string[][] = [];
+    repoHost.rerunChecksOnSha = async (_repo, _sha, checks) => (asked.push(checks), { rerun: checks, refused: [] });
+    const id = await redMerge("1", "m1", "p1", [at("tests (1)", "failure", 901), at("tests (2)", "pending", 902)], [at("tests (1)", "success", 1), at("tests (2)", "success", 2)], 61 * MIN);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run(later(0));
+    assert.deepEqual(asked, []);
+    repoHost.runs.set(`${REPO}@m1`, [at("tests (1)", "failure", 901), at("tests (2)", "success", 902)]);
+    await run(later(MIN));
+    assert.deepEqual(asked, [["tests (1)"]]);
+    assert.equal((await state(id)).state, "Accepted");
+    assert.deepEqual(await breaks(), []);
   });
 
   test("a check someone re-ran by hand before the factory's ask isn't charged while it runs (#1019)", async () => {

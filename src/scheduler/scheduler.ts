@@ -26,7 +26,8 @@ import type { CellExit, Launcher } from "./launcher.ts";
 import { checkStalls, STALL_TIMEOUT_MS } from "./stall.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
-import { bugItem, causeStandsComment, compareWithParent, type FailedCheck } from "./main-break.ts";
+import { bugItem, causeStandsComment, compareWithParent, failedOnlyOnMerge, type FailedCheck } from "./main-break.ts";
+import { askRerun, fileFlakyReruns, rerunNotShown, rerunsOf } from "./main-rerun.ts";
 import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
@@ -489,8 +490,10 @@ type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | 
 
 /**
  * An Accepted item is Done once CI on its merge commit passes, and Failed when it never reports within an hour. A red
- * merge commit is compared with its first parent (PBI 255). When a check failed that the first parent passed, the
- * merge broke main: the item is Failed, the break is recorded and the factory files one bug item for it. When the first
+ * merge commit is compared with its first parent (PBI 255). When a check failed that the first parent passed, it is
+ * re-run once on the merge commit first, and nothing is charged while the re-run runs (#1019). A re-run that passes files
+ * the tests its first run failed as flaky, and the item moves on as after a passing CI. When it fails again, the merge
+ * broke main: the item is Failed, the break is recorded and the factory files one bug item for it. When the first
  * parent failed the same checks, main was already red: the item stays Accepted and waits on main, and is Done once CI
  * passes on a later main commit, which also clears every break before it. The exception is the bug item of a standing
  * break: its merge is the fix for main, so main still red after it fails the item. A break that clears with no change of
@@ -661,7 +664,7 @@ type Verdict =
   | { kind: "not yet" }
   | { kind: "wait"; why: "cancelled" }
   | { kind: "wait"; why: "already red"; parent: string | null; parentRuns: CheckRun[] }
-  | { kind: "charge"; body: string; failed: CheckRun[] | null };
+  | { kind: "charge"; body: string; failed: CheckRun[] | null; mergeRuns?: CheckRun[]; parentRuns?: CheckRun[] };
 
 async function verdictOn(d: MergedCiDeps, status: Status, row: MergeRow): Promise<Verdict> {
   const repo = repoName(row.repo_url);
@@ -701,6 +704,8 @@ async function verdictOn(d: MergedCiDeps, status: Status, row: MergeRow): Promis
     kind: "charge",
     body: `CI failed on ${BASE} for the merge commit ${row.merge_sha}, so the item failed its Definition of Done. The failed run: https://github.com/${repo}/commit/${row.merge_sha}/checks`,
     failed: cmp.verdict === "no checks" ? null : cmp.failed,
+    mergeRuns,
+    parentRuns,
   };
 }
 
@@ -734,7 +739,11 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
   for (const row of r.rows) {
     await isolated(`polling CI for item ${row.item_id}`, async () => {
       const v = await verdictOn(d, status, row);
-      if (v.kind === "passed") return void (await passedOnMain(d, row));
+      if (v.kind === "passed") {
+        // #1019: a check that passed on its re-run names the tests its first run failed as flaky before the item moves on.
+        await fileFlakyReruns(d, row, repoName(row.repo_url), `#${row.external_id}`);
+        return void (await passedOnMain(d, row));
+      }
       if (v.kind === "not yet") return;
       if (v.kind === "wait") {
         await withTx(d.pool, (c) => waitOnMain(d, c, row, v));
@@ -746,6 +755,14 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
       }
       if (!v.failed) return charge(d, row, v.body);
       const repo = repoName(row.repo_url);
+      // #1019: a check that failed only on the merge is re-run once there first, and the merge broke main only when it
+      // fails again. Nothing is charged while the re-run runs.
+      const reruns = await rerunsOf(d.pool, row);
+      const fresh = failedOnlyOnMerge(v.failed, v.parentRuns ?? []).filter((r) => !reruns.some((x) => x.check === r.name));
+      if (fresh.length && (await askRerun(d, row, repo, fresh))) return;
+      if (rerunNotShown(reruns, v.failed, d.now)) return;
+      // A check that passed on its re-run, while another failed again, still names its tests as flaky.
+      await isolated(`filing flaky tests for item ${row.item_id}`, () => fileFlakyReruns(d, row, repo, `#${row.external_id}`, v.mergeRuns));
       const checks: FailedCheck[] = [];
       for (const run of v.failed) {
         const log = await d.repoHost.checkLog(repo, row.merge_sha, run.name).catch((e) => {

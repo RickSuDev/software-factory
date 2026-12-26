@@ -19,14 +19,18 @@ const prose = (text: string) => unquoted(text.replace(/```[\s\S]*?(```|$)/g, bla
 
 // A request put as a plain sentence: "let me know how …", "tell me whether …". It must open a clause or follow "please"
 // or "you to", so "the results tell me which scenarios fail" asks nothing. "Let me know if …" is mostly a polite close, so
-// it counts only as "if I should".
+// it counts only when it offers the owner a choice, as "if I should" or "if you want me to".
+const IF_CHOICE = String.raw`if\s+(?:(?:I|we)\s+should|you\s+(?:want|need|prefer)\s+(?:me|us)\s+to|you(?:['’]d|\s+would)\s+(?:(?:like|prefer|want)\s+(?:me|us)\s+to|(?:rather|prefer)\s+(?:I|we)))`;
 const REQUEST = new RegExp(String.raw`(?:(?:^|[.!?:;,—–]\s|\n)[\s*_>\d.)-]*(?:(?:and|so|then|or|but|just)\s+)*|\b(?:please|you\s+to)\s+(?:just\s+)?)`
-  + String.raw`(?:(?:let\s+(?:me|us)\s+know|tell\s+(?:me|us))\s+(?:how|whether|which|what|if\s+(?:I|we)\s+should))\b|\bplease\s+(?:advise|(?:confirm|decide|choose|say)\s+(?:how|whether|which|what|if\s+(?:I|we)\s+should))\b`, "i");
+  + String.raw`(?:(?:let\s+(?:me|us)\s+know|tell\s+(?:me|us))\s+(?:how|whether|which|what|${IF_CHOICE}))\b|\bplease\s+(?:advise|(?:confirm|decide|choose|say)\s+(?:how|whether|which|what|${IF_CHOICE}))\b`, "i");
+// A need the agent states for itself: "I need your decision on …", "I'd like to know whether …".
+const NEEDS = String.raw`\b(?:I|we)(?:['’]ll)?\s+(?:(?:still|also|just|now|will|do)\s+)*(?:need|want)|\b(?:I|we)(?:['’]d|\s+would)\s+(?:(?:still|also|just)\s+)*(?:like|need)|\b(?:I|we)(?:['’](?:m|re)|\s+am|\s+are)\s+(?:(?:still|now)\s+)*(?:waiting\s+(?:for|on)|awaiting)`;
+const NEED = new RegExp(String.raw`(?:${NEEDS})\s+(?:your\s+(?:[\w'’-]+\s+)?(?:decision|answer|go-ahead|approval|permission|input|guidance|call|choice)|to\s+know\s+(?:how|whether|which|what|if)|you\s+to\s+(?:decide|choose|pick|confirm|say))\b`, "i");
 
-/** Whether a message asks something, on any line of it, outside code and quoted text: a `?` that ends a sentence, or a plain request such as "let me know how". */
+/** Whether a message asks something, on any line of it, outside code and quoted text: a `?` that ends a sentence, or a plain request such as "let me know how" or "I need your decision". */
 export const asks = (text: string): boolean => {
   const said = prose(text);
-  return /\?(?=[\s*_)"'»”’]|$)/.test(said) || REQUEST.test(said);
+  return /\?(?=[\s*_)"'»”’]|$)/.test(said) || REQUEST.test(said) || NEED.test(said);
 };
 
 const CANNOT = String.raw`(?:couldn['’]t|could not|can['’]t|cannot|can not|(?:(?:was|were|am|are|is|been)\s+)?(?:still\s+)?unable to|(?:(?:wasn|weren|haven|hadn|isn|aren)['’]t|(?:was|were|am|are|have|had)? ?not)\s+(?:been\s+)?(?:able|allowed|permitted) to|failed to)`;
@@ -54,26 +58,45 @@ const READ_REFUSED = new RegExp(String.raw`${CLAUSE}(?:(?:the|my|a|any|each|ever
 const NOUN_FIRST = new RegExp(String.raw`\b${NOUN}(?:(?:[^.!?\n]|[.!?](?=\S))*?\b(?:files?|paths?|place|directory|folder|location|one|results?|output|report|logs?))?\s+(?:(?:that|which)\s+)?(?:I|we)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:read|open|access|view|load)(?=\s*(?:[.,;:!?)—–]|$|\n)|\s+(?:so|but|and|because|since|as|from|here|again|either|yet)\b)`, "gi");
 // A report or results page is the product's own.
 const NOUN_THEN_THEM = new RegExp(String.raw`\b${NOUN}(?!\s+(?:page|screen|view|tab|table|list|panel)\b)(?:[^.!?\n]|[.!?](?=\S))*?\b(?:I|we)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:read|open|access|view|load)\s+(?:it|them)\b`, "gi");
-const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, READ_REFUSED, NOUN_FIRST, NOUN_THEN_THEM];
+// What refused the read is the subject: "the harness refused to let me read the run's output", "the sandbox blocked my
+// read of the output file". "Me" or "my" makes the read the agent's; without one, the subject must be the agent's own
+// surroundings, as "the Read tool was denied on the output file" or "the sandbox denied access to the run's results".
+const REFUSES = String.raw`(?:refus(?:e[sd]?|ing)|den(?:y|ies|ied|ying)|(?:block|reject|prevent|disallow)(?:s|ed|ing)?|stop(?:s|ped|ping)?|bar(?:s|red|ring)?|ke(?:eps?|pt)|forb(?:ids?|ade)|(?:wo|would|did|does|do)(?:n['’]t|\s+not)\s+(?:let|allow|permit))`;
+const A_READ = String.raw`(?:reads?\s+of|access(?:\s+to)?|${READING}(?:\s+of)?|(?:permission|attempts?|requests?|calls?)\s+to\s+(?:read|see|open|access|view|load))`;
+const RUNS_OWN = String.raw`${NOUN}(?!\s+(?:page|screen|view|tab|table|list|panel)\b)`;
+const SURROUNDINGS = String.raw`(?:tool|sandbox|harness|classifier|hook|permissions?|permission\s+(?:mode|check|system|rules?|settings?))`;
+const READ_BLOCKED = new RegExp(String.raw`\b${REFUSES}\s+(?:to\s+(?:let|allow|permit)\s+)?(?:(?:me|us)\s+(?:(?:to|from)\s+)?(?:read|see|open|view|load|permission\s+to\s+(?:read|open|access|view)|${A_READ})|(?:my|our)\s+(?:[\w'’-]+\s+){0,2}?${A_READ})\s+${GAP}${RUNS_OWN}`
+  + String.raw`|\b${SURROUNDINGS}\s+(?:(?:has|have|had)\s+)?${ADVERBS}${REFUSES}\s+(?:(?:the|a|any|every|each|all)\s+)?(?:[\w'’-]+\s+){0,2}?${A_READ}\s+${GAP}${RUNS_OWN}`
+  + String.raw`|\b(?:tool|read|bash)(?:\s+(?:tool|call|command))?\s+(?:(?:has|have|had)\s+)?(?:was|were|is|are|been|got)\s+${ADVERBS}${REFUSED}\s+(?:(?:on|for|to|from|when|while)\s+)?(?:${A_READ}\s+)?${GAP}${RUNS_OWN}`, "gi");
+// An agent that can't say how the scenarios ended hasn't read the results, however it puts what stopped it.
+const CANT_CONFIRM = new RegExp(String.raw`\b(?:I|we)\s+${ADVERBS}(?:(?:${CANNOT}|have\s+no\s+way\s+(?:to|of))\s+${ADVERBS}(?:confirm|tell|say|know|verify|check|see|be\s+sure)(?:ing)?|(?:don['’]t|do\s+not)\s+${ADVERBS}know)\s+`
+  + String.raw`(?:(?!(?:why|and|so|but|until|because|since|as|when|unless|without|in|on)\b)[\w'’-]+\s+){0,5}?(?:scenarios?|tests|they|all\s+three)\s+(?:(?!(?:why|and|so|but|until|because|since|as|when)\b)[\w'’-]+\s+){0,3}?(?:fail(?:s|ed|ing)?|red|pass(?:es|ed)?|ended|went)\b`, "gi");
+const UNREAD = [AGENT_COULD_NOT, RUNS_RESULTS_UNREAD, READ_REFUSED, NOUN_FIRST, NOUN_THEN_THEM, READ_BLOCKED, CANT_CONFIRM];
 
 // How an agent says it got round the unread result. Either it read the results another way, "so I read
-// reports/cucumber.ndjson instead", or it ran them again and then says how the scenarios ended.
+// reports/cucumber.ndjson instead", or says what they show, "reports/cucumber.ndjson shows all three red", or it ran them
+// again and then says how the scenarios ended.
 const RESULTS = String.raw`(?:${GAP}(?:[\w./-]*\.ndjson\b|${NOUN})|it\b|them\b)`;
 const THEN = String.raw`(?:(?:then|instead|later|finally|eventually|also|just|now|have|have\s+now|have\s+since)\s+)*`;
 const RERAN = String.raw`(?:re-?ran|retried|(?:ran|tried)\b[^.!?\n]*?\b(?:again|instead|once\s+more|a\s+second\s+time)|(?:redirected|piped|wrote|saved|copied|printed)\b)`;
-const READ_SINCE = new RegExp(String.raw`\b(?:I|we)(?:['’]ve)?\s+${THEN}(?:${RERAN}(?:[^.!?\n]|[.!?](?=\S))*?\b(?:and|then)\s+${THEN})?(?:(?:read|re-?read|opened|viewed|loaded|parsed)|(?:managed|was\s+able|were\s+able)\s+to\s+(?:read|open|view|load)|can\s+now\s+(?:read|open|view))\s+${RESULTS}`, "i");
+const READ_SINCE = new RegExp(String.raw`(?<!\b(?:once|until|till|if|unless|before)\s+)\b(?:I|we)(?:['’]ve)?\s+${THEN}(?:${RERAN}(?:[^.!?\n]|[.!?](?=\S))*?\b(?:and|then)\s+${THEN})?(?:(?:read|re-?read|opened|viewed|loaded|parsed)|(?:managed|was\s+able|were\s+able)\s+to\s+(?:read|open|view|load)|can\s+now\s+(?:read|open|view))\s+${RESULTS}`, "i");
+// A read still to come, or a red the agent only supposes, shows nothing: "once the report shows them red", "I think the report shows …".
+const SHOWN = new RegExp(String.raw`(?<!\b(?:once|until|till|if|unless|whether|before|no|expect|assume|presumably|probably|likely|believe|think|hope|guess)\b[^.!?;\n]*)(?:\.ndjson|\b${NOUN})(?:\s+files?)?\s+${ADVERBS}(?:shows?|showed|has|had|holds?|held|says?|said|records?|recorded|lists?|listed|gives?|gave|confirms?|confirmed)\b(?:(?!\b(?:no|not|nothing|none|neither|whether|if)\b)(?:[^.!?\n]|[.!?](?=\S)))*?\b(?:red|fail(?:s|ed|ing|ures?)?)\b`, "i");
 const RAN_AGAIN = new RegExp(String.raw`\b(?:I|we)(?:['’]ve)?\s+${THEN}${RERAN}`, "i");
 const ENDED_RED = /\b(?:scenarios?|they|all|both|each|every\s+one)\b[^.!?\n]*?\b(?:fail(?:s|ed)?|(?:is|are|was|were|came\s+(?:back|out))\s+(?:all\s+)?red)\b/i;
-// What leaves the results unread after all: another try that went no better, or a red the agent only expects.
+// What leaves the results unread after all: another try that went no better.
 const STILL_UNREAD = new RegExp(String.raw`\b(?:I|we|but|yet)\s+${ADVERBS}${CANNOT}\s+${ADVERBS}(?:(?:read|open|access|view|load|see)\s+${RESULTS}|(?:confirm|tell|say|know|verify|check|be\s+sure)\b)`
-  + String.raw`|\b(?:it|that|this|read|run|try|attempt|access|which)\s+(?:was|is|got)\s+${ADVERBS}${REFUSED}\b|\b(?:should|would|expect|assume|presumably|probably|likely|believe|think)\b`, "i");
+  + String.raw`|\b(?:it|that|this|read|run|try|attempt|access|which)\s+(?:was|is|got)\s+${ADVERBS}${REFUSED}\b|\b${REFUSES}\s+(?:(?:to\s+let\s+)?(?:me|us|my|our)\b|the\s+read\b|(?:it|that|this)\s+(?:again|too|as\s+well)\b)`, "i");
+// A red the agent only expects. It counts against a run it says it ran again, never against results it says it read.
+const SUPPOSED = /\b(?:should|would|expect|assume|presumably|probably|likely|believe|think)\b/i;
 
 /** Whether what a message says after an unread result shows its agent read the results another way or on a later try. */
 const readSince = (after: string): boolean =>
-  !STILL_UNREAD.test(after) && (READ_SINCE.test(after) || (RAN_AGAIN.test(after) && ENDED_RED.test(after)));
+  !STILL_UNREAD.test(after) && (READ_SINCE.test(after) || SHOWN.test(after) || (RAN_AGAIN.test(after) && ENDED_RED.test(after) && !SUPPOSED.test(after)));
 
 /**
- * Whether a message says its agent couldn't read, or was refused, the run's results, its output or its report, and not
+ * Whether a message says its agent couldn't read, or was refused, the run's results, its output or its report, or can't
+ * say how the scenarios ended, and not
  * that the product couldn't read one, nor that the agent went on to read them another way or on a later try.
  */
 export const couldNotRead = (text: string): boolean => {

@@ -7669,7 +7669,7 @@ version: 0.1.0
 budget:              # per PBI, across all stages
   usd: 40
   wall_clock: 8h     # runs only while the item holds a WIP slot
-models:              # IDs live here, never in prompts
+models:              # never in prompts; coding is used while the Configuration page sets none
   coding: claude-opus-5-5
   triage: claude-haiku-5-5
 stages:
@@ -7787,6 +7787,12 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   and a call missing either one fails before any request goes to the model,
 
   instead of running at a default nobody chose (PBI 319).
+
+  The coding model is a runtime setting on the Configuration page, as the effort is.
+
+  While none is set, the SOP's <code>models.coding</code> is used.
+
+  A cell reads both once, as it starts, and keeps them until it ends.
 
   The effort is a runtime setting on the Configuration page,
 
@@ -8521,6 +8527,38 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
       and the next readiness judge or split call,
 
       and it never stops or restarts a running cell.
+
+      The coding model is listed next to the effort (#1404).
+
+      While none is set,
+
+      the page shows the SOP's <code>models.coding</code> as the one in use,
+
+      and says it comes from the SOP.
+
+      An operator can set a model ID,
+
+      which starts with <code>claude-</code> and holds only lowercase letters, digits and hyphens,
+
+      or the change is turned down with "A model ID starts with claude- and holds only lowercase letters, digits and hyphens."
+
+      An operator can also clear it with a reason,
+
+      and the SOP's model is the one in use again.
+
+      Its setting event names the models in use before and after,
+
+      and Activity shows a clear as one.
+
+      A cell reads it with its context as it starts,
+
+      names it on every agent call of every stage,
+
+      and each stage attempt records it.
+
+      The split, the rewrite and the Retro read it each time they run,
+
+      and the readiness judge keeps the SOP's <code>models.triage</code>.
 
       A new minimum or maximum that leaves the current WIP outside the range moves the current WIP to the nearest end.
 
@@ -10764,9 +10802,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
   and routing" (<a href="https://platform.claude.com/docs/en/models/overview" target="_blank" rel="noopener">models</a>).
 
-  Both IDs live in SOP config,
+  The triage model's ID lives in SOP config.
 
-  so a model change needs no code change.</p>
+  The coding model is a runtime setting on the Configuration page,
+
+  and the SOP's <code>models.coding</code> is used while none is set there,
+
+  so a model change needs no code change or restart.</p>
 
   <h3>Local run</h3>
 

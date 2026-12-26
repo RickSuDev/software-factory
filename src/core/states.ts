@@ -13,7 +13,7 @@ export type ItemEvent =
   | "requeued" | "reopened_signoff" | "reopened_question" | "criteria_changed" | "withdrawn"
   | "returned" | "split_filed" | "children_done" | "children_not_done" | "rechecked" | "rule_change_approved" | "rules_edited"
   | "feature_change_requested" | "feature_change_decided" | "ci_superseded" | "requeued_merged"
-  | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished" | "taken_off_board" | "back_on_board" | "answered_off_board"
+  | "ci_pending" | "attempt_failed" | "cell_died" | "merged_while_queued" | "stalled" | "ci_finished" | "taken_off_board" | "back_on_board"
   | "rate_limited";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
@@ -46,9 +46,6 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   // moved from Queued or InProgress has its question answered, and the scheduler claims it from NeedsInput.
   ...(["Queued", "InProgress", "InReview"] as const).map((s): [ItemState, ItemEvent, ItemState] => [s, "taken_off_board", "NeedsInput"]),
   ["NeedsInput", "back_on_board", "InReview"],
-  // PBI 583: an answer that comes after such an item timed out to Abandoned, while it's still off the board, takes it
-  // back to NeedsInput, kept off the board, rather than to Queued, so no cell claims it until a read holds it again.
-  ["Abandoned", "answered_off_board", "NeedsInput"],
   ["InReview", "approvals_met", "Accepted"], // Phase 1. In Phase 0 a merge is `merged`, a person's or the factory's (PBI 181).
   ["Accepted", "dod_verified", "Done"],
   ["Accepted", "dod_failed", "Failed"],

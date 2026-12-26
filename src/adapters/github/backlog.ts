@@ -224,6 +224,13 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     return { owner, repo, issue_number: Number(externalId) };
   };
 
+  // Given the issue's repo, a call goes straight to the issue without finding it on the board, which an item taken off
+  // the board needs (PBI 583).
+  const issueIn = async (externalId: string, repo?: string | null) => {
+    const [owner, name] = repo ? repo.split("/") : [];
+    return owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
+  };
+
   const setItemStatus = async (itemId: string, status: string) => {
     const p = await resolve();
     const field = p.fields.find((f) => f.name === cfg.fieldMap.statusField);
@@ -393,9 +400,9 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       await (await app()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/labels", { ...(await issue(externalId)), labels: [CLAIM_MARKER] });
     },
 
-    async release(externalId) {
+    async release(externalId, repo) {
       try {
-        await (await app()).request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", { ...(await issue(externalId)), name: CLAIM_MARKER });
+        await (await app()).request("DELETE /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}", { ...(await issueIn(externalId, repo)), name: CLAIM_MARKER });
       } catch (e) {
         if ((e as { status?: number }).status !== 404) throw e;
       }
@@ -404,8 +411,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     async comment(externalId, body, dedupeKey, repo) {
       const gh = await app();
       // Given the issue's repo, the comment goes straight to the issue, so one taken off the board gets it too (PBI 583).
-      const [owner, name] = repo ? repo.split("/") : [];
-      const i = owner && name ? { owner, repo: name, issue_number: Number(externalId) } : await issue(externalId);
+      const i = await issueIn(externalId, repo);
       const marker = `<!-- factory:${dedupeKey} -->`;
       // ponytail: one page of 100 comments is checked for the marker; an issue with more could get a repeat.
       const existing = (await gh.request("GET /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...i, per_page: 100 })).data as { body?: string; user?: { type?: string } }[];

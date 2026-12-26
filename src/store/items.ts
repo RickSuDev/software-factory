@@ -105,12 +105,13 @@ export async function overrideItem(
 /**
  * PBI 583: a board miss counts only while the item stays in a state a miss moves, or waits off the board in NeedsInput.
  * Leaving NeedsInput, or going anywhere else, clears the recorded miss and the off-board mark, so neither outlives the
- * wait it was about. Two moves keep the mark: timing out to Abandoned, so a late answer still finds the item off the
- * board, and that late answer's move back to NeedsInput. Any other move out of Abandoned clears it.
+ * wait it was about. Two moves keep the mark: timing out to Abandoned, so a late answer or a re-queue still finds the
+ * item off the board, and `reopened_question`, the move back to NeedsInput that either one makes with the question open
+ * again. Any other move out of Abandoned clears it.
  */
 async function clearBoardMiss(c: pg.PoolClient, itemId: string, from: ItemState, to: ItemState, event: ItemEvent | "override"): Promise<void> {
   if (from !== "NeedsInput" && from !== "Abandoned" && ["Queued", "InProgress", "InReview", "NeedsInput"].includes(to)) return;
-  if (event === "timed_out" || event === "answered_off_board") return;
+  if (event === "timed_out" || event === "reopened_question") return;
   await c.query("update item set board_missed_at = null, off_board_from = null where id = $1 and (board_missed_at is not null or off_board_from is not null)", [itemId]);
 }
 

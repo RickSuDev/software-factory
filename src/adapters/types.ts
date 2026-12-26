@@ -60,7 +60,8 @@ export interface BacklogAdapter {
   /** The item's open blockers. Given the item's `repo`, as the poll's read found it, no board read finds it first (PBI 470). */
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>;
   claim(externalId: string): Promise<void>;
-  release(externalId: string): Promise<void>;
+  /** Clears the in-progress marker. Given the issue's `repo`, it goes straight to the issue, as `comment` does (PBI 583). */
+  release(externalId: string, repo?: string | null): Promise<void>;
   /**
    * Posts `body` on the item's issue once per `dedupeKey`. Given the issue's `repo`, it goes straight to the issue
    * without finding it on the board, so an item taken off the board can be asked a question (PBI 583).

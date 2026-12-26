@@ -847,9 +847,11 @@ A task that touches one of them follows this section and does not restate it.
      null or empty.
      A parent moves to Split once,
      so its board status is set once and a status the owner sets after stands (PBI 227).
-     A move through `taken_off_board` writes no status,
+     A move through `taken_off_board`, or any move of an item whose `off_board_from` is set when the row runs, writes no status,
      since a person took the issue off the project and `setStatus` can't find it there:
      the row would fail on each retry and hold up the item's later board rows (PBI 583).
+     Such a move passes the item's stored `repo` to `release` and to the waiting comment,
+     so they reach the issue without finding it on the board.
    - It calls `claim` on every move into InProgress,
      which is idempotent,
      so a revived item gets its marker back.
@@ -3729,7 +3731,7 @@ export interface BacklogAdapter {
   getItem(externalId: string): Promise<FactoryItem | null>;
   readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), and whether it was deleted (PBI 579)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
-  claim(externalId: string): Promise<void>; release(externalId: string): Promise<void>;
+  claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
   setStatus(externalId: string, status: string): Promise<void>;
   linkPr(externalId: string, prUrl: string): Promise<void>;
@@ -4240,7 +4242,16 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     While `off_board_from` is set the item isn't answered for `claimNext`, whoever answered its question,
     and keeps no WIP slot of its own as PR work (PBI 711), though its PR still counts toward review capacity.
     Closing its issue or removing its label withdraws it on the next poll, as for any item.
-    Any move out of NeedsInput, or to a state other than Queued, InProgress, InReview or NeedsInput, clears both columns.
+    Timing out to Abandoned keeps `off_board_from`,
+    and so does `reopened_question`, the move back to NeedsInput with the question open again and its clock reset.
+    A re-queue makes that move, and so does a late answer on an item that timed out off the board:
+    `decide` leaves the question open, resets its `asked_at` and `reminders_sent`,
+    and its announcement says the item waits until it's back on the board.
+    So no cell claims the item, and a read that holds it again answers the question as above.
+    An answer while the item waits off the board is recorded,
+    but the next poll that still leaves it out asks the question again (`askAgain`),
+    so it stays under Waiting on you with a fresh 5-day limit.
+    Any other move out of NeedsInput or Abandoned, or to a state other than Queued, InProgress, InReview or NeedsInput, clears both columns.
     A Split parent's child therefore closes only on its own issue's word;
   - writes `openDependencies` into `item.blocked_by` for every Queued,
     SignOff and NeedsInput item,
@@ -6662,7 +6673,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
       NeedsInput and Failed also post a comment that names what the item is waiting for;
     - a move to NeedsInput through `taken_off_board` writes no status and posts no waiting comment,
       since the issue is off the project and the poller already posted the off-board question on it (PBI 583),
-      while a move to NeedsInput through any other event still does both.
+      while a move to NeedsInput through any other event still does both;
+    - a move of an item whose `off_board_from` is set writes no status,
+      and its `release` and waiting comment take the item's stored repo (PBI 583).
 - [ ] **Step 2:
   Run the tests.**
   Expected:

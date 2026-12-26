@@ -53,7 +53,7 @@ function allowed(kind: DecisionKind, u: { role: string; product_owner: boolean }
 /**
  * Answers the item's open question with the decision. Run contract 1 sets the resume point: approve resumes at red
  * and locks the scenarios, changes sends the run back to specify, and an answer leaves the resume point where the
- * question was asked. An Abandoned item comes back through `requeued`. A user without the right role gets
+ * question was asked. An Abandoned item comes back through `requeued`, or `reopened_question` off the board. A user without the right role gets
  * `forbidden`, and an item with no open question of the right kind gets `ignored`. An applied decision writes its
  * event and the event's decision announcement outbox row on the caller's transaction.
  */
@@ -62,8 +62,8 @@ export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   if (!user || !allowed(d.kind, user)) return "forbidden";
   const item = (await c.query<{ state: ItemState; off_board_from: string | null }>("select state, off_board_from from item where id = $1 for update", [d.itemId])).rows[0];
   const kind = d.kind === "answer" ? "needs_input" : "sign_off";
-  const question = (await c.query<{ id: string; asked_at: Date }>(
-    "select id, asked_at from question where item_id = $1 and kind = $2 and answer is null and closed_at is null order by asked_at desc limit 1",
+  const question = (await c.query<{ id: string; asked_at: Date; body: string }>(
+    "select id, asked_at, body from question where item_id = $1 and kind = $2 and answer is null and closed_at is null order by asked_at desc limit 1",
     [d.itemId, kind],
   )).rows[0];
   const waiting = d.kind === "answer" ? "NeedsInput" : "SignOff";
@@ -72,6 +72,16 @@ export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   if (d.askedBy && question.asked_at.getTime() > d.askedBy.getTime()) return "ignored";
   if (item.state !== waiting && !(item.state === "Abandoned" && (await revivable(c, d.itemId)))) return "ignored";
 
+  // PBI 583: an item that timed out while off the board takes a late answer through `reopened_question`, the move a
+  // re-queue makes: back to NeedsInput, still off the board, with its question open again and its clock reset. So no
+  // cell claims it, and a board read that holds it again answers the question as it does for any off-board item. The
+  // announcement says it waits until it's back on the board.
+  const offBoard = item.off_board_from !== null;
+  if (item.state === "Abandoned" && offBoard) {
+    await transitionItem(c, d.itemId, "reopened_question", { actor: "human", actorId: d.userId }, { question: question.body });
+    await c.query("update question set asked_at = now(), reminders_sent = 0 where id = $1", [question.id]);
+    return announce(c, d, true);
+  }
   await c.query(
     "update question set answer = $2, decision = $3, answered_by = $4, answered_at = coalesce($5, now()) where id = $1",
     [question.id, d.answer ?? d.text, d.kind, d.userId, d.answeredAt ?? null],
@@ -82,10 +92,12 @@ export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   } else if (d.kind === "changes") {
     await c.query(`update run set next_stage = 'specify' where id = ${run}`, [d.itemId]);
   }
-  // PBI 583: an item that timed out while off the board goes back to NeedsInput, still off it, so no cell claims it
-  // until a board read holds it again. Its announcement says so.
-  const offBoard = item.off_board_from !== null;
-  if (item.state === "Abandoned") await transitionItem(c, d.itemId, offBoard ? "answered_off_board" : "requeued", { actor: "human", actorId: d.userId });
+  if (item.state === "Abandoned") await transitionItem(c, d.itemId, "requeued", { actor: "human", actorId: d.userId });
+  return announce(c, d, offBoard);
+}
+
+/** Writes the applied decision's event and its announcement outbox row on the caller's transaction. */
+async function announce(c: pg.PoolClient, d: Decision, offBoard: boolean): Promise<Outcome> {
   const eventId = await appendEvent(c, {
     actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision",
     payload: { kind: d.kind, via: d.via, text: d.text, ...(offBoard ? { offBoard: true } : {}) },

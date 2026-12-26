@@ -52,6 +52,7 @@ describe("the mirror of a move through taken_off_board (PBI 583)", () => {
     const row = {
       external_id: "583", source_id: "src", final_stage: null, field_map: { statusFor: { NeedsInput: "In Progress", InReview: "In Review" } },
       run_number: 1, branch: "factory/pbi-583-r1", pr_number: 7, pr_url: "https://github.com/o/r/pull/7", repo_url: "https://github.com/o/r",
+      repo: "o/r", off_board_from: null as string | null,
     };
     const pool = { query: async (sql: string) => ({ rows: sql.includes("from item i") ? [row] : [] }) };
     const deps = { pool: pool as never, backlogFor: () => board, repoHost: {} as RepoHost };
@@ -60,5 +61,24 @@ describe("the mirror of a move through taken_off_board (PBI 583)", () => {
     // A move into NeedsInput by any other event still sets the status, so the skip is this event's alone.
     await mirror(deps, "item-1", "NeedsInput", "blocked", { eventId: "e2", seq: "2" });
     assert.ok(calls.includes("setStatus(583, In Progress)"));
+  });
+
+  test("decides by the item's off-board mark: no status, and the issue's calls take its stored repo", async () => {
+    const calls: string[] = [];
+    const board = new Proxy({} as BacklogAdapter, {
+      get: (_t, name) => (name === "capabilities" ? { webhooks: false } : async (...args: unknown[]) => { calls.push(`${String(name)}(${args.map(String).join(", ")})`); }),
+    });
+    const row = {
+      external_id: "583", source_id: "src", final_stage: null, field_map: { statusFor: { NeedsInput: "In Progress", Abandoned: "Dropped" } },
+      run_number: 1, branch: "factory/pbi-583-r1", pr_number: 7, pr_url: "https://github.com/o/r/pull/7", repo_url: "https://github.com/o/r",
+      repo: "o/r", off_board_from: "InProgress",
+    };
+    const pool = { query: async (sql: string) => ({ rows: sql.includes("from item i") ? [row] : [] }) };
+    const deps = { pool: pool as never, backlogFor: () => board, repoHost: {} as RepoHost };
+    await mirror(deps, "item-1", "Abandoned", "timed_out", { eventId: "e1", seq: "1" });
+    assert.deepEqual(calls, ["release(583, o/r)"]);
+    calls.length = 0;
+    await mirror(deps, "item-1", "NeedsInput", "reopened_question", { eventId: "e2", seq: "2", question: "Withdraw it?" });
+    assert.deepEqual(calls, ["comment(583, Waiting for an answer. Reply `/answer <text>`.\n\nWithdraw it?, waiting:e2, o/r)"]);
   });
 });

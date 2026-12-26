@@ -146,7 +146,7 @@ describe("board misses", dbTest, () => {
     assert.equal((await claim())?.itemId, id);
   });
 
-  test("timing out keeps the item off the board, and a late answer takes it back to NeedsInput, unclaimed, until a read holds it", async () => {
+  test("timing out keeps the item off the board, and a late answer reopens its question in NeedsInput, unclaimed, until a read holds it", async () => {
     const id = await item("1", "InProgress", true);
     await moved(id);
     await withTx(db.pool, (c) => transitionItem(c, id, "timed_out", system));
@@ -158,6 +158,28 @@ describe("board misses", dbTest, () => {
     assert.equal(await withTx(db.pool, (c) => decide(c, { itemId: id, userId: user, kind: "answer", text: "Carry on", via: "dashboard" })), "applied");
     assert.equal(await state(id), "NeedsInput");
     assert.equal(await offBoard(id), "InProgress");
+    const last = (await db.pool.query<{ event: string }>(
+      "select payload->>'event' as event from event where item_id = $1 and kind = 'transition' order by at desc, id desc limit 1", [id],
+    )).rows[0];
+    assert.equal(last.event, "reopened_question", "the move a re-queue makes, so no new edge");
+    assert.equal(await openQuestions(id), 1, "the question is open again, with its clock reset");
+    assert.equal(await claim(), null);
+    assert.equal(await heldAgain(db.pool, id, system), true);
+    assert.equal(await openQuestions(id), 0);
+    assert.equal((await claim())?.itemId, id);
+  });
+
+  test("a re-queue of an item that timed out off the board keeps the mark, so an answer then doesn't get it claimed", async () => {
+    const id = await item("1", "InProgress", true);
+    await moved(id);
+    await withTx(db.pool, (c) => transitionItem(c, id, "timed_out", system));
+    await withTx(db.pool, (c) => transitionItem(c, id, "reopened_question", system, { question: "the question" }));
+    assert.equal(await state(id), "NeedsInput");
+    assert.equal(await offBoard(id), "InProgress");
+    const user = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'olu', 'olu', 'operator', false) returning id`,
+    )).rows[0].id;
+    assert.equal(await withTx(db.pool, (c) => decide(c, { itemId: id, userId: user, kind: "answer", text: "Carry on", via: "dashboard" })), "applied");
     assert.equal(await claim(), null);
     assert.equal(await heldAgain(db.pool, id, system), true);
     assert.equal((await claim())?.itemId, id);

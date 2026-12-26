@@ -30,7 +30,7 @@ export function waitingNote(to: ItemState, event: ItemEvent | "override"): strin
 type Row = {
   external_id: string; source_id: string; field_map: { statusFor?: Record<string, string | null> } | null;
   run_number: number | null; branch: string | null; pr_number: number | null; pr_url: string | null; repo_url: string | null;
-  final_stage: string | null;
+  final_stage: string | null; repo: string | null; off_board_from: string | null;
 };
 
 /**
@@ -72,7 +72,7 @@ export type MirrorEvent = { eventId: string; seq: string; question?: string | nu
  */
 export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, event: ItemEvent | "override", e: MirrorEvent): Promise<void> {
   const r = await deps.pool.query<Row>(
-    `select i.external_id, i.source_id, i.final_stage, s.field_map, r.run_number, r.branch, r.pr_number, r.pr_url, repo.url as repo_url
+    `select i.external_id, i.source_id, i.final_stage, i.repo, i.off_board_from, s.field_map, r.run_number, r.branch, r.pr_number, r.pr_url, repo.url as repo_url
      from item i
      join backlog_source s on s.id = i.source_id
      left join lateral (select * from run where run.item_id = i.id order by run.run_number desc limit 1) r on true
@@ -109,16 +109,19 @@ export async function mirror(deps: BoardDeps, itemId: string, to: ItemState, eve
       console.error(`board mirroring: recording ${what} failed for item ${itemId}, row ${e.seq}, though the call itself took place:`, err);
     }
   };
-  // PBI 583: an item moves through `taken_off_board` because a person took its issue off the project, so a status call
-  // can't find it there. It would fail on each retry and hold up the item's later board rows, so the move sets none.
-  const status = event === "taken_off_board" ? null : mirroredStatus(row.field_map, to, row.final_stage);
+  // PBI 583: an item marked off the board, or moving through `taken_off_board`, isn't on the project, so a status call
+  // can't find it there. It would fail on each retry and hold up the item's later board rows, so such a move sets none,
+  // and the calls that go to the issue take the item's stored repo, which reaches the issue without the board.
+  const offBoard = event === "taken_off_board" || row.off_board_from !== null;
+  const repo = offBoard ? row.repo : undefined;
+  const status = offBoard ? null : mirroredStatus(row.field_map, to, row.final_stage);
   if (status) await attempt("setStatus", () => board.setStatus(id, status));
   if (to === "InProgress") await attempt("claim", () => board.claim(id));
   if (event === "pr_opened" && row.pr_url) await attempt("linkPr", () => board.linkPr(id, row.pr_url!));
-  if (to === "Done" || to === "Failed" || to === "Abandoned") await attempt("release", () => board.release(id));
+  if (to === "Done" || to === "Failed" || to === "Abandoned") await attempt("release", () => board.release(id, repo));
   if (to === "Done") await attempt("close", () => board.close(id));
   const note = waitingNote(to, event);
-  if (note) await attempt("comment", () => board.comment(id, e.question ? `${note}\n\n${e.question}` : note, `waiting:${e.eventId}`));
+  if (note) await attempt("comment", () => board.comment(id, e.question ? `${note}\n\n${e.question}` : note, `waiting:${e.eventId}`, repo));
   if (event === "feature_change_requested" && e.featureChange?.length) {
     const featureChange = e.featureChange;
     await attempt("featureChange", () => mirrorFeatureChange(board, id, { eventId: e.eventId, featureChange }));

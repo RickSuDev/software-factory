@@ -983,6 +983,9 @@ stateDiagram-v2
     An agent call waiting on a tool call it made, such as a test run of the repo's full suite,
     sends that report again once a minute until every tool call it has open has its result,
     even when the agent made several at once and some answered first.
+    An agent call whose turn has ended while a background command it started still runs sends that report again once a minute,
+    for up to 30 minutes from the turn's end.
+    The cell then stops the command, tells the agent which one it stopped, and the stage goes on in the same session.
     An agent call silent for any other reason, such as a model request that hangs, sends none.
 
     A lease renewal isn't progress.
@@ -7324,6 +7327,14 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     and the call fails, saying so, with no result message's cost, only the tokens its messages reported.
 
     A call the cell didn't interrupt still waits for the background commands its agent left to end (#1173).
+
+    The agent hears when such a command ends, and its stage goes on in the same session.
+
+    A command still running 30 minutes after the agent's turn ended, such as a <code>tail -f</code> on a log, is stopped by the cell,
+
+    and the agent's next message, in the same session, names each command the cell stopped and says its stage goes on (#1247).
+
+    A turn that ends with no background command running returns at once.
 
     The exit status is the whole command's, which can be its last step's rather than the suite's,
 

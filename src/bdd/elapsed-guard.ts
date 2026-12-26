@@ -24,9 +24,10 @@
 //   sleeps. A date built from `Date.now()` is no wait, and a wait on a fake clock is none.
 // - A step definition sleeps before an assertion when it sleeps for a fixed real time and then asserts something in
 //   the same block: `sleep`, `delay` or a name the file imports `node:timers/promises`'s `setTimeout` under, or a
-//   `setTimeout` that resolves an awaited promise, in its statement or its block, its callback written bare or as a
-//   block, `() => { resolve(); }` (#1312). A sleep that is the body of a
-//   polling loop, bare or straight in its block, isn't one, nor is a timer in a `Promise.race`.
+//   `setTimeout` that resolves an awaited promise, in its statement or its block, its callback the promise's own
+//   resolver or a function that only calls it, bare or as a block, `() => { resolve(); }` (#1312). A callback that
+//   calls anything else isn't one. A sleep that is the body of a polling loop, bare or straight in its block, isn't one,
+//   looked for from where the sleep is awaited, nor is a timer in a `Promise.race`.
 // Text in double quotes in a step is the step's data, not its claim, so a step that quotes another isn't read as one.
 // Each such break of the rule is a finding naming the file and its line, with what to use in its place.
 //
@@ -397,10 +398,15 @@ function args(text: string, open: number): { text: string; at: number }[] {
  */
 const GIVES_UP = /\breject\b|\bthrow\b/;
 /**
- * A timer's callback that only resolves a promise: a name, or an arrow that calls one with nothing, bare or as the one
- * statement of its block, `() => resolve()` or `() => { resolve(); }` (#1312).
+ * A timer's callback that only calls one name, the name captured: the name itself, or a function that calls it and
+ * does nothing else, an arrow, an async arrow or a function expression, bare or as the one statement of its block,
+ * maybe after `return` or `void`: `() => resolve()`, `async () => { resolve(); }`, `function () { return resolve(); }`
+ * (#1312). It is a sleep only when the name is the resolver of the promise around the timer. `blank` wiped each `=>`,
+ * so the pattern reads an arrow without it.
  */
-const RESOLVES = new RegExp(String.raw`^\s*(?:${ID}|\(\s*\)\s*(?:${ID}\s*\([^()]*\)|\{\s*${ID}\s*\([^()]*\)\s*;?\s*\}))\s*$`);
+const RESOLVES = new RegExp(
+  String.raw`^\s*(?:(${ID})|(?:async\s*)?\(\s*\)\s*(?:void\s+)?(${ID})\s*\([^()]*\)|(?:(?:async\s*)?\(\s*\)|(?:async\s+)?function\s*(?:${ID}\s*)?\(\s*\))\s*\{\s*(?:(?:return|void)\s+)?(${ID})\s*\([^()]*\)\s*;?\s*\})\s*$`,
+);
 /** An `import { setTimeout as pause } from "node:timers/promises"`: the names the file sleeps under. */
 const TIMERS_IMPORT = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:node:)?timers\/promises["']/g;
 
@@ -436,8 +442,22 @@ function timers(text: string, code: string): Timer[] {
     if (/\bawait\b/.test(statement(at))) return at;
     const brace = unmatchedBrace(text, at);
     if (brace < 0) return -1;
-    const opened = new RegExp(String.raw`\bnew\s+Promise\s*(?:<[^<>]*>)?\s*\(\s*(?:\([^()]*\)|${ID})\s*$`).exec(text.slice(0, brace));
+    const opened = new RegExp(String.raw`\bnew\s+Promise\s*(?:<[^<>]*>)?\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?\([^()]*\)|\([^()]*\)|${ID})\s*$`).exec(text.slice(0, brace));
     return opened !== null && /\bawait\b/.test(statement(opened.index)) ? opened.index : -1;
+  };
+  /**
+   * The name of the resolver of the innermost `new Promise(...)` whose executor holds `at`, or undefined. `blank` wiped
+   * each `=>`, so the executor is read by its first parameter alone.
+   */
+  const resolverAt = (at: number): string | undefined => {
+    let name: string | undefined;
+    const executor = new RegExp(String.raw`\bnew\s+Promise\s*(?:<[^<>]*>)?\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?\(\s*(${ID})[^()]*\)|\(\s*(${ID})[^()]*\)|(${ID})\b)`, "g");
+    for (const m of text.slice(0, at).matchAll(executor)) {
+      const open = text.indexOf("(", m.index + m[0].search(/Promise/));
+      const shut = closing(text, open);
+      if (shut < 0 || shut > at) name = m[1] ?? m[2] ?? m[3];
+    }
+    return name;
   };
   // The names the file imports `node:timers/promises`'s `setTimeout` under, as sleeps. The imported module's name is a
   // string, which `blank` wiped, so the import is read in the code as written.
@@ -510,7 +530,13 @@ function timers(text: string, code: string): Timer[] {
     const ms = evalMs(a[1].text);
     if (ms === undefined) continue;
     if (GIVES_UP.test(a[0].text)) out.push({ at: m.index, ms, kind: "gives-up" });
-    else if (RESOLVES.test(a[0].text) && awaited(m.index) >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: awaited(m.index) });
+    else {
+      // A callback that calls something other than the promise's own resolver, such as `() => { stop(); }` beside a
+      // wait for the process's exit, may be the behaviour under test, and isn't read as a sleep.
+      const called = RESOLVES.exec(a[0].text);
+      const name = called && (called[1] ?? called[2] ?? called[3]);
+      if (name && name === resolverAt(m.index) && awaited(m.index) >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: awaited(m.index) });
+    }
   }
   const sleepCall = new RegExp(String.raw`\bawait\s+(?:${[...sleeps].map(esc).join("|")})\s*\(`, "g");
   for (const m of text.matchAll(sleepCall)) {
@@ -518,7 +544,8 @@ function timers(text: string, code: string): Timer[] {
     const ms = a.length === 1 ? evalMs(a[0].text) ?? (/^\s*[A-Z][A-Z0-9_]*\s*$/.test(a[0].text) ? Number.NaN : undefined) : undefined;
     if (ms !== undefined) out.push({ at: m.index, ms, kind: "sleep" });
   }
-  return out.filter((t) => t.kind !== "sleep" || !(loopBody(text, t.at) || loopBlock(text, t.at))).sort((x, y) => x.at - y.at);
+  // A loop is looked for from where the sleep is awaited, so a sleep in a promise's block still finds the loop around it.
+  return out.filter((t) => t.kind !== "sleep" || !(loopBody(text, t.awaitedAt ?? t.at) || loopBlock(text, t.awaitedAt ?? t.at))).sort((x, y) => x.at - y.at);
 }
 
 /** The offset of the innermost `{` still open at `at`, or -1. */

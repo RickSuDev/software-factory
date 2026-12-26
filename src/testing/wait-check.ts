@@ -42,8 +42,9 @@ export type WaitFinding = { kind: "gives-up-early" | "own-helper" | "waits-witho
  * - a date built from a clock reading, or a reading compared with a time, `ended.getTime() <= Date.now() + slack`, is
  *   no deadline, and a call to a wait helper that nothing awaits or returns waits for nothing;
  * - a call to a wait helper gives up after the largest number it's given, and one whose largest is under 50 is a count;
- *   one given a name the file imports as a limit gives up at that name's limit, which the check can't tell, so its
- *   pause between checks, such as the 50 in `waitUntil(ok, WAIT_LIMIT_MS, 50)`, is no limit (#1312);
+ *   one whose limit is a name the check can't work out that reads as a limit, such as an imported `WAIT_LIMIT_MS`,
+ *   gives up at that limit, which the check can't tell, so its pause between checks, such as the 50 in
+ *   `waitUntil(ok, WAIT_LIMIT_MS, 50)`, is no limit (#1312);
  * - a timer called on an object in a race, such as a fake clock's `clock.sleep(5_000)`, is no real sleep;
  * - a finding of a wait that gives up early holds `ms`, how long the wait gives up after, when it is known.
  */
@@ -59,6 +60,11 @@ export const WAIT_NAME = /^(wait[A-Z]\w*|waitFor|tryWaitFor|until|within|eventua
 const TIMER: Record<string, number> = { sleep: 0, pause: 0, delay: 0, setTimeout: 1 };
 /** An object property that holds a limit of time. */
 const LIMIT_KEY = /ms|limit|timeout/i;
+/**
+ * A name that reads as a limit of time, unless PAUSE_KEY says it's a pause: it holds "limit" or "timeout", or ends in
+ * the word "ms", as `WAIT_LIMIT_MS`, `waitMs` or `ms`, though not `items`.
+ */
+const LIMIT_NAME = /[Ll]imit|LIMIT|[Tt]imeout|TIMEOUT|(?:^|_)(?:ms|MS)$|Ms$/;
 /** An object property that holds a pause between checks, not a limit, such as `intervalMs` or `pollMs`. */
 const PAUSE_KEY = /interval|poll|pause|every|delay|sleep|backoff|step/i;
 
@@ -90,7 +96,6 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
   const toks = tokenize(strip(source));
   const match = brackets(toks);
   const consts = constants(toks, match);
-  const imported = guard ? importedNames(toks, match) : new Set<string>();
   const found = new Map<string, WaitFinding>();
   const report = (kind: WaitFinding["kind"], at: number, ms?: Interval) => {
     const line = toks[at]?.line ?? 1;
@@ -98,30 +103,34 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (!found.has(key)) found.set(key, { kind, line, text: (lines[line - 1] ?? "").trim(), ...(guard && ms && ms.hi === ms.lo ? { ms: ms.hi } : {}) });
   };
   const value = (r: Range) => evaluate(toks, match, r, consts);
-  const isImported = (r: Range) => r.to - r.from === 1 && imported.has(toks[r.from].v);
-  // A call to a wait helper at `i` whose limit is an imported name: a limit option set to one, or a positional argument
-  // after the first, which is what the helper waits on, that comes before any number written in the call, as in
-  // `waitUntil(ok, WAIT_LIMIT_MS, 50)`. An imported name the helper waits on, `waitFor(isReady, 10_000)`, or a pause
-  // after a written limit, `waitFor(ok, 10_000, pollMs)`, isn't its limit (#1312).
-  // An option counts as the limit only under a limit key that isn't a pause key: an imported `intervalMs` or `pollMs`
-  // beside a written `limitMs: 10_000` leaves that limit to be read. A written number under a limit key always wins.
-  const importedLimit = (i: number): boolean => {
+  // A range the check can't work out that reads as a limit: a name in it holds "limit" or "timeout", or ends in "ms"
+  // and isn't a pause's, as `WAIT_LIMIT_MS`, `limits.WAIT_LIMIT_MS`, `WAIT_LIMIT_MS * 2` or a parameter `limitMs`. Its
+  // limit is set elsewhere, and the check can't tell it (#1312).
+  const unknownLimit = (r: Range) => value(r) === undefined && toks.slice(r.from, r.to).some((t) => t.k === "id" && LIMIT_NAME.test(t.v) && !PAUSE_KEY.test(t.v));
+  // A call to a wait helper at `i` whose limit the check can't tell: a positional argument after the first, which is
+  // what the helper waits on, that reads as a limit and comes before any number written in the call, as in
+  // `waitUntil(ok, WAIT_LIMIT_MS, 50)`, or a limit option that reads as one, `{ limitMs: WAIT_LIMIT_MS, intervalMs: 50 }`
+  // or `{ limitMs, intervalMs: 50 }`, beside no written limit. A name that doesn't read as a limit, such as a predicate
+  // `isIdle`, a table `TABLE` or a pause `POLL_MS`, isn't one, so a written limit beside it is still read (#1312).
+  // An option counts only under a limit key that isn't a pause key, and a written limit, an option's or a positional
+  // number's, always wins over it.
+  const limitUnknown = (i: number): boolean => {
     let written = false;
-    let importedOption = false;
+    let unknownOption = false;
     let writtenOption = false;
     for (const [n, arg] of args(toks, match, i + 1).entries()) {
       if (toks[arg.from]?.v === "{" && match[arg.from] === arg.to - 1) {
         for (const p of properties(toks, match, { from: arg.from + 1, to: arg.to - 1 })) {
           if (p.key.startsWith("fake") || !LIMIT_KEY.test(p.key) || PAUSE_KEY.test(p.key)) continue;
-          if (isImported(p.value)) importedOption = true;
-          else if (value(p.value) !== undefined) writtenOption = true;
+          if (value(p.value) !== undefined) writtenOption = true;
+          else if (unknownLimit(p.value)) unknownOption = true;
         }
       } else if (n > 0 && !isFunction(toks, match, arg)) {
-        if (!written && isImported(arg)) return true;
+        if (!written && unknownLimit(arg)) return true;
         if (value(arg) !== undefined) written = true;
       }
     }
-    return importedOption && !writtenOption;
+    return unknownOption && !writtenOption && !written;
   };
   const short = (r: Range) => {
     const v = value(r);
@@ -153,8 +162,9 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (guard) {
       // With `guard`, the call's limit is the largest number it's given: a pause between checks beside it, such as the
       // 50 in `waitFor(ok, 90_000, 50)`, is no limit. A largest number under COUNT_BELOW is a count, not a time.
-      // A limit kept in an imported name is set elsewhere: the check can't tell it, so it names none (#1312).
-      if (importedLimit(i)) continue;
+      // A limit kept in a name the check can't work out is set elsewhere: the check can't tell it, so it names none
+      // (#1312).
+      if (limitUnknown(i)) continue;
       const ranges = limitRanges(toks, match, i);
       let limit: { at: number; v: Interval } | undefined;
       for (const r of ranges) {
@@ -363,11 +373,15 @@ function split(toks: Tok[], match: number[], r: Range, sep: string): Range[] {
   return out;
 }
 
-/** The properties of an object literal's inside, by key. Shorthand and spread properties are left out. */
+/** The properties of an object literal's inside, by key. A shorthand property, `{ limitMs }`, is its name; spreads are left out. */
 function properties(toks: Tok[], match: number[], r: Range): { key: string; value: Range }[] {
   const out: { key: string; value: Range }[] = [];
   for (const p of split(toks, match, r, ",")) {
     const key = toks[p.from];
+    if (p.to - p.from === 1 && key.k === "id") {
+      out.push({ key: key.v, value: { from: p.from, to: p.to } });
+      continue;
+    }
     if (toks[p.from + 1]?.v !== ":" || (key.k !== "id" && key.k !== "str")) continue;
     out.push({ key: key.k === "str" ? key.v.slice(1, -1) : key.v, value: { from: p.from + 2, to: p.to } });
   }
@@ -407,23 +421,6 @@ function termEnd(toks: Tok[], match: number[], i: number): number {
     else if (t.k === "id" && (t.v === "of" || t.v === "in")) return i;
   }
   return i;
-}
-
-/** The names an `import` statement binds: `import a, { b, c as d } from "..."` binds a, b and d. */
-function importedNames(toks: Tok[], match: number[]): Set<string> {
-  const out = new Set<string>();
-  for (let i = 0; i < toks.length; i++) {
-    if (toks[i].v !== "import" || (toks[i - 1] && toks[i - 1].v !== ";" && toks[i - 1].line === toks[i].line)) continue;
-    for (let k = i + 1; k < toks.length && toks[k].v !== "from" && toks[k].k !== "str"; k++) {
-      if (toks[k].v === "{" && match[k] !== undefined) {
-        for (let j = k + 1; j < match[k]; j++) {
-          if (toks[j].k === "id" && (toks[j + 1]?.v === "," || toks[j + 1]?.v === "}" || j + 1 === match[k]) && toks[j].v !== "type") out.add(toks[j].v);
-        }
-        k = match[k];
-      } else if (toks[k].k === "id" && toks[k].v !== "type" && toks[k].v !== "as" && toks[k + 1]?.v !== "as") out.add(toks[k].v);
-    }
-  }
-  return out;
 }
 
 /** The file's constants, `const NAME = ...`, by name, each the tokens it's set to. A name declared twice is left out. */

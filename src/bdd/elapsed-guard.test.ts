@@ -386,6 +386,20 @@ test("a timer whose callback resolves inside a block, then an assertion, is a fi
   assert.deepEqual(sleepAsserts("When('x', async function () {\n  await new Promise((resolve) => { setTimeout(() => { resolve(); }, 500); });\n});"), []);
   // A callback that does more than resolve may be the behaviour under test, and isn't read as a sleep.
   assert.deepEqual(assertAfter("await new Promise((resolve) => { setTimeout(() => { world.go(); resolve(); }, 500); });"), []);
+  // A callback that calls anything but the promise's own resolver isn't a sleep: the promise resolves on the event.
+  assert.deepEqual(sleepAsserts('await new Promise((resolve) => { child.once("exit", resolve); setTimeout(() => { stop(); }, 500); });\nassert.equal(child.exitCode, 0);'), []);
+  assert.deepEqual(sleepAsserts('await new Promise((resolve) => { child.once("exit", resolve); setTimeout(() => stop(), 500); });\nassert.equal(child.exitCode, 0);'), []);
+  // A callback that only resolves, as a function expression, an async arrow, or after `return` or `void`, is one.
+  for (const cb of ["function () { resolve(); }", "function later() { resolve(); }", "async () => { resolve(); }", "() => { return resolve(); }", "() => void resolve()"]) {
+    assert.deepEqual(assertAfter(`await new Promise((resolve) => { setTimeout(${cb}, 500); });`), [1], cb);
+  }
+  assert.deepEqual(assertAfter("await new Promise<void>(function (done) { setTimeout(done, 500); });"), [1]);
+});
+
+test("a timer written in blocks that is a polling loop's pause is no fixed sleep", () => {
+  assert.deepEqual(sleepAsserts("while (!done()) {\n  await new Promise((resolve) => { setTimeout(() => { resolve(); }, 50); });\n  assert.ok(Date.now() < deadline);\n}"), []);
+  assert.deepEqual(sleepAsserts("while (!done()) await new Promise((resolve) => { setTimeout(() => { resolve(); }, 50); });\nassert.ok(x);"), []);
+  assert.deepEqual(sleepAsserts("while (!done()) {\n  await new Promise((r) => { setTimeout(r, 50); });\n  assert.ok(Date.now() < deadline);\n}"), []);
 });
 
 test("a wait helper whose limit is an imported name gives up at that limit, not at its pause between checks", () => {
@@ -393,6 +407,18 @@ test("a wait helper whose limit is an imported name gives up at that limit, not 
   assert.deepEqual(shortWaits(`${head}await waitUntil(() => done, { limitMs: WAIT_LIMIT_MS, intervalMs: 50 });`), []);
   assert.deepEqual(shortWaits(`${head}await waitUntil(() => done, WAIT_LIMIT_MS, 50);`), []);
   assert.deepEqual(shortWaits(`${head}await waitUntil(() => done, { limitMs: 10_000, intervalMs: 50 });`), [{ line: 2, ms: 10_000 }]);
+  // A limit through a namespace, as a shorthand option, multiplied, or a parameter, is one the guard can't tell.
+  assert.deepEqual(shortWaits(`import * as limits from "./limits.ts";\nawait waitUntil(ok, limits.WAIT_LIMIT_MS, 50);`), []);
+  assert.deepEqual(shortWaits(`import { limitMs } from "./limits.ts";\nawait waitUntil(ok, { limitMs, intervalMs: 50 });`), []);
+  assert.deepEqual(shortWaits(`${head}await waitUntil(ok, WAIT_LIMIT_MS * 2, 50);`), []);
+  assert.deepEqual(shortWaits("async function settled(limitMs: number) { await waitUntil(ok, limitMs, 50); }"), []);
+  // A name that doesn't read as a limit, a predicate, a table or a pause, leaves a written short limit to be read.
+  assert.deepEqual(shortWaits(`import { isIdle } from "./x.ts";\nawait waitFor("the worker is idle", isIdle, { limitMs: 10_000 });`), [{ line: 2, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`import { TABLE } from "./x.ts";\nawait waitForRow(db, TABLE, 10_000);`), [{ line: 2, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`import { POLL_MS } from "./x.ts";\nawait waitFor(ok, POLL_MS, 10_000);`), [{ line: 2, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`import { MSG } from "./x.ts";\nawait waitFor(ok, 10_000, { timeoutMessage: MSG });`), [{ line: 2, ms: 10_000 }]);
+  // A local constant is worked out, whatever its name.
+  assert.deepEqual(shortWaits("const LIMIT_MS = 10_000;\nawait waitUntil(ok, LIMIT_MS, 50);"), [{ line: 2, ms: 10_000 }]);
 });
 
 test("an allowlist entry above the file's breaks says the number to write, and one for a file with none or gone says to remove it", () => {

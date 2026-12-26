@@ -5040,6 +5040,8 @@ Feature: Export invoices to CSV
 
     Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
 
+    Each file's count must match the breaks it holds, so the allowlist can only shrink: a count above them fails the guard and says what number to write, and an entry for a file with no break, or one that's gone, fails it and says to remove the entry.
+
     The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
     The scenarios and unit tests the guard first found show the same behaviour without a limit on real time (#1210):
@@ -7021,6 +7023,26 @@ Feature: Export invoices to CSV
     such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604),
 
     so the judge doesn't name §6 for an item that changes only how a stage does its work.
+    The judge names a change to what a stage in the §6 stage table does by its stage, such as <code>§6 address stage</code>,
+    and a §5 or §6 rule in a few words, such as <code>§5 NotReady state</code>,
+
+    and the finding names that stage or rule (PBI 687).
+
+    WIP and scheduling in §7 and the dashboard in §8 aren't among the factory's rules,
+
+    so a §7 or §8 change the judge finds needs no section,
+
+    and an item with no section whose every change the judge finds is to §7 or §8 passes that line.
+    Each place an entry of the judge's list names counts on its own, so an entry such as <code>§7/§6</code> or <code>policy/dor.md, on WIP in §7</code> isn't §7 alone,
+    and a judge that failed the line for a reason naming another rule, such as a §6 stage, the state machine, a lease or a policy file, keeps its failure.
+    Only a <code>§</code>, or a list such as <code>§§7, 6</code>, makes a number a section, and only a policy file's path is a path, so the other words of an entry such as <code>§6 leases/claims</code> name no rule of their own.
+    When every change the judge finds is to §7 or §8 and the item can't pass that line this way, as when an entry or the judge's reason names another rule in words, or the item has a section the engine can't read, the line asks for the section, whatever the judge said of it.
+    An entry that says more than §7 or §8 and names no other place the engine can read, such as <code>§7 and the state machine</code>, needs cover whatever else the judge named, and whether or not the item's section holds.
+
+    A rewrite of an item or of a split's child that passed that line with no section isn't given the line to meet,
+
+    and a rules section the coding model adds anyway is dropped from the rewrite;
+    a rewrite that holds nothing but that section leaves the item's body alone.
 
     An item whose section covers every rule the judge finds,
 

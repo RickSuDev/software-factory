@@ -4270,6 +4270,26 @@ Feature: Export invoices to CSV
 
     where its run goes no further.
 
+    That push is checked as every other push of the stage is (#962).
+
+    At address and PR review, the Definition of Done lines with a <code>run:</code> command and no <code>ci:</code> check run at the PR addresser's own commit before it's pushed,
+
+    and a failed line goes back to the PR addresser in the same attempt, at most 2 times, as for any of its commits (#1074).
+
+    The locked files stay as it left them meanwhile, and nothing is pushed.
+
+    Once a commit passes, the factory restores the locked files, pushes, and moves the item to FeatureChangeRequest with the version and reason first asked for,
+
+    even when the later commit's report doesn't ask again.
+
+    A commit still failing after the 2 hand-backs fails the attempt with the line as its reason, and no request reaches the owner.
+
+    The request stays held for the stage's next attempt, which goes on from the same commits.
+
+    A feature change's push that fails ends the claim at once through attempt_failed and counts towards the push-failure cap (PBI 634),
+
+    and a report the cell API turns down after it, as the stopped report after a push the rate limit refuses again past its reset, blocks the item (#806).
+
     The request holds each file's text at the lock commit and the version the stage proposed.
 
     The item page shows it under "Feature change request":

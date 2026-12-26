@@ -1796,6 +1796,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (d.now().getTime() - started > WALL_CLOCK_MS) throw new Blocked("the run used up its 8h wall clock");
     const attempt = (lastAttempt.get(stageId) ?? 0) + 1;
     lastAttempt.set(stageId, attempt);
+    // #962: a request held at a stage carries to its next attempt, which goes on from the same commits.
+    if (heldAt !== stageId) heldAsk = new Map();
+    heldAt = stageId;
     current = { stageId, attempt, report: null };
     meter.open(stageId, attempt);
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
@@ -2030,6 +2033,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (current) (current.notes ??= []).push(note);
     return note;
   };
+  // #962: the request a stage made while its push is held, by path, until settleHeld. Another stage drops it.
+  let heldAsk = new Map<string, FeatureChangeFile>();
+  let heldAt: Recorded | null = null;
   // From red on, whatever the agent left is committed, then any locked feature file it changed is put back as it was
   // at the lock commit, in a commit of its own, so the next attempt or round starts from the signed-off scenarios
   // (PBI 152). Returns the note that names the restore, empty when the lock held. The note joins the attempt's message,
@@ -2037,13 +2043,26 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // PBI 364: when `report`, the stage's answer, asks to change a locked file the stage edited, with a
   // `FEATURE CHANGE: <path>: <reason>` line, the restore throws FeatureChange with each such file's version at the lock
   // commit and the stage's, and the item goes to the owner. An edit no line asks for is restored silently, as before.
-  const keepLock = async (stageId: Recorded, msg: string, report = ""): Promise<string[]> => {
+  // #962: with `hold`, as when the PR addresser's commit goes through holdFailingPush before it's pushed, a request
+  // isn't acted on yet: the locked files stay as the stage left them, so the Definition of Done lines run at its own
+  // commit, and the request is kept in `heldAsk`, the first version and reason asked for each file winning. A later
+  // call at the same stage keeps holding while a request is held, whatever its report asks. `settleHeld` then restores
+  // the files and acts on the request once a commit passes. Nothing pushes a commit whose locked files differ meanwhile.
+  const keepLock = async (stageId: Recorded, msg: string, report = "", hold = false): Promise<string[]> => {
     await keepPushed();
     await git.commitAll(msg);
     const asks = featureChangeAsks(report);
     const proposed = new Map<string, string>();
     for (const path of asks.keys()) {
       if (ctx.lockedFiles.includes(path)) proposed.set(path, await showAt(dir, "HEAD", path));
+    }
+    if (hold) {
+      for (const [path, reason] of asks) {
+        if (!proposed.has(path) || heldAsk.has(path)) continue;
+        const before = await showAt(dir, ctx.lockSha!, path);
+        if (before !== proposed.get(path)) heldAsk.set(path, { path, reason, before, after: proposed.get(path)! });
+      }
+      if (heldAsk.size) return [];
     }
     const restored = await restoreLock(dir, ctx.lockSha!, ctx.lockedFiles);
     if (!restored.length) return [];
@@ -2052,6 +2071,20 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     for (const [path, reason] of asks) {
       if (restored.includes(path)) asked.push({ path, reason, before: await showAt(dir, ctx.lockSha!, path), after: proposed.get(path)! });
     }
+    return restoredNote(restored, asked);
+  };
+  // #962: the held commit passed: the locked files are restored in a commit of their own and the held request throws
+  // FeatureChange, so `finish` pushes the rest of the stage's work and the item moves to FeatureChangeRequest.
+  const settleHeld = async (stageId: Recorded): Promise<void> => {
+    if (!heldAsk.size) return;
+    const held = [...heldAsk.values()];
+    heldAsk = new Map();
+    const restored = await restoreLock(dir, ctx.lockSha!, ctx.lockedFiles);
+    if (!restored.length) return;
+    await git.commitAll(`${stageId}(${tag}): restore the locked feature files`);
+    restoredNote(restored, held.filter((f) => restored.includes(f.path)));
+  };
+  const restoredNote = (restored: string[], asked: FeatureChangeFile[]): string[] => {
     const note = asked.length
       ? `The stage asks to change ${asked.map((f) => f.path).join(", ")}. The factory restored ${restored.join(", ")} to the lock commit ${ctx.lockSha!.slice(0, 7)}, pushed the rest of the stage's work and put the request before the owner.`
       : `The factory undid an edit to ${restored.join(", ")} and restored it to the lock commit ${ctx.lockSha!.slice(0, 7)}: the feature files are locked since the owner signed off the scenarios, so any change to one is undone.`;
@@ -3628,7 +3661,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           const rewrote = await keepPushed();
           if (rewrote) undone.push(`- ${rewrote}`);
           rewroteNote = undone.length ? `## Edits the factory undid\n\n${undone.join("\n")}` : "";
-          await keepLock("pr-review", `pr-review(${tag}): review fixes`, said.text);
+          await keepLock("pr-review", `pr-review(${tag}): review fixes`, said.text, true);
         };
         // #1202: a new summary for the PR's description, checked as address checks one. One that fails goes back to the
         // addresser with the failed check, at most PRE_PUSH_RETURNS times; then it's dropped with a note, and the
@@ -3657,7 +3690,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await checkSummary();
         // #1074: a fix failing a Definition of Done line that names no CI check isn't pushed or reviewed.
         const held = await holdFailingPush(async (failed) => { await fix(failedLinesNote(failed)); await checkSummary(); return []; });
+        // #962: a request to change a locked feature file is acted on only once the commit passes the lines.
         if (held.length) return failOn(held);
+        await settleHeld("pr-review");
         // #1202: the summary goes on the PR before the next round, so the PR reviewer reads it there. A write GitHub
         // refuses is noted, and the thread stays with the PR reviewer.
         if (newSummary !== null) {
@@ -3960,7 +3995,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         };
         const summaryFailed = await checkSummary();
         if (summaryFailed.length) return summaryFailed;
-        const undone = await keepLock("address", `address(${tag}): review fixes`, said);
+        // #962: a request to change a locked feature file is held until a commit passes the lines below. An attempt
+        // that fails first leaves it held for the stage's next attempt, which goes on from the same commits.
+        const undone = await keepLock("address", `address(${tag}): review fixes`, said, true);
         if (undone.length) return undone;
         // An unfinished agent's commits aren't pushed: the next attempt's agent carries on from them.
         if (unfinished) return [unfinished];
@@ -3970,11 +4007,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             if (stop.length) return stop;
             const again = await checkSummary();
             if (again.length) return again;
-            const kept = await keepLock("address", `address(${tag}): review fixes`, said);
+            const kept = await keepLock("address", `address(${tag}): review fixes`, said, true);
             if (kept.length) return kept;
             return unfinished ? [unfinished] : [];
           });
           if (held.length) return held;
+          await settleHeld("address");
         } else {
           // #1074: a claim at address only for a conflict with the base pushes the merge, which runs the lines too. With
           // no agent to hand a failed line to, a retry would fail the same way, so it goes back to Green.
@@ -4306,11 +4344,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #1320: a push that waited for GitHub's rate limit inside an exit, as a feature change's or the one before the
       // base question, may be stopped during the wait or refused again after it. The attempt still open ends as
       // `finish` ends one for either, so it's recorded stopped and no retry is spent.
-      if (current && !lost && (again instanceof StoppedWaiting || again instanceof RateLimitedCall)) {
+      // #962: a feature change's push that fails ends the attempt as any failed push does, so its failed report ends the
+      // claim at once and counts towards the push-failure cap.
+      if (current && !lost && (again instanceof StoppedWaiting || again instanceof RateLimitedCall || again instanceof PushFailed)) {
         try {
           return await finish(again);
         } catch (last) {
           if (last instanceof LeaseLost || last instanceof Stop) return "stopped";
+          // #962: the report that ends it turned down, as the stopped report after a second rate-limit refusal, blocks
+          // the item, as any turned-down report does (#806).
+          if (last instanceof ReportRejected) return refused(last).catch((x) => (x instanceof LeaseLost || x instanceof Stop ? "stopped" : Promise.reject(x)));
           throw last;
         }
       }

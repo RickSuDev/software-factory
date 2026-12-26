@@ -225,8 +225,9 @@ export async function endRunProcesses(
     }
     const now = startTime(pid, reader);
     if (started === "" || now === undefined) {
-      // The sweep names it as left running, so it says no more of it here.
-      unread.push(pid);
+      // It may have exited while its start time was read, which takes a moment on Windows. The sweep names the rest.
+      if (running(pid, reader)) unread.push(pid);
+      else log(`skipping listed process ${pid}: it isn't running\n`);
       continue;
     }
     if (now !== started) {

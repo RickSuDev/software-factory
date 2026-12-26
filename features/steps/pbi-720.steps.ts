@@ -6,7 +6,8 @@
 // sweepRunProcesses, the sweep `npm run bdd` runs, on that directory, and keeps what it wrote.
 //
 // Both the listing and the sweep read process details through a ProcessReader the test hands them:
-// - "On Linux" reads /proc as the machine's own reader does.
+// - "On Linux" reads /proc as the machine's own reader does. On a machine that isn't Linux, which has no /proc, it gives
+//   a stand-in stat line for each running process the test started, holding the time the test noted for it.
 // - "On Windows" reads no /proc, since Windows has none, and gives as each process's start time the time the test
 //   noted for it when it started it, in Windows' own form: a FILETIME, the count of 100-nanosecond intervals since
 //   1601. A process the test didn't start has none.
@@ -45,7 +46,7 @@ interface Ctx {
 const KEEP_RUNNING = "setInterval(() => undefined, 1_000);";
 const IGNORE_STOP = "process.on('SIGTERM', () => undefined); setInterval(() => undefined, 1_000);";
 
-/** 2026-01-01T00:00:00Z as a Windows FILETIME. */
+/** 2025-12-31T00:00:00Z as a Windows FILETIME. */
 const FILETIME_BASE = 134116128000000000n;
 let noted = 0n;
 
@@ -67,7 +68,13 @@ function reader(c: Ctx): ProcessReader {
   }
   return {
     platform: "linux",
-    procStat: (pid) => (c.unreadable.has(pid) ? undefined : systemReader.procStat(pid)),
+    procStat: (pid) => {
+      if (c.unreadable.has(pid)) return undefined;
+      if (process.platform === "linux") return systemReader.procStat(pid);
+      // No /proc here, so a running process the test started gets a stat line with the time the test noted for it.
+      const started = c.windowsTimes.get(pid);
+      return started && running(pid) ? `${pid} (node) S ${"0 ".repeat(18)}${started}` : undefined;
+    },
     windowsStartTime: () => undefined,
   };
 }

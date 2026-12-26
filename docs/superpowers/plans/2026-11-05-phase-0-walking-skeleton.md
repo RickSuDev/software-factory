@@ -7124,9 +7124,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   and `exitAfterCleanup` makes a run that would have passed exit 1.
   The step "stopping the processes the run started" throws when `endRunProcesses` gives back any process still running after it gave up waiting,
   so a BFF left running fails that step, and a run that would have passed exits 1, where before it only printed a line (#1180).
-  `endRunProcesses` takes a `log` option, and `main` passes one that writes to stderr:
+  `endRunProcesses` takes a `log` option, and `sweepRunProcesses` passes one that writes to stderr:
   each listed process it skips gets a line, "npm run bdd: skipping listed process <pid>:" and why,
-  when its start time can't be read, it isn't running, its start time has changed, or killing it fails.
+  when its list entry can't be read, it isn't running, its start time has changed, or killing it fails.
   `src/bdd/cleanup.test.ts` covers it.
   A process the run didn't start isn't listed, so it's left running.
   `src/bdd/scenario-processes.test.ts` and `src/bdd/run.test.ts` cover it.

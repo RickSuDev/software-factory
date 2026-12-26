@@ -202,6 +202,30 @@ test("the sweep names each process it left running because its start time couldn
   }
 });
 
+test("a listed process that exits while its start time is read isn't named as left running", async () => {
+  const dir = scratch();
+  const child = await start(PLAIN);
+  child.kill("SIGKILL");
+  await new Promise((r) => child.once("exit", r));
+  writeFileSync(join(dir, String(child.pid)), "134116128000000000");
+  // The process has exited already, and the reader has it running until its start time is asked for. Ending it inside
+  // the read instead would leave it a zombie on Linux until the read returns.
+  let read = false;
+  const reader: ProcessReader = {
+    platform: "win32",
+    procStat: (pid) => (read ? undefined : `${pid} (node) S`),
+    windowsStartTime: () => {
+      read = true;
+      return undefined;
+    },
+  };
+  let out = "";
+  const end = await sweepRunProcesses(dir, { waitMs: 50, reader, write: (t) => void (out += t) });
+  assert.ok(read, "the sweep never read the start time");
+  assert.deepEqual(end, { left: [], unread: [] });
+  assert.equal(out, `npm run bdd: skipping listed process ${child.pid}: it isn't running\n`);
+});
+
 test("the sweep writes nothing when it has killed every listed process", async () => {
   const dir = scratch();
   let out = "";

@@ -67,7 +67,7 @@ export function withinCap(waits: CiWait[], caps: Map<string, number>, now: Date)
   return waits.filter((w) => now.getTime() - w.since.getTime() < (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS));
 }
 
-type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "requiredChecks">>;
+type CiReader = Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "requiredChecks" | "reportedChecksOnSha">>;
 type CiCheck = NonNullable<Awaited<ReturnType<RepoHost["ciChecksOnSha"]>>>[number];
 
 /**
@@ -176,13 +176,18 @@ async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string
   }
 }
 
-/** #759: whether a check of `required` has no check run yet on the commit `ws` wait on. A read that fails finds none absent. */
+/**
+ * #759: whether a check of `required` hasn't reported yet on the commit `ws` wait on, as a check run or a commit
+ * status. A read that fails finds none absent.
+ */
 async function requiredAbsent(repoHost: CiReader, ws: CiWait[], required: string[]): Promise<boolean> {
   if (required.length === 0) return false;
   const { repo, sha } = ws[0]!;
   const who = `item${ws.length > 1 ? "s" : ""} ${ws.map((w) => w.itemId).join(", ")}`;
   try {
-    const names = new Set((await repoHost.ciChecksOnSha(repo, sha) ?? []).map((c) => c.name));
+    const names = new Set(repoHost.reportedChecksOnSha
+      ? await repoHost.reportedChecksOnSha(repo, sha)
+      : (await repoHost.ciChecksOnSha(repo, sha) ?? []).map((c) => c.name));
     return required.some((r) => !names.has(r));
   } catch (e) {
     console.error(`reading the checks on ${sha} for ${who} failed, so it isn't held back for a required one:`, e);

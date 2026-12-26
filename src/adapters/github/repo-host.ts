@@ -426,6 +426,16 @@ async function requiredChecksOn(gh: GitHubClient, r: { owner: string; repo: stri
   ])];
 }
 
+/** #759: each check run's name and each commit status's context on the sha, whatever its state. */
+async function reportedChecksOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<string[]> {
+  // ponytail: one page of 100 check runs and the combined status's statuses, as pendingChecksOn reads.
+  const [runs, statuses] = await Promise.all([
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 }).then((x) => x.data.check_runs as { name: string }[]),
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string }[]),
+  ]);
+  return [...new Set([...runs.map((c) => c.name), ...statuses.map((s) => s.context)])];
+}
+
 /**
  * Each check run on the sha, by name: neutral and skipped pass, as checksOn reads them, a cancelled run is `cancelled`
  * (PBI 423), and any other end fails.
@@ -616,6 +626,10 @@ export function githubRepoHost(app: AppLike, installationId: number): RepoHost {
 
     async requiredChecks(repo, branch) {
       return requiredChecksOn(await client(), split(repo), branch);
+    },
+
+    async reportedChecksOnSha(repo, sha) {
+      return reportedChecksOn(await client(), split(repo), sha);
     },
 
     async rerunChecksOnSha(repo, sha, checks) {

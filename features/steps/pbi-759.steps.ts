@@ -75,9 +75,10 @@ AfterStep({ tags: "@pbi-759" }, function ({ pickleStep }) {
 
 // ---- the repo ----
 
-Given(re(`the repo "([^"]+)" requires the check "([^"]+)"`), function (r: string, check: string) {
+Given(re(`the repo "([^"]+)" requires the check "([^"]+)"`), async function (r: string, check: string) {
   const h = host(this);
   h.required.set(r, [...new Set([...(h.required.get(r) ?? []), check])]);
+  assert.ok((await h.requiredChecks?.(r, "main") ?? []).includes(check), `the repo host doesn't say "${r}" requires "${check}"`);
 });
 
 // ---- items ----
@@ -96,8 +97,15 @@ Given(re(`item "([^"]+)" is new and Queued, and comes after item "([^"]+)"`), lo
 
 // ---- CI ----
 
-Given(re(`the repo host lists no check run for "([^"]+)" on "([^"]+)"`), function (check: string, sha: string) {
+Given(re(`the repo host lists no check run for "([^"]+)" on "([^"]+)"`), async function (check: string, sha: string) {
+  unlist(this, check, sha);
   const h = host(this);
+  assert.ok(!(await h.ciChecksOnSha(SHOP, sha) ?? []).some((x) => x.name === check), `the repo host still lists "${check}" on "${sha}"`);
+  assert.ok(!(await h.pendingChecksOnSha(SHOP, sha)).includes(check), `the repo host still lists "${check}" as pending on "${sha}"`);
+});
+
+function unlist(world: object, check: string, sha: string) {
+  const h = host(world);
   const key = `${SHOP}@${sha}`;
   const checks = (h.ciChecks.get(key) ?? []).filter((x) => x.name !== check);
   const pending = (h.pendingChecks.get(key) ?? []).filter((x) => x !== check);
@@ -110,4 +118,4 @@ Given(re(`the repo host lists no check run for "([^"]+)" on "([^"]+)"`), functio
   h.ciChecks.set(key, checks);
   const has = (c: string) => checks.some((x) => x.conclusion === c);
   h.checks.set(key, has("failure") ? "failure" : has("pending") ? "pending" : has("cancelled") ? "cancelled" : "success");
-});
+}

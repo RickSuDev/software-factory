@@ -131,6 +131,13 @@ describe("heldOnCi with required checks", () => {
     assert.deepEqual(host.asked, ["acme/shop@main"]);
   });
 
+  it("counts a required check that reported as a commit status, not a check run, as reported", async () => {
+    const host = Object.assign(requiring(lint, ["ci", "ext/build"]), { async reportedChecksOnSha() { return ["lint", "ci", "ext/build"]; } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], host, NOW)], []);
+    const missing = Object.assign(requiring(both, ["ext/build"]), { async reportedChecksOnSha() { return ["lint", "ci"]; } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], missing, NOW)], ["1"]);
+  });
+
   it("doesn't hold an item when the required checks can't be read, or the host can't tell them", async () => {
     assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], requiring(lint, new Error("boom")), NOW)], []);
     assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], fakeHost({ "acme/shop@c1": "success" }, { "acme/shop@c1": lint }), NOW)], []);

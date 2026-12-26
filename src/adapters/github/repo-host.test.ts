@@ -83,6 +83,15 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.requiredChecks!("o/r", "main"), []);
   });
 
+  test("reportedChecksOnSha names each check run and each commit status context on the sha, each once (#759)", async () => {
+    const { calls, host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ name: "ci", status: "in_progress" }, { name: "lint", status: "completed" }] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 2, statuses: [{ context: "ext/build", state: "success" }, { context: "ci", state: "pending" }] }),
+    });
+    assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), ["ci", "lint", "ext/build"]);
+    assert.ok(calls.every((c) => c.params.ref === "abc" && c.params.owner === "o" && c.params.repo === "r"));
+  });
+
   const pr = { base: { ref: "main" }, user: { login: "author" }, head: { sha: "abc" } };
 
   test("requestReviewers asks the CODEOWNERS owners of the changed files when the repo has CODEOWNERS", async () => {

@@ -3489,6 +3489,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and clears the flag, so a comment that fails is retried next tick (#1058).
     The bug item stays where it is.
     A withdrawn bug item, one in Abandoned, gets no comment, and its flag stays set, so it gets the comment if it's re-queued.
+    `main_rerun`, added by `db/migrations/039_main_rerun.sql` (#1019), is a check the factory re-ran once on a merge commit on main before recording a break:
+    its repo, `merge_sha` and `check_name` as the key,
+    the failed first run's `first_url` and the `tests` its log named,
+    `requested_at`,
+    `refused` when the host didn't re-run it,
+    `flaky_filed_at` once the tests of a re-run that passed are filed as flaky,
+    and `settled_at` once the merge is charged with the check not passed on its re-run, so a later pass never files its tests as flaky.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
     or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.
@@ -7967,7 +7974,32 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `pollMergedCi` compares the merge commit's `checkRuns` with its `firstParent`'s,
     through `compareWithParent` in `src/scheduler/main-break.ts`.
     When a check failed that the first parent passed or never ran,
-    the merge broke main.
+    `failedOnlyOnMerge` names it,
+    and `settleMerges` re-runs it once on the merge commit through `askRerun` in `src/scheduler/main-rerun.ts` (#1019),
+    which records a `main_rerun` row per check first, with the first run's URL and the tests its log names,
+    and then calls `rerunChecksOnSha`.
+    The row keeps a later read, and a restarted control plane, from re-running the check again.
+    While the re-run runs, or the check still shows the first run's URL or has no run on the commit less than `MAIN_RERUN_DEADLINE_MS` (30 minutes) after the ask, the item stays Accepted, nothing is charged and no break is recorded.
+    A re-run still running holds the verdict for up to `MAIN_RERUN_PENDING_MS` (an hour) after the ask, even when the merge is more than an hour old.
+    `statusWithReruns` reads such a commit as pending wherever the pass asks for its status, since GitHub drops the old run before it lists the new one and the checks left would read as passed.
+    Once a re-run check has failed again (`failedAgain`), no other check is re-run there, since GitHub's re-run would run the failed one a second time, and the merge is charged.
+    A merge whose first parent is itself waiting for such a re-run, one due, not yet shown or still running, isn't judged until that settles (`parentRerunOpen`).
+    A check the host refuses to re-run, or GitHub refusing the ask with an error other than a failure or the rate limit, leaves its first run standing as it failed.
+    While another check still runs on the commit, `settleMerges` waits without asking, until `MAIN_RERUN_PENDING_MS` past the merge's first hour, since GitHub refuses a re-run until the workflow run ends.
+    A refusal while a check runs that started after that read, or once the check no longer shows its first run, deletes the row instead, so a later pass asks again, until that same limit.
+    GitHub failing the ask, or its rate limit refusing it, deletes the rows, so the next pass asks again.
+    GitHub failing the read of a first run's log, or its rate limit refusing it, stops the ask before any row is written, since the re-run replaces that log.
+    The GitHub adapter marks a check whose re-run request failed so with `askAgain`, so a partly failed ask keeps only the rows of the checks GitHub re-ran or turned down.
+    When the re-run passes, `fileFlakyReruns` files each test its first run named through #1065's `fileFlaky`, with the tick's `flakyTracker`, in the item's repo,
+    at most `MAX_FLAKY_TESTS` (20) for each check, logging the rest,
+    and sets `flaky_filed_at` so the tests are filed once,
+    before the item moves on as after a passing CI,
+    or waits on main because its other failed checks failed on the first parent too,
+    or is charged because another check failed again.
+    GitHub failing that filing, or its rate limit refusing it, holds the move or the charge, and the next pass tries again.
+    When the merge is charged, `settleReruns` sets `settled_at` on each re-run check that didn't pass, in the same transaction.
+    The merge broke main only when a re-run check fails again.
+    The worker's `main` prints `MAIN_RERUN_LINE` once as it starts, from `src/worker/start-lines/1019.ts`, as #1019's live evidence.
     `checkRuns` reports a cancelled run as `cancelled`,
     and a check cancelled on the first parent counts as one that never ran there.
     The item moves to Failed through `dod_failed` with its comment,

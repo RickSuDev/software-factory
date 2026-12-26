@@ -121,11 +121,11 @@ function cell(world: object): CellCtx {
 }
 
 Before({ tags: "@pbi-550 or @pbi-784 or @pbi-806 or @pbi-958 or @pbi-1053 or @pbi-1175" }, function () {
-  begin(this);
+  enter550(this);
 });
 
-/** Gives the world this harness's contexts, as this file's Before does. #1150's Green scenarios run on it too. */
-export function begin(world: object) {
+/** Puts a scenario on this harness, as the Before does for the tags it names. #1209's Green after CI and #1150's Green scenarios run on it. */
+export function enter550(world: object): void {
   (world as { pbi389?: Ctx389 }).pbi389 = {
     lines: new Map(), bddRun: "true", test: "true", lint: "true", fails: {}, passed: 3, labels: new Map(),
     greenLabel: null, fixLabel: null, holdFirstRound: false, checkedAt: null, ran: false, greenCalls: 0, installed: false,

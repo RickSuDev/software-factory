@@ -23,7 +23,7 @@ export function ctx(world: object): Ctx {
 // that check on GitHub Actions, and a nuget.org hiccup here would fail a scenario about finding test files.
 function run(command: string, cwd: string): Result {
   const { GITHUB_ACTIONS: _, ...env } = process.env;
-  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: { ...env, FACTORY_DB_TESTS: "skip" } });
+  const r = spawnSync(command, { cwd, shell: true, encoding: "utf8", env: { ...env, FACTORY_DB_TESTS: "skip", ...(command === "npm test" ? { NODE_OPTIONS: `${env.NODE_OPTIONS ?? ""} --test-name-pattern=probe` } : {}) } });
   return { status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 

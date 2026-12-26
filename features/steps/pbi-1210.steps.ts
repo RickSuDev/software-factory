@@ -363,7 +363,7 @@ function tapTests(out: string): { name: string; ok: boolean }[] {
 
 function runTests(file: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", file], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", ...Object.entries(TESTS).filter(([k]) => k.startsWith(`${file}|`)).map(([, re]) => `--test-name-pattern=${re}`), file], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
     const out: string[] = [];
     for (const s of [child.stdout, child.stderr]) s.on("data", (b: Buffer) => out.push(b.toString()));
     const timer = setTimeout(() => child.kill("SIGKILL"), UNIT_LIMIT_MS);

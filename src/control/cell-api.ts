@@ -194,9 +194,10 @@ export function gateRunOf(v: unknown): GateRun {
  * waits on without asking again (carriedRerunOf).
  * #725: `unread`, true or absent, says no addresser has read the PR's review yet, as on a wait the scheduler handed a
  * claim past its head wait, so the claim that takes the wait up briefs the addresser on every trusted comment.
+ * #1040: `cancelledAt`, when given, is when a person cancelled the run on `sha`, an ISO time, cut to `now` as `since` is.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun } {
-  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; pr?: unknown; rerun?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun } {
+  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; unread?: unknown; pr?: unknown; rerun?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -205,9 +206,14 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
   if (r.capMinutes !== undefined && !(Number.isInteger(r.capMinutes) && (r.capMinutes as number) > 0)) {
     throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
   }
+  const cancelledAt = typeof r.cancelledAt === "string" ? new Date(r.cancelledAt) : null;
+  if (r.cancelledAt !== undefined && (!cancelledAt || Number.isNaN(cancelledAt.getTime()))) {
+    throw new BadRequest("ciPending.cancelledAt must be an ISO time");
+  }
+  if (cancelledAt && cancelledAt > now) cancelledAt.setTime(now.getTime());
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const rerun = r.rerun === undefined ? {} : { rerun: carriedRerunOf(r.rerun) };
-  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...unreadOf(r, "ciPending"), ...pr, ...rerun };
+  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...unreadOf(r, "ciPending"), ...pr, ...rerun };
 }
 
 /** #725: a wait's `unread`, true or absent, or nothing. */

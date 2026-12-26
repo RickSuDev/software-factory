@@ -5696,7 +5696,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     The ending is read after `keepLock` restores any locked feature file the agent edited,
     and before that edit fails the attempt, so the question isn't lost and says the edit was undone.
     An empty output from "the command" is the product's when the message says outright that the scenarios fail,
-    or puts it down to a stub or to what isn't built yet. An empty output from the run is still an unread result.
+    or puts it down to a stub or to what isn't built yet.
+    An empty output from the run is still an unread result.
     A report service, a results component or a logs table is the product's, not the run's results.
     A run summary with a failed count, such as "3 scenarios (3 failed)", shows the agent read the run wherever it sits in the message,
     unless the message goes on to a later run it couldn't read.

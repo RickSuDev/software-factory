@@ -225,6 +225,10 @@ function blank(code: string): string {
 }
 
 const ID = String.raw`[A-Za-z_$][\w$]*`;
+/** A `new Promise`'s optional type arguments, one level of nesting deep, as `<void>` or `<Map<string, number>>`. */
+const TYPE_ARGS = String.raw`(?:<(?:[^<>]|<[^<>]*>)*>)?`;
+/** A parameter list whose types may hold one level of parentheses, as `(resolve: (v?: unknown) => void)`. */
+const PARAMS = String.raw`\((?:[^()]|\([^()]*\))*\)`;
 const NOW = String.raw`(?:performance|Date)\.now\(\)`;
 const CMP = String.raw`(?:<=?|>=?)`;
 /** What may sit between a duration and its comparison: arithmetic, numbers and closing brackets. */
@@ -442,16 +446,16 @@ function timers(text: string, code: string): Timer[] {
     if (/\bawait\b/.test(statement(at))) return at;
     const brace = unmatchedBrace(text, at);
     if (brace < 0) return -1;
-    const opened = new RegExp(String.raw`\bnew\s+Promise\s*(?:<[^<>]*>)?\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?\([^()]*\)|\([^()]*\)|${ID})\s*$`).exec(text.slice(0, brace));
+    const opened = new RegExp(String.raw`\bnew\s+Promise\s*${TYPE_ARGS}\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?${PARAMS}|${PARAMS}|${ID})\s*$`).exec(text.slice(0, brace));
     return opened !== null && /\bawait\b/.test(statement(opened.index)) ? opened.index : -1;
   };
   /**
    * The name of the resolver of the innermost `new Promise(...)` whose executor holds `at`, or undefined. `blank` wiped
-   * each `=>`, so the executor is read by its first parameter alone.
+   * each `=>`, so the executor is read by its first parameter's name alone, whatever its type.
    */
   const resolverAt = (at: number): string | undefined => {
     let name: string | undefined;
-    const executor = new RegExp(String.raw`\bnew\s+Promise\s*(?:<[^<>]*>)?\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?\(\s*(${ID})[^()]*\)|\(\s*(${ID})[^()]*\)|(${ID})\b)`, "g");
+    const executor = new RegExp(String.raw`\bnew\s+Promise\s*${TYPE_ARGS}\s*\(\s*(?:async\s+)?(?:function\s*(?:${ID}\s*)?\(\s*(${ID})\b|\(\s*(${ID})\b|(${ID})\b)`, "g");
     for (const m of text.slice(0, at).matchAll(executor)) {
       const open = text.indexOf("(", m.index + m[0].search(/Promise/));
       const shut = closing(text, open);
@@ -532,10 +536,12 @@ function timers(text: string, code: string): Timer[] {
     if (GIVES_UP.test(a[0].text)) out.push({ at: m.index, ms, kind: "gives-up" });
     else {
       // A callback that calls something other than the promise's own resolver, such as `() => { stop(); }` beside a
-      // wait for the process's exit, may be the behaviour under test, and isn't read as a sleep.
+      // wait for the process's exit, may be the behaviour under test, and isn't read as a sleep. A resolver the guard
+      // can't read doesn't spare the timer: only a known resolver that differs does.
       const called = RESOLVES.exec(a[0].text);
       const name = called && (called[1] ?? called[2] ?? called[3]);
-      if (name && name === resolverAt(m.index) && awaited(m.index) >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: awaited(m.index) });
+      const resolver = resolverAt(m.index);
+      if (name && (resolver === undefined || name === resolver) && awaited(m.index) >= 0) out.push({ at: m.index, ms, kind: "sleep", awaitedAt: awaited(m.index) });
     }
   }
   const sleepCall = new RegExp(String.raw`\bawait\s+(?:${[...sleeps].map(esc).join("|")})\s*\(`, "g");

@@ -61,10 +61,10 @@ const TIMER: Record<string, number> = { sleep: 0, pause: 0, delay: 0, setTimeout
 /** An object property that holds a limit of time. */
 const LIMIT_KEY = /ms|limit|timeout/i;
 /**
- * A name that reads as a limit of time, unless PAUSE_KEY says it's a pause: it holds "limit" or "timeout", or ends in
- * the word "ms", as `WAIT_LIMIT_MS`, `waitMs` or `ms`, though not `items`.
+ * A name that reads as a limit of time, unless PAUSE_KEY says it's a pause: it ends in "limit", "timeout" or the word
+ * "ms", as `WAIT_LIMIT_MS`, `waitMs`, `limit` or `ms`, though not `items`, `rateLimits` or `rateLimitLifted`.
  */
-const LIMIT_NAME = /[Ll]imit|LIMIT|[Tt]imeout|TIMEOUT|(?:^|_)(?:ms|MS)$|Ms$/;
+const LIMIT_NAME = /(?:[Ll]imit|LIMIT|[Tt]imeout|TIMEOUT|(?:^|_)(?:ms|MS)|Ms)$/;
 /** An object property that holds a pause between checks, not a limit, such as `intervalMs` or `pollMs`. */
 const PAUSE_KEY = /interval|poll|pause|every|delay|sleep|backoff|step/i;
 
@@ -103,8 +103,8 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
     if (!found.has(key)) found.set(key, { kind, line, text: (lines[line - 1] ?? "").trim(), ...(guard && ms && ms.hi === ms.lo ? { ms: ms.hi } : {}) });
   };
   const value = (r: Range) => evaluate(toks, match, r, consts);
-  // A range the check can't work out that reads as a limit: a name in it holds "limit" or "timeout", or ends in "ms"
-  // and isn't a pause's, as `WAIT_LIMIT_MS`, `limits.WAIT_LIMIT_MS`, `WAIT_LIMIT_MS * 2` or a parameter `limitMs`. Its
+  // A range the check can't work out that reads as a limit: a name in it ends in "limit", "timeout" or "ms" and isn't
+  // a pause's, as `WAIT_LIMIT_MS`, `limits.WAIT_LIMIT_MS`, `WAIT_LIMIT_MS * 2` or a parameter `limitMs`. Its
   // limit is set elsewhere, and the check can't tell it (#1312).
   const unknownLimit = (r: Range) => value(r) === undefined && toks.slice(r.from, r.to).some((t) => t.k === "id" && LIMIT_NAME.test(t.v) && !PAUSE_KEY.test(t.v));
   // A call to a wait helper at `i` whose limit the check can't tell: a positional argument after the first, which is
@@ -113,9 +113,11 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
   // or `{ limitMs, intervalMs: 50 }`, beside no written limit. A name that doesn't read as a limit, such as a predicate
   // `isIdle`, a table `TABLE` or a pause `POLL_MS`, isn't one, so a written limit beside it is still read (#1312).
   // An option counts only under a limit key that isn't a pause key, and a written limit, an option's or a positional
-  // number's, always wins over it.
+  // number's, always wins over it. A positional unknown limit wins over the numbers after it, which are pauses, but a
+  // written limit option still wins over it.
   const limitUnknown = (i: number): boolean => {
     let written = false;
+    let unknownPositional = false;
     let unknownOption = false;
     let writtenOption = false;
     for (const [n, arg] of args(toks, match, i + 1).entries()) {
@@ -126,11 +128,12 @@ export function checkSource(source: string, options: CheckOptions = {}): WaitFin
           else if (unknownLimit(p.value)) unknownOption = true;
         }
       } else if (n > 0 && !isFunction(toks, match, arg)) {
-        if (!written && unknownLimit(arg)) return true;
-        if (value(arg) !== undefined) written = true;
+        if (!written && unknownLimit(arg)) unknownPositional = true;
+        else if (value(arg) !== undefined) written = true;
       }
     }
-    return unknownOption && !writtenOption && !written;
+    if (writtenOption) return false;
+    return unknownPositional || (unknownOption && !written);
   };
   const short = (r: Range) => {
     const v = value(r);

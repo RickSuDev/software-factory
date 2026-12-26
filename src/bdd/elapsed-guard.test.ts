@@ -394,6 +394,11 @@ test("a timer whose callback resolves inside a block, then an assertion, is a fi
     assert.deepEqual(assertAfter(`await new Promise((resolve) => { setTimeout(${cb}, 500); });`), [1], cb);
   }
   assert.deepEqual(assertAfter("await new Promise<void>(function (done) { setTimeout(done, 500); });"), [1]);
+  // A resolver typed as a function, or a promise with nested type arguments, is still read.
+  assert.deepEqual(assertAfter("await new Promise((resolve: () => void) => setTimeout(resolve, 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((resolve: (v?: unknown) => void) => setTimeout(resolve, 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise<Map<string, number>>((r) => setTimeout(r, 500));"), [1]);
+  assert.deepEqual(assertAfter("await new Promise((resolve: () => void) => {\n  setTimeout(() => {\n    resolve();\n  }, 500);\n});"), [2]);
 });
 
 test("a timer written in blocks that is a polling loop's pause is no fixed sleep", () => {
@@ -417,6 +422,11 @@ test("a wait helper whose limit is an imported name gives up at that limit, not 
   assert.deepEqual(shortWaits(`import { TABLE } from "./x.ts";\nawait waitForRow(db, TABLE, 10_000);`), [{ line: 2, ms: 10_000 }]);
   assert.deepEqual(shortWaits(`import { POLL_MS } from "./x.ts";\nawait waitFor(ok, POLL_MS, 10_000);`), [{ line: 2, ms: 10_000 }]);
   assert.deepEqual(shortWaits(`import { MSG } from "./x.ts";\nawait waitFor(ok, 10_000, { timeoutMessage: MSG });`), [{ line: 2, ms: 10_000 }]);
+  // A name that holds "limit" or "timeout" without ending in it isn't a limit, and a written limit option always wins.
+  assert.deepEqual(shortWaits('await waitFor("the rate limit lifts", rateLimitLifted, { limitMs: 10_000 });'), [{ line: 1, ms: 10_000 }]);
+  assert.deepEqual(shortWaits('await waitFor("the rate limit lifts", rateLimitLifted, 10_000);'), [{ line: 1, ms: 10_000 }]);
+  assert.deepEqual(shortWaits("await waitForRow(db, rateLimits, 10_000);"), [{ line: 1, ms: 10_000 }]);
+  assert.deepEqual(shortWaits(`${head}await waitFor(ok, WAIT_LIMIT_MS, { limitMs: 10_000 });`), [{ line: 2, ms: 10_000 }]);
   // A local constant is worked out, whatever its name.
   assert.deepEqual(shortWaits("const LIMIT_MS = 10_000;\nawait waitUntil(ok, LIMIT_MS, 50);"), [{ line: 2, ms: 10_000 }]);
 });

@@ -1,6 +1,6 @@
 // PBI 515: the Queued items the factory passes over while CI on the commit their stage pushed is still running.
 import type pg from "pg";
-import { rateLimited } from "../adapters/github/rate-limit.ts";
+import { rateLimited, type RateLimited } from "../adapters/github/rate-limit.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { cancelledWaitEnds, NONE_AFTER_MS, PENDING_CI_CAP_MS, type CarriedRerun } from "../core/ci-wait.ts";
@@ -116,7 +116,7 @@ export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiChec
  * #759: CI that passed while a check the repo requires on main has no check run or commit status on the commit yet
  * counts as no checks yet, so it holds the item for NONE_AFTER_MS too. A fast check that passed first, such as lint,
  * no longer frees the item before `ci` has started. A host that can't tell the required checks, or whose read of them
- * fails, requires none.
+ * fails, requires none. A read GitHub's rate limit refused holds the item as CI still running does (#826).
  * PBI 853: a wait is held by the cap its cell recorded on its ci_pending transition. Only for a wait that recorded none
  * does `caps` read the repo's config.yml on main for its `ci_pending_minutes`. The scheduler and Floor pass their repo
  * host. Without it such a wait gets PENDING_CI_CAP_MS and the host is asked only about CI.
@@ -146,7 +146,7 @@ type CiOnCommit = "running" | "none" | "cancelled" | "free" | "passed" | { faile
  * a commit missing one counts as having no checks yet.
  */
 export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): Promise<Set<string>> {
-  const required = new Map<string, Promise<string[]>>();
+  const required = new Map<string, Promise<string[] | RateLimited>>();
   const requiredOf = (repo: string) => {
     if (!required.has(repo)) required.set(repo, requiredChecks(repoHost, repo));
     return required.get(repo)!;
@@ -157,7 +157,7 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
     byCommit.set(key, [...(byCommit.get(key) ?? []), w]);
   }
   const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId)) })));
-  const judged = await Promise.all(answers.map(async (a) => (a.ci === "passed" && (await requiredAbsent(repoHost, a.ws, await requiredOf(a.ws[0]!.repo))) ? { ...a, ci: "none" as const } : a)));
+  const judged = await Promise.all(answers.map(async (a) => (a.ci === "passed" ? { ...a, ci: await requiredOn(repoHost, a.ws, await requiredOf(a.ws[0]!.repo)) } : a)));
   // #1040: then the branches of the items on a cancelled run within its hour, all at once too.
   const onCancelled = answers.flatMap(({ ws, ci }) => ci === "cancelled" ? ws.filter((w) => withinCancelledHour(w, now)) : []);
   const still = new Set((await Promise.all(onCancelled.map(async (w) => await branchStill(repoHost, w) ? [w.itemId] : []))).flat());
@@ -178,12 +178,16 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
   return out;
 }
 
-/** #759: the checks `repo` requires on main before a merge, or none when the host can't tell them or the read fails. */
-async function requiredChecks(repoHost: CiReader, repo: string): Promise<string[]> {
+/**
+ * #759: the checks `repo` requires on main before a merge, or none when the host can't tell them or the read fails. A
+ * read GitHub's rate limit refused answers its RateLimited, so the caller holds the items (#826).
+ */
+async function requiredChecks(repoHost: CiReader, repo: string): Promise<string[] | RateLimited> {
   if (!repoHost.requiredChecks) return [];
   try {
     return await repoHost.requiredChecks(repo, "main");
   } catch (e) {
+    if (rateLimited(e)) return e;
     console.error(`reading the checks ${repo} requires failed, so its items aren't held back for them:`, e);
     return [];
   }
@@ -233,20 +237,23 @@ async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string
 }
 
 /**
- * #759: whether a check of `required` hasn't reported yet on the commit `ws` wait on, as a check run or a commit
- * status. A read that fails finds none absent.
+ * #759: what CI that passed says once the repo's `required` checks are looked at: "none" while one of them hasn't
+ * reported yet on the commit `ws` wait on, as a check run or a commit status, else "passed". A read that fails finds
+ * none absent. #826: when GitHub's rate limit refused this read or the one of `required`, CI is taken as still running.
  */
-async function requiredAbsent(repoHost: CiReader, ws: CiWait[], required: string[]): Promise<boolean> {
-  if (required.length === 0) return false;
+async function requiredOn(repoHost: CiReader, ws: CiWait[], required: string[] | RateLimited): Promise<"none" | "passed" | "running"> {
+  if (rateLimited(required)) return "running";
+  if (required.length === 0) return "passed";
   const { repo, sha } = ws[0]!;
   const who = `item${ws.length > 1 ? "s" : ""} ${ws.map((w) => w.itemId).join(", ")}`;
   try {
     const names = new Set(repoHost.reportedChecksOnSha
       ? await repoHost.reportedChecksOnSha(repo, sha)
       : (await repoHost.ciChecksOnSha(repo, sha) ?? []).map((c) => c.name));
-    return required.some((r) => !names.has(r));
+    return required.some((r) => !names.has(r)) ? "none" : "passed";
   } catch (e) {
+    if (rateLimited(e)) return "running";
     console.error(`reading the checks on ${sha} for ${who} failed, so it isn't held back for a required one:`, e);
-    return false;
+    return "passed";
   }
 }

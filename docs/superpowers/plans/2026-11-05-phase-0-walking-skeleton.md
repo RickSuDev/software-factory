@@ -6668,8 +6668,10 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a fast `lint` that passed before `ci` started doesn't free the item (#759).
     It asks each repo's required checks at most once per pass, and only for a commit whose CI otherwise passed.
     A `cancelled` commit skips this test: only the cancelled run's rule below holds it (#1040).
-    A host without `requiredChecks`, or a read of them that fails, requires none,
-    and a read of the commit's reported checks that fails counts none as missing.
+    A host without `requiredChecks`, or a read of them that fails for any reason but GitHub's rate limit, requires none,
+    and a read of the commit's reported checks that fails for any other reason counts none as missing.
+    When the rate limit refuses either read, the commit's items are held as while CI still runs,
+    as they are when it refuses any other read of CI (#826).
     The cap is the `capMinutes` the ci_pending transition recorded,
     the `ci_pending_minutes` the cell waited under,
     so the scheduler frees the item when the cell would ask,

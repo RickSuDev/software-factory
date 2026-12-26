@@ -148,6 +148,24 @@ describe("heldOnCi with required checks", () => {
     assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], requiring(lint, new Error("boom")), NOW)], []);
     assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], fakeHost({ "acme/shop@c1": "success" }, { "acme/shop@c1": lint }), NOW)], []);
   });
+
+  // Both waits are held, the one past NONE_AFTER_MS too, since a refused read counts as CI still running.
+  const limited = new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 120_000), remaining: 0, limit: 5000 });
+  const twoWaits = [wait("1", "c1", ago(1)), wait("2", "c1", ago(11))];
+
+  it("holds an item when GitHub's rate limit refuses the read of the required checks, as while CI runs (#826)", async () => {
+    assert.deepEqual([...await heldOnCi(twoWaits, requiring(both, limited), NOW)], ["1", "2"]);
+  });
+
+  it("holds an item when GitHub's rate limit refuses the read of the reported checks, as while CI runs (#826)", async () => {
+    const host = Object.assign(requiring(both, ["ci"]), { async reportedChecksOnSha(): Promise<string[]> { throw limited; } });
+    assert.deepEqual([...await heldOnCi(twoWaits, host, NOW)], ["1", "2"]);
+  });
+
+  it("doesn't hold an item when the read of the reported checks fails for any other reason", async () => {
+    const host = Object.assign(requiring(lint, ["ci"]), { async reportedChecksOnSha(): Promise<string[]> { throw new Error("boom"); } });
+    assert.deepEqual([...await heldOnCi([wait("1", "c1", ago(1))], host, NOW)], []);
+  });
 });
 
 // PBI 853: each repo's `ci_pending_minutes`, read from its config.yml on main, caps how long its items are passed over.

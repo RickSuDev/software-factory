@@ -4131,6 +4131,66 @@ describe("runCell", () => {
     });
   }
 
+  /** Commits `file` to the branch on GitHub from another clone, as someone else's push during a stage does (#713). */
+  const landOther = (h: ReturnType<typeof harness>, file: string, text: string) => {
+    const other = join(h.root, "lander");
+    if (!existsSync(other)) {
+      git(h.root, "clone", "-q", h.origin, other);
+      git(other, "config", "user.email", "o@example.com");
+      git(other, "config", "user.name", "o");
+    }
+    git(other, "fetch", "-q", "origin");
+    git(other, "checkout", "-q", "-B", "landing", `origin/${BRANCH}`);
+    commitWork(other, file, text);
+    git(other, "push", "-q", "origin", `HEAD:refs/heads/${BRANCH}`);
+    return git(other, "rev-parse", "HEAD");
+  };
+  /** Runs `land` as each of open-pr's Definition of Done verdicts are stored, and returns the commits they checked. */
+  const duringDod = (h: ReturnType<typeof harness>, land: (n: number) => void) => {
+    const checked: string[] = [];
+    const store = h.deps.api.policyResults;
+    h.deps.api.policyResults = async (b) => {
+      await store(b);
+      if (b.file === "dod" && b.stageId === "open-pr") land(checked.push(b.checkedSha));
+    };
+    return checked;
+  };
+
+  for (const [what, file, text] of [["a source file", "other.txt", "other\n"], ["the locked feature file", FEATURE, "@pbi-482\nFeature: Edited elsewhere\n"]] as const) {
+    test(`a commit to ${what} that lands during open-pr's Definition of Done check is checked before the PR opens (#713)`, async () => {
+      const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+      let landed = "";
+      let openedAt = "";
+      const checked = duringDod(h, (n) => { if (n === 1) landed = landOther(h, file, text); });
+      const open = h.deps.repoHost.openOrUpdatePr;
+      h.deps.repoHost.openOrUpdatePr = async (p) => { openedAt ||= git(h.origin, "rev-parse", BRANCH); return open(p); };
+      assert.equal(await h.run(), "done");
+      assert.equal(checked.length, 2);
+      assert.equal(checked[1], openedAt, "the PR opened at a commit the Definition of Done check never judged");
+      git(h.origin, "merge-base", "--is-ancestor", landed, openedAt);
+      assert.match(h.prs[0]!.body, new RegExp(`checked these lines at ${openedAt}`));
+      assert.equal(git(h.origin, "show", `${openedAt}:${FEATURE}`), git(h.origin, "show", `${h.lockSha}:${FEATURE}`), "the PR holds an edit to the locked feature file");
+    });
+  }
+
+  test("a commit that lands during open-pr's check and fails the Definition of Done opens no PR (#713)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    h.deps.policies.dod = policy("dod", "- [ ] No bad file. `run: test ! -f bad.txt`\n");
+    duringDod(h, (n) => { if (n === 1) landOther(h, "bad.txt", "bad\n"); });
+    await h.run();
+    assert.equal(h.prs.length, 0);
+    assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "open-pr" && c.body.status === "failed"), "open-pr's attempt didn't fail");
+    assert.match(h.agentCalls.find((a) => a.stage === "green")!.prompt, /No bad file/, "Green wasn't handed the failed line");
+  });
+
+  test("a branch that moves during each of open-pr's checks fails the attempt and opens no PR (#713)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
+    const checked = duringDod(h, (n) => { landOther(h, `moved-${n}.txt`, "moved\n"); });
+    await assert.rejects(h.run(), /opened no PR at a commit it hasn't checked/);
+    assert.equal(checked.length, 3);
+    assert.equal(h.prs.length, 0);
+  });
+
   test("a claim that starts at Green never reuses an earlier review (#713)", async () => {
     const h = harness({ nextStage: "green" });
     keptReview(h);

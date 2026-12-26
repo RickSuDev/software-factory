@@ -1813,6 +1813,14 @@ A task that touches one of them follows this section and does not restate it.
       A failure GitHub didn't answer, such as a `NetworkError` or a fence that fired, is rethrown as it is.
       The step returns the commit the branch on GitHub then points at, HEAD or the merge,
       which the engine keeps as the pushed tip (#614).
+      A commit the step took in may edit a locked feature file,
+      so the engine's `push` then restores the file to the lock commit in a commit of its own and pushes that too.
+      Open PR pushes again after its Definition of Done check.
+      When that push returns another commit than the one checked,
+      because someone pushed to the branch meanwhile,
+      it reads CI and checks the Definition of Done again at the new commit before the PR opens,
+      at most `OPEN_PR_RECHECKS` (2) times in an attempt.
+      A branch that moves once more fails the attempt as a failed push, and no PR opens.
       `CellDeps.onPush` is told each `push` and `integrate` event,
       and `CellDeps.pushIntegration: false` turns the integration off, as the replay of #680 and #634's and #259's scenarios do.
       The push-path guard, `src/cell/push-path.test.ts`, reads every file under `src/cell` but the tests and its own reader `src/cell/push-path.ts`.

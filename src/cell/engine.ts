@@ -1179,6 +1179,9 @@ export type { CiCheck };
 /** #1074: how many times one attempt hands the PR addresser a Definition of Done line its commit failed before a push. */
 export const PRE_PUSH_RETURNS = 2;
 
+/** #713: how many times one Open PR attempt checks again a head that moved on GitHub during its Definition of Done check. */
+export const OPEN_PR_RECHECKS = 2;
+
 // #1074: a hand-back runs the addresser again with the same reply file, so a thread may hold a line from each call. Only
 // the last line for each thread is posted and counted, so one round answers a thread once.
 export const lastPerThread = <T extends { threadId: string }>(lines: T[]): T[] => [...new Map(lines.map((x) => [x.threadId, x])).values()];
@@ -1842,6 +1845,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // and is made once more with the same commit, so the stage's work isn't lost. Refused again, it stops as #1167 does.
     await afterReset(once);
     pushedTip = tip;
+    // #713: a commit the push step took in may have edited a locked feature file, and no keepLock ran since. The file is
+    // put back in a commit of its own, as keepLock does, and pushed, so no push leaves such an edit at the branch's head.
+    while (tip !== head && ctx.lockSha) {
+      const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
+      if (!restored.length) break;
+      await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+      restoredNote(restored, []);
+      await guard();
+      await afterReset(once);
+      pushedTip = tip;
+    }
     return tip;
   };
   // #1320: makes a push, and when it's still refused for GitHub's rate limit after its tries, waits for the reset, checks
@@ -3578,47 +3592,63 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if ("body" in clean) {
         text = clean.body;
         prSummary = text;
-        const head = await git.head();
-        if (branchHeld === head) {
-          await checkDod("open-pr", attempt, aboutBody);
-        } else {
-          // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
-          // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at,
-          // and the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI
-          // 515), and the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the
-          // check's line, as at Green, and goes back to Green with the failed checks.
-          // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
-          await push();
-          if (gateChecks.length) {
-            const pushed = await git.head();
-            // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
-            keptNote(pushed);
-            if (!(ci && ciReadAt === pushed)) ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
-            ciReadAt = pushed;
-            if (ci.status === "failure") {
-              await checkDod("open-pr", attempt);
-              const { branch, body } = splitFindings();
-              heldBodyFindings = body;
-              holdBody(body);
-              // The failed line goes first in the attempt's message, before the CI failure's findings.
-              if (current) current.notes = [...(current.notes ?? []), ...branch];
-              return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
+        // #713: a commit that lands on the branch while the check runs is taken in by the push after it, and that head has
+        // been judged by nothing. The check then runs again there, after CI is read, before the PR opens. A branch that
+        // keeps moving fails the attempt as a failed push, which ends the claim.
+        let bodyFailed: string[] = [];
+        for (let rechecks = 0; ; rechecks++) {
+          const head = await git.head();
+          if (branchHeld === head) {
+            await checkDod("open-pr", attempt, aboutBody);
+          } else {
+            // PBI 807: a `ci:` line is judged by its check on the head the PR gets, so the head is pushed and CI read on it
+            // before the Definition of Done check. The claim's base merge may have made that head, a commit no gate ran at,
+            // and the line's command, the full suite, then doesn't run in the cell. CI still running ends the claim (PBI
+            // 515), and the next claim runs open-pr again and reads CI from when this one began waiting. A failure fails the
+            // check's line, as at Green, and goes back to Green with the failed checks.
+            // The head is pushed before the check whether or not a line names a CI check, as §6's Open PR row says.
+            await push();
+            if (gateChecks.length) {
+              const pushed = await git.head();
+              // PBI 809: a resumed wait that left a clean base unmerged says so here too, naming the commit CI is read on.
+              keptNote(pushed);
+              if (!(ci && ciReadAt === pushed)) ci = await readCi(pushed, waited?.sha === pushed ? waited.since : undefined);
+              ciReadAt = pushed;
+              if (ci.status === "failure") {
+                await checkDod("open-pr", attempt);
+                const { branch, body } = splitFindings();
+                heldBodyFindings = body;
+                holdBody(body);
+                // The failed line goes first in the attempt's message, before the CI failure's findings.
+                if (current) current.notes = [...(current.notes ?? []), ...branch];
+                return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
+              }
             }
+            // After the summary's commit, so the checklist always names the head the PR is opened at.
+            await freshDod("open-pr", attempt);
           }
-          // After the summary's commit, so the checklist always names the head the PR is opened at.
-          await freshDod("open-pr", attempt);
+          const { branch, body } = splitFindings();
+          holdBody(body);
+          if (branch.length) {
+            heldBodyFindings = body;
+            return failOn(branch);
+          }
+          const moved = await dodHeadHeld();
+          if (moved.length) return failOn(moved);
+          if (body.length) {
+            branchHeld = dodSha;
+            bodyFailed = body;
+            break;
+          }
+          const judged = dodSha;
+          const tip = await push();
+          if (tip === judged) break;
+          const movedOn = `${ctx.branch} moved from ${judged?.slice(0, 7)} to ${tip.slice(0, 7)} on GitHub during the Definition of Done check`;
+          if (rechecks >= OPEN_PR_RECHECKS) throw new PushFailed(new Error(`${movedOn}, after ${OPEN_PR_RECHECKS} checks again for the same reason, so the factory opened no PR at a commit it hasn't checked.`));
+          note(`${movedOn}, so the check runs again there before the PR opens.`);
         }
-        const { branch, body } = splitFindings();
-        holdBody(body);
-        if (branch.length) {
-          heldBodyFindings = body;
-          return failOn(branch);
-        }
-        const moved = await dodHeadHeld();
-        if (moved.length) return failOn(moved);
-        if (!body.length) break;
-        branchHeld = head;
-        failed = body;
+        if (!bodyFailed.length) break;
+        failed = bodyFailed;
         if (current) current.failure = { findings: failed, ...current.failure };
       } else {
         failed = [clean.finding];
@@ -3643,7 +3673,6 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const parse = await bdd("parse");
       for (const r of classify(parse.report).values()) if (r.tags.includes(tag)) greenResults.set(r.name, "in the run's green report");
     }
-    await push();
     const head = await git.head();
     const risk = await shadowTier();
     const pr = await writeDescription(text, risk);

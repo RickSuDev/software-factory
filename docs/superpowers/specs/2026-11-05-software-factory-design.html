@@ -10437,6 +10437,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     it merges nothing and pushes nothing,
     and its push failure names the branch, the local commit and the remote commit.
     It never pushes a third time.
+    When a commit it took in edits a locked feature file,
+    the cell restores the file to the lock commit and pushes the restore.
+    When a commit lands during Open PR's Definition of Done check,
+    the check runs again at the merged commit before the PR opens,
+    at most twice in an attempt,
+    and a branch that moves once more fails the attempt with no PR opened.
     A guard test fails when any cell code pushes outside that step.
     A self-review whose reviewer answered APPROVED keeps that review on its attempt,
     and when its push fails it also keeps the reviewed commit on a side ref under <code>refs/factory/</code>.

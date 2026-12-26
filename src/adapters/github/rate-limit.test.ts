@@ -351,3 +351,60 @@ test("#1318: a request made with the owner's board token isn't counted in the in
   tally.tick();
   assert.deepEqual(logs, ["github requests (worker, hour): GET /repos/{owner}/{repo} 1 used 0 free; the rest 0 used; 0 ETag answers dropped"]);
 });
+
+/** #1318: a worker's tracker with counts, on a fake GitHub that takes one off the budget per answer and refuses at 0. */
+function counted(now: string, reset: string, left: number) {
+  const c = { now: at(now), left };
+  const logs: string[] = [];
+  const github = (async () => {
+    const refuse = c.left === 0;
+    if (!refuse) c.left--;
+    return json(refuse ? { message: "API rate limit exceeded" } : {}, refuse ? 403 : 200, counts(c.left, at(reset)));
+  }) as typeof fetch;
+  const requestCounts = new GitHubRequestCounts({ process: "worker", now: () => c.now, log: (l) => logs.push(l) });
+  const limits = new GitHubRateLimits({ now: () => c.now, log: () => {}, counts: requestCounts });
+  const kit = new (githubOctokit({ limits, installation: "1", fetch: github }))({ auth: "t" });
+  const ask = async (n: number) => {
+    for (let i = 0; i < n; i++) await kit.request("GET /repos/{owner}/{repo}/pulls", { owner: "o", repo: "r" }).catch(() => {});
+  };
+  return { c, logs, limits, ask };
+}
+
+test("#1318: the process that uses the last request logs its limit line, though the tracker then sends nothing for GitHub to refuse", async () => {
+  const { logs, ask } = counted("14:05", "14:40", 503);
+  await ask(600);
+  assert.equal(logs.filter((l) => l.includes(", limit)")).length, 1, logs.join("\n"));
+});
+
+test("#1318: a process that learns of the limit from another process logs its limit line", async () => {
+  const { logs, limits, ask } = counted("14:05", "14:40", 501);
+  await ask(100);
+  limits.keep({ installation: "1", until: at("14:40"), remaining: 0, limit: 5000 });
+  await ask(5);
+  assert.equal(logs.filter((l) => l.includes(", limit)")).length, 1, logs.join("\n"));
+});
+
+test("#1318: a process that reads the limit from the hold store logs its limit line once", async () => {
+  const { c, logs, ask } = counted("14:05", "14:40", 501);
+  const store: HoldStore = { save: async () => {}, load: async () => [{ installation: "1", until: at("14:40"), remaining: 0, limit: 5000 }] };
+  const requestCounts = new GitHubRequestCounts({ process: "API", now: () => c.now, log: (l) => logs.push(l) });
+  const limits = new GitHubRateLimits({ now: () => c.now, log: () => {}, store, counts: requestCounts });
+  await ask(1);
+  await limits.refresh();
+  c.now = at("14:06");
+  await limits.refresh();
+  assert.equal(logs.filter((l) => l.includes("(API, limit)")).length, 1, logs.join("\n"));
+});
+
+test("#1318: a fault in the counting fails no request", async () => {
+  const requestCounts = new GitHubRequestCounts({ process: "worker", log: () => { throw new Error("log broke"); } });
+  const github = (async () => json({}, 201, counts(500, new Date(Date.now() + 600_000)))) as typeof fetch;
+  const kit = new (githubOctokit({ limits: new GitHubRateLimits({ counts: requestCounts }), installation: "1", fetch: github }))({ auth: "t" });
+  const error = console.error;
+  console.error = () => {};
+  try {
+    await kit.request("POST /repos/{owner}/{repo}/pulls", { owner: "o", repo: "r" });
+  } finally {
+    console.error = error;
+  }
+});

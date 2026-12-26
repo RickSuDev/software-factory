@@ -475,12 +475,13 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
 
   const pool = createPool(dbUri);
   let stopSharing = () => {};
+  let stopCounting = () => {};
   try {
     // #826: the API's GitHub calls, Floor's CI reads among them, are paced by the installation's rate limit too, and keep
     // to the holds GitHub announced to the worker and the cell API.
     // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
     const counts = new GitHubRequestCounts({ process: "API", etag: GITHUB_ETAG_CACHE });
-    counts.start();
+    stopCounting = counts.start();
     const limits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
     // The API has no loop of its own, so it reads the other processes' holds in the background.
     stopSharing = limits.share();
@@ -503,12 +504,14 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     return {
       async stop() {
         stopSharing();
+        stopCounting();
         await api.stop();
         await pool.end();
       },
     };
   } catch (e) {
     stopSharing();
+    stopCounting();
     await pool.end();
     throw e;
   }

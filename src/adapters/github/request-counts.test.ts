@@ -82,3 +82,98 @@ test("the reset line gives what the last answer before the reset left", () => {
   counts.answered("1", answer(4999, { reset: new Date("2026-12-24T15:31:00Z") }));
   assert.equal(logs.at(-1), "github requests (worker, reset): 37 left before the reset");
 });
+
+const usedIn = (line: string | undefined) => Number(/ (\d+) used/.exec(line ?? "")?.[1]);
+
+test("an answer with nothing left logs the limit line though GitHub refused nothing, and the reset line then gives 0", () => {
+  const { clock, logs, counts } = setup();
+  counts.count(CHECK_RUNS, 200);
+  counts.answered("1", answer(1));
+  counts.count(CHECK_RUNS, 200);
+  counts.answered("1", answer(0));
+  assert.deepEqual(logs.map((l) => /\(worker, (\w+)\)/.exec(l)?.[1]), ["stop", "limit"]);
+  assert.equal(usedIn(logs[1]), 2);
+  clock.now = new Date("2026-12-24T15:11:00Z");
+  counts.answered("1", answer(4999, { reset: new Date("2026-12-24T16:11:00Z") }));
+  assert.equal(logs.at(-1), "github requests (worker, reset): 0 left before the reset");
+});
+
+test("a hold with nothing left, learnt from another process, logs the limit line once; one with requests left logs none", () => {
+  const { clock, logs, counts } = setup();
+  counts.count(CHECK_RUNS, 200);
+  counts.answered("1", answer(480));
+  counts.held("1", { until: new Date("2026-12-24T14:06:00Z"), remaining: 480 });
+  assert.equal(logs.length, 1, "a secondary limit's hold, with requests left, isn't the limit");
+  counts.held("1", { until: new Date("2026-12-24T15:10:00Z"), remaining: 0 });
+  counts.held("1", { until: new Date("2026-12-24T15:10:00Z"), remaining: 0 });
+  assert.equal(logs.length, 2);
+  assert.match(logs[1], /^github requests \(worker, limit\): /);
+  clock.now = new Date("2026-12-24T15:11:00Z");
+  counts.answered("1", answer(4999, { reset: new Date("2026-12-24T16:11:00Z") }));
+  assert.equal(logs.at(-1), "github requests (worker, reset): 0 left before the reset");
+});
+
+test("the stop and limit lines count GitHub's window, so a clock hour ending between them leaves their difference what was used after the stop", () => {
+  const { clock, logs, counts } = setup("2026-12-24T14:50:00Z");
+  const reset = new Date("2026-12-24T15:29:00Z");
+  for (let i = 0; i < 900; i++) {
+    counts.count(CHECK_RUNS, 200);
+    counts.answered("1", answer(1399 - i, { reset }));
+  }
+  clock.now = new Date("2026-12-24T15:05:00Z");
+  for (let i = 0; i < 485; i++) {
+    counts.count(CHECK_RUNS, 200);
+    counts.answered("1", answer(499 - i, { reset }));
+  }
+  counts.answered("1", answer(0, { reset, refused: true }));
+  const line = (kind: string) => logs.find((l) => l.includes(`(worker, ${kind})`));
+  assert.equal(usedIn(line("stop")), 900);
+  assert.equal(usedIn(line("hour")), 900, "the hour line still covers the clock hour");
+  assert.equal(usedIn(line("limit")) - usedIn(line("stop")), 485);
+});
+
+test("a new window starts the stop's count over, keeping the request whose answer started it", () => {
+  const { clock, logs, counts } = setup();
+  const old = new Date("2026-12-24T14:20:00Z");
+  const next = new Date("2026-12-24T15:19:59Z");
+  for (let i = 0; i < 3; i++) {
+    counts.count(CHECK_RUNS, 200);
+    counts.answered("1", answer(4000 - i, { reset: old }));
+  }
+  // The clock is a second behind GitHub's, so the new window's first answer comes just before the old reset.
+  clock.now = new Date("2026-12-24T14:19:59Z");
+  counts.count(CHECK_RUNS, 200);
+  counts.answered("1", answer(4999, { reset: next }));
+  clock.now = new Date("2026-12-24T14:25:00Z");
+  counts.count(CHECK_RUNS, 200);
+  counts.answered("1", answer(400, { reset: next }));
+  assert.equal(usedIn(logs.find((l) => l.includes("(worker, stop)"))), 2);
+});
+
+test("once the clock passes the window's reset, the next request starts a new window", () => {
+  const { clock, logs, counts } = setup();
+  counts.count(CHECK_RUNS, 200);
+  counts.answered("1", answer(4000, { reset: new Date("2026-12-24T14:20:00Z") }));
+  clock.now = new Date("2026-12-24T14:21:00Z");
+  counts.count(CHECK_RUNS, 200);
+  counts.answered("1", answer(400, { reset: new Date("2026-12-24T15:21:00Z") }));
+  assert.equal(usedIn(logs.find((l) => l.includes("(worker, stop)"))), 1);
+});
+
+test("a fault in the counting is logged once and thrown to no caller", () => {
+  const clock = { now: new Date("2026-12-24T14:05:00Z") };
+  const counts = new GitHubRequestCounts({ process: "worker", now: () => clock.now, log: () => { throw new Error("log broke"); } });
+  const errors: unknown[][] = [];
+  const error = console.error;
+  console.error = (...a: unknown[]) => void errors.push(a);
+  try {
+    counts.count(CHECK_RUNS, 200);
+    counts.answered("1", answer(400));
+    counts.held("1", { until: new Date("2026-12-24T15:10:00Z"), remaining: 0 });
+    clock.now = new Date("2026-12-24T15:05:00Z");
+    counts.count(CHECK_RUNS, 200);
+  } finally {
+    console.error = error;
+  }
+  assert.equal(errors.length, 1);
+});

@@ -181,6 +181,7 @@ export class GitHubRateLimits {
     this.refreshing ??= (async () => {
       try {
         for (const h of await this.store!.load(now)) {
+          this.told(h);
           const b = this.budget(h.installation);
           if (b.retryUntil && b.retryUntil >= h.until) continue;
           b.retryUntil = h.until;
@@ -245,10 +246,20 @@ export class GitHubRateLimits {
    */
   keep(hold: RateLimitHold): void {
     if (hold.until <= this.now()) return;
+    this.told(hold);
     const b = this.budget(hold.installation);
     if (b.retryUntil && b.retryUntil >= hold.until) return;
     b.retryUntil = hold.until;
     b.shared = { remaining: hold.remaining, limit: hold.limit };
+  }
+
+  /**
+   * #1318: tells the counts of a hold another process announced, so this process logs its limit line once the limit is
+   * reached though it never hears GitHub say so: the tracker sends nothing more while the hold stands. The counts log
+   * one line per limit, however often the hold is learnt again.
+   */
+  private told(hold: RateLimitHold): void {
+    if (this.counts && !hold.installation.startsWith(BOARD_PREFIX)) this.counts.held(hold.installation, hold);
   }
 
   /** The hold background reads on `installation` keep to now, or null when they may go. Logs a new hold once. */

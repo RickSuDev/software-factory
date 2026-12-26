@@ -88,13 +88,14 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   if (!Number.isInteger(port) || port <= 0) throw new Error(`refusing to start the cell API: PORT ${env.PORT} isn't a port`);
 
   const pool = createPool(dbUri);
+  let stopCounting = () => {};
   try {
     // #826: the installation's requests go through an App paced by the rate-limit tracker, so once GitHub says the
     // limit is reached, a cell's call gets 503 naming the reset rather than reaching GitHub. The holds are shared with
     // the worker and the API through the database.
     // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
     const counts = new GitHubRequestCounts({ process: "cell API", etag: GITHUB_ETAG_CACHE });
-    counts.start();
+    stopCounting = counts.start();
     const limits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
     const appFor = pacedApps(limits, appId, appKey);
     const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, limits);
@@ -110,11 +111,13 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
     console.log(`The cell API answers on port ${port}.`);
     return {
       async stop() {
+        stopCounting();
         await served.stop();
         await pool.end();
       },
     };
   } catch (e) {
+    stopCounting();
     await pool.end();
     throw e;
   }

@@ -1891,15 +1891,20 @@ A task that touches one of them follows this section and does not restate it.
       The worker, the API and the cell API each build one,
       naming the process and over `GITHUB_ETAG_CACHE`,
       give it to their `GitHubRateLimits` as `counts`,
-      and run its `tick` each minute with `start`.
+      and run its `tick` each minute with `start`,
+      whose stop each `main` calls where it stops.
       `githubOctokit`'s request hook passes the route's template (`routeTemplate`, which turns a filled-in path back into one) to its fetch through an `AsyncLocalStorage`.
       The fetch counts GitHub's answer there, a 304 as free and any answer but a refusal as used,
       before the tracker's `record`, which hands what the answer said of the budget to `answered`.
       `tick` logs the ended hour's count line.
-      `answered` logs the line for the hour so far once at the first answer at 10% or less of the limit before a reset (`stop`),
-      once more at the first refusal with nothing left (`limit`),
+      `answered` logs the line for GitHub's window so far once at the first answer at 10% or less of the limit before a reset (`stop`),
+      once more at the first answer with nothing left, refused or not (`limit`),
       and after the reset, at the first answer, the reset line with the requests the last answer before it left.
+      The tracker's `refresh` and `keep` hand each hold they take on to `held`,
+      which logs the `limit` line for a hold with nothing left, since the tracker then sends nothing more.
+      The window starts again at each reset of the REST ("core") budget, while the hour line keeps the clock hour.
       The board token's budget logs none of these.
+      `count`, `answered`, `held` and the timer's `tick` catch their own faults and log the first, so counting fails no request.
       The line names the top `TOP_ROUTES`,
       10,
       by used requests,

@@ -5242,7 +5242,8 @@ Feature: Export invoices to CSV
 
     The increase leaves out what the other worker threads' own isolates grew by over the scenario, since their scenarios grow the same process at the same time,
     and over a scenario that ran for minutes on a CI runner their growth alone went past the threshold.
-    Each thread's growth runs from its first size report measured at or after the scenario's start to its last, so memory a thread held before the start never counts as growth, even when its reports arrive late. The starting scenario asks every other thread for its size at once, so a thread's first report comes one turn of its event loop after the start, and what it takes just after the start still counts as its growth.
+    Each thread's growth runs from its first size report measured at or after the scenario's start to its last, so memory a thread held before the start never counts as growth, even when its reports arrive late.
+    The starting scenario asks every other thread for its size at once, so a thread's first report comes one turn of its event loop after the start, and what it takes just after the start still counts as its growth.
 
     The run samples the resident memory of the test process and its child processes together while it runs,
 

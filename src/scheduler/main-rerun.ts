@@ -13,13 +13,15 @@ import { RerunRefused, type CheckRun, type RefusedCheck, type RepoHost } from ".
 import { failingTests } from "../core/failing-tests.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "../control/flaky-filing.ts";
 import { withTx } from "../store/db.ts";
+import { repoName } from "../store/runs.ts";
 
 /** A re-run of a main check is rare, so the worker prints this line as it starts, as the item's live evidence. */
 export const MAIN_RERUN_LINE = "worker: a main check that failed where the first parent passed is re-run once on the merge commit, and a break of main is recorded only when it fails again there (#1019)";
 
 /**
- * How long after the ask a re-run check still showing its first, failed run is waited for. GitHub may show the old run
- * for a while after it accepts a re-run, and may accept one and never start it; past this, the check is judged as it reads.
+ * How long after the ask a re-run check still showing its first, failed run, or no run at all, is waited for. GitHub may
+ * show the old run for a while after it accepts a re-run, drops it before it lists the new one, and may accept a re-run
+ * and never start it; past this, the check is judged as it reads.
  */
 export const MAIN_RERUN_DEADLINE_MS = 30 * 60_000;
 
@@ -48,13 +50,16 @@ type AskDeps = { pool: pg.Pool; repoHost: RepoHost; now: Date };
 /**
  * Asks the repo host to re-run `checks`, the failed runs on the merge commit that were never re-run there, once. Each is
  * recorded first, with its first run's URL and the tests its log names, so no later read asks again. Answers whether any
- * re-run started: a check the host refused, or a host that can't re-run, leaves the first run standing as it failed.
+ * re-run started, or is still to be asked for: a check the host refused, or a host that can't re-run, leaves the first
+ * run standing as it failed. With `mayWait`, a refusal while CI still runs on the commit, or once a refused check no
+ * longer shows its first run, as when someone re-ran it by hand, only means "not yet": it keeps no record, so a later
+ * pass asks again. The caller limits how long it passes `mayWait`, so a hung run can't hold the verdict for ever.
  * A check GitHub failed on, or whose ask its rate limit refused, keeps no record, so a later pass asks again; when no
  * re-run started, that failure is thrown, so nothing is charged on this pass. GitHub failing the read of a first run's
  * log, or its rate limit refusing it, is thrown before anything is recorded or asked for: the re-run replaces that log,
  * so the next pass must read it first. Any other failed read leaves the check's tests unnamed.
  */
-export async function askRerun(d: AskDeps, c: Commit, repo: string, checks: CheckRun[]): Promise<boolean> {
+export async function askRerun(d: AskDeps, c: Commit, repo: string, checks: CheckRun[], mayWait = false): Promise<boolean> {
   if (!d.repoHost.rerunChecksOnSha || !checks.length) return false;
   const rows: { name: string; url: string; tests: string[] }[] = [];
   for (const run of checks) {
@@ -85,27 +90,68 @@ export async function askRerun(d: AskDeps, c: Commit, repo: string, checks: Chec
     // The GitHub adapter throws a failed read as it is, and a failed re-run request as a refusal marked askAgain.
     if (githubFailed(e) || rateLimited(e)) again = claimed;
     else if (e instanceof RerunRefused) again = askAgain(e.refused);
-    if (!again.length) console.error(`scheduler: re-running ${claimed.join(", ")} on ${c.merge_sha} failed, so the red CI stands:`, e);
   }
-  if (again.length) {
-    await d.pool.query("delete from main_rerun where repo_id = $1 and merge_sha = $2 and check_name = any($3)", [c.repo_id, c.merge_sha, again]);
+  const forget = (names: string[]) =>
+    d.pool.query("delete from main_rerun where repo_id = $1 and merge_sha = $2 and check_name = any($3)", [c.repo_id, c.merge_sha, names]);
+  if (again.length) await forget(again);
+  let refused = claimed.filter((n) => !rerun.includes(n) && !again.includes(n));
+  let notYet = false;
+  if (refused.length && mayWait) {
+    try {
+      const runs = await d.repoHost.checkRuns(repo, c.merge_sha);
+      notYet = runs.some((r) => r.status === "pending" && !rerun.includes(r.name)) ||
+        checks.some((f) => refused.includes(f.name) && !runs.some((r) => r.name === f.name && r.status === "failure" && r.url === f.url));
+    } catch (e) {
+      // Without this read a refusal can't be told from "not yet", so the next pass asks again.
+      await forget(refused);
+      throw e;
+    }
   }
-  const refused = claimed.filter((n) => !rerun.includes(n) && !again.includes(n));
+  if (notYet) {
+    console.log(`scheduler: ${refused.join(", ")} on ${c.merge_sha} can't be re-run while CI there is still running or was re-run by hand, so a later pass asks again (#1019)`);
+    await forget(refused);
+    refused = [];
+  } else if (refused.length && failure) {
+    console.error(`scheduler: re-running ${refused.join(", ")} on ${c.merge_sha} failed, so the red CI stands:`, failure);
+  }
   if (refused.length) {
     await d.pool.query("update main_rerun set refused = true where repo_id = $1 and merge_sha = $2 and check_name = any($3)", [c.repo_id, c.merge_sha, refused]);
   }
   if (failure && again.length) throw failure;
   if (rerun.length) console.log(`scheduler: re-running ${rerun.join(", ")} on ${c.merge_sha} once before recording a break of main (#1019)`);
-  return rerun.length > 0;
+  return rerun.length > 0 || notYet;
 }
 
 /**
- * Whether a check re-run on the merge commit hasn't shown its re-run yet: it still shows the failed first run, by that
- * run's URL, less than MAIN_RERUN_DEADLINE_MS after the ask.
+ * Whether a check re-run on the merge commit hasn't shown its re-run yet, less than MAIN_RERUN_DEADLINE_MS after the ask:
+ * it still shows the failed first run, by that run's URL, or `runs`, all the commit's check runs, hold none of its name,
+ * since GitHub drops the old run before it lists the new one.
  */
-export function rerunNotShown(reruns: MainRerun[], failed: CheckRun[], now: Date): boolean {
+export function rerunNotShown(reruns: MainRerun[], runs: CheckRun[], now: Date): boolean {
   return reruns.some((r) => !r.refused && now.getTime() - r.requestedAt.getTime() < MAIN_RERUN_DEADLINE_MS &&
-    failed.some((f) => f.name === r.check && f.url === r.firstUrl));
+    (!runs.some((x) => x.name === r.check) || runs.some((x) => x.name === r.check && x.status === "failure" && x.url === r.firstUrl)));
+}
+
+/** Whether a check re-run on the merge commit failed there again: it shows a failed run at a URL other than its first. */
+export function failedAgain(reruns: MainRerun[], runs: CheckRun[]): boolean {
+  return reruns.some((r) => !r.refused && runs.some((x) => x.name === r.check && x.status === "failure" && x.url !== r.firstUrl));
+}
+
+/**
+ * CI's verdict on a commit, `pending` while one of its re-runs hasn't shown or still runs. In the gap where GitHub lists
+ * no run of a re-run check, the checks left on the commit alone would read as passed, cancelled or none. The check runs
+ * are read only for a commit with re-runs.
+ */
+export async function statusWithReruns(d: AskDeps, repo: string, sha: string): Promise<string> {
+  const state = await d.repoHost.checksOnSha(repo, sha);
+  if (state === "failure" || state === "pending") return state;
+  const r = await d.pool.query<{ repo_id: string; url: string }>(
+    "select repo.id as repo_id, repo.url from repo where exists (select from main_rerun m where m.repo_id = repo.id and m.merge_sha = $1)", [sha]);
+  const on = r.rows.find((x) => repoName(x.url) === repo);
+  if (!on) return state;
+  const reruns = await rerunsOf(d.pool, { repo_id: on.repo_id, merge_sha: sha });
+  const runs = await d.repoHost.checkRuns(repo, sha);
+  return rerunNotShown(reruns, runs, d.now) || rerunPending(reruns, runs, d.now) ? "pending" : state;
 }
 
 /** Whether a check re-run on the merge commit is still running there, less than MAIN_RERUN_PENDING_MS after the ask. */
@@ -123,7 +169,7 @@ export function rerunPending(reruns: MainRerun[], runs: CheckRun[], now: Date): 
 export async function parentRerunOpen(d: AskDeps, parent: Commit, runs: CheckRun[]): Promise<boolean> {
   const failed = runs.filter((r) => r.status === "failure");
   const reruns = await rerunsOf(d.pool, parent);
-  if (rerunPending(reruns, runs, d.now) || rerunNotShown(reruns, failed, d.now)) return true;
+  if (rerunPending(reruns, runs, d.now) || rerunNotShown(reruns, runs, d.now)) return true;
   if (!d.repoHost.rerunChecksOnSha || failed.every((f) => reruns.some((r) => r.check === f.name))) return false;
   // The merges settleMerges still has to judge.
   const open = await d.pool.query(

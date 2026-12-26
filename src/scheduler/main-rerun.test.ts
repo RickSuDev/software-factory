@@ -21,6 +21,12 @@ describe("rerunNotShown (#1019)", () => {
     assert.equal(rerunNotShown([rr()], [run("test", "failure", "u/911")], now), false);
   });
 
+  test("a re-run check with no run on the commit yet is waited for until the deadline", () => {
+    assert.equal(rerunNotShown([rr()], [run("lint", "success", "u/2")], now), true);
+    assert.equal(rerunNotShown([rr({ refused: true })], [], now), false);
+    assert.equal(rerunNotShown([rr()], [], new Date(now.getTime() + MAIN_RERUN_DEADLINE_MS)), false);
+  });
+
   test("a refused re-run, or one past the deadline, is judged as it reads", () => {
     assert.equal(rerunNotShown([rr({ refused: true })], [run("test", "failure", "u/901")], now), false);
     const late = new Date(now.getTime() + MAIN_RERUN_DEADLINE_MS);
@@ -114,6 +120,20 @@ describe("re-running a failed main check and filing its flaky tests (#1019)", db
     const { h } = host(async () => ({ rerun: ["test"], refused: [{ check: "bdd", reason: "502", askAgain: true as const }] }));
     assert.equal(await askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901"), run("bdd", "failure", "u/902")]), true);
     assert.deepEqual((await rerunsOf(db.pool, commit())).map((r) => [r.check, r.refused]), [["test", false]]);
+  });
+
+  test("a refusal keeps no record when the check runs after it can't be read, so the next pass asks again (#1019)", async () => {
+    const { h } = host(async () => { throw new RerunRefused([{ check: "test", reason: "403" }]); });
+    h.checkRuns = async () => { throw new Error("bad gateway"); };
+    await assert.rejects(askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901")], true), /bad gateway/);
+    assert.deepEqual(await rerunsOf(db.pool, commit()), []);
+  });
+
+  test("a refusal stands when nothing runs on the commit and the check still shows its first run (#1019)", async () => {
+    const { h } = host(async () => { throw new RerunRefused([{ check: "test", reason: "403" }]); });
+    h.checkRuns = async () => [run("test", "failure", "u/901")];
+    assert.equal(await askRerun({ pool: db.pool, repoHost: h, now }, commit(), REPO, [run("test", "failure", "u/901")], true), false);
+    assert.equal((await rerunsOf(db.pool, commit()))[0].refused, true);
   });
 
   test("a host that can't re-run asks nothing", async () => {

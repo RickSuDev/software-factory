@@ -27,7 +27,7 @@ import { checkStalls, STALL_TIMEOUT_MS } from "./stall.ts";
 import { lendsSlot, shareSlots } from "./slots.ts";
 import { failingTests } from "../core/failing-tests.ts";
 import { bugItem, causeStandsComment, compareWithParent, failedOnlyOnMerge, type FailedCheck } from "./main-break.ts";
-import { askRerun, fileFlakyReruns, parentRerunOpen, rerunNotShown, rerunPending, rerunsOf, settleReruns } from "./main-rerun.ts";
+import { askRerun, failedAgain, fileFlakyReruns, MAIN_RERUN_PENDING_MS, parentRerunOpen, rerunNotShown, rerunPending, rerunsOf, settleReruns, statusWithReruns } from "./main-rerun.ts";
 import { checkLiveEvidence, evidenceOfPr, isFactoryRepo, type LiveEvidenceMemo, type RunningFactory } from "./live-evidence.ts";
 
 export const TICK_MS = 15_000;
@@ -505,7 +505,7 @@ export async function pollMergedCi(d: MergedCiDeps) {
   const statuses = new Map<string, Promise<string>>();
   const status = (repo: string, sha: string) => {
     const key = `${repo}@${sha}`;
-    if (!statuses.has(key)) statuses.set(key, d.repoHost.checksOnSha(repo, sha));
+    if (!statuses.has(key)) statuses.set(key, statusWithReruns(d, repo, sha));
     return statuses.get(key)!;
   };
   await settleMerges(d, status);
@@ -564,7 +564,7 @@ export async function recheckFailed(d: RecheckDeps): Promise<void> {
   const statuses = new Map<string, Promise<string>>();
   const status: Status = (repo, sha) => {
     const key = `${repo}@${sha}`;
-    if (!statuses.has(key)) statuses.set(key, d.repoHost.checksOnSha(repo, sha));
+    if (!statuses.has(key)) statuses.set(key, statusWithReruns(d, repo, sha));
     return statuses.get(key)!;
   };
   for (const row of r.rows) {
@@ -679,8 +679,10 @@ async function verdictOn(d: MergedCiDeps, status: Status, row: MergeRow): Promis
   // leave their failing tests out of the bug item, so the verdict waits for every check, for up to an hour.
   const mergeRuns = await d.repoHost.checkRuns(repo, row.merge_sha);
   if (mergeRuns.some((r) => r.status === "pending") && !late) return { kind: "not yet" };
-  // #1019: a re-run is asked for after the first run ended, so it may still run past that hour, and holds the verdict too.
-  if (rerunPending(await rerunsOf(d.pool, row), mergeRuns, d.now)) return { kind: "not yet" };
+  // #1019: a re-run is asked for after the first run ended, so it may still run, or not show yet, past that hour, and
+  // holds the verdict too.
+  const reruns = await rerunsOf(d.pool, row);
+  if (rerunPending(reruns, mergeRuns, d.now) || rerunNotShown(reruns, mergeRuns, d.now)) return { kind: "not yet" };
 
   const parent = await d.repoHost.firstParent(repo, row.merge_sha);
   const parentRuns = parent ? await d.repoHost.checkRuns(repo, parent) : [];
@@ -766,11 +768,13 @@ async function settleMerges(d: MergedCiDeps, status: Status) {
         return charge(d, row, v.body, v.mergeRuns);
       }
       // #1019: a check that failed only on the merge is re-run once there first, and the merge broke main only when it
-      // fails again. Nothing is charged while the re-run runs.
+      // fails again. Nothing is charged while the re-run runs. Once one has failed again main is broken whatever the other
+      // checks say, so none is asked for: GitHub re-runs every failed job of a workflow run, that check's a second time.
       const reruns = await rerunsOf(d.pool, row);
-      const fresh = failedOnlyOnMerge(v.failed, v.parentRuns ?? []).filter((r) => !reruns.some((x) => x.check === r.name));
-      if (fresh.length && (await askRerun(d, row, repo, fresh))) return;
-      if (rerunNotShown(reruns, v.failed, d.now)) return;
+      const onlyHere = failedOnlyOnMerge(v.failed, v.parentRuns ?? []);
+      const fresh = failedAgain(reruns, onlyHere) ? [] : onlyHere.filter((r) => !reruns.some((x) => x.check === r.name));
+      const mayWait = row.merged_at !== null && d.now.getTime() - row.merged_at.getTime() <= NO_CI_AFTER_MS + MAIN_RERUN_PENDING_MS;
+      if (fresh.length && (await askRerun(d, row, repo, fresh, mayWait))) return;
       await fileFlakyOnes();
       const checks: FailedCheck[] = [];
       for (const run of v.failed) {

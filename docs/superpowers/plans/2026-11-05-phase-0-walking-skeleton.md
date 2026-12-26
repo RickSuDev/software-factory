@@ -7908,10 +7908,13 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     which records a `main_rerun` row per check first, with the first run's URL and the tests its log names,
     and then calls `rerunChecksOnSha`.
     The row keeps a later read, and a restarted control plane, from re-running the check again.
-    While the re-run runs, or still shows the first run's URL less than `MAIN_RERUN_DEADLINE_MS` (30 minutes) after the ask, the item stays Accepted, nothing is charged and no break is recorded.
+    While the re-run runs, or the check still shows the first run's URL or has no run on the commit less than `MAIN_RERUN_DEADLINE_MS` (30 minutes) after the ask, the item stays Accepted, nothing is charged and no break is recorded.
     A re-run still running holds the verdict for up to `MAIN_RERUN_PENDING_MS` (an hour) after the ask, even when the merge is more than an hour old.
+    `statusWithReruns` reads such a commit as pending wherever the pass asks for its status, since GitHub drops the old run before it lists the new one and the checks left would read as passed.
+    Once a re-run check has failed again (`failedAgain`), no other check is re-run there, since GitHub's re-run would run the failed one a second time, and the merge is charged.
     A merge whose first parent is itself waiting for such a re-run, one due, not yet shown or still running, isn't judged until that settles (`parentRerunOpen`).
     A check the host refuses to re-run, or GitHub refusing the ask with an error other than a failure or the rate limit, leaves its first run standing as it failed.
+    A refusal while another check still runs on the commit, or once the check no longer shows its first run, deletes the row instead, so a later pass asks again, until `MAIN_RERUN_PENDING_MS` past the merge's first hour.
     GitHub failing the ask, or its rate limit refusing it, deletes the rows, so the next pass asks again.
     GitHub failing the read of a first run's log, or its rate limit refusing it, stops the ask before any row is written, since the re-run replaces that log.
     The GitHub adapter marks a check whose re-run request failed so with `askAgain`, so a partly failed ask keeps only the rows of the checks GitHub re-ran or turned down.

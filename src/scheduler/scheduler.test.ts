@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
-import type { CheckRun } from "../adapters/types.ts";
+import { RerunRefused, type CheckRun } from "../adapters/types.ts";
 import { runToken } from "../control/cell-api.ts";
 import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { withTx, withTxOn } from "../store/db.ts";
@@ -1275,6 +1275,91 @@ describe("scheduler", dbTest, () => {
     await m.poll(6);
     assert.equal((await state(m.id)).state, "Failed");
     assert.equal(m.filed.length, 1);
+  });
+
+  test("a re-run GitHub lists no run of yet isn't read as passed, and its second failure is charged (#1019)", async () => {
+    const m = await rerunning(["test"]);
+    m.now(at("lint", "success", 2));
+    for (const status of ["success", "cancelled"] as const) {
+      repoHost.checks.set(`${REPO}@m1`, status);
+      await m.poll(1);
+      assert.equal((await state(m.id)).state, "Accepted");
+      assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [m.id])).rows[0].waits_on_branch, null);
+    }
+    // Past an hour after the merge, a commit with no check at all would be charged for having no CI.
+    m.now();
+    repoHost.checks.delete(`${REPO}@m1`);
+    await m.poll(11);
+    assert.equal((await state(m.id)).state, "Accepted");
+    m.now(at("lint", "success", 2), at("test", "failure", 911));
+    repoHost.checks.set(`${REPO}@m1`, "failure");
+    await m.poll(20);
+    assert.equal((await state(m.id)).state, "Failed");
+    assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: m.id }]);
+    assert.equal(backlog.filed.length, 1);
+  });
+
+  test("a re-run GitHub lists no run of yet isn't read as main already red by the other failed check (#1019)", async () => {
+    const m = await rerunning(["test"], ["lint"]);
+    m.now();
+    await m.poll(5);
+    assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [m.id])).rows[0].waits_on_branch, null);
+    m.now(at("test", "success", 911));
+    await m.poll(6);
+    assert.equal((await db.pool.query("select waits_on_branch from run where item_id = $1", [m.id])).rows[0].waits_on_branch, "main");
+    assert.equal(m.filed.length, 1);
+  });
+
+  test("a re-run refused while another check still runs is asked for again, until two hours after the merge (#1019)", async () => {
+    let asked = 0;
+    repoHost.rerunChecksOnSha = async (_repo, _sha, checks) => {
+      asked++;
+      throw new RerunRefused(checks.map((check) => ({ check, reason: "This workflow is already running" })));
+    };
+    const id = await redMerge("1", "m1", "p1", [at("tests (1)", "failure", 901), at("tests (2)", "pending", 902)], [at("tests (1)", "success", 1), at("tests (2)", "success", 2)], 61 * MIN);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run(later(0));
+    await run(later(59 * MIN));
+    assert.equal(asked, 2);
+    assert.equal((await state(id)).state, "Accepted");
+    assert.deepEqual(await breaks(), []);
+    await run(later(60 * MIN));
+    assert.equal((await state(id)).state, "Failed");
+    assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: id }]);
+  });
+
+  test("a check someone re-ran by hand before the factory's ask isn't charged while it runs (#1019)", async () => {
+    const id = await redMerge("1", "m1", "p1", [at("test", "failure", 901)], [at("test", "success", 1)], 30 * MIN);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    repoHost.rerunChecksOnSha = async () => {
+      repoHost.runs.set(`${REPO}@m1`, [at("test", "pending", 905)]);
+      repoHost.checks.set(`${REPO}@m1`, "pending");
+      throw new Error("no failed check named test on m1");
+    };
+    await run(later(0));
+    await run(later(MIN));
+    assert.equal((await state(id)).state, "Accepted");
+    assert.deepEqual(await breaks(), []);
+    repoHost.runs.set(`${REPO}@m1`, [at("test", "success", 905)]);
+    repoHost.checks.set(`${REPO}@m1`, "success");
+    await run(later(2 * MIN));
+    assert.equal((await state(id)).state, "Done");
+  });
+
+  test("a check that failed again is charged, not re-run through one cancelled on the first run (#1019)", async () => {
+    const asked: string[][] = [];
+    repoHost.rerunChecksOnSha = async (_repo, _sha, checks) => (asked.push(checks), { rerun: checks, refused: [] });
+    const id = await redMerge("1", "m1", "p1", [at("tests (3)", "failure", 901), at("ci", "cancelled", 902)], [at("tests (3)", "success", 1), at("ci", "success", 2)], 30 * MIN);
+    repoHost.branches.set(`${REPO}@main`, ["p1", "m1"]);
+    await db.pool.query("update wip_policy set current_wip = 0");
+    await run(later(0));
+    repoHost.runs.set(`${REPO}@m1`, [at("tests (3)", "failure", 911), at("ci", "failure", 912)]);
+    await run(later(10 * MIN));
+    assert.deepEqual(asked, [["tests (3)"]]);
+    assert.equal((await state(id)).state, "Failed");
+    assert.deepEqual(await breaks(), [{ merge_sha: "m1", item_id: id }]);
   });
 
   test("a check that failed again on its re-run is never filed as flaky, though a person's later re-run passes (#1019)", async () => {

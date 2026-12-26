@@ -526,6 +526,10 @@ A task that touches one of them follows this section and does not restate it.
      A check lists at most `TESTS_PER_CHECK` (20) failing tests, as the item's body does,
      and counts the rest in `moreFailingTests`.
      The self-review and PR review briefs, which hold no item data for any other item, hold it for this one;
+   - `itemBody`,
+     the item's body as the board holds it,
+     left out when it's empty,
+     so Green's and the PR addresser's briefs carry the After texts of its `## Changes the factory's rules` section and self-review checks the branch for them (#638);
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
@@ -5213,6 +5217,23 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
+    `judgedRuleNames` reads every place an entry names, each `§N` and each path, as its own rule,
+    and keeps a §6 stage's name from an entry such as `§6 address stage`,
+    and a few words naming a rule from one such as `§5 NotReady state`,
+    so the reason names the stage or rule (PBI 687).
+    A found entry that is a plain §7 or §8 is never one to cover, since `isFactoryRule` leaves out WIP and scheduling and the dashboard,
+    but one that says more than §7 or §8 and names no other place the engine can read, such as `§7 and the state machine`, is one to cover, through the `rule` that `judgedRuleNames` sets on it, whatever else the judge named and whether or not the item's section holds;
+    and when the item has no rules section at all (`rulesSection` is null),
+    `onlyOutsideRules` finds every entry of the judge's raw list names §7 or §8 and nothing else,
+    and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
+    the engine sets the rules line to passed with its own reason.
+    When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a word as a path only under `policy/` or `.factory/` or as a bare `.md` name,
+    and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
+    `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
+    then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
+    and drops any rules section from the body it returns,
+    returning null, so the item's body is left alone, when nothing but that section was there.
     When the section has entries,
     none of them off,
     and it covers every found rule,
@@ -5233,10 +5254,21 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 closes its open PR, then ends its open run with outcome `rules_edited` and closes its open questions in the move's transaction,
     and step 2 doesn't merge the PR of an item whose rules section no longer reads as approved,
     so nothing built from the edited section ships.
+    #638: `GET /internal/cells/:runId/context` hands the cell the item's body as `itemBody`, read from the board item, only while its rules section's hash is the one the owner last approved,
+    and `src/cell/approved-text.ts` gives Green's and the PR addresser's briefs an `## Owner-approved text` block,
+    one `### <label>` entry per heading with its After exactly as the item gives it, its quote lines kept (`ruleChangeAfters`),
+    and a `## Using approved wording` section that says owner-approved text is used word for word, never split or added to, and reported when it can't be used as written.
+    `missingApprovedText` holds each After to the spec section or policy file in the cell's work tree with `placeHolds`,
+    read as a Before is read,
+    and `missingTextBlock` puts each one the branch lacks under `## Owner-approved text the branch lacks` in the self-reviewer's and the PR addresser's briefs,
+    asking for a finding or a fix and saying the branch keeps `main`'s newer words where `main` changed the same sentence after the approval and adds what the After adds.
+    The block doesn't change how self-review passes.
     Holding the section's Before to `main` and holding an item that changes the rules for the owner are engine rules,
     so PBI 395 raised `READINESS_VERSION` to 4.
     The engine passing the rules line (PBI 414) is an engine rule too,
-    so `READINESS_VERSION` is 5,
+    so PBI 414 raised `READINESS_VERSION` to 5.
+    PBI 687's pass for a §7 or §8 item is one too,
+    so `READINESS_VERSION` is 6,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -8225,6 +8257,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
+  itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's

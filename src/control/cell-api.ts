@@ -17,6 +17,8 @@ import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
+import { approvedRulesHash } from "../store/rule-changes.ts";
 import { appendEvent } from "../store/events.ts";
 import { requestFeatureChange } from "../store/feature-change.ts";
 import { CLAIM_KEYS, closeStartedAttempts, DRAINING_BREAK, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, renewLease, saysLeaseRanOut, transitionItem } from "../store/items.ts";
@@ -1030,6 +1032,12 @@ const routes: Record<string, Route> = {
       retry,
       ...(ciWait ? { ciWait } : {}),
       ...(answered ? { answered } : {}),
+      // #638: the item's body as the board holds it now. Its "## Changes the factory's rules" section gives the After
+      // texts Green's and the PR addresser's briefs carry as owner-approved, and self-review checks the branch for
+      // (src/cell/approved-text.ts). The poller ends a run whose section was edited only on its next poll, so a body
+      // whose section isn't the one the owner last approved isn't handed over, as rulesEdited compares them. Absent
+      // then, and for an empty body.
+      ...(item?.body && await rulesApproved(c, run.item_id, item.body) ? { itemBody: item.body } : {}),
       // PBI 564: the run's item is the bug item of a break that still stands, so the cell skips the base check.
       fixesBreak: (await c.query("select 1 from main_break where cleared_at is null and bug_item_id = $1 limit 1", [run.item_id])).rowCount === 1,
       // #996: a red main's bug item's failed checks, which every stage's brief holds in the item's data. Its newest
@@ -1603,4 +1611,10 @@ export function blobUploadUrl(connectionString: string, cellHost: string | undef
     if (cellHost) url.hostname = cellHost;
     return url.toString();
   };
+}
+
+/** #638: true when `body` changes no rules, or its rules section is the one the owner last approved on the item. */
+async function rulesApproved(c: pg.ClientBase, itemId: string, body: string): Promise<boolean> {
+  const changes = parseRuleChanges(body);
+  return changes.length === 0 || ruleChangesHash(changes) === (await approvedRulesHash(c, itemId));
 }

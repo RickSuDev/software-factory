@@ -7023,6 +7023,26 @@ Feature: Export invoices to CSV
     such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604),
 
     so the judge doesn't name §6 for an item that changes only how a stage does its work.
+    The judge names a change to what a stage in the §6 stage table does by its stage, such as <code>§6 address stage</code>,
+    and a §5 or §6 rule in a few words, such as <code>§5 NotReady state</code>,
+
+    and the finding names that stage or rule (PBI 687).
+
+    WIP and scheduling in §7 and the dashboard in §8 aren't among the factory's rules,
+
+    so a §7 or §8 change the judge finds needs no section,
+
+    and an item with no section whose every change the judge finds is to §7 or §8 passes that line.
+    Each place an entry of the judge's list names counts on its own, so an entry such as <code>§7/§6</code> or <code>policy/dor.md, on WIP in §7</code> isn't §7 alone,
+    and a judge that failed the line for a reason naming another rule, such as a §6 stage, the state machine, a lease or a policy file, keeps its failure.
+    Only a <code>§</code>, or a list such as <code>§§7, 6</code>, makes a number a section, and only a policy file's path is a path, so the other words of an entry such as <code>§6 leases/claims</code> name no rule of their own.
+    When every change the judge finds is to §7 or §8 and the item can't pass that line this way, as when an entry or the judge's reason names another rule in words, or the item has a section the engine can't read, the line asks for the section, whatever the judge said of it.
+    An entry that says more than §7 or §8 and names no other place the engine can read, such as <code>§7 and the state machine</code>, needs cover whatever else the judge named, and whether or not the item's section holds.
+
+    A rewrite of an item or of a split's child that passed that line with no section isn't given the line to meet,
+
+    and a rules section the coding model adds anyway is dropped from the rewrite;
+    a rewrite that holds nothing but that section leaves the item's body alone.
 
     An item whose section covers every rule the judge finds,
 
@@ -7077,6 +7097,18 @@ Feature: Export invoices to CSV
     An edit anywhere else in the item doesn't ask for approval again,
 
     and an item that changes no rule and has no such section is checked as before.
+
+    Green's brief and the PR addresser's brief carry each After the owner approved, exactly as the item gives it, its quote lines kept, under its heading's label (#638).
+
+    Every such brief says owner-approved text is used word for word, not reworded, split or merged, with no sentence added inside it, and is reported when it can't be used as written.
+
+    The cell reads the item's body from its context, which the control plane fills from the board item as it stands, only while its rules section is the one the owner last approved, so a run's briefs only ever see the section the owner approved.
+
+    The self-reviewer's brief and the PR addresser's brief name each After that the spec section, or the policy file its heading names, doesn't hold on the run's branch, read as prose as a Before is read; in a policy file, each line of the After that opens a list item or heading has to open a line too.
+
+    They quote it, ask for a finding on it, or a fix from the addresser, and say the branch keeps <code>main</code>'s newer words where <code>main</code> changed the same sentence after the approval, and adds what the After adds.
+
+    Self-review still passes or fails on the reviewer's own answer.
 
     The judge's prompt says a rule change that still needs the owner's approval is never a flag,
 

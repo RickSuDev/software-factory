@@ -16,7 +16,7 @@
 import { After, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import {
-  addPractice, assertReports, cleanUp, ctx, outcomeOf, practiceOf, practiceRun, sizes, threshold, type Practice,
+  addPractice, assertReports, cleanUpPracticeRuns, ctx, outcomeOf, practiceOf, practiceRun, sizes, threshold, type Practice,
 } from "./pbi-661.steps.ts";
 
 const MIB = 1024 ** 2;
@@ -27,7 +27,7 @@ const practiceStep = { timeout: 10 * 60_000 + 30 * 60_000 + 60_000 };
 type Mode = "unheard" | "stale";
 
 After({ tags: "@pbi-1317", timeout: 120_000 }, function () {
-  cleanUp(this);
+  cleanUpPracticeRuns(this);
 });
 
 /** Puts the holder and the helper before the first practice scenario, which #661's Given has set up. */

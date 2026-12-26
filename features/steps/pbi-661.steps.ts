@@ -39,6 +39,8 @@
 // the suite, which takes well over an hour, and the watchdog (src/bdd/watchdog.ts) stops a run after BDD_IDLE_SECONDS
 // of silence, 600 when unset. So run them with a longer idle window:
 //   BDD_IDLE_SECONDS=14400 node scripts/bdd.ts --tags "@pbi-661 and @local"
+// @ac-1's practice run of every scenario that starts a nested run is tagged @local too (#1285), since it took one of
+// CI's test jobs over 10 minutes. It starts no cell and runs on this machine. CI runs #1285's sample of them instead.
 import { After, Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { spawnSync, type ChildProcess } from "node:child_process";
@@ -134,18 +136,23 @@ Before({ tags: "@pbi-661" }, function ({ pickle }) {
   ctx(this).self = pickle.name;
 });
 
-After({ tags: "@pbi-661", timeout: 120_000 }, function () {
-  cleanUp(this);
-});
-
-/** Kills whatever the scenario's practice runs left running and removes their directories. */
-export function cleanUp(world: object): void {
+/**
+ * Kills the processes a scenario's practice runs left running and deletes their scratch folders. #661's After calls it,
+ * and so does the After of any scenario that starts a practice run through this file's exports (#1285).
+ */
+export function cleanUpPracticeRuns(world: object): void {
   const c = (world as { pbi661?: Ctx }).pbi661;
   if (!c) return;
   for (const ch of c.children) if (ch.pid !== undefined && ch.exitCode === null && ch.signalCode === null) killTree(ch.pid);
   for (const d of c.dirs) for (const pid of recordedPids(d)) kill(pid);
   for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
+  c.children = [];
+  c.dirs = [];
 }
+
+After({ tags: "@pbi-661", timeout: 120_000 }, function () {
+  cleanUpPracticeRuns(this);
+});
 
 After({ tags: "@pbi-661 and @local", timeout: 120_000 }, function () {
   removeCells(this);
@@ -962,15 +969,36 @@ When("the test harness is read", function () {
 // ---- Thens: results ----
 
 Then("every one of those scenarios reports a result", function () {
-  const c = ctx(this);
-  assert.ok(c.selected && c.selected.length > 0, "the harness lists no scenario that starts a nested run, so the practice run ran none");
-  const run = lastRun(this);
+  assertSelectedReported(this, "the harness lists no scenario that starts a nested run, so the practice run ran none");
+});
+
+/**
+ * A practice run on the suite's scenarios `names`, as #661's @ac-1 runs them, which the memory record's Thens here read
+ * (#1285). With no name there is nothing to run, so nothing runs and assertSelectedReported fails on the empty list.
+ */
+export async function practiceRunOfSuiteScenarios(world: object, names: readonly string[]): Promise<void> {
+  const c = ctx(world);
+  c.selected = [...names];
+  if (names.length === 0) return;
+  await suiteRun(world, [...names]);
+}
+
+/** The names of the scenarios the last practice run's report selected, each once, sorted (#1285). */
+export function lastRunReportedNames(world: object): string[] {
+  return [...new Set(reportedNames(lastRun(world).report))].sort();
+}
+
+/** Asserts each scenario the last practice run was asked to run reported a result, `none` the message when it was asked to run none. */
+export function assertSelectedReported(world: object, none: string): void {
+  const c = ctx(world);
+  assert.ok(c.selected && c.selected.length > 0, none);
+  const run = lastRun(world);
   const reported = outcomes(run.report);
   const missing = c.selected.filter((n) => !reported.get(n)?.finished && !taggedLocal(n));
   assert.deepEqual(missing, [], `these scenarios reported no result:\n${tail(run.out)}`);
   const unfinished = reportedNames(run.report).filter((n) => !reported.get(n)?.finished);
   assert.deepEqual(unfinished, [], `these scenarios the run selected never finished:\n${tail(run.out)}`);
-});
+}
 
 Then("the scenario reports passed", function () {
   assertReports(this, target(this), "PASSED");

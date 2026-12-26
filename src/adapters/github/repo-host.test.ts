@@ -588,17 +588,40 @@ describe("githubRepoHost", () => {
 
   test("requiredChecks names the checks a branch's protection and rulesets require, once each, and none when neither does (#725)", async () => {
     const { host, calls } = stubGitHub({
-      "GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks": () => ({ contexts: ["ci"], checks: [{ context: "ci" }, { context: "lint" }] }),
+      // The protection endpoint needs administration: read, so GitHub refuses it; the branch read carries the names.
+      "GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks": () => { throw Object.assign(new Error("403"), { status: 403 }); },
+      "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ name: "main", protection: { required_status_checks: { contexts: ["lint", "ci"], checks: [{ context: "ci" }] } } }),
       "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => ([
         { type: "pull_request" },
         { type: "required_status_checks", parameters: { required_status_checks: [{ context: "scenarios" }, { context: "lint" }] } },
       ]),
     });
-    assert.deepEqual(await host.requiredChecks!("o/r", "main"), ["ci", "lint", "scenarios"]);
+    assert.deepEqual(await host.requiredChecks!("o/r", "main"), ["lint", "ci", "scenarios"]);
     assert.ok(calls.every((c) => c.params.branch === "main"));
-    // A branch without protection answers 404, and so does one the App can't read the protection of.
-    const none = stubGitHub({ "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => [] });
+    assert.ok(!calls.some((c) => c.route.includes("/protection")), "the protection endpoint isn't read");
+    // This repo's own answers: classic protection on the branch, an empty ruleset.
+    const classic = stubGitHub({
+      "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ protection: { required_status_checks: { contexts: ["lint", "ci"] } } }),
+      "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => [{ type: "required_status_checks", parameters: { required_status_checks: [] } }],
+    });
+    assert.deepEqual(await classic.host.requiredChecks!("acme/shop", "main"), ["lint", "ci"]);
+    // A branch without protection shows none, and a branch GitHub answers 404 for requires none.
+    const none = stubGitHub({ "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ name: "main" }), "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => [] });
     assert.deepEqual(await none.host.requiredChecks!("o/r", "main"), []);
+    const gone = stubGitHub({});
+    assert.deepEqual(await gone.host.requiredChecks!("o/r", "main"), []);
+  });
+
+  test("reportedChecksOnSha names an unfinished check suite holding a run when every listed run and status has finished (#725, #1175)", async () => {
+    const suites: { id: number; status: string; latest_check_runs_count: number }[] = [{ id: 5, status: "in_progress", latest_check_runs_count: 1 }];
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 1, name: "build", status: "completed", conclusion: "success", check_suite: { id: 5 } }] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 0, statuses: [] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: suites }),
+    });
+    assert.deepEqual(await host.reportedChecksOnSha!("acme/shop", "abc1234"), [{ name: "build", pending: false }, { name: "check suite 5", pending: true }]);
+    suites[0]!.status = "completed";
+    assert.deepEqual(await host.reportedChecksOnSha!("acme/shop", "abc1234"), [{ name: "build", pending: false }]);
   });
 
   test("ciChecksOnSha names each check run with its verdict and URL, and gives null when none reported (PBI 229)", async () => {

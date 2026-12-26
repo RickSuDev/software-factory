@@ -373,11 +373,16 @@ export const CI_SUITE_UNFINISHED_LINE = "worker: CI on a commit reads as pending
  * doesn't count. A suite holds a run when GitHub counts one in it or a listed run names it.
  */
 async function unfinishedSuiteOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, runs: GhCheckRun[]): Promise<boolean> {
+  return (await unfinishedSuiteIdOn(gh, r, sha, runs)) !== null;
+}
+
+/** #725: the id of the first such suite, or null when none is unfinished. */
+async function unfinishedSuiteIdOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string, runs: GhCheckRun[]): Promise<number | null> {
   // ponytail: one page of 100 check suites, as checksOn reads one page of runs.
   const suites = (await gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-suites", { ...r, ref: sha, per_page: 100 })).data.check_suites as
     { id: number; status: string | null; latest_check_runs_count?: number }[];
   const named = new Set(runs.map((c) => c.check_suite?.id).filter((id) => id !== undefined));
-  return suites.some((s) => s.status !== "completed" && ((s.latest_check_runs_count ?? 0) > 0 || named.has(s.id)));
+  return suites.find((s) => s.status !== "completed" && ((s.latest_check_runs_count ?? 0) > 0 || named.has(s.id)))?.id ?? null;
 }
 
 /**
@@ -409,36 +414,40 @@ async function pendingChecksOn(gh: GitHubClient, r: { owner: string; repo: strin
 
 /**
  * #725: each check run and commit status on the sha, by name, and whether it is unfinished, from the check runs and the
- * combined status alone: two requests, and no job's log, however many checks failed.
+ * combined status, and no job's log, however many checks failed. When none of those is unfinished, the check suites are
+ * read too, as checksOn reads them (#1175): a suite holding a run that hasn't completed, such as a workflow between its
+ * jobs, is named as `check suite <id>`, unfinished, so the head isn't read as finished while its workflow still runs.
  */
 async function reportedOn(gh: GitHubClient, r: { owner: string; repo: string }, sha: string): Promise<ReportedCheck[]> {
   // ponytail: one page of 100 check runs and the combined status's statuses, as pendingChecksOn reads.
   const [runs, statuses] = await Promise.all([
-    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 }).then((x) => x.data.check_runs as { name: string; status: string }[]),
+    gh.request("GET /repos/{owner}/{repo}/commits/{ref}/check-runs", { ...r, ref: sha, per_page: 100 }).then((x) => x.data.check_runs as GhCheckRun[]),
     gh.request("GET /repos/{owner}/{repo}/commits/{ref}/status", { ...r, ref: sha }).then((x) => (x.data.statuses ?? []) as { context: string; state: string }[]),
   ]);
-  return [...runs.map((c) => ({ name: c.name, pending: c.status !== "completed" })),
+  const reported = [...runs.map((c) => ({ name: c.name, pending: c.status !== "completed" })),
     ...statuses.map((s) => ({ name: s.context, pending: !["success", "failure", "error"].includes(s.state) }))];
+  if (runs.length === 0 || reported.some((x) => x.pending)) return reported;
+  const suite = await unfinishedSuiteIdOn(gh, r, sha, runs);
+  return suite === null ? reported : [...reported, { name: `check suite ${suite}`, pending: true }];
 }
 
 /**
- * #725: the checks a PR into `branch` must pass, by name, once each: those its classic protection requires, then those
- * its rulesets do. Protection the App can't read, or a branch without it, adds none: reading it needs `administration:
- * read`, which the factory doesn't ask for, while the rulesets that apply to a branch are open to any reader.
+ * #725: the checks a PR into `branch` must pass, by name, once each: its branch protection's required contexts, as the
+ * branch itself shows them on a read any reader may make, then each ruleset's required_status_checks rule that applies
+ * to it. The protection endpoint isn't read: it needs `administration: read`, which the factory doesn't ask for. A
+ * branch or ruleset read that GitHub answers 404 requires none. This matches #759's read of the same name.
  */
 async function requiredOn(gh: GitHubClient, r: { owner: string; repo: string }, branch: string): Promise<string[]> {
-  const unread = (e: unknown) => {
-    const status = (e as { status?: number }).status;
-    if (status === 403 || status === 404) return null;
-    throw e;
-  };
-  const classic = await gh.request("GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks", { ...r, branch })
-    .then((x) => x.data as { contexts?: string[]; checks?: { context: string }[] }, unread);
-  const rules = await gh.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { ...r, branch })
-    .then((x) => x.data as { type: string; parameters?: { required_status_checks?: { context: string }[] } }[], unread);
+  const orNone = <T>(p: Promise<T>, none: T) => p.catch((e) => { if (notFound(e)) return none; throw e; });
+  const [b, rules] = await Promise.all([
+    orNone(gh.request("GET /repos/{owner}/{repo}/branches/{branch}", { ...r, branch }).then((x) => x.data as { protection?: { required_status_checks?: { contexts?: string[]; checks?: { context: string }[] } } }), {}),
+    orNone(gh.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { ...r, branch, per_page: 100 }).then((x) => x.data as { type: string; parameters?: { required_status_checks?: { context: string }[] } }[]), []),
+  ]);
+  const protection = (b as { protection?: { required_status_checks?: { contexts?: string[]; checks?: { context: string }[] } } }).protection?.required_status_checks;
   return [...new Set([
-    ...(classic?.contexts ?? []), ...(classic?.checks ?? []).map((c) => c.context),
-    ...(rules ?? []).filter((x) => x.type === "required_status_checks").flatMap((x) => (x.parameters?.required_status_checks ?? []).map((c) => c.context)),
+    ...(protection?.contexts ?? []),
+    ...(protection?.checks ?? []).map((c) => c.context),
+    ...rules.filter((x) => x.type === "required_status_checks").flatMap((x) => (x.parameters?.required_status_checks ?? []).map((c) => c.context)),
   ])];
 }
 

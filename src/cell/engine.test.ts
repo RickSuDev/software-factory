@@ -2082,6 +2082,26 @@ describe("runCell", () => {
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
   });
 
+  test("address's claim past a head wait briefs the addresser on a review whose only trusted comment is a summary (#725)", async () => {
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [{ threadId: "r1", path: null, line: null, author: "owner", body: "Split the parser out" }],
+      ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: {}, unread: true } } });
+    waitOnHead(h);
+    assert.equal(await h.run(), "done");
+    const runs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+    assert.equal(runs.length, 1, "the summary is read, not passed over");
+    assert.match(runs[0].prompt, /Split the parser out/);
+  });
+
+  test("address's pending-CI question carries a head wait's unread on, so the claim after the answer reads every comment (#725)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, seen: {}, unread: true } } });
+    const waited = waitOnHead(h);
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions()[0].question.pendingCi, { stageId: "address", sha: waited, seen: {}, unread: true });
+  });
+
   // #941, #974: a re-run on address's commit ends the claim through ci_pending, as a first CI wait does, after posting
   // its replies, and hands the next claim the threads it fixed along with the re-run.
   test("address's re-run still running ends the claim through ci_pending, posts its replies and hands the next claim the threads it fixed (#941, #974)", async () => {

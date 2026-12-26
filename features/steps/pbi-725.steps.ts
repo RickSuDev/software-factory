@@ -10,7 +10,8 @@
 // The contract these steps set up, which the code reads:
 // - "Item X has an open factory PR whose head is H" is an item InReview whose open run resumes at address, having
 //   passed every stage up to pr-review, with its PR open on the repo host on its `factory/` branch and H as the PR's
-//   head (PBI 808's step of the same words hands over to this one here). ", pushed 1 minute ago" says H is that new.
+//   head, and H on that branch's line, as a push leaves it (PBI 808's step of the same words hands over to this one
+//   here). ", pushed 1 minute ago" says H is that new.
 // - "Item X is Queued to address requested changes" is its `changes_requested` transition, InReview to Queued, at the
 //   scenario's clock, its run still at address. ", waiting on H since T" puts that transition at T: the item began
 //   waiting on its head H then, and the repo's pending-CI limit counts from T.
@@ -108,7 +109,14 @@ async function withHead(world: object, name: string, sha: string): Promise<void>
   await stages(runId, SO_FAR);
   const pr = await openPr(world, name, runId);
   pr.headSha = sha;
+  onPrBranch(world, pr.branch, sha);
   mine(world).heads.set(name, sha);
+}
+
+/** Puts `sha` at the head of the PR's branch on the fake repo host, as a push does, so the cell API takes it as the run's own. */
+function onPrBranch(world: object, branch: string, sha: string): void {
+  const key = `${REPO}@${branch}`;
+  host(world).branches.set(key, [...(host(world).branches.get(key) ?? []), sha]);
 }
 
 function prOf(world: object, name: string) {
@@ -146,7 +154,9 @@ Given(re(`the PR review requests changes on item "([^"]+)"'s PR, sending it to a
 });
 
 Given(re(`a new commit "([^"]+)" has been pushed to item "([^"]+)"'s PR, making it the head`), function (sha: string, name: string) {
-  prOf(this, name).headSha = sha;
+  const pr = prOf(this, name);
+  pr.headSha = sha;
+  onPrBranch(this, pr.branch, sha);
   mine(this).heads.set(name, sha);
 });
 
@@ -348,6 +358,15 @@ Then(re(`that claim moves item "([^"]+)" to NeedsInput with the pending-CI quest
   const since = Date.parse(wait.since ?? "");
   assert.ok(since <= now(this).getTime() - minutes * MIN,
     `the claim's wait on CI began at ${wait.since}, less than the ${minutes}-minute limit before ${now(this).toISOString()}, so the cell would wait on CI rather than ask`);
+  // The cell reads CI on that head through the cell API, which must read it by the scheduler's own rule: a pending
+  // status or a required check that never reported is still pending there, so the cell asks, and the question names it.
+  const run = { runId: env.RUN_ID, generation: Number(env.GENERATION) };
+  const checks = await call(this, run, "GET", `checks?sha=${sha}`);
+  assert.equal(checks.status, 200, `the cell API answered the claim's read of CI on ${sha} with ${checks.status}: ${JSON.stringify(checks.body)}`);
+  assert.equal(checks.body.status, "pending", `the cell API reads CI on ${sha} as ${checks.body.status}, so the cell won't ask the pending-CI question`);
+  const pending = await call(this, run, "GET", `pending-checks?sha=${sha}`);
+  assert.equal(pending.status, 200, `the cell API answered the pending checks on ${sha} with ${pending.status}: ${JSON.stringify(pending.body)}`);
+  assert.ok((pending.body.checks as string[]).length > 0, `the pending-CI question about ${sha} would name no check: ${JSON.stringify(pending.body)}`);
 });
 
 Then(re(`item "([^"]+)" has had no address claim`), function (name: string) {

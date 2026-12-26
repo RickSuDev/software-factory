@@ -12,7 +12,7 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
@@ -2200,5 +2200,18 @@ describe("briefedFindingsOf (#1292)", () => {
     assert.equal(BRIEFED_FINDING_CHARS, CI_LOGS_CHARS);
     assert.deepEqual(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1), "lint failed"]), ["lint failed"]);
     assert.equal(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1)]), null);
+  });
+});
+
+describe("a wait's unread (#725)", () => {
+  test("ciPending and the pending-CI question keep unread: true, drop false or absent, and refuse anything else", () => {
+    const now = new Date("2026-12-26T12:00:00Z");
+    const since = "2026-12-26T11:00:00.000Z";
+    assert.deepEqual(ciPendingOf({ sha: "abc1234", since, seen: {}, unread: true }, now), { sha: "abc1234", since, seen: {}, unread: true });
+    assert.deepEqual(ciPendingOf({ sha: "abc1234", since, unread: false }, now), { sha: "abc1234", since });
+    assert.throws(() => ciPendingOf({ sha: "abc1234", since, unread: "yes" }, now), /ciPending\.unread must be true/);
+    assert.deepEqual(pendingCiOf({ pendingCi: { stageId: "address", sha: "abc1234", unread: true } }), { stageId: "address", sha: "abc1234", unread: true });
+    assert.deepEqual(pendingCiOf({ pendingCi: { stageId: "address", sha: "abc1234" } }), { stageId: "address", sha: "abc1234" });
+    assert.throws(() => pendingCiOf({ pendingCi: { stageId: "address", sha: "abc1234", unread: 1 } }), /question\.pendingCi\.unread must be true/);
   });
 });

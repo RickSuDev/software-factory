@@ -100,9 +100,11 @@ export type CellContext = {
    * the tier the body shows, without classifying. `rerun` is the re-run of failed checks the stage asked for just
    * before it ended its claim (#974), which this claim waits on and asks for again nowhere. `answeredAt` (#1102) is when
    * the owner answered the question the attempt that pushed the waited commit was briefed with, so the attempt that
-   * takes the wait up and passes uses that answer, as the cell API counts it.
+   * takes the wait up and passes uses that answer, as the cell API counts it. `unread` (#725) says no addresser has read
+   * the PR's review yet, as on a claim the scheduler handed past its wait on the PR's head, so once CI has finished the
+   * addresser is briefed on every trusted comment, review summaries included.
    */
-  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun; answeredAt?: string };
+  ciWait?: { stageId: string; sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun; answeredAt?: string };
   /**
    * The attempt at the run's next stage that a stop cut short, when the run resumes from the work in progress that
    * attempt pushed (PBI 140). Absent or null when the stage starts fresh.
@@ -1664,7 +1666,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
     supersededBy?: string;
     /** PBI 515: the commit whose CI was still running when this attempt ended its claim, and when it began waiting. */
-    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun };
+    ciPending?: { sha: string; since: string; capMinutes?: number; fixed?: Record<string, number>; seen?: Record<string, number>; unread?: true; pr?: CarriedPr; rerun?: CarriedRerun };
     /** #1167: the reset GitHub's rate limit named, when a call was still refused for it after all of the cell's tries. */
     rateLimitedUntil?: string;
     /** #1167: whether the work so far reached the branch before that stopped report, so the next claim may resume it. */
@@ -1695,6 +1697,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #808: the open threads address's attempt read and didn't reply to, with each one's comment count then, handed on
   // with the fixed ones, so the next claim can tell a comment left while CI ran from one this claim had.
   let pendingSeen: Record<string, number> | null = null;
+  // #725: a wait that says no addresser has read the review yet, handed on as it came while CI still runs.
+  let pendingUnread = false;
   let dodVerdicts = ctx.dodVerdicts;
   // The last Green gate run that passed in this claim (PBI 389). A later claim has none, so its checks run as before.
   let gateRun: GateRun | null = null;
@@ -3915,9 +3919,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // CI still running ends this claim too, and the next one resolves the same threads.
         pendingFixed = w.fixed ?? null;
         pendingSeen = w.seen ?? null;
+        pendingUnread = w.unread === true;
         const { sha, ci } = await ciAfterWait(w);
         pendingFixed = null;
         pendingSeen = null;
+        pendingUnread = false;
         if (ci.status === "none") throw new Blocked("no CI ran on the PR");
         if (ci.status === "failure") {
           ciBack = backToGreen(await ciFailed(sha));
@@ -3932,13 +3938,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // attempt, and the threads the earlier claim fixed are resolved with its answers once CI passes. A summary
         // comes back every round, so only threads count; a new review reaches address through the poller. A wait
         // reported without `seen` predates it and passes as before.
+        // #725: a wait that says `unread` came before any addresser read the review, so every trusted comment is
+        // fresh, a review summary included, as on a claim that had no wait.
         const seen = w.seen;
-        const fresh = seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || trustedCount(c.threadId) > seen[c.threadId]))
+        const fresh = w.unread ? new Set(comments.map((c) => c.threadId))
+          : seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || trustedCount(c.threadId) > seen[c.threadId]))
           .map((c) => c.threadId)) : new Set<string>();
         if (!fresh.size) return freshDod("address", attempt);
         carried = new Set([...fixed].filter((id) => !fresh.has(id)));
         briefed = comments.filter((c) => fresh.has(c.threadId));
-        note(`A trusted person commented while CI on ${sha} ran, so address ran the PR addresser again on ${fresh.size === 1 ? "that thread" : `those ${fresh.size} threads`}.`);
+        note(w.unread ? `CI on ${sha} had finished, so address ran the PR addresser on the review, which no addresser had read yet.`
+          : `A trusted person commented while CI on ${sha} ran, so address ran the PR addresser again on ${fresh.size === 1 ? "that thread" : `those ${fresh.size} threads`}.`);
       }
       fixedCounts = undefined;
       // Each attempt gets its own reply directory, as pr-review's does, so a line an earlier run left can't resolve
@@ -4560,7 +4570,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const pr = carriedPr();
       const rerun = rerunWaits.get(e.sha);
       current.ciPending = { sha: e.sha, since: e.since.toISOString(), capMinutes: e.capMinutes, ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}),
-        ...(pendingSeen ? { seen: pendingSeen } : {}),
+        ...(pendingSeen ? { seen: pendingSeen } : {}), ...(pendingUnread ? { unread: true as const } : {}),
         ...(pr ? { pr } : {}), ...(rerun ? { rerun } : {}) };
       await end("stopped");
       return "stopped";
@@ -4606,7 +4616,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #974: and the re-run the claim asked for on it, so that claim asks for no second one and keeps its notes.
       const pendingCi = e instanceof PendingCi && current ? { stageId: current.stageId, sha: e.sha,
         ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}),
-        ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}) } : null;
+        ...(pendingUnread ? { unread: true as const } : {}), ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}) } : null;
       // #1150: a stage whose last read of CI failed on every try did its work and pushed it, so its attempt is
       // recorded as stopped, spending no retry, and the question goes on as for CI that stayed pending.
       // Its report says the question follows, so the cell API keeps the claim for it under a restart or a red main.

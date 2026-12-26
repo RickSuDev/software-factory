@@ -1466,15 +1466,6 @@ stateDiagram-v2
 
     "Production Line" shows such an item as waiting on CI (PBI 515).
 
-    A Queued item sent to address any other way, by requested changes, by an address attempt that ended without finishing, or after a new push to its PR, is passed over too
-    while anything on its PR's head commit is unfinished: a check run queued or in progress, a commit status pending, or a check the rules of <code>main</code> require that hasn't reported yet (#725).
-    Only the head commit counts, and a head on which nothing has reported and nothing is required holds nothing.
-    The wait keeps the repo's <code>ci_pending_minutes</code>, counted from when the item began waiting on the head it waits on now: the transition that queued it for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
-    Once they have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
-    so the cell takes it up as its CI wait and asks the owner the pending-CI question, as a claim past its own stage's wait does.
-    A repo host that can't be read for the head or its checks doesn't hold the item.
-    "Production Line" shows such an item as waiting on CI too.
-
     An item with an open factory PR keeps its slot while it's passed over,
 
     so its slot goes to no other item (PBI 711).
@@ -7988,6 +7979,30 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     on top of the formula.
 
     The formula's own penalty only shapes the number between those bounds.</li>
+
+    <li><b>Waiting on CI at address.</b>
+
+    The scheduler passes over an item it could claim at address while anything on its PR's head commit is unfinished (#725):
+
+    a check run queued or in progress, a commit status pending, a check suite that still runs between a workflow's jobs, or a check the rules of <code>main</code> require that hasn't reported yet.
+
+    That holds an item Queued by requested changes, by an address attempt that ended without finishing, by its own stage's wait on CI, or after a new push, and one whose question was answered.
+
+    Only the head commit counts, and a head on which nothing has reported and nothing is required holds nothing.
+
+    The wait keeps the repo's <code>ci_pending_minutes</code>, counted from when the item began waiting on the head it waits on now:
+
+    the transition or answer that let it be claimed, or its stage's recorded wait, for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
+
+    Once they have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
+
+    so the cell takes it up as its CI wait, reads the head by the same rule, and asks the owner the pending-CI question, naming what is unfinished.
+
+    No addresser has read the review yet, so once CI has finished the addresser is briefed on every trusted comment, a review summary included.
+
+    A repo host that can't be read for the head or its checks doesn't hold the item, save a read GitHub's rate limit refused, which does.
+
+    "Production Line" shows such an item as waiting on CI.</li>
 
   </ul>
 

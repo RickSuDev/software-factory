@@ -93,6 +93,37 @@ describe("scheduler", dbTest, () => {
     assert.equal(lines.flatMap((m) => m.mock.calls).filter((c) => /passing over .* merged/.test(String(c.arguments[0]))).length, 1);
   });
 
+  test("an answered NeedsInput item at address isn't claimed while a check on its PR's head still runs, and is once it finishes (#725)", async () => {
+    const id = await atAddress("NeedsInput", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h1" });
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_at) values ($1, 'needs_input', 'Try again?', 'Try again', 'answer', $2)", [id, ago(60_000)]);
+    repoHost.ciChecks.set(`${REPO}@h1`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "the answer doesn't skip the wait on the head");
+    assert.equal((await state(id)).state, "NeedsInput");
+    repoHost.ciChecks.set(`${REPO}@h1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+  });
+
+  test("an item whose address ended on ci_pending waits on its PR's new head when a person pushed during the wait (#725)", async () => {
+    const id = await atAddress("Queued", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h2" });
+    const runId = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'address', 1, 'stopped')", [runId]);
+    const since = ago(5 * 60_000);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: runId, itemId: id, kind: "transition", at: since,
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: since.toISOString() } }));
+    // The push cancelled CI on the commit address waited on, and CI on the new head still runs.
+    repoHost.checks.set(`${REPO}@abc1234`, "cancelled");
+    repoHost.ciChecks.set(`${REPO}@h2`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "CI on the new head holds it");
+    repoHost.ciChecks.set(`${REPO}@h2`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+  });
+
   test("a held item's PR isn't read (#596)", async (t) => {
     await atAddress("Queued", { open: true, merged: false }, "held = true");
     const reads = t.mock.method(repoHost, "prState");

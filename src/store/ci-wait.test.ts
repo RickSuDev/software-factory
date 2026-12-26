@@ -213,6 +213,30 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     assert.deepEqual(host.calls.sort(), [`prState ${R}#1`, `prState ${R}#2`, `reported ${R}@h1`, `reported ${R}@h2`, `required ${R}`]);
   });
 
+  it("holds an item whose read GitHub's rate limit refused, as the CI wait beside it does (#826)", async () => {
+    const host = headHost({ [`${R}#1`]: { head: "h1" } });
+    host.reportedChecksOnSha = async () => { throw new RateLimited({ installation: "acme", until: new Date(NOW.getTime() + 60_000), remaining: 0, limit: 5000 }); };
+    const out = await heldOnHead([hw("B", ago(5))], host, NOW, new Map());
+    assert.deepEqual([...out.held], ["B"]);
+    assert.deepEqual([...out.overdue], []);
+  });
+
+  it("records every head it reads, finished or not, so a commit pushed later starts a wait of its own", async () => {
+    const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { runs: [check("ci")] } });
+    const seen: string[] = [];
+    await heldOnHead([hw("A", ago(61))], host, NOW, new Map(), async (w, sha) => { seen.push(sha); return w.since; });
+    assert.deepEqual(seen, ["h1"], "a finished head is recorded");
+  });
+
+  it("holds a ci_pending wait by its own cap on the head, and never names it overdue, since its claim reads its own wait", async () => {
+    const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { runs: [check("ci", true)] } });
+    const own: HeadWait = { ...hw("own", ago(20)), sha: "h1", capMs: 30 * 60_000 };
+    const late: HeadWait = { ...hw("late", ago(40)), sha: "h1", capMs: 30 * 60_000 };
+    const out = await heldOnHead([own, late], host, NOW, new Map([[R, 10 * 60_000]]));
+    assert.deepEqual([...out.held], ["own"], "its recorded cap, not the repo's, holds it");
+    assert.deepEqual([...out.overdue], []);
+  });
+
   it("holds nothing whose head or CI can't be read", async () => {
     const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { fail: true } });
     const out = await heldOnHead([hw("1", ago(5)), hw("2", ago(5), 2)], host, NOW, new Map());
@@ -236,5 +260,14 @@ describe("headSince (#725)", dbTest, () => {
     assert.equal((await headSince(db.pool, NOW)(w, "h2")).getTime(), ago(10).getTime(), "and keeps that start");
     const next: HeadWait = { ...w, since: ago(5) };
     assert.equal((await headSince(db.pool, NOW)(next, "h2")).getTime(), ago(5).getTime(), "a later wait on the same head starts afresh");
+  });
+
+  it("starts a ci_pending wait's clock when first seen on a head that moved on from the commit it waited on", async () => {
+    const s = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', gen_random_uuid()::text) returning id")).rows[0].id;
+    const id = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '2', 't', 'Queued') returning id", [s])).rows[0].id;
+    const w: HeadWait = { itemId: id, repo: "acme/shop", prNumber: 1, since: ago(90), sha: "abc1234" };
+    assert.equal((await headSince(db.pool, ago(3))(w, "h2")).getTime(), ago(3).getTime(), "a person's push during the wait gets the whole cap");
+    const same: HeadWait = { ...w, itemId: id, since: ago(80) };
+    assert.equal((await headSince(db.pool, NOW)(same, "abc1234")).getTime(), ago(80).getTime(), "the waited commit keeps its recorded start");
   });
 });

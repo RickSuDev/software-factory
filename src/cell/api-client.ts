@@ -90,6 +90,11 @@ export type StageReport = {
    */
   bodyFindings?: string[];
   /**
+   * #1202: set on an attempt that wrote the PR's description: what it wrote it from, the summary and the factory's own
+   * parts. The next claim's context hands the newest back as `prWrittenFrom`.
+   */
+  prWrittenFrom?: CarriedPr;
+  /**
    * PBI 634: set on a failed attempt that failed on its push, after which the cell exits. The report ends the claim, and
    * the item goes back to Queued through attempt_failed at once instead of when the lease runs out.
    */

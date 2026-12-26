@@ -11,15 +11,13 @@
 import "./process-output.ts";
 import { liveEvidenceMemo, type RunningFactory } from "../scheduler/live-evidence.ts";
 import { processFactory } from "./running-factory.ts";
-import { App } from "@octokit/app";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
-import { TimedOctokit } from "../adapters/github/timed.ts";
-import { GitHubRateLimits } from "../adapters/github/rate-limit.ts";
+import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
@@ -760,9 +758,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // The holds GitHub announces are shared with the API and the cell API through the database.
   const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
   const appFor = pacedApps(rateLimits, appId, appKey);
-  const { sources, installationId } = await githubSources(pool, new App({ appId, privateKey: appKey, Octokit: TimedOctokit }), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
+  const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");
-  const app = installationId === null ? new App({ appId, privateKey: appKey, Octokit: TimedOctokit }) : appFor(installationId);
+  const app = installationId === null ? jwtApp(appId, appKey) : appFor(installationId);
   const repoHost = installationId === null ? missing<RepoHost>("no repo is configured") : githubRepoHost(app, installationId);
   const effort = () => currentEffort(pool);
   const checkout = join(import.meta.dirname, "..", "..");

@@ -374,7 +374,7 @@ class ReportRejected extends Error {
 
 /** #806: a `/stage` report as a question names it: the attempt, and what the report carries, the ci_pending, the gate run, or else its status. */
 function stageReportName(r: StageReport): string {
-  return `${r.stageId} attempt ${r.attempt}'s ${r.ciPending ? "ci_pending" : r.gateRun ? "gate-run" : r.status} report`;
+  return `${r.stageId} attempt ${r.attempt}'s ${r.ciPending ? "ci_pending" : r.status === "passed" && r.gateRun ? "gate-run" : r.status} report`;
 }
 
 /**
@@ -1090,13 +1090,72 @@ function ciVerdict(c: Criterion, checks: CiCheck[]): Verdict | "pending" | "canc
  * PBI 550: with `ci`, CI ran the suite on Green's pushed commit `sha` instead of the cell, and each check named there,
  * one the Definition of Done names, passed at its run's URL. The cell read no report, so `passed` and `failed` are 0.
  */
-export type GateRun = { sha: string; commands: string[]; passed: number; failed: number; ci?: { name: string; url: string }[] };
+export type GateRun = {
+  sha: string; commands: string[]; passed: number; failed: number; ci?: { name: string; url: string }[];
+  /** #850: the green attempt whose report carried this gate run, as the cell API hands an earlier claim's on. */
+  attempt?: number;
+};
 
 /**
  * #850: what stopped an attempt the next claim resumes: a drain or a pause of the factory, each with the operator's
  * reason when one was given, a Prepare restart, an operator's stop of the item's run, or the cell's lease being lost.
  */
 export type ResumeStop = { cause: "drain" | "restart" | "pause" | "operator" | "lease-lost"; reason?: string };
+
+/** #850: how a resume brief names what stopped the earlier attempt, such as `a drain of the factory, for "upgrading Docker"`. */
+export function stopCause(stop: ResumeStop | undefined): string {
+  const why = stop?.reason ? `, for ${JSON.stringify(stop.reason)}` : "";
+  switch (stop?.cause) {
+    case "drain": return `a drain of the factory${why}`;
+    case "restart": return "a restart of the factory";
+    case "pause": return `a pause of the factory${why}`;
+    case "operator": return "an operator's stop of the item's run";
+    case "lease-lost": return "the cell's lease being lost";
+    default: return "a stop of its own, as when the factory restarts or drains, or main goes red";
+  }
+}
+
+/**
+ * PBI 140, #850: the brief section of a stage whose last attempt a stop cut short. It names the factory as the source of
+ * the stop, with its reason, and tells the agent to carry on without waiting for a go-ahead, so an agent doesn't read
+ * the stop as its reader's and wait.
+ */
+export function resumeNote(base: string, stop: ResumeStop | undefined): string {
+  return [
+    "## Carry on from the earlier work",
+    [
+      `The factory stopped the earlier attempt at this stage before it finished, because of ${stopCause(stop)}.`,
+      "That stop is over, and it was the factory's own scheduling, not part of your task.",
+      `The earlier attempt's work in progress is already on the branch, in the commits since \`origin/${base}\`, the last one of which may be \`work in progress, stopped\`.`,
+      "Read it and carry on from it instead of starting over. Don't reset or discard it.",
+      "Carry on without waiting for a go-ahead: nobody needs to confirm anything before you go on.",
+    ].join(" "),
+  ].join("\n\n");
+}
+
+/**
+ * #850: the gate run that stands in for Green's agent and gate at `head` in a resumed Green claim: the last gate run an
+ * earlier attempt reported passing at `head`, else each CI check the Definition of Done names, `gateChecks`, that passed
+ * on `head`. A run or check on any other commit stands in for nothing. Null when none stands in.
+ */
+export function earlierGateAt(head: string, gateRuns: GateRun[], commands: string[], gateChecks: string[], checks: CiCheck[] | null): GateRun | null {
+  const gate = gateRuns.findLast((g) => g.sha === head && g.failed === 0);
+  if (gate) return gate;
+  const passed = (checks ?? []).filter((c) => gateChecks.includes(c.name) && c.conclusion === "success");
+  return passed.length ? { sha: head, commands, passed: 0, failed: 0, ci: passed.map((c) => ({ name: c.name, url: c.url })) } : null;
+}
+
+/**
+ * #850: the message of a green attempt that passed on an earlier gate pass at the head, without running its agent. It
+ * names the commit and the gate run or CI check it relied on.
+ */
+export function earlierGateMessage(g: GateRun): string {
+  const short = g.sha.slice(0, 7);
+  const on = g.ci?.length
+    ? `the CI check ${g.ci.map((c) => `"${c.name}" passed on ${short}${c.url ? ` at ${c.url}` : ""}`).join(", and the CI check ")}`
+    : `${g.attempt ? `Green attempt ${g.attempt}'s gate run` : "an earlier attempt's gate run"} passed at ${short}, with ${g.passed} scenarios passed and ${g.failed} failed`;
+  return `Green's agent didn't run: the branch's head ${short} had already passed Green's gate, as ${on}. The Definition of Done check passed at ${short}, so Green passed on that.`;
+}
 
 /** PBI 550: what CI's checks that stood in for Green's gate say, such as `the CI check "ci" passed at c0ffee1: <url>`. */
 const ciPassed = (g: GateRun) => (g.ci ?? []).map((c) => `the CI check "${c.name}" passed at ${g.sha.slice(0, 7)}${c.url ? `: ${c.url}` : ""}`).join("; ");
@@ -1432,6 +1491,8 @@ export function prBodySection(line: string): string | null {
  * module loads, so a process that only imports it, such as cucumber's dry run, keeps a clean stdout.
  */
 export const BODY_REWRITE_LINE = "worker: a PR body that fails a Definition of Done line goes back to Open PR to be written again, and Green never judges such a line (#1075)";
+// #850: the worker prints this as it starts, the live evidence for a resumed Green that passes on an earlier gate pass.
+export const RESUMED_GREEN_LINE = "worker: a resumed Green passes on a gate run or CI check that passed at the branch head, without running its agent, and its resume brief names the factory's stop (#850)";
 // #980: the worker prints this as it starts, the live evidence that address runs the PR addresser on a carried line.
 export const CARRIED_DOD_LINE = "worker: an address attempt that carries a failed Definition of Done line runs the PR addresser on it, and passes only once the line holds at its head (#980)";
 
@@ -1586,7 +1647,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
      *  failed even when this claim ends before Green starts. */
     ciFailure?: CiFailure;
     /** PBI 680: Green's gate run that passed in this attempt, on its passed report, so a later claim of the run knows
-     *  where the full suite passed. */
+     *  where the full suite passed. #850: a stopped or failed report carries it too, so a resumed claim can pass on it. */
     gateRun?: GateRun;
     /** PBI 393: the tries and findings this failed attempt hands the next claim, when it ends the claim. PBI 550: a
      *  green attempt stopped on running CI hands them on too, so Green's budget holds across its claims. */
@@ -1766,7 +1827,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(status === "passed" && c.scenarioNotes ? { scenarioNotes: c.scenarioNotes } : {}),
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
-      ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
+      // #850: a stopped or failed attempt whose gate passed carries it too, so a resumed claim at that head can pass on it.
+      ...(c.gateRun ? { gateRun: c.gateRun } : {}),
       ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
@@ -2017,9 +2079,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return answeredBrief(answered);
   };
   // PBI 140: a stage whose last attempt a stop cut short resumes from the work in progress that attempt pushed.
-  const resumed = (id: StageId) => ctx.resume?.stageId === id
-    ? `## Carry on from the earlier work\n\nAn earlier attempt at this stage was stopped before it finished, as when the factory restarts or main goes red. Its work in progress is already on the branch, in the commits since \`origin/${ctx.base}\`, the last one of which may be \`work in progress, stopped\`. Read it and carry on from it instead of starting over. Don't reset or discard it.`
-    : "";
+  // #850: it names the factory as the source of the stop, with its reason, so the agent doesn't wait for a go-ahead.
+  const resumed = (id: StageId) => ctx.resume?.stageId === id ? resumeNote(ctx.base, ctx.resume.stop) : "";
 
   // PBI 393: the tries and findings an earlier claim's attempt boundary left the claim's first stage. They're taken
   // once, so a later pass at the same stage in this claim, such as back to green, doesn't spend them again. A claim at
@@ -2805,6 +2866,44 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [finding];
   };
 
+  // #850: in a resumed Green claim, the gate pass at the branch's head an earlier attempt reported, or the Definition of
+  // Done's CI check that passed there, stands in for Green's agent and gate. The Definition of Done is checked at that
+  // head: when it passes, so does the attempt, with no agent call. Otherwise Green's agent runs, briefed with the lines
+  // that failed. Null when nothing stands in at the head, and Green runs as it did before.
+  type EarlierPass = { gate: GateRun; passed: true } | { gate: GateRun; passed: false; findings: string[] };
+  const passOnEarlierGate = async (attempt: number): Promise<EarlierPass | null> => {
+    const head = await git.head();
+    const gateRuns = ctx.gateRuns ?? [];
+    const ask = !gateRuns.some((g) => g.sha === head && g.failed === 0) && gateChecks.length && api.ciChecks;
+    const checks = ask ? await api.ciChecks!(head).catch((e: unknown) => {
+      if (e instanceof LeaseLost) throw e;
+      console.error("reading CI's checks at the resumed Green's head failed, so Green's agent runs:", e);
+      return null;
+    }) : null;
+    const gate = earlierGateAt(head, gateRuns, gateCommands(), gateChecks, checks);
+    if (!gate) return null;
+    gateRun = gate;
+    const dod = dodFindings(await checkDod("green", attempt));
+    const findings = dod.length ? dod : await dodHeadHeld();
+    gateRun = null;
+    if (findings.length) return { gate, passed: false, findings };
+    gateRun = gate;
+    if (current) {
+      current.gate = gateLines(gate);
+      current.gateRun = gate;
+      current.message = earlierGateMessage(gate);
+      current.messageFirst = true;
+    }
+    return { gate, passed: true };
+  };
+  // #850: the brief of the agent a resumed Green runs when the Definition of Done failed at a head that passed the gate.
+  const earlierDodNote = (e: EarlierPass): string => {
+    if (e.passed) return "";
+    const short = e.gate.sha.slice(0, 7);
+    const on = e.gate.ci?.length ? ciPassed(e.gate) : `${e.gate.attempt ? `Green attempt ${e.gate.attempt}'s` : "an earlier attempt's"} gate run passed at ${short}`;
+    return `## The Definition of Done failed at ${short}\n\nGreen's gate had already passed at the branch's head ${short}, as ${on}, but the Definition of Done check failed at ${short} on these lines. Fix them:\n${e.findings.map((f) => `- ${f}`).join("\n")}`;
+  };
+
   // Green's attempts are counted across the run, so open-pr sending the item back to green spends the same budget.
   let greenTries = 0;
   const green = async (carried: string[]) => {
@@ -2821,6 +2920,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
     // takes it and reads CI there instead of running Green's agent again.
     let wait = takeWait("green");
+    // #850: a claim that resumes a Green attempt a stop cut short first looks for a gate pass at the branch's head.
+    let resumedHere = ctx.resume?.stageId === "green" && !wait && !fix && !answered;
     const findings = await attempts("green", max, async (attempt, last) => {
       // The tries spent before this one, and the findings that brief it, which a stop on running CI hands the next claim.
       const before = greenTries;
@@ -2829,9 +2930,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       gateRun = null;
       const waited = wait;
       wait = null;
+      const earlier = resumedHere ? await passOnEarlierGate(attempt) : null;
+      resumedHere = false;
+      if (earlier?.passed) return [];
       if (!waited) {
         const tree = await treeSnapshot();
-        const said = await say("green", brief(await promptOf("green"), item(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed)));
+        const said = await say("green", brief(await promptOf("green"), item(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"),
+          earlier ? earlierDodNote(earlier) : retryNote(briefed)));
         const left = await uncommitted(tree);
         if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);

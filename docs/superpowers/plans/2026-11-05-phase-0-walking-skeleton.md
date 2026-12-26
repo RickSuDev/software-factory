@@ -547,6 +547,15 @@ A task that touches one of them follows this section and does not restate it.
      gets no `resume` either:
      it worked against the scenarios the unlock threw away,
      so the next claim at that stage starts it afresh.
+     Since #850, `resume` also carries `stop`, what stopped the attempt, as `{ cause, reason? }`.
+     `resumeStopOf` reads it from the overrides that stood when the attempt ended, and from its claim's `lease_expired`:
+     `restart` first, then `drain` or `pause` with the operator's reason, then `operator` for an item's `stop_run`,
+     then `lease-lost` for an attempt whose message says its lease ran out.
+     With none of them, `stop` is absent.
+     The resume brief, `resumeNote`, says the factory stopped the earlier attempt and names that cause,
+     such as `a drain of the factory, for "upgrading Docker"`,
+     and tells the agent to carry on without waiting for a go-ahead.
+     It has no wording that presents the stop as a request from its reader.
    - `retry`,
      which is `{ stageId, tried, findings }` when the last attempt at `nextStage` is `failed` with a `retry_carry`,
      or, since PBI 550, `stopped` with a `ci_wait` and a `retry_carry`,
@@ -1280,9 +1289,10 @@ A task that touches one of them follows this section and does not restate it.
       The attempt's message says Green's gate ran in CI, with the same checks, for Floor.
     - **Where the full suite passed, after a hand-back (PBI 680).**
       Green's passed `/stage` report carries its `GateRun` as `gateRun`.
-      The cell API checks its shape (`gateRunOf`), keeps it only on a passed report,
+      The cell API checks its shape (`gateRunOf`), keeps it only when no scenario failed in it,
       and stores it in `stage_run.gate_run` (migration 030).
-      `/context` hands back every stored one as `gateRuns`, oldest first.
+      Since #850, a stopped or failed green report carries the gate run its attempt passed too, and the cell API keeps it.
+      `/context` hands back every stored one as `gateRuns`, oldest first, each with the `attempt` whose report carried it.
       A self-review stage with no gate run in its own claim builds its note once, as the stage starts.
       `suitePassedAt` takes the last of `ctx.gateRuns` at `HEAD`.
       With none, it takes the first `dod.md` `ci:` line whose check passed on `HEAD`,
@@ -1298,6 +1308,20 @@ A task that touches one of them follows this section and does not restate it.
       A claim whose own gate passed keeps `gateNote` unchanged.
       The earlier gate run isn't the `gate` of `checkDefinitionOfDone`,
       so that claim's checks still run every line.
+    - **A resumed Green that passes on an earlier gate pass (#850).**
+      A claim whose `resume` names green looks at `HEAD` before its first attempt runs Green's agent.
+      `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
+      With none, it reads `/ci-checks` at `HEAD` when `dod.md` names a `ci:` check,
+      and takes each such check that passed there, as `ciGate` would.
+      A gate run or a check at any other commit stands in for nothing, so Green runs its agent as before.
+      With one, that gate run is the `gate` of the Definition of Done check at `HEAD`.
+      When every line passes, the attempt passes with no agent call and no tokens,
+      its `gate` lines name where the gate passed,
+      and its message, from `earlierGateMessage`, names the commit, the gate run's attempt or the CI check with its URL,
+      and says Green's agent didn't run.
+      When a line fails, the same attempt runs Green's agent,
+      and its brief names the failed lines under `## The Definition of Done failed at <commit>`.
+      A claim that takes up a CI wait, fixes a CI failure or briefs an owner's answer runs Green as before.
     - **Base failures (PBI 215).**
       A `run:` line that fails is run again,
       before the failure counts against the item,

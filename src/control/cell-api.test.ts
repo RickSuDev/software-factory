@@ -11,7 +11,7 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, resumeStopOf, runToken } from "./cell-api.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -1493,17 +1493,23 @@ describe("cell API", dbTest, () => {
     assert.equal((await report(1, "passed", { gateRun: a })).status, 200);
     await report(2, "started");
     assert.equal((await report(2, "passed", { gateRun: b })).status, 200);
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, [a, b]);
+    // #850: each names the attempt that reported it.
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, [{ ...a, attempt: 1 }, { ...b, attempt: 2 }]);
   });
 
-  test("a gate run on any report but a passed one is kept nowhere, and a malformed one is turned down (PBI 680)", async () => {
+  test("a stopped or failed report keeps its gate run, one with a failed scenario is kept nowhere, and a malformed one is turned down (PBI 680, #850)", async () => {
     const cell = await claimed("green");
     const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
       { stageId: "green", attempt, status, model: "m", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
     const a = { sha: "c0ffee1", commands: ["npm run bdd", "npm test", "npm run lint"], passed: 12, failed: 0 };
-    await report(1, "started");
-    assert.equal((await report(1, "failed", { gateRun: a })).status, 200);
+    await report(1, "started", { gateRun: a });
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, []);
+    assert.equal((await report(1, "failed", { gateRun: { ...a, passed: 11, failed: 1 } })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, []);
+    await report(2, "started");
+    assert.equal((await report(2, "stopped", { gateRun: a })).status, 200);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.gateRuns, [{ ...a, attempt: 2 }]);
+    await db.pool.query("delete from stage_run where run_id = $1", [cell.runId]);
     await report(2, "started");
     for (const bad of [{ ...a, sha: "" }, { ...a, commands: "npm test" }, { ...a, passed: -1 }, { ...a, failed: 1.5 }, { ...a, ci: [{ name: "ci" }] }, "x"]) {
       assert.equal((await report(2, "passed", { gateRun: bad })).status, 400, JSON.stringify(bad));
@@ -1667,10 +1673,20 @@ describe("cell API", dbTest, () => {
       [item, JSON.stringify({ ...(reason ? { reason } : {}), from: "InProgress", to: "Queued", event: "lease_expired" })],
     );
     await expired("restart");
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1 });
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1, stop: { cause: "restart" } });
     // A later claim's cell died before it opened a green attempt: the restart still ended this attempt's claim.
     await expired();
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1 });
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume, { stageId: "green", attempt: 1, stop: { cause: "restart" } });
+  });
+
+  test("context names what stopped the attempt it resumes: the drain, with the operator's reason, that stood when it ended (#850)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into override (scope, kind, reason, created_at) values ('factory', 'drain', 'upgrading Docker', now() - interval '1 minute')");
+    // An override cleared before the attempt ended says nothing about it.
+    await db.pool.query("insert into override (scope, kind, reason, created_at, cleared_at) values ('factory', 'pause', 'quiet hour', now() - interval '3 minutes', now() - interval '2 minutes')");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message, ended_at) values ($1, 'green', 1, 'stopped', 'stopped', now())", [cell.runId]);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.resume,
+      { stageId: "green", attempt: 1, stop: { cause: "drain", reason: "upgrading Docker" } });
   });
 
   test("context offers no resume for a dead cell's attempt when a later claim's restart sent the item back (PBI 239)", async () => {
@@ -2096,4 +2112,16 @@ test("#1166: POST /rate-limit keeps only a refusal's rate-limit headers and reje
   assert.throws(() => rateLimitReportOf({ status: 429, headers: [] }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: { "retry-after": {} } }), /headers must map/);
   assert.throws(() => rateLimitReportOf({ status: 429, headers: {}, message: 1 }), /message must be a string/);
+});
+
+test("resumeStopOf names a restart first, then a drain or a pause with its reason, then an operator's stop, then a lost lease (#850)", () => {
+  const o = (kind: string, reason = "r", scope = "factory") => ({ scope, kind, reason });
+  const none = { restarted: false, leaseRanOut: false };
+  assert.deepEqual(resumeStopOf([o("drain", "upgrading Docker"), o("restart")], none), { cause: "restart" });
+  assert.deepEqual(resumeStopOf([], { restarted: true, leaseRanOut: true }), { cause: "restart" });
+  assert.deepEqual(resumeStopOf([o("stop_run", "x", "item"), o("drain", "upgrading Docker")], none), { cause: "drain", reason: "upgrading Docker" });
+  assert.deepEqual(resumeStopOf([o("pause", "quiet hour", "backlog")], none), { cause: "pause", reason: "quiet hour" });
+  assert.deepEqual(resumeStopOf([o("stop_run", "x", "item")], none), { cause: "operator" });
+  assert.deepEqual(resumeStopOf([], { restarted: false, leaseRanOut: true }), { cause: "lease-lost" });
+  assert.equal(resumeStopOf([], none), undefined);
 });

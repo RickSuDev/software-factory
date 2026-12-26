@@ -20,7 +20,8 @@
 // - Each earlier Green attempt reported itself to the cell API on `/stage`: started, then ended. The stopped attempt
 //   ended `stopped`; an earlier one ended `failed`. "The attempt reported that gate run to the cell API" is that ending
 //   report carrying `gateRun` (PBI 680's shape: the commit, the gate's commands, 3 scenarios passed and 0 failed). The
-//   next claim's `gateRuns` are what the cell API keeps from those reports, by its own rule (keptGateRun), oldest first.
+//   next claim's `gateRuns` are what the cell API keeps from those reports, by its own rule (keptGateRun), oldest first,
+//   each naming the attempt that reported it, as the cell API's claim does.
 // - The next claim's `stageAttempts` count Red's one attempt and each earlier Green attempt. Its `resume`, when the
 //   stopped attempt's work in progress was pushed, names green and that attempt, with `stop` (#850): what stopped it,
 //   as the control plane recorded it, a cause of `drain`, `restart`, `pause`, `operator` or `lease-lost`, and the
@@ -335,7 +336,11 @@ async function runNext(world: object): Promise<void> {
   };
 
   const stageAttempts: Record<string, number> = { red: 1, green: Math.max(...m.attempts.keys()) };
-  const gateRuns = earlier.filter((x) => x.body.status !== "started").map((x) => keptGateRun(String(x.body.status), x.body.gateRun)).filter((g) => g !== null);
+  // Each names the attempt whose report kept it, as the cell API's claim does.
+  const gateRuns = earlier.filter((x) => x.body.status !== "started").flatMap((x) => {
+    const g = keptGateRun(String(x.body.status), x.body.gateRun);
+    return g ? [{ ...g, attempt: Number(x.body.attempt) }] : [];
+  });
   const stop = m.stop!;
   const resume = stop.pushed ? { stageId: "green", attempt: stop.attempt, stop: { cause: stop.cause, ...(stop.reason === undefined ? {} : { reason: stop.reason }) } } : null;
   Object.assign(c, {

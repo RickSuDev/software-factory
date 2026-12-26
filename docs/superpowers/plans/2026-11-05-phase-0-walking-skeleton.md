@@ -1475,6 +1475,29 @@ A task that touches one of them follows this section and does not restate it.
       a person's push while the item waited or the claim's merge of a newer base,
       is a head CI hasn't failed on,
       so CI is read on it and a failure there is charged as usual.
+      A claim that starts at green on one of those heads,
+      with no owner's answer since its failure was recorded, as after the stall check fails a Green attempt that was fixing CI or after sign-off,
+      sends Green back to fix that head's failure from its first attempt:
+      the brief names the failed checks as well as the carry's findings, naming a failure the carry names already once,
+      and Green leaving the head unchanged asks `ciQuestion` (#1292).
+      `/context` marks a head `answeredSince` when an owner's answer came after the head's first record,
+      and the claim skips that head's failure then, unless green's retry carries a CI finding for that head.
+      It marks a head `green` when a green row names it, since Green's `started` report names the failure it fixes.
+      The question counts the earlier claims' `green` heads first, then this claim's failures,
+      with the commit asked about last, so a claim that read no CI failure itself asks instead of crashing,
+      and a failure only address was sent to fix isn't counted as Green's try (#1292).
+      Each attempt's `started` report names the findings its brief holds, `briefedFindings`,
+      which the cell API stores on `stage_run.briefed_findings` (`briefedFindingsOf` in `src/control/cell-api.ts`).
+      It keeps at most 50, each whole up to 40,000 characters (`BRIEFED_FINDING_CHARS`, the size `CI_LOGS_CHARS` keeps a CI log finding under),
+      and leaves out a longer one rather than cut it,
+      since a cut CI log finding would lose its last lines, which name the error, and leave a fence open, so the rest of the retry's brief would read as CI output.
+      A `briefedFindings` that isn't a list of strings gets a 400 and `/stage` stores nothing.
+      Only a `started` report's list is stored, and a list with none kept stores null.
+      That holds at every stage: Open PR's include the body's findings,
+      Address's the failed Definition of Done lines still owed,
+      and Self-review's and PR review's the note carried to them.
+      The stall check's carry is the stall's message, then those findings, without an earlier stall's message,
+      so a retry after a stall, in any claim and at any stage the run resumes at, keeps them (#1292).
     - **A red CI's failed checks are re-run once before it is charged (PBI 233).**
       `src/cell/ci-rerun.ts` holds the sentences.
       When `readCi` reads `failure` on a head,
@@ -1840,6 +1863,17 @@ A task that touches one of them follows this section and does not restate it.
       `fileOne` in `src/control/retro-filing.ts` counts no try when every improvement that failed was refused with `RateLimited`, and sets `filing_due_at` to the latest reset.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
+    - **A rate-limited push waits for the reset (#1320).**
+      `afterReset` in `src/cell/engine.ts` catches a push's first `RateLimitedCall` and calls `waitForReset`, which sleeps on the cell's clock until the refusal's `resetAt`, or `RESET_WAIT_CAP_MS` (an hour) from then if that comes first, at most `RENEW_MS` (a minute) at a time.
+      `push` uses it, and so does `pushWorkInProgress` for Green's work before the base question.
+      After each sleep it calls `lease` and sends the attempt's `started` report again, as the meter's progress reports do, so the lease is renewed and the stall check reads progress.
+      A report that fails is logged, and the wait goes on.
+      A `stop` answer, the renewal loop's abort with a `Stop`, or a stop the `guard` after the wait finds throws `StoppedWaiting`, which `finish` takes before any other stop: the attempt ends `stopped` with nothing pushed, not through `wrapUp`.
+      Its message starts with `PUSH_WAIT_STOPPED` from `src/core/push-wait.ts`, and `resumable` in `src/control/cell-api.ts` turns down an attempt with that message, so the next claim starts the stage afresh.
+      A lost lease throws `LeaseLost`, which pushes nothing either.
+      After the wait `afterReset` checks the lease with `guard` and pushes once more; a second `RateLimitedCall` goes through to `finish` as #1167 has it.
+      A `StoppedWaiting` or `RateLimitedCall` thrown inside `finish`, as by a feature change's push, goes back to `finish` once, so the attempt still ends stopped.
+      The worker prints the line in `src/worker/start-lines/1320.ts` as it starts.
     - **Cells pace their GitHub calls through the one tracker (#1166).**
       `cellRepoHost` in `src/adapters/github/repo-host.ts` takes a `CellPacing`, the cell's client of the cell API, and builds its Octokit with `cellOctokit` from `src/adapters/github/rate-limit.ts`.
       Before each request it asks `rateLimitHold`, the cell API's `GET /rate-limit`, which answers the cell API tracker's `limitReached` for the run's installation, refreshed from the hold store before the route's transaction as for every route.
@@ -1890,6 +1924,30 @@ A task that touches one of them follows this section and does not restate it.
       go out unchanged.
       The worker's `main` prints `ETAG_LINE` as it starts (`src/worker/start-lines/1106.ts`).
       `githubOctokit` builds the same client pointed at another `baseUrl` with its own cache, for the BDD stand-in.
+    - **Counting requests by route (#1318).**
+      `GitHubRequestCounts` in `src/adapters/github/request-counts.ts` counts one process's requests by route and by clock hour.
+      The worker, the API and the cell API each build one,
+      naming the process and over `GITHUB_ETAG_CACHE`,
+      give it to their `GitHubRateLimits` as `counts`,
+      and run its `tick` each minute with `start`,
+      whose stop each `main` calls where it stops.
+      `githubOctokit`'s request hook passes the route's template (`routeTemplate`, which turns a filled-in path back into one) to its fetch through an `AsyncLocalStorage`.
+      The fetch counts GitHub's answer there, a 304 as free and any answer but a refusal as used,
+      before the tracker's `record`, which hands what the answer said of the budget to `answered`.
+      `tick` logs the ended hour's count line.
+      `answered` logs the line for GitHub's window so far once at the first answer at 10% or less of the limit before a reset (`stop`),
+      once more at the first answer with nothing left, refused or not (`limit`),
+      and after the reset, at the first answer, the reset line with the requests the last answer before it left.
+      The tracker's `refresh` and `keep` hand each hold they take on to `held`,
+      which logs the `limit` line for a hold with nothing left, since the tracker then sends nothing more.
+      The window starts again at each reset of the REST ("core") budget, while the hour line keeps the clock hour.
+      The board token's budget logs none of these.
+      `count`, `answered`, `held` and the timer's `tick` catch their own faults and log the first, so counting fails no request.
+      The line names the top `TOP_ROUTES`,
+      10,
+      by used requests,
+      the rest as one number,
+      and the answers the ETag store's `dropped()` count rose by in the hour.
 
 ---
 
@@ -2175,7 +2233,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   On GitHub Actions, unless `BDD_MEMORY_BUDGET_MIB` is set, it writes the same to stderr and the scenario keeps its result,
   so #661's practice run of a scenario that keeps 512 MiB sets the suite's budget to stay held to the threshold there.
   cucumber-js's worker threads share the test process, so each thread tells the others the size of its own isolate, its heap and its external memory, every second on a `BroadcastChannel`.
-  The increase leaves out what the other threads' isolates grew by between the two reads, as `othersGrowth` in `src/bdd/memory.ts` counts it,
+  Each report carries the time the thread measured it.
+  As a scenario starts, its `Before` hook asks every other thread for its size on the same channel, and each answers on its next turn of its event loop, so what a thread takes just after the start still counts as that thread's growth.
+  A thread whose event loop is blocked from the start until after it takes memory answers late, and that memory is charged to the scenario.
+  The increase leaves out what the other threads' isolates grew by from each thread's first report measured at or after the scenario's start to its last, as `othersGrowth` in `src/bdd/memory.ts` counts it.
+  A thread with no report from after the start counts for nothing, so memory it held before the start, reported late or not at all, never shrinks the increase (#1317),
   and the memory record keeps that amount as the scenario's `othersGrowthBytes`.
   PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
   Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.
@@ -6011,6 +6073,35 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while `ask` waits on the runs,
     stops them too,
     and `ask` then ends the stage with no further call.
+  - Since PBI 636 `backgroundRun` gives back the run's id,
+    and the hook's reason (`BACKGROUND_RUN_TAKEN(command, id)`) names that id
+    and the tool that reads the run's output, `mcp__factory__background_output`.
+    A cell call given `AgentArgs.readBackground` gets that tool from an in-process MCP server named `factory`
+    (`backgroundOutputTool`, made with the SDK's `createSdkMcpServer` and `tool`, its input `{ id, offset? }` a zod shape),
+    whose handler answers with what `readBackground` read,
+    as an error result when the cell denied the request.
+    When the call names a factory agent whose definition lists `tools`, `agentOptions` passes a copy with the tool added,
+    since Claude Code holds the main conversation to a named agent's tools.
+    The engine keeps one `BackgroundRuns` record per cell (`src/cell/background-runs.ts`),
+    each run under its owner, the run's branch with the stage and attempt open when the call started.
+    `sh` takes an optional `onOutput` that hears each chunk of stdout and stderr as it comes,
+    and `ask` writes those chunks into the record in the order printed,
+    or, with a `Shell` that hands none on, the run's whole output once it ends,
+    then the run's end: its exit code, and the limit when the cell stopped it there.
+    A read by the run's own attempt says first that the run is still running,
+    or that it has printed nothing yet,
+    or, once it has ended, its exit code or the time limit the cell stopped it at,
+    then gives at most `MAX_READ_CHARS` (20,000) characters of its stdout and stderr:
+    the end of the output, or the part from `offset` on,
+    with how many characters it has printed and the offset to read the rest or only what comes next,
+    since Claude Code doesn't hand the model a tool result much larger than that.
+    A read of a run another attempt or another cell started, or of an id the cell never gave out, is denied,
+    with a reason that says the agent can only read the output of background processes its own attempt started,
+    and none of the run's output.
+    Each read adds a `{"type":"background_output","id":...,"command":...,"denied":...}` line to the attempt's record,
+    naming the run's id, and its command when this cell started the run (null for an id it never gave out, such as another cell's run),
+    a denied one with its `reason` too,
+    and the engine's `end` appends the attempt's lines to the transcript it uploads.
 - [ ] **Step 2:
   Run the tests.**
   Expected:
@@ -6421,6 +6512,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a denied `Write` never stores its whole file.
     Each NUL and each unpaired surrogate becomes U+FFFD, since Postgres refuses both in `jsonb` and one denied call would otherwise fail the whole report.
     Another stage's report sends neither, and stores null in both.
+    A `started` report's `briefedFindings` is kept as the stall check's carry above says (#1292):
+    at most 50, each whole up to 40,000 characters, a longer one left out rather than cut,
+    and a list that isn't all strings answers 400 with nothing stored.
     A `failed` report with no reason, or a blank one, is stored with `unknown: no message captured`,
     so no failed attempt is ever stored without a reason.
     Any other status stores null.
@@ -10651,7 +10745,26 @@ from spec §6 rows 1 to 7:
 - The worker runs `runDueRetros` on its tick when given `retro`, with the coding model and `stageRecords`.
   `stageRecords` gives each readiness check with its verdict, each stage attempt's transcript with its status, start and end time, tokens, cost and last message, each CI failure an attempt fixed, each question with its answer, and each CI re-run.
   Since PBI 917 it also gives each review round's findings and each feature change request.
-  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, base merges and the full transcripts.
+  #1052: `stageRecords(pool, itemId, sources)` reads what the database doesn't hold through `RecordSources`.
+  `sources.transcript(ref)` reads an attempt's stored transcript by its `transcript_ref`, and `transcriptDigest` makes its `digest`: each agent message's text and each tool call's command (a Bash call's `command`, any other tool's name and input), in order, each with the SDK message's `timestamp`.
+  Each entry is cut to 2,000 characters, and a digest over its limit keeps entries from its start up to half the limit and from its end for the rest, and its record's detail counts those left out.
+  A digest's size counts each entry as the prompt lists it: its time, kind and quoted text.
+  Every digest of an item shares `RETRO_DIGESTS_LIMIT` (160,000 characters), so an item with many attempts still gets a prompt within the model's context window: `digestLimits` keeps a digest that needs no more than an equal share whole and splits the rest equally among the larger ones, each up to `TRANSCRIPT_DIGEST_LIMIT` (40,000).
+  `trimDigest` first shortens each entry to fit in half its digest's limit, so the first and last entries always fit, and the detail says when it shortened any.
+  An attempt with no `transcript_ref`, or none in the store, says "No transcript was stored" and otherwise reads as before.
+  A stored transcript that can't be read throws, as records that can't be read do, so the Retro sends nothing and its claim running out tries it again.
+  `transcriptEntries` takes each credential shape (`removeCredentials` in `src/core/credentials.ts`: GitHub and Anthropic tokens, a run credential or bare run token, `AccountKey=`, an Authorization or Bearer value, a URL's password) out of each entry before cutting it, and the prompt says never to quote a credential.
+  The retro PBI's title and body, and a retro comment, go through `removeCredentials` again just before the tracker files them.
+  `sources.branchCommits(itemId, branch)` lists each run's branch commits once, oldest first, on the first-parent line, and the commits made after one attempt's end and no later than the next one's start in the same run go in a record "Commits before <stage> attempt <n>", whose `commits` give each sha, subject and `mergedBase`.
+  `gitBranchCommits(dir, branch, base)` in `src/control/retro-commits.ts` reads them from a git repo, and a commit merged the base when one of its other parents is a commit the base holds.
+  The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits(repo, branch, prNumber)` in the repo of the item's run.
+  With the run's `pr_number` it reads the PR's commits, paged, up to GitHub's 250, since GitHub deletes a merged PR's branch; with none, or a PR GitHub doesn't know, it compares the default branch with the item's branch.
+  Either way a merge whose other parent the list doesn't hold merged the base (`branchCommitLine`).
+  When neither lists them it answers null, and the log and a record "Commits of <branch>", before the run's second attempt, say the commits are unknown, not none.
+  Any other failure throws.
+  The prompt lists each digest entry under its record, and says that a finding about what an attempt did must agree with that attempt's transcript digest.
+  The worker prints `RETRO_READS_TRANSCRIPTS_LINE` once as it starts, from `src/worker/start-lines/1052.ts`, as #1052's live evidence.
+  Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
   The sweep claims each due Retro by moving its `due_at` past the call, so the close never waits on it.
   It reads the clock for each Retro: the claim and `ran_at` before its call, the retry time and `recorded_at` after it.
 - The call runs in judge mode with no tools and a 10-minute timeout, at the effort read when it runs.

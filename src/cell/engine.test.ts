@@ -1102,6 +1102,33 @@ describe("runCell", () => {
     assert.ok(pr.body.startsWith(wanted), pr.body);
   });
 
+  test("a person's edit is kept when the summary also failed its live evidence check (#1202)", async () => {
+    const say = (line: string) => `## Problem\n\nx\n\n## Live evidence\n\nThe worker prints \`${line}\`.`;
+    let calls = 0;
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7,
+      prWrittenFrom: { summary: say("orders saved at once"), tier: "Low", reasons: ["r"], selfReviewRounds: 1, scenarios: [["s", null, "passed"]] },
+      trustedComments: [{ threadId: "t1", path: "app.ts", line: 1, author: "owner", body: "Say it saves in batches, in the log line and the description." }],
+    }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      if (++calls === 1) {
+        // The addresser forgets the code, and a person edits the description on GitHub while it works.
+        appendFileSync(/reply file is `([^`]+)`/.exec(a.prompt)![1]!,
+          `${JSON.stringify({ prSummary: say("orders saved in batches"), threadIds: ["t1"] })}\n${JSON.stringify({ threadId: "t1", fixed: true })}\n`);
+        pr.body = pr.body.replace("\n\nx\n", "\n\nx, as support said\n");
+        return;
+      }
+      // Handed back with both findings, it commits the log line and writes no new summary.
+      writeFileSync(join(a.cwd, "app.ts"), 'console.log("orders saved in batches");\n');
+      git(a.cwd, "commit", "-qam", "rename the log line");
+    } });
+    commitWork(h.dir, "app.ts", 'console.log("orders saved at once");\n');
+    h.deps.policies.dod = policy("dod", `- [ ] Spec is current. \`run: true\`\n- [ ] The PR body's "Live evidence" section names a log line that proves the change.\n`);
+    const pr = liveHost(h, `${say("orders saved at once")}\n\nRefs #482\n\nReviewed against x.`);
+    await h.run();
+    assert.equal(calls, 2);
+    assert.ok(pr.body.includes("as support said"), pr.body);
+  });
+
   test("a summary that still fails its check after the hand-backs fails the attempt and resolves no thread, though the addresser committed code (#1202)", async () => {
     const before = "## Problem\n\nItem 482 asked for it.";
     let calls = 0;

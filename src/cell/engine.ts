@@ -3546,19 +3546,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // #1202: a new summary for the PR's description, checked as address checks one. One that fails goes back to the
         // addresser with the failed check, at most PRE_PUSH_RETURNS times; then it's dropped with a note, and the
         // PR reviewer still holds the thread. It's read again after any later call, so the last summary is the one written.
-        // A summary turned down for a person's edit alone never counts again (see turnsDown), so it's never written over
-        // theirs when the addresser, finding the person made the change, leaves it as the last summary in the file.
+        // A summary that failed for a person's edit is remembered (see editedOver): checked again when given again, it's
+        // handed back if it still fails, and dropped if it passes, since it was written before the person's edit.
         let newSummary: string | null = null;
         const turnedDown = new Set<string>();
         const checkSummary = async () => {
           newSummary = null;
           for (let n = 0; ; n++) {
             const given = newSummaryIn(existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : []);
-            if (given === null || turnedDown.has(factoryPartsOut(given))) return;
+            if (given === null) return;
             const summary = factoryPartsOut(given);
             const failed = await summaryChecks(summary);
-            if (!failed.length) { newSummary = summary; return; }
-            if (turnsDown(failed)) turnedDown.add(summary);
+            if (!failed.length) { if (!turnedDown.has(summary)) newSummary = summary; return; }
+            if (editedOver(failed)) turnedDown.add(summary);
             if (n >= PRE_PUSH_RETURNS) {
               note(`Round ${prRounds}: the PR addresser's new summary for the PR's description still failed the cell's check after ${n} hand-backs, so the factory left the description as it was: ${failed.join(" ")}`);
               return;
@@ -3651,11 +3651,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     `## Your new summary for the PR's description fails the cell's check\n\nThe factory left the PR's description as it was. Each line below is a finding: deal with each, and write the whole summary again, as a new \`{"${NEW_SUMMARY_KEY}":"...","${SUMMARY_THREADS_KEY}":[...]}\` line in the reply file.\n\n${failed.map((f) => `- ${f}`).join("\n")}`;
   // #1202: the finding of a new summary that failed only because a person edited the summary on GitHub since the brief.
   const PERSON_EDITED = "A person edited the summary on the PR after your brief showed it, so the factory didn't write yours over theirs. The summary as the PR holds it now, with their edit, is in your brief: make your change to that text and write the whole summary again.";
-  // #1202: whether `failed`, a new summary's findings, turn it down for good: only a person's edit, and nothing else,
-  // does. The same text given again then means the addresser found the person made the change, and it's never written
-  // over theirs. A summary that failed any other check is checked again when given again, since the fix may be in the
-  // code, as for a log line its "Live evidence" section names.
-  const turnsDown = (failed: string[]) => failed.length === 1 && failed[0] === PERSON_EDITED;
+  // #1202: whether `failed`, a new summary's findings, mark it as written before a person's edit, whatever else failed.
+  // Such a summary is checked again when given again, since the fix may be in the code, as for a log line its
+  // "Live evidence" section names; if it then passes, it's dropped and never written over the person's summary.
+  const editedOver = (failed: string[]) => failed.includes(PERSON_EDITED);
   // #1202: what fails a new summary, the factory's own parts already cut off: Open PR's checks on a summary, its
   // "Live evidence" check (#1139) among them when a Definition of Done line requires that section, and a person's edit
   // of the summary on GitHub since the brief showed it. Such an edit is handed back like a failed check, with the
@@ -3843,9 +3842,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         let newSummary: string | null = null;
         let summaryThreads: string[] = [];
         let summaryNoted = false;
-        // A summary turned down for a person's edit alone never counts again (see turnsDown), so it's never written over
-        // theirs when the addresser, finding the person made the change, leaves it as the last summary in the file. One
-        // that failed any other check is checked again, so it goes on the PR once it passes, or fails the attempt.
+        // A summary that failed for a person's edit is remembered (see editedOver): checked again when given again, it's
+        // handed back if it still fails, and dropped if it passes, since it was written before the person's edit. One
+        // that failed only other checks goes on the PR once it passes, or fails the attempt.
         const turnedDown = new Set<string>();
         const checkSummary = async (): Promise<string[]> => {
           newSummary = null;
@@ -3853,15 +3852,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           for (let n = 0; runs && !unfinished; n++) {
             const read = existsSync(replyFile) ? jsonLines(await readFile(replyFile, "utf8")) : [];
             const given = newSummaryIn(read);
-            if (given === null || turnedDown.has(factoryPartsOut(given))) break;
+            if (given === null) break;
             const summary = factoryPartsOut(given);
             const failed = await summaryChecks(summary);
             if (!failed.length) {
-              newSummary = summary;
-              summaryThreads = summaryThreadsIn(read);
+              if (!turnedDown.has(summary)) {
+                newSummary = summary;
+                summaryThreads = summaryThreadsIn(read);
+              }
               break;
             }
-            if (turnsDown(failed)) turnedDown.add(summary);
+            if (editedOver(failed)) turnedDown.add(summary);
             if (!summaryNoted) note("The PR addresser's new summary for the PR's description failed the cell's check, so the factory left the description as it was and handed the check back.");
             summaryNoted = true;
             if (n >= PRE_PUSH_RETURNS) return failed;

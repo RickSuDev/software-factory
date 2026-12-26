@@ -13,6 +13,7 @@ import type { GateRun } from "../cell/engine.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
+import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { BadRequest, json, readJson, type Handler } from "../http/server.ts";
@@ -26,6 +27,7 @@ import { loanOf } from "../store/loans.ts";
 import { saveHold } from "../store/rate-holds.ts";
 import { readSnapshot, SnapshotMissing, storeSnapshot } from "../store/run-snapshot.ts";
 import { repoName, runBranch } from "../store/runs.ts";
+import { currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort, EFFORTS, isEffort } from "../store/effort.ts";
 import { parseCommand } from "./decisions.ts";
 import { UNLOCK_KIND, UNLOCK_STOPPED } from "./unlock.ts";
@@ -190,9 +192,10 @@ export function gateRunOf(v: unknown): GateRun {
  * run's pinned config itself (pinnedCiCapMinutes).
  * #974: `rerun` is the re-run of failed checks the stage asked for just before it ended its claim, which the next claim
  * waits on without asking again (carriedRerunOf).
+ * #1040: `cancelledAt`, when given, is when a person cancelled the run on `sha`, an ISO time, cut to `now` as `since` is.
  */
-export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun } {
-  const r = v as { sha?: unknown; since?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown } | null;
+export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string; cancelledAt?: string; fixed?: Record<string, number>; seen?: Record<string, number>; pr?: CarriedPr; rerun?: CarriedRerun } {
+  const r = v as { sha?: unknown; since?: unknown; cancelledAt?: unknown; capMinutes?: unknown; fixed?: unknown; seen?: unknown; pr?: unknown; rerun?: unknown } | null;
   const since = typeof r?.since === "string" ? new Date(r.since) : null;
   if (typeof r?.sha !== "string" || !/^\w{1,64}$/.test(r.sha) || !since || Number.isNaN(since.getTime())) {
     throw new BadRequest("ciPending must be { sha, since }, a commit and an ISO time");
@@ -201,9 +204,14 @@ export function ciPendingOf(v: unknown, now: Date): { sha: string; since: string
   if (r.capMinutes !== undefined && !(Number.isInteger(r.capMinutes) && (r.capMinutes as number) > 0)) {
     throw new BadRequest("ciPending.capMinutes must be a whole number of minutes above 0");
   }
+  const cancelledAt = typeof r.cancelledAt === "string" ? new Date(r.cancelledAt) : null;
+  if (r.cancelledAt !== undefined && (!cancelledAt || Number.isNaN(cancelledAt.getTime()))) {
+    throw new BadRequest("ciPending.cancelledAt must be an ISO time");
+  }
+  if (cancelledAt && cancelledAt > now) cancelledAt.setTime(now.getTime());
   const pr = r.pr === undefined ? {} : { pr: carriedPrOf(r.pr) };
   const rerun = r.rerun === undefined ? {} : { rerun: carriedRerunOf(r.rerun) };
-  return { sha: r.sha, since: since.toISOString(), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun };
+  return { sha: r.sha, since: since.toISOString(), ...(cancelledAt ? { cancelledAt: cancelledAt.toISOString() } : {}), ...threadCounts(r, "fixed", "ciPending"), ...threadCounts(r, "seen", "ciPending"), ...pr, ...rerun };
 }
 
 /** A wait's `fixed` or `seen`: each thread id with its comment count, at most 100 of them, or nothing when it's absent. */
@@ -429,6 +437,9 @@ const isoTime = (v: unknown, name: string): Date => {
   if (!d || Number.isNaN(d.getTime())) throw new BadRequest(`${name} must be an ISO time`);
   return d;
 };
+
+/** #950: the most of a hand-back's message the cell API keeps. */
+export const HAND_BACK_MESSAGE_CHARS = 1_000;
 
 /** #1167: the longest GitHub takes to reset a rate limit, and so the longest a stopped report's reset holds its item. */
 export const RATE_LIMIT_HOLD_MAX_MS = 60 * 60_000;
@@ -1028,6 +1039,9 @@ const routes: Record<string, Route> = {
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
       effort: await currentEffort(c),
+      // #1404: the coding model setting as it is now, read once as the cell starts, as the effort is: null while none is
+      // set, and the cell then names its SOP's `models.coding`.
+      codingModel: await currentCodingModel(c),
       resume,
       retry,
       ...(ciWait ? { ciWait } : {}),
@@ -1359,6 +1373,35 @@ const routes: Record<string, Route> = {
   "POST release": async (deps, { c, run, now }) => {
     await markCellStopped(c, run);
     await endClaimForWrapUp(c, run, now, !leaseAnswer(await overridesOver(deps, c, run, now)).stop);
+    return { ok: true };
+  },
+
+  // #950: a cell whose request for its context failed on every try, GitHub failing or rate-limited behind the cell API,
+  // hands its claim back here before it ends. The claim is marked as one whose cell stopped and said so, so its lease
+  // running out counts no cell death, and the item goes back to Queued at the stage it was claimed at, its count of
+  // deaths in a row left as it was. With GitHub's reset time, through rate_limited, so the scheduler passes the item over
+  // until then, as after #1167's stop. Otherwise through lease_expired with `reason: "context_failed"`. Either payload
+  // carries the cell's message, which Run detail shows. A cell hands back only before it starts an attempt in this
+  // claim, and an operator's stop on the run keeps the claim, so the scheduler's stop handling holds.
+  "POST hand-back": async (deps, { c, run, body, now }) => {
+    const call = oneOf(body.call, "call", ["GET /context"] as const);
+    const message = str(body.message, "message").slice(0, HAND_BACK_MESSAGE_CHARS);
+    const status = optional(body.status, (v) => int(v, "status"));
+    // A 5xx with an empty body, or one whose body couldn't be read, leaves the cell no error to name: that's none.
+    const error = optional(body.error || null, (v) => str(v, "error"))?.slice(0, HAND_BACK_MESSAGE_CHARS) ?? null;
+    const resetAt = optional(body.resetAt, (v) => rateLimitResetOf(v, now));
+    const started = (await c.query<{ n: number }>(
+      `select count(*)::int as n from stage_run s where s.run_id = $1 and s.started_at >= coalesce(
+         (select max(e.at) from event e where e.item_id = $2 and e.kind = 'transition' and e.payload->>'event' = 'claimed'), '-infinity')`,
+      [run.run_id, run.item_id],
+    )).rows[0].n;
+    if (started > 0) throw new BadRequest("the cell started an attempt in this claim, so it can't hand the claim back");
+    await markCellStopped(c, run);
+    if ((await overridesOver(deps, c, run, now)).stopRun) return { ok: true };
+    await closeStartedAttempts(c, run.item_id, now);
+    const detail = { reason: CONTEXT_FAILED, stageId: run.next_stage, call, status, error, message };
+    if (resetAt) await transitionItem(c, run.item_id, "rate_limited", { actor: "agent", actorId: run.run_id }, { ...detail, until: resetAt.toISOString() });
+    else await transitionItem(c, run.item_id, "lease_expired", { actor: "agent", actorId: run.run_id }, detail);
     return { ok: true };
   },
 

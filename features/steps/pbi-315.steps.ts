@@ -250,10 +250,14 @@ When("the next claim's cell runs from Green", LONG, async function () {
   for (const x of first) {
     if (x.route === "/stage" && x.body.status === "started") attempts[x.body.stageId] = Math.max(attempts[x.body.stageId] ?? 0, Number(x.body.attempt ?? 0));
   }
-  const failedCiHeads: CiFailure[] = [];
+  // #1292: as `/context` marks them, each head a green report names is Green's, and the owner answered after each.
+  const failedCiHeads: (CiFailure & { green?: boolean; answeredSince?: boolean })[] = [];
   for (const x of first) {
     const f = x.route === "/stage" ? (x.body.ciFailure as CiFailure | undefined) : undefined;
-    if (f && !failedCiHeads.some((g) => g.sha === f.sha)) failedCiHeads.push(f);
+    if (!f) continue;
+    let g = failedCiHeads.find((h) => h.sha === f.sha);
+    if (!g) failedCiHeads.push(g = { ...f, answeredSince: true });
+    if (x.body.stageId === "green") g.green = true;
   }
   const pr = first.filter((x) => x.route === "/pr").at(-1);
   // A fresh clone of the item's branch, as a new cell makes.

@@ -2904,13 +2904,21 @@ stateDiagram-v2
 
       and how many times Green tried,
 
-      counting every CI failure Green was sent to fix across the run's claims (#1292).
+      counting every CI failure a Green attempt was sent to fix across the run's claims,
+
+      and none that only the PR addresser was sent to fix in its own retries (#1292).
+
+      An attempt the stall check fails hands its retry the stall's message, then the findings its own brief held,
+
+      such as the CI failure Green was fixing or its last attempt's lint failure,
+
+      so no later claim, merge or start stage loses them (#1292).
 
       A claim at Green that starts on a commit an earlier claim saw CI fail on,
 
-      with no answer since, as after the stall check fails a Green attempt that was fixing it,
+      with no owner's answer given since that failure was recorded, or with Green carrying a retry,
 
-      briefs Green with that failure as well as the stall,
+      briefs Green with that failure,
 
       and asks that question when Green leaves the commit unchanged (#1292).
 

@@ -1465,14 +1465,20 @@ A task that touches one of them follows this section and does not restate it.
       is a head CI hasn't failed on,
       so CI is read on it and a failure there is charged as usual.
       A claim that starts at green on one of those heads,
-      with no answer since, as after the stall check fails a Green attempt that was fixing CI or after sign-off,
-      so only an owner's answer with no green carry skips it,
+      with no owner's answer since its failure was recorded, as after the stall check fails a Green attempt that was fixing CI or after sign-off,
       sends Green back to fix that head's failure from its first attempt:
-      the brief names the failed checks as well as the carry's findings,
+      the brief names the failed checks as well as the carry's findings, naming a failure the carry names already once,
       and Green leaving the head unchanged asks `ciQuestion` (#1292).
-      The question counts every CI failure of the run, the earlier claims' `failedCiHeads` first,
-      then this claim's, with the commit asked about last,
-      so a claim that read no CI failure itself asks instead of crashing (#1292).
+      `/context` marks a head `answeredSince` when an owner's answer came after the head's first record,
+      and the claim skips that head's failure only then and only when green carries no retry.
+      It marks a head `green` when a green row names it, since Green's `started` report names the failure it fixes.
+      The question counts the earlier claims' `green` heads first, then this claim's failures,
+      with the commit asked about last, so a claim that read no CI failure itself asks instead of crashing,
+      and a failure only address was sent to fix isn't counted as Green's try (#1292).
+      Each attempt's `started` report names the findings its brief holds, `briefedFindings`,
+      which the cell API stores on `stage_run.briefed_findings`.
+      The stall check's carry is the stall's message, then those findings, without an earlier stall's message,
+      so a retry after a stall, in any claim and at any stage the run resumes at, keeps them (#1292).
     - **A red CI's failed checks are re-run once before it is charged (PBI 233).**
       `src/cell/ci-rerun.ts` holds the sentences.
       When `readCi` reads `failure` on a head,

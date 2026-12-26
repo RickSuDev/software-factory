@@ -1472,7 +1472,38 @@ describe("cell API", dbTest, () => {
          ($1, 'green', 3, 'failed', $2, now() - interval '1 minute'), ($1, 'green', 4, 'failed', $3, now())`,
       [cell.runId, JSON.stringify(a), JSON.stringify(b)],
     );
-    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [a, b]);
+    // #1292: a green row names each, so each is marked as a failure Green was sent to fix.
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [{ ...a, green: true }, { ...b, green: true }]);
+  });
+
+  test("context marks only a head a green row names as Green's, and only one the owner answered after as answered since (#1292)", async () => {
+    const cell = await claimed("green");
+    const a = { sha: "c0ffee1", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/1", failingTests: ["totals"] }] };
+    const b = { sha: "c0ffee2", checks: [{ name: "ci", url: "https://github.com/acme/widgets/actions/runs/2", failingTests: ["rounds"] }] };
+    await db.pool.query(
+      `insert into stage_run (run_id, stage_id, attempt, status, ci_failure, started_at, ended_at) values
+         ($1, 'address', 1, 'failed', $2, now() + interval '1 minute', now() + interval '2 minutes'),
+         ($1, 'open-pr', 1, 'failed', $3, now() + interval '4 minutes', now() + interval '5 minutes'),
+         ($1, 'green', 1, 'failed', $3, now() + interval '6 minutes', now() + interval '7 minutes')`,
+      [cell.runId, JSON.stringify(a), JSON.stringify(b)],
+    );
+    // The owner answered between the two failures: after a's, before b's was recorded.
+    await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_at) values ($1, 'needs_input', 'Which?', 'Net.', 'answer', now() + interval '3 minutes')", [cell.itemId]);
+    assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.failedCiHeads, [{ ...a, answeredSince: true }, { ...b, green: true }]);
+  });
+
+  test("a started report's briefed findings are stored, a malformed list gets 400, and other reports keep none (#1292)", async () => {
+    const cell = await claimed("green");
+    const report = (attempt: number, status: string, extra: Record<string, unknown> = {}) => send(cell.runId, cell.token, "POST", "/stage",
+      { stageId: "green", attempt, status, model: "m", effort: "medium", tokensIn: 0, tokensOut: 0, costUsd: 0, ...extra });
+    const briefed = async (attempt: number) => (await db.pool.query("select briefed_findings from stage_run where run_id = $1 and stage_id = 'green' and attempt = $2", [cell.runId, attempt])).rows[0]?.briefed_findings;
+    assert.equal((await report(1, "started", { briefedFindings: ["lint failed", 3] })).status, 400);
+    assert.equal((await report(1, "started", { briefedFindings: ["Stalled: no output.", "CI failed on c0ffee1: the check \"ci\" failed"] })).status, 200);
+    assert.deepEqual(await briefed(1), ["Stalled: no output.", "CI failed on c0ffee1: the check \"ci\" failed"]);
+    assert.equal((await report(1, "failed", { message: "m", briefedFindings: ["other"] })).status, 200);
+    assert.deepEqual(await briefed(1), ["Stalled: no output.", "CI failed on c0ffee1: the check \"ci\" failed"]);
+    assert.equal((await report(2, "started", { briefedFindings: [] })).status, 200);
+    assert.equal(await briefed(2), null);
   });
 
   test("context hands the next claim a head CI failed on that only open-pr's failed attempt recorded (PBI 315)", async () => {

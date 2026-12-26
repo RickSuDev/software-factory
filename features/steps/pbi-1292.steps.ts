@@ -12,7 +12,8 @@
 //   fenced off, which the agent's call ends with: the cell stops, sending nothing more, as a fenced cell does.
 // - "The stall check fails Green's attempt to fix the CI failure" does what src/scheduler/stall.ts does to that attempt
 //   in the control plane: it records it failed with the stall's message (stallMessage, at the 10-minute timeout), with a
-//   carry of the tries the claim spent and that message as its findings, and the item goes back to Queued.
+//   carry of the tries the claim spent and, as its findings, that message and then the findings the attempt's `started`
+//   report said its brief held (stallFindings), and the item goes back to Queued.
 // - "In the next claim Green's fix for the CI failure makes no commit": every attempt of the next claim to fix the CI
 //   failure leaves the checkout as it found it.
 // - An earlier claim that "recorded CI failing on the commit <c>" is one this scenario doesn't run: its CI failure is in
@@ -54,7 +55,7 @@ import { join } from "node:path";
 import type { CiFailure } from "../../src/cell/ci-failure.ts";
 import { LeaseLost } from "../../src/cell/api-client.ts";
 import { CI_BACK_TO_GREEN } from "../../src/core/questions.ts";
-import { stallMessage, STALL_TIMEOUT_MS } from "../../src/scheduler/stall.ts";
+import { stallFindings, stallMessage, STALL_TIMEOUT_MS } from "../../src/scheduler/stall.ts";
 import { long, need } from "./pbi-8.steps.ts";
 import { ctx as p17, freshDb, tick } from "./pbi-17.steps.ts";
 import { runTheCell, type Ctx as CellCtx } from "./pbi-18.steps.ts";
@@ -80,7 +81,7 @@ type Ctx = {
   hangs: boolean;
   hung: boolean;
   /** The stalled attempt, as the stall check recorded it. */
-  stalled: { attempt: number; message: string; tried: number } | null;
+  stalled: { attempt: number; message: string; tried: number; briefed: string[] } | null;
   /** Every next-claim attempt to fix the CI failure makes no commit. */
   fixNoCommit: boolean;
   /** The CI failures earlier claims this scenario doesn't run recorded, oldest first. */
@@ -253,7 +254,7 @@ When("the stall check fails Green's attempt to fix the CI failure", function () 
   // As src/scheduler/stall.ts: green's tries in the claim, this attempt's included, carried with the stall's message.
   const tried = greens.filter((x) => x.body.status === "started").length;
   const message = stallMessage("stalled", STALL_TIMEOUT_MS, new Date("2026-12-18T10:00:00Z"));
-  o.stalled = { attempt, message, tried };
+  o.stalled = { attempt, message, tried, briefed: (started.body.briefedFindings as string[] | undefined) ?? [] };
   first.calls.push({ route: "/stage", body: { stageId: "green", attempt, status: "failed", message, failureReason: message } });
 });
 
@@ -270,18 +271,23 @@ async function runNextClaim(world: object): Promise<void> {
     if (x.route === "/stage" && x.body.status === "started") attempts[x.body.stageId] = Math.max(attempts[x.body.stageId] ?? 0, Number(x.body.attempt ?? 0));
   }
   if (!c315.first) Object.assign(attempts, { red: 1, green: 2 * o.recorded.length, "self-review": o.recorded.length, "open-pr": o.recorded.length });
-  const failedCiHeads: CiFailure[] = [];
+  // As `/context` marks them (#1292): an earlier claim's recorded failure is one its Green was sent to fix, and the
+  // first claim's is Green's when a green report names it. No owner answered a question since any of them.
+  const failedCiHeads: (CiFailure & { green?: boolean })[] = [];
   for (const r of o.recorded) {
     if (!ci292(world).roles.has(r.label) || ci292(world).roles.get(r.label)!.kind !== "sha") continue;
-    failedCiHeads.push({ sha: shaOf(world, r.label), checks: r.checks.filter((k) => k.conclusion === "failure").map((k) => ({ name: k.name, url: k.url, failingTests: [...k.failingTests] })) });
+    failedCiHeads.push({ sha: shaOf(world, r.label), checks: r.checks.filter((k) => k.conclusion === "failure").map((k) => ({ name: k.name, url: k.url, failingTests: [...k.failingTests] })), green: true });
   }
   for (const x of first) {
     const f = x.route === "/stage" ? (x.body.ciFailure as CiFailure | undefined) : undefined;
-    if (f && !failedCiHeads.some((g) => g.sha === f.sha)) failedCiHeads.push(f);
+    if (!f) continue;
+    let g = failedCiHeads.find((h) => h.sha === f.sha);
+    if (!g) failedCiHeads.push(g = { ...f });
+    if (x.body.stageId === "green") g.green = true;
   }
   const pr = first.filter((x) => x.route === "/pr").at(-1);
   const prNumber = pr ? Number(pr.body.prNumber) : pr128(world).host.prs.find((p) => p.branch === BRANCH)?.number ?? run.prNumber;
-  const retry = o.stalled ? { stageId: "green", tried: o.stalled.tried, findings: [o.stalled.message] } : null;
+  const retry = o.stalled ? { stageId: "green", tried: o.stalled.tried, findings: stallFindings(o.stalled.message, o.stalled.briefed) } : null;
   const dir = join(run.root, "work-next");
   git(run.root, "clone", "-q", "-b", BRANCH, run.origin, dir);
   git(dir, "config", "user.email", "cell@example.com");

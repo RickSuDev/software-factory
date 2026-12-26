@@ -11,8 +11,11 @@ export type { CiFailure };
 
 const short = (sha: string) => sha.slice(0, 7);
 
-/** #1292: the worker's startup line, the live evidence that a claim at green keeps the CI failure its Green was fixing. */
-export const CI_FAILURE_KEPT_LINE = "worker: a claim at green on a commit CI failed on in an earlier claim briefs Green with that failure, and its question counts every CI failure of the run (#1292)";
+/**
+ * #1292: the worker's startup line, the live evidence that a retry after a stall keeps the stalled attempt's findings,
+ * such as the CI failure its Green was fixing, and that the CI question counts the failures Green tried across claims.
+ */
+export const CI_FAILURE_KEPT_LINE = "worker: a retry after a stall keeps the findings the stalled attempt was briefed with, such as the CI failure Green was fixing, and the CI question counts every CI failure Green tried in the run (#1292)";
 
 /**
  * The failed checks, as lines for the base question, when the base is at fault: every failed check names failing tests,

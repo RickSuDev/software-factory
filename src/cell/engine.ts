@@ -77,8 +77,10 @@ export type CellContext = {
    * PBI 315: each head CI failed on in an earlier claim of this run, with its failed checks, oldest first, as the
    * run's attempts reported them with `ciFailure`: Green's on the failure it fixes, and those of open-pr, address
    * or pr-review on the failure they found. Absent or empty when no earlier claim saw CI fail.
+   * #1292: `green` marks a head a Green attempt was sent to fix, and `answeredSince` one the owner answered a question
+   * after, since its failure was first recorded.
    */
-  failedCiHeads?: CiFailure[];
+  failedCiHeads?: (CiFailure & { green?: boolean; answeredSince?: boolean })[];
   /**
    * PBI 680: each Green gate run that passed in an earlier claim of this run, oldest first, as the run's attempts
    * reported them with `gateRun`. A self-review claim that follows a hand-back finds where the full suite passed at the
@@ -1469,6 +1471,12 @@ async function judgeAgain(judge: (judged: Criterion[], earlier?: Answer[]) => Pr
   return { index: c.index, criterion: c.text, status: "failed", reason };
 }
 
+/** #1292: the commit a CI finding names, as ciFindings and ciLogs begin it, or undefined for any other finding. */
+const ciShaOf = (finding: string): string | undefined => /^CI failed on ([0-9a-f]{7,40})\b/.exec(finding)?.[1];
+
+/** #1292: a CI failure without the marks `/context` adds to an earlier claim's, as a report or the question takes it. */
+const plainCi = (f: CiFailure): CiFailure => ({ sha: f.sha, checks: f.checks, ...(f.rerunNotes ? { rerunNotes: f.rerunNotes } : {}) });
+
 export async function runCell(d: CellDeps): Promise<Outcome> {
   const { api, ctx, git, dir, sop, config, policies } = d;
   const tag = `@pbi-${ctx.externalId}`;
@@ -1697,8 +1705,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return head;
   };
 
-  /** Starts the stage's next attempt and returns its number. */
-  const begin = async (stageId: Recorded): Promise<number> => {
+  /**
+   * Starts the stage's next attempt and returns its number. `briefed` is the findings the attempt's brief holds, which
+   * its `started` report names, so the stall check can hand them to its retry (#1292).
+   */
+  const begin = async (stageId: Recorded, briefed: string[] = []): Promise<number> => {
     // ponytail: wall_clock counts this cell's own time, not the item's across claims; a run-level clock needs the control plane.
     if (d.now().getTime() - started > WALL_CLOCK_MS) throw new Blocked("the run used up its 8h wall clock");
     const attempt = (lastAttempt.get(stageId) ?? 0) + 1;
@@ -1708,7 +1719,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
     const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
-      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}) };
+      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}), ...(briefed.length ? { briefedFindings: briefed } : {}) };
     startedReport = report;
     await sendStage(report).catch((e: unknown) => {
       if (e instanceof ReportRejected) {
@@ -2051,11 +2062,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // check replaces them, so an attempt that fails for another reason doesn't drop them, nor does a claim that ends
   // for a drain or a restart: they go into address's carry with the attempt's own findings.
   let owed: string[] = [];
+  // #1292: `briefedBy` gives the findings an attempt's brief holds, from the last attempt's findings, when the stage
+  // briefs it with others too, as Green's first attempt holds the findings that sent it back.
   const attempts = async (stageId: StageId, tries: number, body: (attempt: number, findings: string[]) => Promise<string[]>,
-    from = carriedOver(stageId)) => {
+    from = carriedOver(stageId), briefedBy = (last: string[]) => last) => {
     let findings = from.findings;
     for (let i = from.spent; i < tries; i++) {
-      const attempt = await begin(stageId);
+      const attempt = await begin(stageId, briefedBy(findings));
       // #756: an agent stopped at the stage's time limit fails its attempt, as a finding the next attempt's brief names.
       findings = await body(attempt, findings).catch((e: unknown) => {
         if (e instanceof TimedOut) return [e.message];
@@ -2345,7 +2358,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // CI failed on is never read again, so no attempt is charged for the same failure twice.
   // PBI 315: a head CI failed on in an earlier claim of the run counts as failed here too, until a new commit moves on.
   const ciFailures: CiFailure[] = [];
-  const failedHeads = new Map<string, CiFailure>((ctx.failedCiHeads ?? []).map((f) => [f.sha, f]));
+  const failedHeads = new Map<string, CiFailure & { green?: boolean; answeredSince?: boolean }>((ctx.failedCiHeads ?? []).map((f) => [f.sha, f]));
   // PBI 232: each failed check's log, as `/checks` named it, by the commit CI failed on, for Green's findings.
   const failedLogs = new Map<string, FailedCheck[]>();
   // The CI failure the next Green pass is sent back to fix, and the one the pass in flight fixes, for its reports.
@@ -2451,13 +2464,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     ciNotes(flakyNotes(outcomes), sha);
   };
-  // #1292: the question counts every CI failure Green was sent to fix across the run's claims: the earlier claims' that
-  // this claim's own don't name again, oldest first, then this claim's. `sha`, the commit asked about, is the last.
-  const askAboutCi = (sha?: string) => {
-    const sent = [...(ctx.failedCiHeads ?? []).filter((f) => !ciFailures.some((g) => g.sha === f.sha)), ...ciFailures];
-    const asked = sha === undefined ? undefined : sent.find((f) => f.sha === sha) ?? failedHeads.get(sha);
-    const failures = asked ? [...sent.filter((f) => f !== asked), asked] : sent;
-    return ciQuestion(failures, rerunSaid.get(failures.at(-1)?.sha ?? "") ?? []);
+  // #1292: the question counts every CI failure Green was sent to fix across the run's claims: the earlier claims' a
+  // Green attempt carried, which this claim's own don't name again, oldest first, then this claim's. A failure only
+  // address was sent to fix, in its own retries, isn't Green's try. `sha`, the commit asked about, is the last.
+  const askAboutCi = (sha: string) => {
+    const earlier = (ctx.failedCiHeads ?? []).filter((f) => f.green && f.sha !== sha && !ciFailures.some((g) => g.sha === f.sha));
+    const asked = ciFailures.find((f) => f.sha === sha) ?? failedHeads.get(sha) ?? { sha, checks: [] };
+    const failures = [...earlier, ...ciFailures.filter((f) => f.sha !== sha), plainCi(asked)].map(plainCi);
+    return ciQuestion(failures, rerunSaid.get(sha) ?? []);
   };
   // #1150: `since` is when the stage began waiting on `sha`, so a read that fails while the other checks are waited for
   // ends the claim under the same cap as the stage's first wait.
@@ -2815,8 +2829,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const fix = toFix;
     toFix = null;
     const from = carriedOver("green");
-    // #1292: a carry adds to the findings that sent Green back, such as the CI failure a stalled attempt was fixing.
-    if (from.spent || from.findings.length) { greenTries = Math.max(greenTries, from.spent); carried = [...new Set([...from.findings, ...carried])]; }
+    // #1292: a carry adds to the findings that sent Green back. A stalled attempt's carry holds the findings its brief
+    // held, such as the CI failure it was fixing, so a failure the carry names already isn't named twice.
+    if (from.spent || from.findings.length) {
+      greenTries = Math.max(greenTries, from.spent);
+      const told = new Set(from.findings.map(ciShaOf).filter(Boolean));
+      carried = [...new Set([...from.findings, ...carried.filter((f) => !told.has(ciShaOf(f)))])];
+    }
     if (greenTries >= max) throw new Exhausted(`Green failed after ${max} attempts:\n${carried.map((f) => `- ${f}`).join("\n")}`);
     fixing = fix;
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
@@ -2857,7 +2876,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       const dod = dodFindings(await checkDod("green", attempt));
       return dod.length ? dod : dodHeadHeld();
-    }, { spent: greenTries, findings: [] });
+    }, { spent: greenTries, findings: [] }, (last) => last.length ? last : carried);
     fixing = null;
     if (findings.length) throw new Exhausted(`Green failed after ${max} attempts:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await push();
@@ -3855,12 +3874,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // A head CI passed, reran green or still runs on has no failure, so open-pr reads CI on it as on any head.
       if (f.checks.length) ciOnHead = f;
       else failedHeads.delete(head);
-    } else if (ctx.nextStage === "green" && ctx.ciWait?.stageId !== "green" && (ctx.decision?.kind !== "answer" || ctx.retry?.stageId === "green")) {
+    } else if (ctx.nextStage === "green" && ctx.ciWait?.stageId !== "green") {
       // #1292: a claim at green on a head an earlier claim saw CI fail on, with no answer since, is Green fixing that
       // failure, as after the stall check failed a Green attempt that was fixing it: its brief names the failure, and
-      // leaving the head unchanged asks. After an answer, Green runs on the answer first, as PBI 315 has it. Every claim
-      // after sign-off carries a decision, at least the sign-off's approve, so only an answer counts as one since.
-      ciOnHead = failedHeads.get(await git.head()) ?? null;
+      // leaving the head unchanged asks. After an owner's answer given since the failure was recorded, Green runs on
+      // the answer first, as PBI 315 has it, unless green carries a retry, which is Green still fixing it.
+      const f = failedHeads.get(await git.head());
+      if (f && (!f.answeredSince || ctx.retry?.stageId === "green")) ciOnHead = plainCi(f);
     }
 
     // PBI 754: a claim merges the base only when the branch is about to need it: at Open PR, with a PR open, or after a

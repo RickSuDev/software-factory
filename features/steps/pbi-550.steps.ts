@@ -62,6 +62,7 @@ import { pbi807 } from "./pbi-807.steps.ts";
 import { pbi941 } from "./pbi-941.steps.ts";
 import { pbi1102 } from "./pbi-1102.steps.ts";
 import { pbi1292 } from "./pbi-1292.steps.ts";
+import { assertNotCharged, assertNotFailed, isPbi1320 } from "./pbi-1320.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const LONG = { timeout: 180_000 };
@@ -507,12 +508,15 @@ export function greenAttemptOnCi(world: object): Record<string, any> {
 }
 
 Then("the green attempt doesn't count against the stage's retries", function () {
+  // #1320: the green attempt whose push waited for GitHub's rate-limit reset.
+  if (isPbi1320(this)) return assertNotCharged(this, "green");
   const b = greenAttemptOnCi(this);
   assert.notEqual(b.status, "failed", `the green attempt ${b.attempt} ended failed, which counts against the stage's retries: ${b.message ?? ""}`);
   assert.equal(b.retryCarry, undefined, `the green attempt ${b.attempt} handed the next claim a retry: ${JSON.stringify(b.retryCarry)}`);
 });
 
 Then("the green attempt doesn't end as failed", function () {
+  if (isPbi1320(this)) return assertNotFailed(this, "green");
   const b = greenAttemptOnCi(this);
   assert.notEqual(b.status, "failed", `the green attempt ${b.attempt} ended failed: ${b.message ?? ""}`);
 });

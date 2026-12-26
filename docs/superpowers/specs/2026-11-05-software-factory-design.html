@@ -5040,6 +5040,8 @@ Feature: Export invoices to CSV
 
     Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
 
+    Each file's count must match the breaks it holds, so the allowlist can only shrink: a count above them fails the guard and says what number to write, and an entry for a file with no break, or one that's gone, fails it and says to remove the entry.
+
     The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
     The scenarios and unit tests the guard first found show the same behaviour without a limit on real time (#1210):

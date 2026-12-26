@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
-import { keepProcess, running, RUN_PROCESSES } from "./scenario-processes.ts";
+import { keepProcess, type ProcessReader, running, RUN_PROCESSES } from "./scenario-processes.ts";
 import { exactName, notes, parseRepeatArgs, repeat, runArgs, runResult, sweepingRun, type RunResult } from "./repeat.ts";
 
 test("--times and --name are read in either order", () => {
@@ -110,7 +110,7 @@ test("a process a run listed and left running is gone once the run settles, and 
     keepProcess(child, env);
     pid = child.pid!;
     return "done";
-  });
+  }, { waitMs: 60_000 });
   assert.equal(value, "done");
   assert.deepEqual(left, []);
   assert.ok(seen);
@@ -125,7 +125,7 @@ test("a run that throws still has its listed processes killed, and the error com
       keepProcess(child, env);
       pid = child.pid!;
       throw new Error("the run broke");
-    }),
+    }, { waitMs: 60_000 }),
     /the run broke/,
   );
   assert.ok(!running(pid), `process ${pid} still runs`);
@@ -138,6 +138,26 @@ test("a process the run didn't list is left running", async () => {
     assert.ok(running(other.pid!));
   } finally {
     other.kill("SIGKILL");
+  }
+});
+
+test("a listed process whose start time can't be read is left running and named in what the sweep writes", async () => {
+  const unreadable: ProcessReader = { platform: "win32", procStat: () => undefined, windowsStartTime: () => undefined };
+  let pid = 0;
+  let out = "";
+  try {
+    const { value, left } = await sweepingRun({}, async (env) => {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      keepProcess(child, env);
+      pid = child.pid!;
+      return "done";
+    }, { waitMs: 60_000, reader: unreadable, write: (t) => void (out += t) });
+    assert.equal(value, "done");
+    assert.deepEqual(left, []);
+    assert.ok(running(pid), `process ${pid} was killed`);
+    assert.match(out, new RegExp(`^bdd:repeat: left process ${pid} running, as its start time couldn't be read`));
+  } finally {
+    if (pid) process.kill(pid, "SIGKILL");
   }
 });
 

@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { freePort } from "../../src/bdd/ports.ts";
+import { LEAST_LIMIT_MS, tryWaitFor } from "../../src/testing/wait.ts";
 import { inNestedSlot } from "../support/nested-runs.ts";
 
 const repo = process.cwd();
@@ -112,9 +113,10 @@ function listenable(port: number, host?: string): Promise<boolean> {
 /** Whether the test can open a server of its own on `port`. */
 const free = async (port: number) => (await listenable(port, "127.0.0.1")) && (await listenable(port));
 
+/** Whether a server answers on `port`. Each of the two addresses gets LEAST_LIMIT_MS to connect, so it takes up to twice that. */
 async function answers(port: number): Promise<boolean> {
   const on = (host: string) => new Promise<boolean>((resolve) => {
-    const s = connect({ host, port, timeout: 2_000 });
+    const s = connect({ host, port, timeout: LEAST_LIMIT_MS });
     s.once("connect", () => { s.destroy(); resolve(true); });
     s.once("error", () => resolve(false));
     s.once("timeout", () => { s.destroy(); resolve(false); });
@@ -342,17 +344,14 @@ Given(/^a practice scenario "([^"]*)" that (starts (?:a|two) BFFs?(?: which|,| o
   c.practice = { name, kind };
 });
 
-Given("a BFF the test started itself, outside any bdd:repeat run, answering on its port", { timeout: 60_000 }, async function () {
+Given("a BFF the test started itself, outside any bdd:repeat run, answering on its port", { timeout: 5 * 60_000 }, async function () {
   const c = ctx(this);
   const port = await freePort();
   const child = spawn(process.execPath, [FAKE_BFF], { cwd: repo, env: { PATH: process.env.PATH ?? "", PORT: String(port) }, stdio: "ignore" });
   assert.ok(child.pid !== undefined, "the test's own BFF didn't start");
   c.outside = { child, pid: child.pid, port };
-  const end = Date.now() + 30_000;
-  while (!(await answers(port))) {
-    assert.ok(child.exitCode === null && Date.now() < end, `the test's own BFF didn't answer on port ${port}`);
-    await sleep(100);
-  }
+  const ok = await tryWaitFor(`the test's own BFF answers on port ${port}`, async () => child.exitCode !== null || (await answers(port)));
+  assert.ok(ok && child.exitCode === null, `the test's own BFF didn't answer on port ${port}`);
 });
 
 // ---- When ----

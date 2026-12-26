@@ -768,7 +768,8 @@ export async function startOwnBff(world: object): Promise<void> {
   assert.ok(ok && child.exitCode === null, `the test's own BFF didn't answer on port ${port}`);
 }
 
-Then("the BFF the test started itself is still running and answering on its port", async function () {
+// The limit leaves room for the probe of PBI 721's own BFF, which allows each of two connections 60 seconds.
+Then("the BFF the test started itself is still running and answering on its port", { timeout: 3 * 60_000 }, async function () {
   if (isPbi721(this)) return outsideStillAnswers(this);
   const o = ctx(this).outside;
   assert.ok(o, "the test started no BFF of its own");

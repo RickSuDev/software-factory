@@ -2347,6 +2347,8 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   as `npm run bdd` exits 1 when that cleanup step fails.
   The run's output names the processes, and the next run still starts.
   A process the run never listed is left running.
+  Like `npm run bdd`, the sweep writes to stderr why it skipped a listed process, each line starting "bdd:repeat:",
+  and names one it left running because its start time couldn't be read. Neither fails the run.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:
   `error` for an error on its lock connection or a failed query on it,

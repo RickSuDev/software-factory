@@ -7,7 +7,8 @@
 // `npm run bdd` does (#468), and once its cucumber-js has ended, however it ended, a kill included, the processes
 // still listed are killed and gone before the next run starts (#721). So no run finds a BFF of the one before it
 // running, or its port taken. The wait for a killed process ends after KILL_MS, 10 seconds: a run that leaves one
-// running by then fails, naming it, and the next run still starts.
+// running by then fails, naming it, and the next run still starts. A listed process the sweep skips, or leaves running
+// because its start time can't be read, is named on stderr with the reason.
 //
 // Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
 // (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.
@@ -15,7 +16,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { endRunProcesses, RUN_PROCESSES } from "./scenario-processes.ts";
+import { endRunProcesses, type ProcessReader, RUN_PROCESSES } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
 
 export type RepeatArgs = { times: number; name: string };
@@ -134,12 +135,19 @@ export function runArgs(name: string): string[] {
  * Runs `fn` with `env` naming a directory of its own in RUN_PROCESSES, where the processes its scenarios start are
  * listed. Once `fn` has settled, however it settled, kills every process still listed and waits until each is gone, up to
  * `waitMs`, or KILL_MS when unset.
- * Gives `fn`'s value and the process ids of any still running when it gave up on them.
+ * Gives `fn`'s value and the process ids of any still running when it gave up on them. Writes to `write`, stderr when
+ * unset, why it skipped each listed process and which it left running because their start time couldn't be read.
  */
-export async function sweepingRun<T>(env: NodeJS.ProcessEnv, fn: (env: NodeJS.ProcessEnv) => Promise<T>, o?: { waitMs: number }): Promise<{ value: T; left: number[] }> {
+export async function sweepingRun<T>(
+  env: NodeJS.ProcessEnv,
+  fn: (env: NodeJS.ProcessEnv) => Promise<T>,
+  o: { waitMs?: number; reader?: ProcessReader; write?: (text: string) => void } = {},
+): Promise<{ value: T; left: number[] }> {
+  const write = o.write ?? ((text: string) => void process.stderr.write(text));
   const listed = mkdtempSync(join(tmpdir(), "bdd-repeat-processes-"));
   const ran = await fn({ ...env, [RUN_PROCESSES]: listed }).then((value) => ({ value }), (error: unknown) => ({ error }));
-  const left = await endRunProcesses(listed, o);
+  const { left, unread } = await endRunProcesses(listed, { waitMs: o.waitMs, reader: o.reader, log: (line) => write(`bdd:repeat: ${line}`) });
+  for (const pid of unread) write(`bdd:repeat: left process ${pid} running, as its start time couldn't be read to tell it's the one the run started\n`);
   if ("error" in ran) throw ran.error;
   return { value: ran.value, left };
 }

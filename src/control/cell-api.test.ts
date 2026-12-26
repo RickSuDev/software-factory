@@ -7,6 +7,8 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { appendEvent } from "../store/events.ts";
+import { parseRuleChanges, ruleChangesHash } from "../gate/rule-changes.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
@@ -1099,6 +1101,32 @@ describe("cell API", dbTest, () => {
     await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "started" });
     const r = await send(cell.runId, cell.token, "POST", "/stage", { stageId: "open-pr", attempt: 1, status: "stopped", questionFollows: "yes" });
     assert.equal(r.status, 400);
+  });
+
+  test("context hands the item's body as the board holds it, for the approved After texts, and none for an empty body (#638)", async () => {
+    const cell = await claimed("green");
+    const itemBody = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.itemBody;
+    assert.equal(await itemBody(), undefined);
+    const plainBody = "## Why\n\nGreen copies the approved text.\n";
+    await board.seed({ externalId: "7", title: "Cell API", acceptanceCriteria: ["it works"], body: plainBody });
+    assert.equal(await itemBody(), plainBody, "a body that changes no rules is handed over as it is");
+    const section = (after: string) => `## Changes the factory's rules\n\n### Spec §6\n\n**Before**\n\n> A lease lasts ten minutes.\n\n**After**\n\n> ${after}\n`;
+    const approved = section("A lease lasts five minutes.");
+    const rulesHash = ruleChangesHash(parseRuleChanges(approved));
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "human", actorId: "1", itemId: cell.itemId, kind: "rule_change_approved", payload: { rulesHash }, at } as never));
+    await board.seed({ externalId: "7", title: "Cell API", acceptanceCriteria: ["it works"], body: approved });
+    assert.equal(await itemBody(), approved);
+  });
+
+  test("context hands no body whose rules section the owner hasn't approved as it stands (#638)", async () => {
+    const cell = await claimed("green");
+    const itemBody = async () => (await send(cell.runId, cell.token, "GET", "/context")).body.itemBody;
+    const section = (after: string) => `## Changes the factory's rules\n\n### Spec §6\n\n**Before**\n\n> A lease lasts ten minutes.\n\n**After**\n\n> ${after}\n`;
+    await board.seed({ externalId: "7", title: "Cell API", acceptanceCriteria: ["it works"], body: section("A lease never lapses.") });
+    assert.equal(await itemBody(), undefined, "never approved");
+    const rulesHash = ruleChangesHash(parseRuleChanges(section("A lease lasts five minutes.")));
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "human", actorId: "1", itemId: cell.itemId, kind: "rule_change_approved", payload: { rulesHash }, at } as never));
+    assert.equal(await itemBody(), undefined, "edited after the approval");
   });
 
   test("context says the run fixes the break only for a standing break's bug item", async () => {

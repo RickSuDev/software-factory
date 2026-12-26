@@ -6846,6 +6846,18 @@ describe("a call refused for GitHub's rate limit", () => {
     });
   }
 
+  test("a refused read of the PR's title and body stops the pr-review attempt, and the PR reviewer isn't called", async () => {
+    let reviews = 0;
+    const h = harness({ nextStage: "pr-review", script: (a) => { if (a.agent === "factory-pr-reviewer") reviews++; } });
+    h.deps.api.prText = async () => { throw new RateLimitedCall("GET /pr-text", 5, reset); };
+    assert.equal(await h.run(), "stopped");
+    const r = prReviewEnd(h);
+    assert.equal(r.status, "stopped");
+    assert.equal(r.rateLimitedUntil, reset.toISOString());
+    assert.match(r.message as string, /^GET \/pr-text was refused/);
+    assert.equal(reviews, 0);
+  });
+
   test("the attempt's work is pushed before its stopped report, which says so and puts the call and the reset first", async () => {
     const h = resolving();
     h.deps.repoHost.openReviewComments = async () => { throw new RateLimitedCall("POST /github-token", 5, reset); };

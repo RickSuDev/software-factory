@@ -840,7 +840,8 @@ A task that touches one of them follows this section and does not restate it.
    The PR review reads its PR's title and body through `GET /internal/cells/:runId/pr-text?pr=<n>` at the start of each round,
    which answers the run's own PR only and turns down any other with a 400,
    and the round's brief holds them word for word in a fenced block marked as the PR's text to review.
-   A round whose read fails after the client's retries fails its attempt before the reviewer runs (PBI 838).
+   A round whose read fails after the client's retries fails its attempt before the reviewer runs,
+   and one whose read is still refused for GitHub's rate limit stops its attempt instead, spending no retry (PBI 838).
    Phase 0 requires CI on the target repo.
    Cell tokens keep the permissions in Global Constraints.
    The cell's own repo calls go through `cellRepoHost`,

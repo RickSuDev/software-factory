@@ -3,6 +3,7 @@
 // block marked as the PR's text to review.
 import { fenced } from "../core/fence.ts";
 import { LeaseLost, type CellApi, type PrText } from "./api-client.ts";
+import { RateLimitedCall } from "./retry.ts";
 
 /** A PR review round whose PR title and body couldn't be read. The attempt fails with it, before the reviewer runs. */
 export class PrTextUnread extends Error {
@@ -11,13 +12,14 @@ export class PrTextUnread extends Error {
 
 /**
  * The run's own PR's title and body, through the cell API, retried as its other calls are. A lost lease still ends the
- * claim as a lost lease. Any other failure is a PrTextUnread naming the read.
+ * claim as a lost lease, and a read GitHub's rate limit still refused on the last try goes through as it is, so the
+ * attempt stops and spends no retry (#1167). Any other failure is a PrTextUnread naming the read.
  */
 export async function readPrText(prText: NonNullable<CellApi["prText"]>, prNumber: number): Promise<PrText> {
   try {
     return await prText(prNumber);
   } catch (e) {
-    if (e instanceof LeaseLost) throw e;
+    if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
     throw new PrTextUnread(`The PR review couldn't read PR #${prNumber}'s title and body through the cell API's PR title and body read (GET /pr-text), so the PR reviewer didn't run this round: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
   }
 }

@@ -21,7 +21,7 @@ import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Polic
 import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
-import { rerunNotShown } from "../store/ci-wait.ts";
+import { rerunNotShown, unfinishedOnHead } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
@@ -834,10 +834,14 @@ export const PENDING_CI_ANSWER_LINE = "poller: answers a pending-CI question its
  * whose CI still runs, whose only unpassed checks were cancelled, or whose CI can't be read gets null. Cancelled CI
  * waits for a re-run or a person, as the cell's own wait does (PBI 423). A question about a re-run of failed checks,
  * whose `pending_ci` holds `rerun`, also gets null while that re-run hasn't finished (#974, #1053).
+ * #725: a question from a wait on a PR's head, whose `pending_ci` says `unread`, also gets null while anything on the
+ * commit is unfinished by the scheduler's rule (unfinishedOnHead): a pending commit status, or a check the base's rules
+ * require that hasn't reported. The cell asked about those, so the owner answers it, or they finish.
  */
-export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string, rerun?: CarriedRerun): Promise<"passed" | "failed" | null> {
+export async function pendingCiOutcome(host: RepoHost, repo: string, sha: string, rerun?: CarriedRerun, head = false): Promise<"passed" | "failed" | null> {
   const status = await host.checksOnSha(repo, sha);
   if (status !== "success" && status !== "failure") return null;
+  if (head && (await unfinishedOnHead(host, repo, sha)).length) return null;
   if (rerun && await rerunUnfinished(host, repo, sha, rerun)) return null;
   if (status === "success") return "passed";
   return (await host.pendingChecksOnSha(repo, sha)).length === 0 ? "failed" : null;
@@ -867,7 +871,7 @@ async function rerunUnfinished(host: RepoHost, repo: string, sha: string, rerun:
  * first wins and nothing is logged twice.
  */
 async function answerPendingCi(pool: pg.Pool, host: RepoHost, sourceId: string): Promise<void> {
-  const waiting = (await pool.query<{ id: string; external_id: string; question_id: string; body: string; pending_ci: { stageId: string; sha: string; rerun?: CarriedRerun } | null; repo: string | null }>(
+  const waiting = (await pool.query<{ id: string; external_id: string; question_id: string; body: string; pending_ci: { stageId: string; sha: string; unread?: true; rerun?: CarriedRerun } | null; repo: string | null }>(
     `select i.id, i.external_id, q.id as question_id, q.body, q.pending_ci,
             coalesce(i.repo, replace(rp.url, 'https://github.com/', '')) as repo
      from item i
@@ -882,7 +886,7 @@ async function answerPendingCi(pool: pg.Pool, host: RepoHost, sourceId: string):
     const sha = w.pending_ci?.sha ?? pendingCiShaOf(w.body);
     if (!sha || !w.repo) return;
     const rerun = w.pending_ci?.rerun && Array.isArray(w.pending_ci.rerun.checks) ? w.pending_ci.rerun : undefined;
-    const outcome = await pendingCiOutcome(host, w.repo, sha, rerun);
+    const outcome = await pendingCiOutcome(host, w.repo, sha, rerun, w.pending_ci?.unread === true);
     if (!outcome) return;
     const answered = await withTx(pool, async (c) => {
       const cur = (await c.query<{ next_stage: string | null }>(

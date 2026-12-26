@@ -124,6 +124,21 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
   });
 
+  test("a hand-back between two reads of the same head doesn't restart the pending-CI limit (#725, #1408)", async () => {
+    const id = await atAddress("Queued", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "h1" });
+    const runId = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    repoHost.ciChecks.set(`${REPO}@h1`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "system", actorId: "poller", itemId: id, kind: "transition", at: ago(70 * 60_000),
+      payload: { event: "changes_requested", from: "InReview", to: "Queued" } }));
+    await run(ago(40 * 60_000));
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "CI on the head holds it within the limit");
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: runId, itemId: id, kind: "transition", at: ago(5 * 60_000),
+      payload: { event: "lease_expired", from: "InProgress", to: "Queued", reason: "context_failed", stageId: "address", call: "GET /context", status: 502, error: null, message: "bad gateway" } }));
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id], "the wait on h1 began 70 minutes ago, so the item is claimed and its cell asks");
+  });
+
   test("a held item's PR isn't read (#596)", async (t) => {
     await atAddress("Queued", { open: true, merged: false }, "held = true");
     const reads = t.mock.method(repoHost, "prState");

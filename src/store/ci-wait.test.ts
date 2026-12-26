@@ -270,4 +270,17 @@ describe("headSince (#725)", dbTest, () => {
     const same: HeadWait = { ...w, itemId: id, since: ago(80) };
     assert.equal((await headSince(db.pool, NOW)(same, "abc1234")).getTime(), ago(80).getTime(), "the waited commit keeps its recorded start");
   });
+
+  it("keeps a head's start across a hand-back between two reads of the same head, and starts a moved head when seen", async () => {
+    const s = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', gen_random_uuid()::text) returning id")).rows[0].id;
+    const id = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '3', 't', 'Queued') returning id", [s])).rows[0].id;
+    const w: HeadWait = { itemId: id, repo: "acme/shop", prNumber: 1, since: ago(90) };
+    assert.equal((await headSince(db.pool, ago(30))(w, "h1")).getTime(), ago(90).getTime());
+    const back: HeadWait = { ...w, since: ago(27), handedBack: true };
+    assert.equal((await headSince(db.pool, ago(27))(back, "h1")).getTime(), ago(90).getTime(), "a hand-back doesn't restart the wait on the same head");
+    const again: HeadWait = { ...w, since: ago(20), handedBack: true };
+    assert.equal((await headSince(db.pool, ago(10))(again, "h2")).getTime(), ago(10).getTime(), "a head that moved starts when it was seen");
+    const fresh: HeadWait = { ...w, since: ago(5) };
+    assert.equal((await headSince(db.pool, NOW)(fresh, "h2")).getTime(), ago(5).getTime(), "a wait queued any other way starts afresh");
+  });
 });

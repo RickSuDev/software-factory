@@ -1,6 +1,7 @@
 // PBI 515: the Queued items the factory passes over while CI on the commit their stage pushed is still running.
 import type pg from "pg";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
+import { CONTEXT_FAILED } from "../core/hand-back.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { ciPendingCapMs } from "../config/repo-config.ts";
 import { NONE_AFTER_MS, PENDING_CI_CAP_MS, type CarriedRerun } from "../core/ci-wait.ts";
@@ -123,16 +124,18 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReade
  * (headSince). A `ci_pending` item names `sha`, the commit its stage pushed and waited on, and `capMs` when its cell
  * recorded one: while the head is still that commit its recorded wait and cap stand, and a head that moved on from it
  * begins a wait of its own when first seen. Its claim reads its own wait, so it is never `overdue` here.
+ * `handedBack` says the transition that queued it was a cell's hand-back of a claim it did no work in (#950, #1408),
+ * so the wait it was in goes on: its head's recorded start stands while the head is unchanged (headSince).
  */
-export type HeadWait = { itemId: string; repo: string; prNumber: number; since: Date; sha?: string; capMs?: number };
+export type HeadWait = { itemId: string; repo: string; prNumber: number; since: Date; sha?: string; capMs?: number; handedBack?: true };
 
 /**
  * #725: every item waiting on CI on its PR's head before address, Queued or answered and neither held nor blocked, as
  * prWaits picks them (a held or blocked item isn't claimed, so its PR isn't read), or with `only`, that item alone.
  */
 export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Promise<HeadWait[]> {
-  const rows = (await c.query<{ id: string; pr_number: number; repo_url: string; since: Date; sha: string | null; cap_minutes: string | null }>(
-    `select i.id, r.pr_number, repo.url as repo_url,
+  const rows = (await c.query<{ id: string; pr_number: number; repo_url: string; since: Date; sha: string | null; cap_minutes: string | null; handed_back: boolean }>(
+    `select i.id, r.pr_number, repo.url as repo_url, coalesce(i.state = 'Queued' and e.payload->>'reason' = $2, false) as handed_back,
        case when i.state = 'Queued' and e.payload->>'event' = 'ci_pending' then coalesce((e.payload->>'since')::timestamptz, e.at)
             when i.state = 'Queued' then coalesce(e.at, r.started_at)
             else coalesce((select max(q.answered_at) from question q where q.item_id = i.id and q.answer is not null), e.at, r.started_at) end as since,
@@ -144,12 +147,12 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
      join repo on repo.id = r.repo_id
      where (i.state = 'Queued' or ${ANSWERED}) and not i.held and cardinality(i.blocked_by) = 0
        and ($1::uuid is null or i.id = $1) and r.next_stage = 'address' and r.pr_number is not null`,
-    [only ?? null],
+    [only ?? null, CONTEXT_FAILED],
   )).rows;
   return rows.map((r) => {
     const cap = r.cap_minutes === null ? NaN : Number(r.cap_minutes);
     return { itemId: r.id, repo: repoName(r.repo_url), prNumber: r.pr_number, since: r.since, ...(r.sha ? { sha: r.sha } : {}),
-      ...(Number.isInteger(cap) && cap > 0 ? { capMs: cap * 60_000 } : {}) };
+      ...(Number.isInteger(cap) && cap > 0 ? { capMs: cap * 60_000 } : {}), ...(r.handed_back ? { handedBack: true as const } : {}) };
   });
 }
 
@@ -159,7 +162,8 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
  * waited on (a `ci_pending` wait whose head has moved on), which began its wait `now`. A head other than the one last
  * read for the same wait began its wait `now`, when it was first seen, so a push while the item waits restarts the
  * repo's cap and the new head gets all of it. Every head read is recorded, finished or not. Two reads at once settle
- * on one row.
+ * on one row. A wait queued by a hand-back (`handedBack`) is the one before it going on: a hand-back changes nothing
+ * the item waits on, so a head it recorded keeps its start, and only a head that moved began its wait `now`.
  */
 export function headSince(c: pg.Pool | pg.PoolClient, now: Date): HeadSince {
   return async (w, sha) => {
@@ -168,11 +172,12 @@ export function headSince(c: pg.Pool | pg.PoolClient, now: Date): HeadSince {
       `with up as (
          insert into head_wait (item_id, queued_at, sha, since) values ($1, $2, $3, $5)
          on conflict (item_id) do update set queued_at = excluded.queued_at, sha = excluded.sha,
-           since = case when head_wait.queued_at <> excluded.queued_at then excluded.since else $4::timestamptz end
+           since = case when head_wait.sha <> excluded.sha then (case when head_wait.queued_at <> excluded.queued_at and not $6 then excluded.since else $4::timestamptz end)
+                        when head_wait.queued_at <> excluded.queued_at and not $6 then excluded.since else head_wait.since end
          where head_wait.queued_at <> excluded.queued_at or head_wait.sha <> excluded.sha
          returning since)
        select since from up union all select since from head_wait where item_id = $1 and not exists (select 1 from up)`,
-      [w.itemId, w.since, sha, now, first],
+      [w.itemId, w.since, sha, now, first, w.handedBack === true],
     );
     return r.rows[0]?.since ?? first;
   };

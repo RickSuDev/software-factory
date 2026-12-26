@@ -2162,7 +2162,7 @@ describe("pollOnce", dbTest, () => {
   describe("answering the pending-CI question once CI on its commit finishes (#964)", () => {
     const BODY = (sha: string, minutes = 60) => `CI on ${sha} stayed pending for ${minutes} minutes, so the cell stopped waiting. This check is still pending: "ci". Look at why the check hasn't reported, then rerun it or answer how the run should go on.`;
     /** A NeedsInput item at open-pr whose open question is `body`, with `pendingCi` as the cell API stores it since #941. */
-    async function waiting(body: string, pendingCi: { stageId: string; sha: string; rerun?: { checks: string[]; old?: { name: string; url?: string }[] } } | null) {
+    async function waiting(body: string, pendingCi: { stageId: string; sha: string; seen?: Record<string, number>; unread?: true; rerun?: { checks: string[]; old?: { name: string; url?: string }[] } } | null) {
       const h = await held("NeedsInput");
       const q = (await db.pool.query<{ id: string }>(
         "insert into question (item_id, kind, body, pending_ci) values ($1, 'needs_input', $2, $3) returning id",
@@ -2212,6 +2212,28 @@ describe("pollOnce", dbTest, () => {
       for (const w of ws) {
         assert.equal((await question(w.question)).answer, null);
         assert.equal(await state(w.id), "NeedsInput");
+      }
+    });
+
+    test("a question from a head wait stays open while a required check hasn't reported or a commit status is pending, though the check runs passed (#725)", async () => {
+      host.branchRules.set(`${REPO}@main`, ["ci", "scenarios"]);
+      for (const sha of ["c0ffee1", "c0ffee2"]) host.checks.set(`${REPO}@${sha}`, "success");
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+      host.ciChecks.set(`${REPO}@c0ffee2`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }, { name: "scenarios", conclusion: "success", url: "https://ci/s" }]);
+      host.statuses.set(`${REPO}@c0ffee2`, [{ context: "deploy/preview", state: "pending" }]);
+      const missing = await waiting(BODY("c0ffee1"), { stageId: "address", sha: "c0ffee1", seen: {}, unread: true });
+      const status = await waiting(BODY("c0ffee2"), { stageId: "address", sha: "c0ffee2", seen: {}, unread: true });
+      await poll();
+      for (const w of [missing, status]) {
+        assert.equal((await question(w.question)).answer, null);
+        assert.equal(await state(w.id), "NeedsInput");
+      }
+      host.ciChecks.set(`${REPO}@c0ffee1`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }, { name: "scenarios", conclusion: "success", url: "https://ci/s" }]);
+      host.statuses.set(`${REPO}@c0ffee2`, [{ context: "deploy/preview", state: "success" }]);
+      await poll();
+      for (const w of [missing, status]) {
+        assert.match((await question(w.question)).answer, /^CI passed on c0ffee/);
+        assert.equal(await state(w.id), "Queued");
       }
     });
 

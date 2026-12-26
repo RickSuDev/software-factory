@@ -9,6 +9,7 @@ import { cellRepoHost } from "../adapters/github/repo-host.ts";
 import { runAgent } from "../agent/run.ts";
 import { loadSop } from "../config/sop.ts";
 import { httpCellApi } from "./api-client.ts";
+import { contextOrHandBack } from "./context-claim.ts";
 import { loadInputs, runCell } from "./engine.ts";
 import { fail, finish, watchClaim, type ClaimWatch } from "./exit.ts";
 import { cloneRun, shellGit } from "./git.ts";
@@ -34,7 +35,8 @@ async function credential(action: string | undefined) {
 /** The cell's claim from start to end, and its outcome, which `finish` prints as the cell's last line. */
 async function main(claim: ClaimWatch): Promise<string> {
   const cell = api();
-  const ctx = await cell.context();
+  // #950: a context request that fails on every try hands the claim back, so the item waits Queued with no death counted.
+  const ctx = await contextOrHandBack(cell);
   const dir = join(await mkdtemp(join(tmpdir(), "cell-")), "repo");
   const helper = `!"${process.execPath}" "${import.meta.filename}" credential`;
   await cloneRun(`https://github.com/${ctx.repo}.git`, ctx.branch, ctx.base, dir, helper);

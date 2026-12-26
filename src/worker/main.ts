@@ -23,6 +23,7 @@ import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
+import { currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
@@ -807,8 +808,10 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
-    split: { sop, agent: runAgent, seen: new Map(), effort },
-    // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451).
+    // #1404: each split and rewrite reads the coding model setting as it runs too, the SOP's while none is set.
+    split: { sop, agent: runAgent, seen: new Map(), effort, codingModel: () => currentCodingModel(pool) },
+    // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451): the coding model setting as it
+    // is then, or the SOP's while none is set (#1404).
     // #1052: its records read each attempt's stored transcript and the commits the item's branch gained between attempts.
     retro: {
       agent: runAgent, model: sop.models.coding,
@@ -824,7 +827,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
     // PBI 960: the live evidence check reads this process's output, its checkout's HEAD, and the API's answers from the
     // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
-    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
+    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env }, sop }) }),
   });
   let worker: Worker;
   try {

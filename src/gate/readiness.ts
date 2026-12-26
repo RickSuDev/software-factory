@@ -9,7 +9,7 @@ import { keepingCriteria, leadOf, mayRewrite, missingPermission, ownerAction, ow
 import { proposedBody } from "./propose.ts";
 import { checkRuleChanges, judgedRuleNames, namesOtherRule, onlyOutsideRules, parseRuleChanges, placeKey, placeName, ruleChangesHash, RULES_HEADING, rulesSection, withoutRulesSection, type JudgedRule, type RuleChangeRead } from "./rule-changes.ts";
 import { APPROVAL_CRITERION } from "../store/rule-changes.ts";
-import { itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
+import { codingModelOf, itemTextHash, proposeSplit, splitComment, splitKey, splitUnanswered, type SplitChild, type SplitDeps, type SplitOutcome } from "./split.ts";
 
 export type GateContext = {
   readinessSha: string;
@@ -300,8 +300,9 @@ async function rewrite(subject: FactoryItem, owner: FactoryItem, failed: Verdict
   const needsNoRules = !!rulesLine && rulesSection(whole) === null && !failed.some((r) => r.index === rulesLine.index);
   const asked = needsNoRules ? withoutCriterion(dor, rulesLine) : dor;
   const effort = await deps.effort();
+  const model = await codingModelOf(deps);
   const r = await recorded(owner, ctx, "split", (spent) => spending(deps.agent, spent)({
-    prompt: rewritePrompt(subject, asked, failed, of), model: deps.sop.models.coding, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
+    prompt: rewritePrompt(subject, asked, failed, of), model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge",
     signal: AbortSignal.timeout(REWRITE_TIMEOUT_MS),
   }));
   if (!r.ok) throw new Error(`the coding model gave no answer for the rewrite of "${subject.title}"`);

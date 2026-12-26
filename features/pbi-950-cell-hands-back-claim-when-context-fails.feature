@@ -55,6 +55,29 @@ Feature: A cell that GitHub fails before its first attempt hands back its claim,
         | self-review |
         | address     |
 
+  Rule: The cell hands back its claim with a message naming the call and the cell API's error, and the owner sees it on the item's Run detail
+
+    @ac-1 @db
+    Scenario: After a rate limit, Run detail shows that the request for the cell's context failed, with GitHub's reset time
+      Given item "A" is claimed at green and its cell "cell-a" is starting
+      And the cell API answers 503 naming GitHub's rate-limit reset time "2026-12-26T14:05:00Z" to every request for cell "cell-a"'s context
+      When cell "cell-a"'s tries at its context run out
+      And the owner reads the answer item "A"'s Run detail is built from
+      Then that answer shows a message for item "A" that names the request for the cell's context
+      And that message names the cell API's answer 503
+      And that message names the reset time "2026-12-26T14:05:00Z"
+
+    @ac-1 @db
+    Scenario: After a 502, Run detail shows that the request for the cell's context failed, with the cell API's error
+      Given item "A" is claimed at green and its cell "cell-a" is starting
+      And the cell API answers 502 with the error "Bad Gateway: GitHub did not answer" to every request for cell "cell-a"'s context
+      When cell "cell-a"'s tries at its context run out
+      And the owner reads the answer item "A"'s Run detail is built from
+      Then that answer shows a message for item "A" that names the request for the cell's context
+      And that message names the cell API's answer 502
+      And that message names the error "Bad Gateway: GitHub did not answer"
+      And that message names no rate-limit reset time
+
   Rule: A claim handed back because the context request failed leaves the count of deaths in a row as it was
 
     @ac-1 @db

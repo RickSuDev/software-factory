@@ -186,7 +186,7 @@ export function ciRunning(world: object, sha: string, check = "ci"): void {
   h.ciChecks.set(key, [...others, { name: check, conclusion: "pending", url: "https://github.com/acme/widgets/actions/runs/7201" }]);
 }
 
-export function ciPassed(world: object, sha: string, check = "ci"): void {
+function ciPassed(world: object, sha: string, check = "ci"): void {
   const h = host(world);
   const key = `${ciRepo(world)}@${sha}`;
   const pending = (h.pendingChecks.get(key) ?? []).filter((x) => x !== check);

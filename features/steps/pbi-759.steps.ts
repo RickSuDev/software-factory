@@ -11,9 +11,9 @@
 // - "The repo R requires the check C" puts C in the fake repo host's `required` for R, which its `requiredChecks(R,
 //   branch)` answers, whatever the branch. The real host reads it from the repo's branch protection or rulesets.
 // - CI on a commit H is the fake repo host's, in "acme/shop": "the check C passed on H" lists C on H as passed, and
-//   "the check C is still running on H" as pending, beside the checks already listed there. `checksOnSha` answers
-//   pending while any listed check is pending, and success once every listed one has passed, as GitHub's does, which
-//   reads only the check runs it has. "The repo host lists no check run for C on H" leaves C out of H's checks.
+//   "the check C is still running on H" as pending, beside the checks already listed there. The first is #783's step.
+//   `checksOnSha` answers pending while any listed check is pending, and success once every listed one has passed, as
+//   GitHub's does, which reads only the check runs it has. "The repo host lists no check run for C on H" leaves C out of H's checks.
 // - An item that "waits on CI" is #728's: Queued in "acme/shop" at open-pr, its last transition a `ci_pending` one for
 //   H, whose `since` is when it began waiting. An item named by number is that issue on the board.
 // - The scheduler's tick is PBI 515's: the real scheduler on the real clock, with a launcher that records each cell it
@@ -23,7 +23,7 @@ import assert from "node:assert/strict";
 import { ctx as p17 } from "./pbi-17.steps.ts";
 import { ctx as p175 } from "./pbi-175.steps.ts";
 import { ctx as p265, itemOf, newItem } from "./pbi-265.steps.ts";
-import { ciPassed, floorApi, host, repo, schedulerTick } from "./pbi-515-db.steps.ts";
+import { floorApi, host, repo, schedulerTick } from "./pbi-515-db.steps.ts";
 import { ago, minutesAgo, waits } from "./pbi-728.steps.ts";
 import { ctx as p89 } from "./pbi-89.steps.ts";
 import { long, testDb } from "./pbi-8.steps.ts";
@@ -95,10 +95,6 @@ Given(re(`item "([^"]+)" is new and Queued, and comes after item "([^"]+)"`), lo
 });
 
 // ---- CI ----
-
-Given(re(`the check "([^"]+)" passed on "([^"]+)"`), function (check: string, sha: string) {
-  ciPassed(this, sha, check);
-});
 
 Given(re(`the repo host lists no check run for "([^"]+)" on "([^"]+)"`), function (check: string, sha: string) {
   const h = host(this);

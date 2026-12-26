@@ -169,9 +169,12 @@ Given(re(`the check "([^"]+)" is still running on that commit`), function (check
   for (const x of thoseCommits(this)) setChecks(this, x.repo, x.sha, [{ name: check, conclusion: "pending" }]);
 });
 
+// #759's scenarios share this step, listing the check as passed beside the checks already on the commit, such as `ci`
+// still running after `lint` passed.
 Given(re(`the check "([^"]+)" passed on "([^"]+)"`), function (check: string, sha: string) {
-  host(this);
-  setChecks(this, SHOP, sha, [{ name: check, conclusion: "success" }]);
+  const h = host(this);
+  const others = (h.ciChecks.get(`${SHOP}@${sha}`) ?? []).filter((x) => x.name !== check).map((x) => ({ name: x.name, conclusion: x.conclusion }));
+  setChecks(this, SHOP, sha, [...others, { name: check, conclusion: "success" }]);
 });
 
 When(re(`"([^"]+)" starts opening the Floor`), long, async function (login: string) {

@@ -108,14 +108,16 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader
 
 /**
  * What CI on one commit says for the items waiting on it: still running, no checks yet, failed with every check
- * finished (and the checks as read, for a wait on a re-run), or neither (or unread).
+ * finished (and the checks as read, for a wait on a re-run), passed or cancelled (#759: before its required checks are
+ * looked at), or neither (or unread).
  */
-type CiOnCommit = "running" | "none" | "free" | { failed: CiCheck[] };
+type CiOnCommit = "running" | "none" | "free" | "passed" | { failed: CiCheck[] };
 
 /**
  * PBI 728: the items of `waits` that CI holds back. Every commit is read at once, once per repo and commit however many
  * items wait on it, so a slow host costs about one answer, not one per item. A read that fails frees only the items on
- * its commit. #759: each repo's required checks are read at most once, and only for a commit whose CI otherwise passed.
+ * its commit. #759: each repo's required checks are read at most once, and only once a commit's CI otherwise passed, so
+ * a commit missing one counts as having no checks yet.
  */
 export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): Promise<Set<string>> {
   const required = new Map<string, Promise<string[]>>();
@@ -128,9 +130,10 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
     const key = `${w.repo}@${w.sha}`;
     byCommit.set(key, [...(byCommit.get(key) ?? []), w]);
   }
-  const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId), requiredOf) })));
+  const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId)) })));
+  const judged = await Promise.all(answers.map(async (a) => (a.ci === "passed" && (await requiredAbsent(repoHost, a.ws, await requiredOf(a.ws[0]!.repo))) ? { ...a, ci: "none" as const } : a)));
   const out = new Set<string>();
-  for (const { ws, ci } of answers) {
+  for (const { ws, ci } of judged) {
     for (const w of ws) {
       if (ci === "running" || (ci === "none" && now.getTime() - w.since.getTime() < NONE_AFTER_MS)) out.add(w.itemId);
       else if (typeof ci === "object" && w.rerunOld && rerunNotShown(w.rerunOld, ci.failed)) out.add(w.itemId);
@@ -150,13 +153,13 @@ async function requiredChecks(repoHost: CiReader, repo: string): Promise<string[
   }
 }
 
-async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string[], requiredOf: (repo: string) => Promise<string[]>): Promise<CiOnCommit> {
+async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string[]): Promise<CiOnCommit> {
   const who = `item${items.length > 1 ? "s" : ""} ${items.join(", ")}`;
   try {
     const status = await repoHost.checksOnSha(repo, sha);
     if (status === "pending") return "running";
     if (status === "none") return "none";
-    if (status !== "failure") return (await requiredAbsent(repoHost, repo, sha, await requiredOf(repo), who)) ? "none" : "free";
+    if (status !== "failure") return "passed";
   } catch (e) {
     // #826: GitHub's rate limit refused the read, so CI is taken as still running: the items are passed over, not claimed.
     if (rateLimited(e)) return "running";
@@ -173,9 +176,11 @@ async function ciOn(repoHost: CiReader, repo: string, sha: string, items: string
   }
 }
 
-/** #759: whether a check of `required` has no check run on the commit yet. A read that fails finds none absent. */
-async function requiredAbsent(repoHost: CiReader, repo: string, sha: string, required: string[], who: string): Promise<boolean> {
+/** #759: whether a check of `required` has no check run yet on the commit `ws` wait on. A read that fails finds none absent. */
+async function requiredAbsent(repoHost: CiReader, ws: CiWait[], required: string[]): Promise<boolean> {
   if (required.length === 0) return false;
+  const { repo, sha } = ws[0]!;
+  const who = `item${ws.length > 1 ? "s" : ""} ${ws.map((w) => w.itemId).join(", ")}`;
   try {
     const names = new Set((await repoHost.ciChecksOnSha(repo, sha) ?? []).map((c) => c.name));
     return required.some((r) => !names.has(r));

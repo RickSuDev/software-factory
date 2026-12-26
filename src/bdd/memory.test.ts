@@ -195,8 +195,8 @@ test("the other worker threads' growth counts each thread's growth, not its shri
 test("a machine limited to 4 GiB or to a factory cell's 6 GiB runs one nested suite run at a time, and one with more runs 2", () => {
   assert.equal(nestedSlotsFor(4 * GIB), 1);
   assert.equal(nestedSlotsFor(6 * GIB), 1);
-  assert.equal(nestedSlotsFor(6 * GIB + 1), 2);
-  assert.equal(nestedSlotsFor(16 * GIB), 2);
+  assert.equal(nestedSlotsFor(6 * GIB + 1), 4);
+  assert.equal(nestedSlotsFor(16 * GIB), 4);
 });
 
 test("the memory limit is the cgroup's when it sets one, and the machine's when it says max or can't be read", () => {

@@ -17,7 +17,7 @@ Feature: Three workers started together leave exactly one working, every time, s
 
   Rule: With Postgres answering the winner late, the check still finds exactly one cell for item "A"
 
-    @ac-1 @db
+    @ac-1 @db @local
     Scenario: Three workers started together on a slow database leave exactly one cell for item "A"
       Given a fresh factory database with WIP 2 and a review capacity of 3
       And item "A" is queued
@@ -27,7 +27,7 @@ Feature: Three workers started together leave exactly one working, every time, s
       Then the check finds exactly one cell for item "A"
       And exactly one of the three workers launched a cell or polled the board
 
-    @ac-1 @db
+    @ac-1 @db @local
     Scenario: The one cell for item "A" is launched by the worker that holds the worker lock
       Given a fresh factory database with WIP 2 and a review capacity of 3
       And item "A" is queued

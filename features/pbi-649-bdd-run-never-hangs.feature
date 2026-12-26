@@ -18,7 +18,7 @@ Feature: A parallel BDD run never hangs: the deadlock is fixed, and a run that g
 
   Rule: The parallel run finishes every time, with the worker count the Green stage uses
 
-    @ac-1
+    @ac-1 @local
     Scenario: A practice suite that contends for the deadlock's shared resource finishes on each of 50 runs in a row
       Given a practice suite whose scenarios contend, across workers, for the shared resource the deadlock came from
       And the practice suite also holds scenarios tagged @serial

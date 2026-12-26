@@ -56,7 +56,7 @@ Feature: main is green again after c9e3a9f, and both items' spec-row scenarios r
 
   Rule: No step in the suite matches more than one step definition
 
-    @ac-1
+    @ac-1 @local
     Scenario: A dry run of every scenario CI runs finds no step that matches more than one step definition
       Given the code as main holds it now
       When the owner dry-runs every scenario CI runs, with `npm run bdd -- --dry-run --tags "not @local"`

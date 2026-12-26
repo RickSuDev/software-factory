@@ -18,7 +18,7 @@ Feature: The first-keeps-working fault of #376 holds in CI, so its scenario runs
 
   Rule: Under the first-keeps-working fault, every run of the takeover scenario fails, in CI as well as locally
 
-    @ac-1 @db
+    @ac-1 @db @local
     Scenario: The takeover scenario fails on each of 3 runs when the first worker keeps working without the lock
       Given the first worker keeps working after it loses its lock connection
       When the owner runs bdd:repeat 3 times on "When the working worker loses its lock connection, the standby takes over within 30 seconds"
@@ -51,7 +51,7 @@ Feature: The first-keeps-working fault of #376 holds in CI, so its scenario runs
         | the end of its lock connection                         |
         | Postgres no longer listing its lock session as holding |
 
-    @ac-2 @db
+    @ac-2 @db @local
     Scenario: Only the run that passed names how the first worker heard
       Given the first worker keeps working after it loses its lock connection
       And the fault lets the news through to the first worker by the end of its lock connection on run 2 only

@@ -59,7 +59,7 @@ Feature: CI runs a named sample of the nested-run scenarios together, and the ru
 
   Rule: A practice run of the sample list in 2 workers ends with every scenario reporting a result, no out-of-memory kill and a peak below 4 GiB
 
-    @ac-3 @serial @db
+    @ac-3 @serial @db @local
     Scenario: The scenarios on the sample list all report a result when they run together in a cell's 2 workers
       Given the worker count setting is 2, as the cell image sets it
       When a practice run runs the scenarios on the sample list

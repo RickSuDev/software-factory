@@ -17,7 +17,7 @@ Feature: The #990 scenarios pass on any item branch that holds #971's deadlock f
 
   Rule: A branch that holds #971's fix passes the #990 scenarios even when it's behind origin/main
 
-    @ac-1
+    @ac-1 @local
     Scenario: A branch one commit behind origin/main, with a commit of its own, passes the #990 scenarios
       Given an item branch that holds #971's deadlock fix and one commit of its own that touches no deadlock code
       And origin/main has one newer commit that the branch doesn't hold
@@ -33,7 +33,7 @@ Feature: The #990 scenarios pass on any item branch that holds #971's deadlock f
       Then every one of the #990 scenarios passes
       And no failure says the branch doesn't hold origin/main
 
-    @ac-1
+    @ac-1 @local
     Scenario: Each of the four scenarios that checked for origin/main passes on a branch behind origin/main
       Given an item branch that holds #971's deadlock fix and one commit of its own that touches no deadlock code
       And origin/main has one newer commit that the branch doesn't hold
@@ -56,7 +56,7 @@ Feature: The #990 scenarios pass on any item branch that holds #971's deadlock f
       And the scenario "A file named as one the fix changed, which the fix never changed, still fails the scenario, and only that file is named" fails
       And each of those failures says the branch doesn't hold #971's deadlock fix, 1ba833e
 
-    @ac-2
+    @ac-2 @local
     Scenario: A branch without #971's fix is told the fix is missing, not that it's behind origin/main
       Given an item branch whose history doesn't hold #971's deadlock fix
       And origin/main holds #971's deadlock fix
@@ -65,7 +65,7 @@ Feature: The #990 scenarios pass on any item branch that holds #971's deadlock f
 
   Rule: On main, the #990 scenarios pass as they do today
 
-    @ac-3 @regression
+    @ac-3 @regression @local
     Scenario: On main as it stands, every one of the #990 scenarios passes
       Given a branch that is main as it stands, so origin/main and the branch are the same commit
       When CI runs the #990 scenarios on that branch

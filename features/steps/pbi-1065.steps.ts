@@ -117,6 +117,14 @@ export const pbi1065 = {
     const n = [...c.roles.values()].filter((r) => r.kind === "fix").length + 1;
     c.roles.set(label, { kind: "fix", n });
   },
+  /** #1137: the fake issue host, which the poller and the webhook handler file flaky-test issues through. */
+  tracker: (world: object) => tracker(world),
+  /** #1137: "that flaky issue", the one issue the factory filed. */
+  that: (world: object) => that(world),
+  /** #1137: closes every flaky issue the factory filed. */
+  closeFiled(world: object) {
+    for (const i of mine(world).issues) if (i.byFactory && i.labels.includes(FLAKY_LABEL)) i.open = false;
+  },
   /** "That comment names the commit <label>", which PBI 960's step hands over. */
   thatCommentNamesCommit(world: object, label: string) {
     thatComment(world, "names the commit", label);

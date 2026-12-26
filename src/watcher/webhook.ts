@@ -2,6 +2,7 @@
 // acted on once, so a redelivery never produces a second event (spec §10).
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { botKey, loginKey, type ChangeCause, type FactoryWebhookEvent, type RepoHost } from "../adapters/types.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
@@ -29,6 +30,8 @@ export type WebhookDeps = {
    * the head of an InReview item's PR sends the item back to address. Unset, such a delivery only records its event.
    */
   repoHost?: RepoHost;
+  /** #1137: where a worker re-run that passed files its flaky test, as the poller's `flakyTracker`. Unset, nothing is filed. */
+  flakyTracker?: FlakyTracker;
 };
 
 /**

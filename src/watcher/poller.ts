@@ -2,6 +2,7 @@
 import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { createHash } from "node:crypto";
 import type pg from "pg";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
 import { mergeCheckName, parseRepoConfig } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
@@ -73,6 +74,12 @@ export type PollDeps = {
    * installation's background reads back, the poll sends GitHub nothing and changes no item. Unset, nothing holds it.
    */
   rateLimits?: RateLimitScope;
+  /**
+   * #1137: the issue host a CI re-run the worker asked for, on the head of an InReview item's PR or on a merge check,
+   * files the test its first run failed through, as a flaky-test issue in the item's repo (src/control/flaky-filing.ts).
+   * Unset, nothing is filed.
+   */
+  flakyTracker?: FlakyTracker;
 };
 
 /** Reads a file of the factory's own repo at `ref`, or null when the file isn't there (PBI 395). */

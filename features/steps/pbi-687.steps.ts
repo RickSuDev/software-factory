@@ -52,12 +52,21 @@ Given("item {string} is titled {string}", long, async function (ext: string, tit
 
 // ---- the readiness judge ----
 
+/** Only spec §6 has a stage table, so a stage the judge finds is a named stage under §6. */
+const assertStage = (name: string, section: string) => {
+  assert.equal(section, "§6", `only spec section §6 has a stage table, not "${section}"`);
+  assert.ok(name.trim().length > 0, "the stage has no name");
+};
+
 Given("the readiness judge passes every line and finds the item changes what the {string} stage in spec section {string} does", function (name: string, section: string) {
+  assertStage(name, section);
   judge(this, [stage(name, section)]);
 });
 
 Given("the readiness judge passes every line and finds the item changes spec section {string} and what the {string} stage in spec section {string} does",
   function (a: string, name: string, section: string) {
+    assert.match(a, /^§\d+$/, `"${a}" isn't a spec section such as "§7"`);
+    assertStage(name, section);
     judge(this, [a, stage(name, section)]);
   });
 

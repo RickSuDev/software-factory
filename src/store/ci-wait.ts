@@ -97,7 +97,7 @@ export function rerunNotShown(old: NonNullable<CarriedRerun["old"]>, now: CiChec
  * does `caps` read the repo's config.yml on main for its `ci_pending_minutes`. The scheduler and Floor pass their repo
  * host. Without it such a wait gets PENDING_CI_CAP_MS and the host is asked only about CI.
  * #725: so are the items of headWaits, sent to address while anything on their PR's head is unfinished, as ciOnHead
- * reads it, within the repo's cap from when they were queued.
+ * reads it, within the repo's cap from when they began waiting on that head (headSince).
  */
 export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReader & Partial<HeadReader>) | undefined, now: Date, caps?: ConfigReader): Promise<Set<string>> {
   if (!repoHost) return new Set();
@@ -107,7 +107,7 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReade
   const capped = uncapped.length ? await capsOf(uncapped, caps ?? {}) : new Map<string, number>();
   const [held, onHead] = await Promise.all([
     waits.length ? heldOnCi(withinCap(waits, capped, now), repoHost, now) : Promise.resolve(new Set<string>()),
-    heads.length ? heldOnHead(heads, repoHost as HeadReader, now, capped) : Promise.resolve({ held: new Set<string>() }),
+    heads.length ? heldOnHead(heads, repoHost as HeadReader, now, capped, headSince(c, now)) : Promise.resolve({ held: new Set<string>() }),
   ]);
   return new Set([...held, ...onHead.held]);
 }
@@ -115,8 +115,9 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReade
 /**
  * #725: a Queued item sent to address another way than its own stage's wait on CI: by requested changes, an address
  * attempt that ended without finishing, or anything else that left its open run at address with its PR open. It waits
- * on CI on the PR's head from `since`, its last transition, the one that queued it, and the repo's pending-CI cap counts
- * from then. An item whose last transition is `ci_pending` is ciWaits', and waits on the commit its stage pushed.
+ * on CI on the PR's head from `since`, its last transition, the one that queued it. The repo's pending-CI cap counts
+ * from then for the head the item was first seen waiting on, and from when a new head was seen for each one after it
+ * (headSince). An item whose last transition is `ci_pending` is ciWaits', and waits on the commit its stage pushed.
  */
 export type HeadWait = { itemId: string; repo: string; prNumber: number; since: Date };
 
@@ -138,6 +139,31 @@ export async function headWaits(c: pg.Pool | pg.PoolClient, only?: string): Prom
   return rows.map((r) => ({ itemId: r.id, repo: repoName(r.repo_url), prNumber: r.pr_number, since: r.since }));
 }
 
+/**
+ * #725: when the wait `w` began on `sha`, its PR's head now, as head_wait remembers it. The first head read for a wait
+ * is taken as the one it was queued on, so its wait counts from `w.since`. A head other than the one last read for the
+ * same wait began its wait `now`, when it was first seen, so a push while the item waits restarts the repo's cap and
+ * the new head gets all of it. Two reads at once settle on one row.
+ */
+export function headSince(c: pg.Pool | pg.PoolClient, now: Date): HeadSince {
+  return async (w, sha) => {
+    const r = await c.query<{ since: Date }>(
+      `with up as (
+         insert into head_wait (item_id, queued_at, sha, since) values ($1, $2, $3, $2)
+         on conflict (item_id) do update set queued_at = excluded.queued_at, sha = excluded.sha,
+           since = case when head_wait.queued_at <> excluded.queued_at then excluded.queued_at else $4::timestamptz end
+         where head_wait.queued_at <> excluded.queued_at or head_wait.sha <> excluded.sha
+         returning since)
+       select since from up union all select since from head_wait where item_id = $1 and not exists (select 1 from up)`,
+      [w.itemId, w.since, sha, now],
+    );
+    return r.rows[0]?.since ?? w.since;
+  };
+}
+
+/** #725: when the wait `w` began on its PR's head `sha`, from which the repo's cap counts. */
+export type HeadSince = (w: HeadWait, sha: string) => Promise<Date>;
+
 type HeadReader = Pick<RepoHost, "prState"> & Partial<Pick<RepoHost, "reportedChecksOnSha" | "requiredChecks">>;
 
 /**
@@ -156,12 +182,13 @@ export async function ciOnHead(host: Omit<HeadReader, "prState">, repo: string, 
 
 /**
  * #725: the head waits CI on their PR's head holds, within the repo's cap in `caps` (PENDING_CI_CAP_MS for a repo it
- * lacks), and those past the cap with CI still unfinished, `overdue`, each with the head and when the wait began. An
+ * lacks), and those past the cap with CI still unfinished, `overdue`, each with the head and when the wait on that head
+ * began, as `since` tells (headSince in the scheduler; the wait's own `since` without it). An
  * overdue item is claimed, and its claim asks the owner about the pending CI. Each repo's rules on BASE are read once,
  * and each PR and head once, all at once. A head, CI or rules that can't be read hold nothing, and the claim reads CI
  * itself.
  */
-export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date, caps: Map<string, number>):
+export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date, caps: Map<string, number>, since: HeadSince = async (w) => w.since):
   Promise<{ held: Set<string>; overdue: Map<string, { sha: string; since: Date }> }> {
   const rules = new Map<string, Promise<string[]>>();
   const required = (repo: string) => {
@@ -182,13 +209,21 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
     }
     return reads.get(key)!;
   };
-  const answers = await Promise.all(waits.map(async (w) => ({ w, head: await read(w) })));
+  const answers = await Promise.all(waits.map(async (w) => {
+    const head = await read(w);
+    if (head?.ci !== "unfinished") return { w, head: null };
+    const from = await since(w, head.sha).catch((e: unknown) => {
+      console.error(`reading when item ${w.itemId} began waiting on ${head.sha} failed, so its wait counts from when it was queued:`, e);
+      return w.since;
+    });
+    return { w, head: { sha: head.sha, since: from } };
+  }));
   const held = new Set<string>();
   const overdue = new Map<string, { sha: string; since: Date }>();
   for (const { w, head } of answers) {
-    if (head?.ci !== "unfinished") continue;
-    if (now.getTime() - w.since.getTime() < (caps.get(w.repo) ?? PENDING_CI_CAP_MS)) held.add(w.itemId);
-    else overdue.set(w.itemId, { sha: head.sha, since: w.since });
+    if (!head) continue;
+    if (now.getTime() - head.since.getTime() < (caps.get(w.repo) ?? PENDING_CI_CAP_MS)) held.add(w.itemId);
+    else overdue.set(w.itemId, head);
   }
   return { held, overdue };
 }
@@ -201,7 +236,7 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
 export async function overdueHeadWait(c: pg.PoolClient, host: HeadReader & ConfigReader, itemId: string, now: Date): Promise<{ sha: string; since: Date } | null> {
   const waits = await headWaits(c, itemId);
   if (waits.length === 0) return null;
-  return (await heldOnHead(waits, host, now, await capsOf(waits.map((w) => w.repo), host))).overdue.get(itemId) ?? null;
+  return (await heldOnHead(waits, host, now, await capsOf(waits.map((w) => w.repo), host), headSince(c, now))).overdue.get(itemId) ?? null;
 }
 
 /**

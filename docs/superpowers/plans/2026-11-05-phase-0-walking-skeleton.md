@@ -6634,7 +6634,8 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while `ciOnHead` finds anything unfinished on the PR's head, as `prState` reads it:
     a check run or status `reportedChecksOnSha` names as pending, or a check `requiredChecks(repo, "main")` names that it doesn't list.
     `reportedChecksOnSha` reads names and states only, never a job's log, so a held item costs the same few requests each tick whether its checks failed or not.
-    `heldOnHead` reads each repo's rules once, and each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its last transition.
+    `heldOnHead` reads each repo's rules once, and each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its wait on the current head began.
+    `headSince` keeps that in `head_wait`, one row per item: the head last read and when its wait began, the item's last transition for the first head read in a wait, and the read's time for each head after it, so a push while the item waits restarts the limit.
     Past them, the item is claimable, and `claimNext`'s `claimDetail` hook records `headWait: { sha, since }` on the claim's `claimed` transition through `overdueHeadWait`.
     `GET context` hands that to the cell as its `ciWait` at address, with an empty `seen`, when no other wait applies,
     so the cell asks the pending-CI question at once, and once CI has finished the addresser answers every trusted thread.

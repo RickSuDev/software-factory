@@ -1469,7 +1469,7 @@ stateDiagram-v2
     A Queued item sent to address any other way, by requested changes, by an address attempt that ended without finishing, or after a new push to its PR, is passed over too
     while anything on its PR's head commit is unfinished: a check run queued or in progress, a commit status pending, or a check the rules of <code>main</code> require that hasn't reported yet (#725).
     Only the head commit counts, and a head on which nothing has reported and nothing is required holds nothing.
-    The wait keeps the repo's <code>ci_pending_minutes</code>, counted from the transition that queued the item.
+    The wait keeps the repo's <code>ci_pending_minutes</code>, counted from when the item began waiting on the head it waits on now: the transition that queued it for the first head the scheduler reads, and the moment the scheduler first sees a new head pushed while the item waits.
     Once they have passed with CI on the head still unfinished, the item is claimed, and the claim records the head and when the wait began,
     so the cell takes it up as its CI wait and asks the owner the pending-CI question, as a claim past its own stage's wait does.
     A repo host that can't be read for the head or its checks doesn't hold the item.

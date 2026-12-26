@@ -1,9 +1,10 @@
 // PBI 728: the reads of CI for the items waiting on it run at once, one per commit.
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { after, before, describe, it } from "node:test";
 import type { CiCheck, CommitStatus } from "../adapters/types.ts";
 import { RateLimited } from "../adapters/github/rate-limit.ts";
-import { capsOf, ciOnHead, heldOnCi, heldOnHead, withinCap, type CiWait, type HeadWait } from "./ci-wait.ts";
+import { capsOf, ciOnHead, headSince, heldOnCi, heldOnHead, withinCap, type CiWait, type HeadWait } from "./ci-wait.ts";
+import { dbTest, startTestDb } from "./test-db.ts";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 const ago = (min: number) => new Date(NOW.getTime() - min * 60_000);
@@ -196,6 +197,16 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     assert.deepEqual([...out.overdue], [["late", { sha: "h1", since: ago(61) }]]);
   });
 
+  it("counts the cap from when the wait on the PR's current head began, as `since` answers, not from when it was queued", async () => {
+    const host = headHost({ [`${R}#1`]: { head: "h2" }, [`${R}@h2`]: { runs: [check("ci", true)] } });
+    const pushed = ago(1);
+    const out = await heldOnHead([hw("moved", ago(61))], host, NOW, new Map([[R, 60 * 60_000]]), async (_w, sha) => (sha === "h2" ? pushed : ago(61)));
+    assert.deepEqual([...out.held], ["moved"], "a head pushed a minute ago gets the whole cap");
+    assert.deepEqual([...out.overdue], []);
+    const late = await heldOnHead([hw("moved", ago(61))], host, ago(-60), new Map([[R, 60 * 60_000]]), async () => pushed);
+    assert.deepEqual([...late.overdue], [["moved", { sha: "h2", since: pushed }]], "past the cap on the new head, it is overdue from that head's start");
+  });
+
   it("reads a repo's rules once and each PR and head once, however many items wait on them", async () => {
     const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { runs: [check("ci", true)] }, [`${R}#2`]: { head: "h2" }, [`${R}@h2`]: { runs: [check("ci")] } });
     await heldOnHead([hw("a", ago(5)), hw("b", ago(5)), hw("c", ago(5), 2)], host, NOW, new Map());
@@ -207,5 +218,23 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     const out = await heldOnHead([hw("1", ago(5)), hw("2", ago(5), 2)], host, NOW, new Map());
     assert.deepEqual([...out.held], []);
     assert.deepEqual([...out.overdue], []);
+  });
+});
+
+describe("headSince (#725)", dbTest, () => {
+  let db: Awaited<ReturnType<typeof startTestDb>>;
+  before(async () => { db = await startTestDb(); });
+  after(async () => { await db.stop(); });
+
+  it("counts a wait from when it was queued on its first head, restarts it when the head moves, and starts afresh for a new wait", async () => {
+    const s = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', gen_random_uuid()::text) returning id")).rows[0].id;
+    const id = (await db.pool.query<{ id: string }>("insert into item (source_id, external_id, title, state) values ($1, '1', 't', 'Queued') returning id", [s])).rows[0].id;
+    const w: HeadWait = { itemId: id, repo: "acme/shop", prNumber: 1, since: ago(90) };
+    assert.equal((await headSince(db.pool, ago(30))(w, "h1")).getTime(), ago(90).getTime(), "the first head counts from the queueing");
+    assert.equal((await headSince(db.pool, ago(20))(w, "h1")).getTime(), ago(90).getTime(), "the same head keeps its start");
+    assert.equal((await headSince(db.pool, ago(10))(w, "h2")).getTime(), ago(10).getTime(), "a new head starts when it was seen");
+    assert.equal((await headSince(db.pool, NOW)(w, "h2")).getTime(), ago(10).getTime(), "and keeps that start");
+    const next: HeadWait = { ...w, since: ago(5) };
+    assert.equal((await headSince(db.pool, NOW)(next, "h2")).getTime(), ago(5).getTime(), "a later wait on the same head starts afresh");
   });
 });

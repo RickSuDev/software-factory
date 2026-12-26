@@ -4332,7 +4332,9 @@ Feature: Export invoices to CSV
 
     A commit still failing after the 2 hand-backs fails the attempt with the line as its reason, and no request reaches the owner.
 
-    The request stays held for the stage's next attempt, which goes on from the same commits.
+    At address the request stays held for the stage's next attempt in the same claim, which goes on from the same commits.
+
+    At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
 
     A feature change's push that fails ends the claim at once through attempt_failed and counts towards the push-failure cap (PBI 634),
 

@@ -2128,10 +2128,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (!heldAsk.size) return;
     const held = [...heldAsk.values()];
     heldAsk = new Map();
+    // The request stands even when a later commit put the locked file back itself, so nothing is left to restore.
     const restored = await restoreLock(dir, ctx.lockSha!, ctx.lockedFiles);
-    if (!restored.length) return;
-    await git.commitAll(`${stageId}(${tag}): restore the locked feature files`);
-    restoredNote(restored, held.filter((f) => restored.includes(f.path)));
+    if (restored.length) await git.commitAll(`${stageId}(${tag}): restore the locked feature files`);
+    restoredNote(restored.length ? restored : held.map((f) => f.path), held);
   };
   const restoredNote = (restored: string[], asked: FeatureChangeFile[]): string[] => {
     const note = asked.length
@@ -2417,6 +2417,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         }
         if (shared.length === failures.length) throw new BaseFails(ctx.base, shared[0]!.sha, shared.map(({ criterion, tests }) => ({ criterion, tests })), true);
       }
+      if (heldAsk.size) console.error(`cell: ${tag} at ${current?.stageId}: holding a feature-change push, since ${head.slice(0, 7)} fails a Definition of Done line that names no CI check (#962)`);
       note(`The factory didn't push ${head.slice(0, 7)}: it fails ${failed.length === 1 ? "a Definition of Done line" : "Definition of Done lines"} that name${failed.length === 1 ? "s" : ""} no CI check.`);
       if (n >= PRE_PUSH_RETURNS) return failed;
       const stop = await again(failed);
@@ -3761,8 +3762,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await checkSummary();
         // #1074: a fix failing a Definition of Done line that names no CI check isn't pushed or reviewed.
         const held = await holdFailingPush(async (failed) => { await fix(failedLinesNote(failed)); await checkSummary(); return []; });
-        // #962: a request to change a locked feature file is acted on only once the commit passes the lines.
-        if (held.length) return failOn(held);
+        // #962: a request to change a locked feature file is acted on only once the commit passes the lines. One that never
+        // passes goes back to Green, so the locked files are restored first, or Green's attempt fails on the addresser's edit.
+        if (held.length) {
+          heldAsk = new Map();
+          const restored = await restoreLock(dir, ctx.lockSha!, ctx.lockedFiles);
+          if (restored.length) await git.commitAll(`pr-review(${tag}): restore the locked feature files`);
+          return failOn(held);
+        }
         await settleHeld("pr-review");
         // #1202: the summary goes on the PR before the next round, so the PR reviewer reads it there. A write GitHub
         // refuses is noted, and the thread stays with the PR reviewer.
@@ -4431,6 +4438,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #962: a feature change's push that fails ends the attempt as any failed push does, so its failed report ends the
       // claim at once and counts towards the push-failure cap.
       if (current && !lost && (again instanceof StoppedWaiting || again instanceof RateLimitedCall || again instanceof PushFailed)) {
+        if (again instanceof PushFailed) console.error(`cell: ${tag} at ${(current as { stageId: Recorded }).stageId}: the push at the stage's exit, as a feature change's, failed, so the claim ends at once through attempt_failed (#962)`);
         try {
           return await finish(again);
         } catch (last) {

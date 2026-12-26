@@ -5826,6 +5826,54 @@ describe("the PR review's hand-back of a failed line (#1074)", () => {
   });
 });
 
+describe("a held feature-change request (#962)", () => {
+  test("the held line fixed in a commit that also puts the locked file back still asks for the change", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      n++;
+      if (n === 1) {
+        appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+        commitWork(a.cwd, "bad.txt", "bad\n");
+        return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held\n${ADDRESS_DONE}` };
+      }
+      git(a.cwd, "rm", "-q", "bad.txt");
+      git(a.cwd, "checkout", h.lockSha!, "--", FEATURE);
+      git(a.cwd, "commit", "-q", "-m", "fix the line, put the locked file back");
+      return { text: `Done.\n${ADDRESS_DONE}` };
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+    const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    assert.equal(await h.run(), "waiting");
+    assert.equal(n, 2);
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "feature_change_requested");
+    assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
+  });
+
+  test("a PR review whose commit never passes restores the locked files before Green, so Green's attempt doesn't fail on them", async () => {
+    let reviews = 0, fixes = 0;
+    const h = harness({ nextStage: "open-pr", script: (a, stage) => {
+      if (a.agent === "factory-pr-reviewer" && ++reviews === 1) return { text: '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1' };
+      if (a.agent === "factory-pr-addresser" && ++fixes === 1) {
+        appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+        commitWork(a.cwd, "bad.txt", "bad\n");
+        return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held\n${ADDRESS_DONE}` };
+      }
+      if (stage === "green" && !a.agent && existsSync(join(a.cwd, "bad.txt"))) {
+        git(a.cwd, "rm", "-q", "bad.txt");
+        git(a.cwd, "commit", "-q", "-m", "drop bad.txt");
+      }
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+    await h.run().catch(() => {});
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.status !== "started").map((c) => `${c.body.stageId} ${c.body.status}`);
+    assert.ok(ends.includes("pr-review failed"), ends.join(", "));
+    assert.equal(ends.find((e) => e.startsWith("green")), "green passed", ends.join(", "));
+    assert.ok(h.transitions().every((t) => t.event !== "feature_change_requested"));
+  });
+});
+
 describe("a test run a stage's agent starts in the background (PBI 437)", () => {
   test("a run that sent its output to a file and appended its own exit line is pointed at that file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "r437-"));

@@ -145,16 +145,12 @@ export async function heldOnCi(waits: CiWait[], repoHost: CiReader, now: Date): 
     const key = `${w.repo}@${w.sha}`;
     byCommit.set(key, [...(byCommit.get(key) ?? []), w]);
   }
-  // #1040: the branches of the items on a cancelled run are read with the commits, all at once too.
-  const answers = await Promise.all([...byCommit.values()].map(async (ws) => {
-    const ci = await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId));
-    const still = ci === "cancelled"
-      ? new Set((await Promise.all(ws.filter((w) => withinCancelledHour(w, now)).map(async (w) => await branchStill(repoHost, w) ? [w.itemId] : []))).flat())
-      : new Set<string>();
-    return { ws, ci, still };
-  }));
+  const answers = await Promise.all([...byCommit.values()].map(async (ws) => ({ ws, ci: await ciOn(repoHost, ws[0]!.repo, ws[0]!.sha, ws.map((w) => w.itemId)) })));
+  // #1040: then the branches of the items on a cancelled run within its hour, all at once too.
+  const onCancelled = answers.flatMap(({ ws, ci }) => ci === "cancelled" ? ws.filter((w) => withinCancelledHour(w, now)) : []);
+  const still = new Set((await Promise.all(onCancelled.map(async (w) => await branchStill(repoHost, w) ? [w.itemId] : []))).flat());
   const out = new Set<string>();
-  for (const { ws, ci, still } of answers) {
+  for (const { ws, ci } of answers) {
     for (const w of ws) {
       if (ci === "cancelled") {
         if (still.has(w.itemId)) out.add(w.itemId);

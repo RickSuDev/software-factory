@@ -80,9 +80,14 @@ type Kind =
   | "nested-holds-256"
   | "nested-keeps-512"
   | "holds-256"
-  | "holds-256-together";
+  | "holds-256-together"
+  // #1317's: a scenario that holds 256 MiB in its worker, one that waits until it does, and the 512 MiB scenario
+  // that starts after both and waits to hear the holder's worker's new size (features/steps/pbi-1317.steps.ts).
+  | "pbi1317-holder"
+  | "pbi1317-filler"
+  | "pbi1317-keeps-512";
 
-type Practice = { name: string; kind: Kind };
+export type Practice = { name: string; kind: Kind };
 
 type Run = {
   dir: string;
@@ -105,11 +110,13 @@ type Ctx = {
   selected?: string[];
   run?: Run;
   harness?: { text: string; budget: unknown; threshold: unknown };
+  /** The practice scenario the Thens on "the scenario" and "its message" read, when the run ran more than one. */
+  target?: string;
   children: ChildProcess[];
   dirs: string[];
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi661?: Ctx };
   w.pbi661 ??= { practices: [], env: {}, children: [], dirs: [] };
   return w.pbi661;
@@ -128,12 +135,17 @@ Before({ tags: "@pbi-661" }, function ({ pickle }) {
 });
 
 After({ tags: "@pbi-661", timeout: 120_000 }, function () {
-  const c = (this as { pbi661?: Ctx }).pbi661;
+  cleanUp(this);
+});
+
+/** Kills whatever the scenario's practice runs left running and removes their directories. */
+export function cleanUp(world: object): void {
+  const c = (world as { pbi661?: Ctx }).pbi661;
   if (!c) return;
   for (const ch of c.children) if (ch.pid !== undefined && ch.exitCode === null && ch.signalCode === null) killTree(ch.pid);
   for (const d of c.dirs) for (const pid of recordedPids(d)) kill(pid);
   for (const d of c.dirs) rmSync(d, { recursive: true, force: true });
-});
+}
 
 After({ tags: "@pbi-661 and @local", timeout: 120_000 }, function () {
   removeCells(this);
@@ -181,7 +193,7 @@ function killTree(pid: number): void {
 // ---- sizes and messages ----
 
 /** Every size `text` writes as "<n> MiB" or "<n> GiB", in bytes. */
-function sizes(text: string): number[] {
+export function sizes(text: string): number[] {
   return [...text.matchAll(/(\d+(?:\.\d+)?)\s*(MiB|GiB)/g)].map((m) => Number(m[1]) * (m[2] === "GiB" ? GIB : MIB));
 }
 
@@ -254,9 +266,11 @@ function reportedNames(ndjson: string): string[] {
 const url = (path: string) => JSON.stringify(pathToFileURL(join(repo, path)).href);
 
 const PRACTICE_STEPS = `import { Before, Given, Then } from "@cucumber/cucumber";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { BroadcastChannel, threadId } from "node:worker_threads";
 import { runNested, startNestedRun } from ${url("src/bdd/nested-runs.ts")};
+import { runMemoryDir, SCENARIO_LINES } from ${url("src/bdd/memory.ts")};
 
 const dir = process.env.PBI661_DIR;
 const MIB = 1024 * 1024;
@@ -317,6 +331,98 @@ Given("the PBI 661 practice scenario keeps {int} MiB more in the test process", 
 });
 
 Then("the PBI 661 practice scenario passes", function () {});
+
+// #1317's practice steps. PBI1317_MODE says which late report the run reproduces: "unheard", where the other worker
+// sends no size at all until the 512 MiB scenario has started, or "stale", where the other worker told its size before
+// it took 256 MiB more. 0-pbi1317-hold-reports.ts, in the run's support, drops a worker's size reports while its
+// globalThis.pbi1317HoldReports is true.
+const ISOLATES = "bdd-memory-isolates";
+const WAIT_MS = 600000;
+
+async function waitFor(file, what) {
+  const end = Date.now() + WAIT_MS;
+  while (!existsSync(join(dir, file))) {
+    if (Date.now() > end) throw new Error("the practice scenario waited " + WAIT_MS / 1000 + " seconds for " + what);
+    await sleep(100);
+  }
+}
+
+// Resolves on the second size report on the harness's channel that pred accepts, so the harness's own listener in this
+// thread, which the same reports reach, has heard the first.
+function hear(pred, what) {
+  return new Promise((resolve, reject) => {
+    const ch = new BroadcastChannel(ISOLATES);
+    let n = 0;
+    const timer = setTimeout(() => {
+      ch.close();
+      reject(new Error("the practice scenario never heard " + what));
+    }, WAIT_MS);
+    ch.onmessage = (e) => {
+      if (!pred(e.data) || ++n < 2) return;
+      clearTimeout(timer);
+      ch.close();
+      resolve(e.data);
+    };
+  });
+}
+
+// Waits until the harness has written what it recorded of the scenario name as it finished.
+async function finished(name) {
+  const file = join(runMemoryDir(process.env), SCENARIO_LINES);
+  const end = Date.now() + WAIT_MS;
+  for (;;) {
+    const lines = existsSync(file) ? readFileSync(file, "utf8").split("\\n").filter(Boolean) : [];
+    if (lines.some((l) => { try { const r = JSON.parse(l); return r.event === "finish" && r.scenario && r.scenario.name === name; } catch { return false; } })) return;
+    if (Date.now() > end) throw new Error("the practice scenario " + JSON.stringify(name) + " never finished beside this one");
+    await sleep(100);
+  }
+}
+
+Given("the PBI 1317 practice scenario takes 256 MiB into its worker's own memory before {string} starts", { timeout: 3 * WAIT_MS }, async function (first) {
+  const me = slug(this.pbi661practice);
+  writeFileSync(join(dir, me + ".thread"), JSON.stringify({ thread: threadId }));
+  if (process.env.PBI1317_MODE === "stale") {
+    await waitFor(me + ".heard", "the other worker to hear this worker's size");
+    globalThis.pbi1317HoldReports = true;
+  }
+  let held = Buffer.alloc(256 * MIB, 1);
+  writeFileSync(join(dir, me + ".held"), "");
+  await waitFor(slug(first) + ".started", JSON.stringify(first) + " to start");
+  globalThis.pbi1317HoldReports = false;
+  await finished(first);
+  if (held.length !== 256 * MIB) throw new Error("the practice scenario lost what it held");
+  held = null;
+});
+
+Given("the PBI 1317 practice scenario waits until {string} holds its 256 MiB", { timeout: 2 * WAIT_MS }, async function (holder) {
+  const h = slug(holder);
+  if (process.env.PBI1317_MODE === "stale") {
+    await waitFor(h + ".thread", JSON.stringify(holder) + " to start");
+    const { thread } = JSON.parse(readFileSync(join(dir, h + ".thread"), "utf8"));
+    await hear((d) => d.thread === thread, "the size of the worker running " + JSON.stringify(holder));
+    writeFileSync(join(dir, h + ".heard"), "");
+  }
+  await waitFor(h + ".held", JSON.stringify(holder) + " to hold its 256 MiB");
+});
+
+Given("the PBI 1317 practice scenario hears {string}'s worker's new size", { timeout: 2 * WAIT_MS }, async function (holder) {
+  writeFileSync(join(dir, slug(this.pbi661practice) + ".started"), "");
+  // The channel opened here hears only what the holder's worker posts from now on, after it took the 256 MiB with its
+  // reports held back, so each report it hears from that worker counts the 256 MiB.
+  const { thread } = JSON.parse(readFileSync(join(dir, slug(holder) + ".thread"), "utf8"));
+  await hear((d) => d.thread === thread && d.bytes >= 256 * MIB, "the new size of the worker running " + JSON.stringify(holder));
+});
+`;
+
+/** #1317's practice support file, loaded before features/support/memory.ts: it holds back a worker's size reports. */
+const PBI1317_HOLD_REPORTS = `import { BroadcastChannel } from "node:worker_threads";
+
+globalThis.pbi1317HoldReports = process.env.PBI1317_MODE === "unheard";
+const post = BroadcastChannel.prototype.postMessage;
+BroadcastChannel.prototype.postMessage = function (message) {
+  if (this.name === "bdd-memory-isolates" && globalThis.pbi1317HoldReports) return;
+  return post.call(this, message);
+};
 `;
 
 function practiceText(p: Practice, all: Practice[]): string {
@@ -349,6 +455,25 @@ function practiceText(p: Practice, all: Practice[]): string {
     case "holds-256":
       steps.push("Given the PBI 661 practice scenario holds 256 MiB for 4 seconds");
       break;
+    case "pbi1317-holder": {
+      const first = all.find((q) => q.kind === "pbi1317-keeps-512");
+      steps.push(`Given the PBI 1317 practice scenario takes 256 MiB into its worker's own memory before "${first?.name ?? p.name}" starts`);
+      break;
+    }
+    case "pbi1317-filler": {
+      const holder = all.find((q) => q.kind === "pbi1317-holder");
+      steps.push(`Given the PBI 1317 practice scenario waits until "${holder?.name ?? p.name}" holds its 256 MiB`);
+      break;
+    }
+    case "pbi1317-keeps-512": {
+      const holder = all.find((q) => q.kind === "pbi1317-holder");
+      steps.push(
+        `Given the PBI 1317 practice scenario hears "${holder?.name ?? p.name}"'s worker's new size`,
+        'And the PBI 661 practice scenario runs a nested run that "passes"',
+        "And the PBI 661 practice scenario keeps 512 MiB more in the test process",
+      );
+      break;
+    }
     case "holds-256-together": {
       const other = all.find((q) => q.kind === "holds-256-together" && q.name !== p.name);
       steps.push(`Given the PBI 661 practice scenario holds 256 MiB until "${other?.name ?? p.name}" has started too`);
@@ -359,7 +484,7 @@ function practiceText(p: Practice, all: Practice[]): string {
   return `  Scenario: ${p.name}\n${steps.map((s) => `    ${s}\n`).join("")}`;
 }
 
-function addPractice(world: object, kind: Kind, name: string): void {
+export function addPractice(world: object, kind: Kind, name: string): void {
   ctx(world).practices.push({ kind, name });
 }
 
@@ -468,14 +593,19 @@ async function bddIn(world: object, dir: string, args: string[], env: NodeJS.Pro
 }
 
 /** A practice run on the practice scenarios the Givens set up. */
-async function practiceRun(world: object): Promise<Run> {
+export async function practiceRun(world: object): Promise<Run> {
   const c = ctx(world);
   const dir = mkdtempSync(join(tmpdir(), "pbi661-practice-"));
   c.dirs.push(dir);
   for (const d of ["node_modules", "src", "scripts"]) symlinkSync(join(repo, d), join(dir, d), "dir");
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "pbi661-practice", private: true, type: "module" }));
   mkdirSync(join(dir, "features", "steps"), { recursive: true });
-  symlinkSync(join(repo, "features", "support"), join(dir, "features", "support"), "dir");
+  if (c.practices.some((p) => p.kind.startsWith("pbi1317-"))) {
+    // The suite's own support files, each linked, and #1317's, which sorts first, so it loads before memory.ts.
+    mkdirSync(join(dir, "features", "support"));
+    for (const e of readdirSync(join(repo, "features", "support"))) symlinkSync(join(repo, "features", "support", e), join(dir, "features", "support", e));
+    writeFileSync(join(dir, "features", "support", "0-pbi1317-hold-reports.ts"), PBI1317_HOLD_REPORTS);
+  } else symlinkSync(join(repo, "features", "support"), join(dir, "features", "support"), "dir");
   writeFileSync(join(dir, "features", "steps", "practice.steps.ts"), PRACTICE_STEPS);
   writeFileSync(join(dir, "features", "practice.feature"), `Feature: PBI 661's practice scenarios\n\n${c.practices.map((p) => practiceText(p, c.practices)).join("\n")}`);
   writeFileSync(join(dir, "records.ndjson"), "");
@@ -598,12 +728,13 @@ function memoryRecord(world: object): MemoryRecord {
 /** The one scenario a practice run ran: the suite scenario it was asked for, or its one practice scenario. */
 function target(world: object): string {
   const c = ctx(world);
+  if (c.target) return c.target;
   if (c.selected?.length === 1) return c.selected[0];
   assert.equal(c.practices.length, 1, "the practice run ran no single scenario");
   return c.practices[0].name;
 }
 
-function outcomeOf(world: object, name: string): Outcome {
+export function outcomeOf(world: object, name: string): Outcome {
   const run = lastRun(world);
   const o = outcomes(run.report).get(name);
   assert.ok(o, `the practice run reported no "${name}":\n${tail(run.out)}`);
@@ -615,7 +746,7 @@ function messageOf(world: object, name: string): string {
   return [...outcomeOf(world, name).messages, lastRun(world).out].join("\n");
 }
 
-function practiceOf(world: object, kind: Kind): Practice {
+export function practiceOf(world: object, kind: Kind): Practice {
   const p = ctx(world).practices.find((q) => q.kind === kind);
   assert.ok(p, `no practice scenario of the kind "${kind}" was set up`);
   return p;
@@ -635,7 +766,7 @@ function nestedRunsOf(world: object, name: string) {
   return s.nestedRuns;
 }
 
-function assertReports(world: object, name: string, status: "PASSED" | "FAILED"): void {
+export function assertReports(world: object, name: string, status: "PASSED" | "FAILED"): void {
   const o = outcomeOf(world, name);
   assert.ok(o.finished, `"${name}" never finished:\n${tail(lastRun(world).out)}`);
   assert.equal(o.status, status, `"${name}" reported ${o.status}:\n${o.messages.join("\n") || tail(lastRun(world).out)}`);
@@ -662,7 +793,7 @@ function assertExitedByEnd(world: object, name: string): void {
   }
 }
 
-function threshold(): number {
+export function threshold(): number {
   const t = harness.NESTED_GROWTH_THRESHOLD_MIB;
   assert.ok(typeof t === "number" && Number.isFinite(t) && t > 0, `the harness sets no threshold for a nested-run scenario's growth: NESTED_GROWTH_THRESHOLD_MIB is ${t}`);
   return t;

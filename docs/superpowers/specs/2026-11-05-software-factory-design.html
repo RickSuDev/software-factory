@@ -5105,7 +5105,9 @@ Feature: Export invoices to CSV
 
     Windows has no process groups, and gives a detached program a console window of its own,
 
-    so there the program is started as any other is, and stopping it ends its process tree.
+    so there the program is started as any other is, and stopping it ends it with every process Windows finds under it by parent id.
+
+    That leaves out a Git Bash program that <code>sh</code> started in the background, which runs on until it ends by itself.
 
     A test in <code>npm test</code> reads every <code>.ts</code>, <code>.mjs</code> and <code>.js</code> file under <code>src/</code> and <code>features/</code>,
 
@@ -7469,7 +7471,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A command still running at its limit is stopped,
 
-    with SIGTERM to its whole process group and SIGKILL 10 seconds later, or on Windows by ending its process tree at once (#1409),
+    with SIGTERM to its whole process group and SIGKILL 10 seconds later, or on Windows by ending at once the command and every process found under it by parent id (#1409),
 
     and it fails with a finding that names the command and the limit and says the cell stopped it,
 

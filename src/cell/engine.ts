@@ -466,7 +466,7 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string,
  * still running after `limitMs` is stopped, `stopped` true (PBI 399). It runs in a process group of its own, so the
  * stop reaches what it started, such as the node that `npm test` runs or cucumber-js's workers, and not only `sh`:
  * SIGTERM first, then SIGKILL for whatever is left after STOP_GRACE_MS. On Windows, which has no process groups, the
- * first ends `sh` and every process under it (#1409).
+ * first ends `sh` and what `taskkill` finds under it, which leaves out a Git Bash program started in the background (#1409).
  */
 export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, signal?: AbortSignal, onOutput?: OnOutput): Promise<ShResult> {
   return new Promise((resolve) => {

@@ -113,21 +113,23 @@ const unit = { timeout: 5 * 60_000 };
 /** The limit `sh` is given, which no other timer it sets shares, and which never passes on the real clock here. */
 const LIMIT_MS = 47 * 60_000;
 
-function command(world: object, text: string, names: string[]): void {
+/** Skips the scenario on Windows, where the pid Git Bash gives as `$$` isn't Windows' own, so nothing here could end it. */
+function command(world: object, text: string, names: string[]): "skipped" | undefined {
+  if (process.platform === "win32") return "skipped";
   const c = mine(world);
   c.command = { text, cwd: tempDir(c), names };
 }
 
 Given(/^a command for `sh\(\)` on Linux that starts another process and waits for it$/, function () {
-  command(this, `sh -c 'echo $$ > child; exec sleep 600' & echo $$ > command; wait`, ["command", "child"]);
+  return command(this, `sh -c 'echo $$ > child; exec sleep 600' & echo $$ > command; wait`, ["command", "child"]);
 });
 
 Given(/^a command for `sh\(\)` on Linux that starts a process in the background, which starts another of its own$/, function () {
-  command(this, `sh -c 'sleep 600 & echo $! > grandchild; echo $$ > child; wait' & echo $$ > command; exec sleep 600`, ["command", "child", "grandchild"]);
+  return command(this, `sh -c 'sleep 600 & echo $! > grandchild; echo $$ > child; wait' & echo $$ > command; exec sleep 600`, ["command", "child", "grandchild"]);
 });
 
 Given(/^a command for `sh\(\)` on Linux that starts a process which ignores SIGTERM$/, function () {
-  command(this, `sh -c 'trap "" TERM; echo $$ > child; exec sleep 600' & echo $$ > command; wait`, ["command", "child"]);
+  return command(this, `sh -c 'trap "" TERM; echo $$ > child; exec sleep 600' & echo $$ > command; wait`, ["command", "child"]);
 });
 
 /** Starts `sh` on the command, and gives what makes its time limit pass. */

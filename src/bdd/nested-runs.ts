@@ -103,7 +103,7 @@ export function cappedNodeOptions(options: string | undefined, capMiB: number): 
 }
 
 function signalTree(pid: number, signal: NodeJS.Signals): void {
-  // Windows has no /proc to read the tree from, and signalGroup ends it whole there.
+  // Windows has no /proc to read the tree from, so signalGroup ends what `taskkill` finds of it there.
   if (!GROUPS) return signalGroup(pid, signal);
   for (const p of processTree(pid).reverse()) {
     try {

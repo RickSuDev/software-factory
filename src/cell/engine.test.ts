@@ -345,7 +345,7 @@ describe("sh's time limit (PBI 399)", () => {
     }
   });
 
-  test("a command ends when its shell exits, though a process it left running still holds its output (PBI 503)", async () => {
+  test("a command ends when its shell exits, though a process it left running still holds its output (PBI 503)", { skip: process.platform === "win32" && "reads /proc, and nothing ends the loop it leaves running on Windows (#1409)" }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-left-"));
     const leftFile = join(dir, "left");
     try {

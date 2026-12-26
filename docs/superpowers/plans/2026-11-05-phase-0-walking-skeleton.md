@@ -2148,10 +2148,11 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   A comment with a word in it on the same line excuses the start, and a comment inside a program's text counts for that text alone.
   Any other value passes, such as `detached: process.platform !== "win32"` or a constant's name, and the check doesn't work out what a constant holds.
   `src/core/process-group.ts` gives `GROUPS`, true on every platform but Windows, to start a program with,
-  and `signalGroup`, which sends a signal to the program's process group, and on Windows ends its process tree with `taskkill /t /f`.
+  and `signalGroup`, which sends a signal to the program's process group, and on Windows ends the program with `taskkill /t /f`, along with every process that finds under it by parent id.
+  A Git Bash program that `sh` started in the background has lost its parent by then, so it isn't found and runs on until it ends by itself.
   On Windows it leaves a child that has exited alone, since its process id may be another's by then.
   `sh` in `src/cell/engine.ts`, `startNestedRun`'s `kill` and the steps that stop a cell they started go through it.
-  The worker prints how it stops a command past its time limit as it starts (`src/worker/start-lines/1409.ts`), as #1409's live evidence.
+  As it starts, the worker prints how a cell stops a command past its time limit (`src/worker/start-lines/1409.ts`), as #1409's live evidence.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,

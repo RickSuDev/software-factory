@@ -149,8 +149,7 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: (CiReade
  * then for the head the item was first seen waiting on, and from when a new head was seen for each one after it
  * (headSince). A `ci_pending` item names `sha`, the commit its stage pushed and waited on, and `capMs` when its cell
  * recorded one: while the head is still that commit its recorded wait and cap stand, and a head that moved on from it
- * begins a wait of its own when first seen. Its claim reads its own wait, so it is `overdue` here only on a head that
- * moved on. `cancelled` says a person cancelled CI on `sha`, as #1040's `cancelledAt` on its ci_pending transition names.
+ * begins a wait of its own when first seen. `cancelled` says a person cancelled CI on `sha`, as #1040's `cancelledAt` on its ci_pending transition names.
  * `handedBack` says the transition that queued it was a cell's hand-back of a claim it did no work in (#950, #1408),
  * so the wait it was in goes on: its head's recorded start stands while the head is unchanged (headSince).
  */
@@ -248,10 +247,12 @@ export async function unfinishedOnHead(host: Partial<Pick<RepoHost, "reportedChe
  * lacks), and those past the cap with CI still unfinished, `overdue`, each with the head and when the wait on that head
  * began, as `since` tells (headSince in the scheduler; the wait's own `since` without it). An
  * overdue item is claimed, and its claim asks the owner about the pending CI. A wait's own `capMs` comes before the
- * repo's, and a `ci_pending` wait is overdue only on a head that moved on from the commit it names, as its claim reads
- * its own wait on that commit. While CI on that commit still reads cancelled by a person, it is neither held nor overdue
- * here, since heldOnCi holds it for #1040's hour, and a check such a run never reached may never report. Any other
- * answer there, as a re-run between its jobs, is held by the rule above. Each repo's rules on BASE are read once, and
+ * repo's. A `ci_pending` wait is overdue on its own commit too, so its claim reads that commit by ciOnHead's rule and
+ * a pending status or a required check that never reported is asked about, not passed over. While CI on that commit
+ * still reads cancelled by a person, a wait that says so is neither held nor overdue here, since heldOnCi holds it for
+ * #1040's hour, and a check such a run never reached may never report. One cancelled after the stage ended its claim
+ * isn't overdue either, so its claim reads the cancelled run and asks about that. Any other answer there, as a re-run
+ * between its jobs, goes by the rule above. Each repo's rules on BASE are read once, and
  * each PR and head once, all at once. A head, CI or rules that can't be read hold nothing, and the claim
  * reads CI itself, except a read GitHub's rate limit refused, which holds the item as ciOn does (#826).
  */
@@ -292,31 +293,37 @@ export async function heldOnHead(waits: HeadWait[], host: HeadReader, now: Date,
       const cancelled = await stillCancelled(host, w, head.sha);
       if (cancelled !== false) return { w, head: cancelled === "limited" ? cancelled : null };
     }
-    return { w, head: { sha: head.sha, since: from } };
+    const late = now.getTime() - from.getTime() >= (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS);
+    if (late && !w.cancelled && w.sha === head.sha) {
+      const cancelled = await stillCancelled(host, w, head.sha, false);
+      if (cancelled !== false) return { w, head: cancelled === "limited" ? cancelled : null };
+    }
+    return { w, head: { sha: head.sha, since: from, late } };
   }));
   const held = new Set<string>();
   const overdue = new Map<string, { sha: string; since: Date }>();
   for (const { w, head } of answers) {
     if (!head) continue;
     if (head === "limited") held.add(w.itemId);
-    else if (now.getTime() - head.since.getTime() < (w.capMs ?? caps.get(w.repo) ?? PENDING_CI_CAP_MS)) held.add(w.itemId);
-    else if (w.sha !== head.sha) overdue.set(w.itemId, head);
+    else if (!head.late) held.add(w.itemId);
+    else overdue.set(w.itemId, { sha: head.sha, since: head.since });
   }
   return { held, overdue };
 }
 
 /**
- * #725: whether CI on `sha`, which a person cancelled as `w`'s stage waited on it, still reads cancelled. A read GitHub's
- * rate limit refused is `limited`, and one that fails any other way counts as cancelled, so heldOnCi alone decides.
+ * #725: whether CI on `sha`, the commit `w`'s stage waited on, reads cancelled. A read GitHub's rate limit refused is
+ * `limited`, and one that fails any other way answers `unread`: true for a wait whose transition says a person cancelled
+ * it, so heldOnCi alone decides, and false for any other, so its claim still asks about what is unfinished.
  */
-async function stillCancelled(host: HeadReader, w: HeadWait, sha: string): Promise<boolean | "limited"> {
+async function stillCancelled(host: HeadReader, w: HeadWait, sha: string, unread = true): Promise<boolean | "limited"> {
   if (!host.checksOnSha) return false;
   try {
     return await host.checksOnSha(w.repo, sha) === "cancelled";
   } catch (e) {
     if (rateLimited(e)) return "limited";
-    console.error(`reading whether CI on ${sha} for item ${w.itemId} is still cancelled failed, so its PR's head doesn't hold it:`, e);
-    return true;
+    console.error(`reading whether CI on ${sha} for item ${w.itemId} is cancelled failed, so it is taken as ${unread ? "still cancelled" : "not cancelled"}:`, e);
+    return unread;
   }
 }
 

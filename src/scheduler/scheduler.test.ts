@@ -142,6 +142,23 @@ describe("scheduler", dbTest, () => {
     assert.deepEqual(claimed.rows.map((r) => r.w), [{ sha: "h2", since: seen.toISOString() }]);
   });
 
+  test("a claim past address's own wait records it when a required check never reported, though the check runs passed (#725)", async () => {
+    const id = await atAddress("Queued", { open: true, merged: false });
+    Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "abc1234" });
+    const since = ago(61 * 60_000);
+    await withTx(db.pool, (c) => appendEvent(c, { actor: "agent", actorId: "cell", itemId: id, kind: "transition", at: since,
+      payload: { event: "ci_pending", from: "InProgress", to: "Queued", stageId: "address", attempt: 1, sha: "abc1234", since: since.toISOString(), capMinutes: 60 } }));
+    repoHost.branchRules.set(`${REPO}@main`, ["ci", "scenarios"]);
+    repoHost.checks.set(`${REPO}@abc1234`, "success");
+    repoHost.ciChecks.set(`${REPO}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    await run(ago(2 * 60_000));
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [], "held within the limit");
+    await run();
+    assert.deepEqual(started.map((e) => e.ITEM_ID), [id]);
+    const claimed = await db.pool.query("select payload->'headWait' as w from event where item_id = $1 and payload->>'event' = 'claimed'", [id]);
+    assert.deepEqual(claimed.rows.map((r) => r.w), [{ sha: "abc1234", since: since.toISOString() }]);
+  });
+
   test("a run a person cancelled before a required check reported holds address for its hour, not the repo's longer limit (#725, #1040)", async () => {
     const id = await atAddress("Queued", { open: true, merged: false });
     Object.assign(repoHost.prs.find((p) => p.branch === "b57")!, { headSha: "abc1234" });

@@ -6700,7 +6700,9 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `reportedChecksOnSha` reads names and states only, never a job's log, so a held item costs the same few requests each tick whether its checks failed or not.
     `heldOnHead` reads each repo's rules once, and each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its wait on the current head began.
     A read GitHub's rate limit refused holds the item too, as `ciOn` does (#826).
-    A `ci_pending` item is a head wait as well, with its recorded `since` and cap while the head is still the commit it waited on, and is never overdue on that commit, since its claim reads its own wait.
+    A `ci_pending` item is a head wait as well, with its recorded `since` and cap while the head is still the commit it waited on.
+    Past that cap it is overdue on that commit too, so `GET checks` reads the commit by `unfinishedOnHead`, and `GET context` hands back the item's own wait whole.
+    It isn't overdue while `checksOnSha` reads that commit as cancelled, so its claim asks about the cancelled run (#1040).
     On a newer head it is overdue once that head's own limit has passed, and `GET context` then hands the cell its wait with `headWait`'s commit and start, keeping the threads it fixed and read.
     When its transition names `cancelledAt` and the head is still its commit, `heldOnHead` leaves it to `heldOnCi`'s hour while `checksOnSha` reads `cancelled`, so a required check the cancelled run never reached doesn't hold it longer.
     `headSince` keeps that in `head_wait`, one row per item: every head read and when its wait began, the item's last transition, its answer, or its recorded wait for the first head read in a wait, and the read's time for each head after it, so a push while the item waits restarts the limit.

@@ -894,6 +894,28 @@ describe("cell API", dbTest, () => {
     assert.deepEqual(ctx.ciWait, { stageId: "address", ...headWait, fixed, seen });
   });
 
+  test("a claim past address's own wait reads its commit pending while a required check never reported, and keeps the wait whole (#725)", async () => {
+    const cell = await claimed("address");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
+    const wait = { sha: "abc1234", since: "2026-11-06T08:00:00.000Z", fixed: { PRRT_kwDOabc: 2 }, seen: { PRRT_kwDOabc: 2 }, rerun: { checks: ["ci"] } };
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: wait, message: "CI on abc1234 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at, { claimDetail: async () => ({ headWait: { sha: wait.sha, since: wait.since } }) }));
+    assert.ok(next);
+    const get = async (route: string) => (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", route)).body;
+    assert.deepEqual((await get("/context")).ciWait, { stageId: "address", ...wait });
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    host.checks.set(`${repo}@abc1234`, "success");
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    host.branchRules.set(`${repo}@main`, ["ci", "scenarios"]);
+    try {
+      assert.deepEqual(await get("/checks?sha=abc1234"), { status: "pending", failedChecks: [] });
+      assert.deepEqual(await get("/pending-checks?sha=abc1234"), { checks: ["scenarios"] });
+    } finally {
+      host.branchRules.delete(`${repo}@main`);
+    }
+  });
+
   test("open-pr's ciPending carries what the PR body was written from, and the next claim's wait hands it back (PBI 515)", async () => {
     const cell = await claimed("open-pr");
     const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);

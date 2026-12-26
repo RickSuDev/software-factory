@@ -8052,7 +8052,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the cell takes it up as its CI wait, reads the head by the same rule, and asks the owner the pending-CI question, naming what is unfinished.
 
-    That holds for a head pushed during address's own CI wait too: the claim takes up the wait on that head, and keeps the threads the earlier attempt fixed and read.
+    That holds for the commit address itself pushed and waited on, unless its run reads cancelled, when the cell asks about the cancelled run.
+
+    It holds for a head pushed during address's own CI wait too: the claim takes up the wait on that head, and keeps the threads the earlier attempt fixed and read.
 
     The poller leaves this question open while a commit status on the head is pending or a required check hasn't reported, even when every check run has passed.
 

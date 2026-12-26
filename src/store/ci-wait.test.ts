@@ -228,13 +228,29 @@ describe("ciOnHead and heldOnHead (#725)", () => {
     assert.deepEqual(seen, ["h1"], "a finished head is recorded");
   });
 
-  it("holds a ci_pending wait by its own cap on the head, and doesn't name it overdue on its own commit, since its claim reads its own wait", async () => {
+  it("holds a ci_pending wait by its own cap on the head, and names it overdue on its own commit past it (#725)", async () => {
     const host = headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@h1`]: { runs: [check("ci", true)] } });
     const own: HeadWait = { ...hw("own", ago(20)), sha: "h1", capMs: 30 * 60_000 };
     const late: HeadWait = { ...hw("late", ago(40)), sha: "h1", capMs: 30 * 60_000 };
     const out = await heldOnHead([own, late], host, NOW, new Map([[R, 10 * 60_000]]));
     assert.deepEqual([...out.held], ["own"], "its recorded cap, not the repo's, holds it");
-    assert.deepEqual([...out.overdue], []);
+    assert.deepEqual([...out.overdue], [["late", { sha: "h1", since: ago(40) }]]);
+  });
+
+  it("names a ci_pending wait overdue when a required check never reported though the check runs passed, but not when the run reads cancelled (#725, #1040)", async () => {
+    const host = (status: "cancelled" | "success" | Error) => ({
+      ...headHost({ [`${R}#1`]: { head: "h1" }, [`${R}@main`]: { required: ["ci", "scenarios"] }, [`${R}@h1`]: { runs: [check("ci")] } }),
+      async checksOnSha() { if (status instanceof Error) throw status; return status; },
+    });
+    const at = async (min: number, h: ReturnType<typeof host>, over: Partial<HeadWait> = {}) => {
+      const out = await heldOnHead([{ ...hw("A", ago(min)), sha: "h1", capMs: 60 * 60_000, ...over }], h, NOW, new Map());
+      return [[...out.held], [...out.overdue.keys()]];
+    };
+    assert.deepEqual(await at(59, host("success")), [["A"], []]);
+    assert.deepEqual(await at(61, host("success")), [[], ["A"]]);
+    assert.deepEqual(await at(61, host("cancelled")), [[], []], "its claim asks about the cancelled run");
+    assert.deepEqual(await at(61, host("cancelled"), { cancelled: true }), [[], []]);
+    assert.deepEqual(await at(61, host(new Error("boom"))), [[], ["A"]], "a failed read still asks");
   });
 
   it("names a ci_pending wait overdue on a head that moved on from its commit, once that head's own limit has passed (#725)", async () => {

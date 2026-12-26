@@ -34,19 +34,25 @@ export function placeKey(p: RulePlace): string {
 const SECTION = /§\s*(\d+)/;
 
 /**
- * The judge's `rules` list as places' keys: "§N" for anything naming a spec section, the trimmed path of a policy file
- * of the factory otherwise. #857: any other path, such as `sop/default.yml` or the spec's own path, is a place no entry
- * of the section can name, so it's dropped and the section is held only to the places a rule change can name.
+ * Each policy file of the factory named in free text, with or without a leading `./` or `/`. It must stand as a whole
+ * path, so `docs/policy/x.md` and `policy/x.md.bak` name none.
+ */
+const POLICY_IN_TEXT = /(?<![\w./-])(?:\.?\/)?((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/g;
+
+/**
+ * The judge's `rules` list as places' keys: "§N" for anything naming a spec section, otherwise the path of each policy
+ * file of the factory it names, whatever words the judge puts around it. #857: a name with neither, such as
+ * `sop/default.yml` or the spec's own path, is a place no entry of the section can name, so it's dropped and the section
+ * is held only to the places a rule change can name.
  */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];
   for (const r of raw) {
-    if (typeof r !== "string" || !r.trim()) continue;
+    if (typeof r !== "string") continue;
     const m = SECTION.exec(r);
-    const key = m ? `§${Number(m[1])}` : r.trim().replace(/^`|`$/g, "");
-    if (!m && !POLICY_PATH.test(key)) continue;
-    if (!out.includes(key)) out.push(key);
+    const keys = m ? [`§${Number(m[1])}`] : Array.from(r.matchAll(POLICY_IN_TEXT), (p) => p[1]!);
+    for (const key of keys) if (!out.includes(key)) out.push(key);
   }
   return out;
 }

@@ -5019,7 +5019,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the Before must appear in it as whole words.
     The judge's last line carries `"rules":[...]`,
     each rule it finds the item changes.
-    `judgedRules` reads each as `§N` or a policy file's path and drops any other path (PBI 857),
+    `judgedRules` reads each as `§N` or the policy file paths found in its text,
+    and drops a name with neither (PBI 857),
     such as `sop/default.yml`,
     since no entry can name it,
     so the section is held only to spec sections and policy files.

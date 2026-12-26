@@ -121,6 +121,25 @@ test("#857: the judge's rules keep only spec sections and policy files of the fa
   assert.deepEqual(judgedRules([".factory/dor.md", "`policy/pr-review.md`", "§6"]), [".factory/dor.md", "policy/pr-review.md", "§6"]);
 });
 
+test("#857: a policy file the judge names is kept whatever words surround its path", () => {
+  for (const named of [
+    "policy/pr-review.md (the review rubric)",
+    "policy file policy/pr-review.md",
+    "`policy/pr-review.md` rubric",
+    "./policy/pr-review.md",
+    "/policy/pr-review.md",
+    "policy/pr-review.md, line 2",
+    "policy/pr-review.md:2",
+    "The rubric is in policy/pr-review.md.",
+  ]) assert.deepEqual(judgedRules(["§6", named]), ["§6", "policy/pr-review.md"], named);
+  assert.deepEqual(judgedRules(["policy/pr-review.md and .factory/dor.md"]), ["policy/pr-review.md", ".factory/dor.md"]);
+});
+
+test("#857: a path that only contains a policy file's path isn't a policy file", () => {
+  for (const named of ["docs/policy/x.md", "./docs/policy/x.md", "../policy/x.md", "my-policy/x.md", "src/policy/policy.ts", "policy/x.md.bak", "policy/x.md/y", "policy/sub/x.md"])
+    assert.deepEqual(judgedRules(["§6", named]), ["§6"], named);
+});
+
 test("the word diff marks only the words that change on each side", () => {
   const d = wordDiff("A lease lasts ten minutes and the worker renews it every minute.", "A lease lasts five minutes and the worker renews it every thirty seconds.");
   assert.deepEqual(d.before.filter((w) => w.changed).map((w) => w.text), ["ten", "minute."]);

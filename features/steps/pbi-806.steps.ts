@@ -264,6 +264,9 @@ Then(re(`(red|green) attempt (\\d+)'s failure reason quotes the reason "(.*)"`),
 });
 
 function theQuestion(world: object): string {
+  // #962's scenarios run on #1320's harness, which logs the question the cell API took.
+  const own = (world as { pbi962?: { question?: () => string } }).pbi962?.question;
+  if (own) return own();
   const m = mine(world);
   const t = accepted(m).filter((x) => x.route === "POST /transition" && x.body.question).at(-1);
   assert.ok(t, `the cell asked no question the cell API accepted: the cell sent ${show(m)}`);

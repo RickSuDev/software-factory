@@ -17,6 +17,7 @@ import { workOutbox } from "../worker/outbox.ts";
 import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
+import { decideFeatureChange, turnedDownFinding } from "./decisions.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
 
 const secret = "cell-secret";
@@ -1678,6 +1679,56 @@ describe("cell API", dbTest, () => {
       [cell.runId, JSON.stringify(carry)],
     );
     assert.deepEqual((await send(cell.runId, cell.token, "GET", "/context")).body.retry, { stageId: "pr-review", ...carry });
+  });
+
+  describe("a base merge's feature change request the Product Owner decided (PBI 840)", () => {
+    const files = [{ path: "features/a.feature", reason: "The merge of main changed it", before: "old\n", after: "new\n" }];
+    const note = "Keep the old step.";
+    const retryOf = async (cell: { runId: string; token: string }) => (await send(cell.runId, cell.token, "GET", "/context")).body.retry;
+
+    /** The run's `merge` attempt asks, the owner decides, and the item is claimed again as it was. */
+    async function decided(cell: { runId: string }, kind: "approve" | "changes", attempt = 1) {
+      const itemId = (await db.pool.query<{ item_id: string }>("select item_id from run where id = $1", [cell.runId])).rows[0]!.item_id;
+      const item = (await db.pool.query("select * from item where id = $1", [itemId])).rows[0];
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, ended_at) values ($1, 'merge', $2, 'failed', now())", [cell.runId, attempt]);
+      await db.pool.query("update run set feature_change = $2 where id = $1", [cell.runId, JSON.stringify(files)]);
+      await db.pool.query("update item set state = 'FeatureChangeRequest' where id = $1", [itemId]);
+      const userId = (await db.pool.query<{ id: string }>(
+        `insert into "user" (issuer, subject, github_login, role, product_owner) values ('dev', 'pia-840', 'pia-840', 'viewer', true)
+         on conflict (github_login) do update set product_owner = true returning id`)).rows[0]!.id;
+      const repoHost = { commitFiles: async () => "newlock" };
+      assert.equal(await decideFeatureChange({ pool: db.pool, repoHost }, { itemId, userId, kind, text: kind === "changes" ? note : "", via: "comment" }), "applied");
+      await db.pool.query("update item set state = $2 where id = $1", [itemId, item.state]);
+    }
+
+    for (const [next, last] of [["open-pr", "self-review"], ["address", "open-pr"], ["address", "pr-review"]] as const) {
+      test(`/changes hands the note to ${next} when the last attempt before the merge, ${last}'s, passed`, async () => {
+        const cell = await claimed(next);
+        await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, started_at) values ($1, $2, 1, 'passed', now() - interval '1 minute')", [cell.runId, last]);
+        await decided(cell, "changes");
+        assert.deepEqual(await retryOf(cell), { stageId: next, tried: 0, findings: [turnedDownFinding(note, true)] });
+        // The next claim's own merge that passes keeps the note, and the stage's attempt uses it up.
+        await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, 'merge', 2, 'passed')", [cell.runId]);
+        assert.equal((await retryOf(cell)).stageId, next);
+        await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status) values ($1, $2, 2, 'started')", [cell.runId, next]);
+        assert.equal(await retryOf(cell), null);
+      });
+    }
+
+    test("the note goes in front of the findings a pass back to green left, whose spent tries stay spent", async () => {
+      const cell = await claimed("open-pr");
+      await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, retry_carry, started_at) values ($1, 'green', 1, 'failed', $2, now() - interval '1 minute')",
+        [cell.runId, JSON.stringify({ tried: 1, findings: ["totals include VAT fails"] })]);
+      await decided(cell, "changes");
+      assert.deepEqual(await retryOf(cell), { stageId: "green", tried: 1, findings: [turnedDownFinding(note, true), "totals include VAT fails"] });
+    });
+
+    test("an approval of a later merge's request drops the note no stage has read yet", async () => {
+      const cell = await claimed("open-pr");
+      await decided(cell, "changes");
+      await decided(cell, "approve", 2);
+      assert.equal(await retryOf(cell), null);
+    });
   });
 
   test("context hands a claim at red no green carry, since no pass back to green runs before red (PBI 393)", async () => {

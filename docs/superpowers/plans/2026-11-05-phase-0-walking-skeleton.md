@@ -3434,7 +3434,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
-    as `{ tried: 0, findings }` with the note in one finding (PBI 365).
+    as `{ tried: 0, findings }` with the note in one finding (PBI 365),
+    and that attempt is the `merge` one when a merge of the base asked (PBI 840).
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
     and drops it on any other report,
@@ -10017,9 +10018,17 @@ from spec §6 rows 1 to 7:
       so a decision handled again after its transaction rolled back leaves one approval commit (PBI 412).
       Changes keeps the lock,
       and sets `retry_carry` on the run's last attempt,
-      other than a merge pass,
+      the one that asked,
       to `{ tried: 0, findings: [turnedDownFinding(note)] }`,
       so `/context` hands the note to the stage that asked as its `retry`.
+      When that attempt is a `merge` one,
+      `/context` hands the note to the run's next stage,
+      the one the merge came before,
+      until an attempt at another stage has started since (PBI 840).
+      It goes in front of any findings the claim already carries,
+      whose spent tries stay spent.
+      Approve clears a note still held on a `merge` attempt,
+      since the lock has moved.
       Either way the item moves through `feature_change_decided` to Queued,
       and `next_stage` is left as it was:
       the stage that asked,

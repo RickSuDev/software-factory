@@ -984,6 +984,18 @@ const routes: Record<string, Route> = {
       const findings = failed.rows[0]?.findings;
       if (Array.isArray(findings) && findings.length) retry = { stageId: "green", tried: 0, findings };
     }
+    // PBI 840: a feature change request a claim's base merge asked and the Product Owner turned down leaves the note on
+    // the `merge` attempt. The stage the merge came before gets it, until an attempt at any stage has started since. When
+    // the claim carries findings already, the note goes in front of them, and the tries they spent stay spent.
+    if (run.next_stage !== null) {
+      const noted = (await c.query<{ retry_carry: { tried: number; findings: string[] } }>(
+        `select m.retry_carry from stage_run m where m.run_id = $1 and m.stage_id = 'merge' and m.retry_carry is not null
+           and not exists (select from stage_run s where s.run_id = m.run_id and s.stage_id <> 'merge' and s.started_at > m.started_at)
+         order by m.started_at desc, m.attempt desc limit 1`,
+        [run.run_id],
+      )).rows[0]?.retry_carry;
+      if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
+    }
     let trustedComments: ReviewComment[] = [];
     // Each open thread's comment count at the claim, every author's. Before it resolves a thread it answered, address
     // reads the threads again and leaves open one that gained a comment it never read (PBI 258).

@@ -115,7 +115,8 @@ export type CellContext = {
    * retries left, so its cell ended the claim at that attempt boundary. `tried` is how many of the stage's tries it had
    * spent, and `findings` are that attempt's, for the next attempt's brief. A pass back to green from open-pr, pr-review
    * or address runs while the run is still at that stage, so its carry names green while `nextStage` names that stage.
-   * Absent or null otherwise.
+   * It also holds the Product Owner's note on a turned-down feature change request, a stage's (PBI 365) or a base merge's
+   * (PBI 840). Absent or null otherwise.
    */
   retry?: RetryCarry | null;
   /**

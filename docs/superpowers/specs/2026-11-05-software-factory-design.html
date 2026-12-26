@@ -880,7 +880,7 @@ stateDiagram-v2
   Queued --> NeedsInput: off the board on two polls in a row with its issue open and labelled
   InReview --> NeedsInput: off the board on two polls in a row with its issue open and labelled
   NeedsInput --> InReview: back on the board, after it left InReview for being off it
-  InProgress --> FeatureChangeRequest: a stage after sign-off, or a merge of the base, asks to change a locked feature file
+  InProgress --> FeatureChangeRequest: a stage after sign-off asks to change a locked feature file, or a merge of the base changes one
   FeatureChangeRequest --> Accepted: PR merged by a person while waiting
   FeatureChangeRequest --> Abandoned: label removed, item closed, or PR closed unmerged
   FeatureChangeRequest --> Queued: acceptance criteria changed
@@ -4302,6 +4302,18 @@ Feature: Export invoices to CSV
 
     since no answer would change the files.
 
+    A merge of the base that changes a locked feature file is the exception,
+
+    since the merged code is written against that change.
+
+    The factory restores the locked files,
+
+    pushes the rest of the merge,
+
+    and moves the item from InProgress to FeatureChangeRequest with the merge's version as the proposed text,
+
+    as for a stage that asks (PBI 364).
+
     A stage that thinks a locked scenario is wrong may ask to change it instead (PBI 364).
 
     Its agent edits the file as it would have it,
@@ -4320,21 +4332,9 @@ Feature: Export invoices to CSV
 
     The request holds each file's text at the lock commit and the version the stage proposed.
 
-    A merge of the base asks the same way, with no line to write (PBI 840).
+    A merge's request holds each locked file the merge changed, with its text at the lock commit, the merge's version
 
-    When the merge agent, resolving a conflict, changes a locked feature file to fit the base,
-
-    as when the base renamed a step the item's scenarios use,
-
-    the factory restores the file, pushes the rest of the merge
-
-    and moves the item to FeatureChangeRequest.
-
-    The request holds each locked file the merge changed, with its text at the lock commit, the merge's version
-
-    and a reason that says the merge of the base changed it.
-
-    Restoring the file quietly would leave the item's own scenarios failing on the base.
+    and a reason that says the merge of the base changed it (PBI 840).
 
     A merge that changes no locked feature file goes on to the stage as before.
 
@@ -4370,7 +4370,7 @@ Feature: Export invoices to CSV
 
     <code>/changes</code> keeps the lock where it was,
 
-    and the stage that asked gets the note in its findings.
+    and the stage that asked, or for a merge's request the stage the merge came before, gets the note in its findings.
 
     Either way the item goes back to Queued,
 

@@ -2063,7 +2063,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It makes a registry for the run's local Postgres servers and names it in `FACTORY_TEST_PG_REGISTRY` for cucumber-js (PBI 486).
   Once cucumber-js exits it stops every server still recorded there.
-  It also starts `src/bdd/pg-guard.ts` in a session of its own, reading a pipe it holds,
+  It also starts `src/bdd/pg-guard.ts` in a session of its own, except on Windows, where the guard ignores a Ctrl+C in the run's console instead (#1409), reading a pipe it holds,
   and the guard stops what is still recorded once that pipe closes,
   so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
   A watchdog keeps the run from hanging silently (#649, `src/bdd/watchdog.ts`).
@@ -2141,6 +2141,17 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   For this, `timedOctokit` in `src/adapters/github/rate-limit.ts` builds an Octokit as `TimedOctokit` is with the limit's signal and the fetch a test hands it,
   and the worker prints `GITHUB_REQUEST_LIMIT_LINE` as it starts (`src/worker/start-lines/1210.ts`);
   `waitUntilGone` in `src/bdd/scenario-processes.ts` takes optional hooks for its asks and pauses, so a test counts them.
+  `detachedStarts` in `src/bdd/detached-start.ts`, run by `src/bdd/detached-start.test.ts` over the repo (#1409),
+  reads every `.ts`, `.mjs` and `.js` file under `src/` and `features/`, `node_modules` aside,
+  and fails on each `detached: true`, naming the file and the line that holds it.
+  It reads the text of a string or a template literal as code too, since a test may write that text to a file and run it.
+  A comment with a word in it on the same line excuses the start, and a comment inside a program's text counts for that text alone.
+  Any other value passes, such as `detached: process.platform !== "win32"` or a constant's name, and the check doesn't work out what a constant holds.
+  `src/core/process-group.ts` gives `GROUPS`, true on every platform but Windows, to start a program with,
+  and `signalGroup`, which sends a signal to the program's process group, and on Windows ends its process tree with `taskkill /t /f`.
+  On Windows it leaves a child that has exited alone, since its process id may be another's by then.
+  `sh` in `src/cell/engine.ts`, `startNestedRun`'s `kill` and the steps that stop a cell they started go through it.
+  The worker prints how it stops a command past its time limit as it starts (`src/worker/start-lines/1409.ts`), as #1409's live evidence.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,

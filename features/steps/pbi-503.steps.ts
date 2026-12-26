@@ -46,6 +46,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { loadSop } from "../../src/config/sop.ts";
+import { GROUPS, signalGroup } from "../../src/core/process-group.ts";
 import { CELL_NETWORK, dockerLauncher } from "../../src/scheduler/launcher.ts";
 import { tryWaitFor } from "../../src/testing/wait.ts";
 
@@ -417,7 +418,7 @@ When("a cell takes item {string}", slow, async function (_item: string) {
     PBI503_REVIEWS: c.stage === "two" ? "1" : "0",
   };
   c.cell = spawn(process.execPath, ["--import", pathToFileURL(join(FIXTURES, "preload.ts")).href, "src/cell/main.ts"],
-    { cwd: repo, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: repo, env, detached: GROUPS, stdio: ["ignore", "pipe", "pipe"] });
   follow(c, c.cell);
   c.cell.on("exit", (code) => { c.exitAt = Date.now(); c.exitCode = code; });
 });
@@ -622,9 +623,7 @@ Then("Docker no longer lists the cell's container", slow, async function () {
 
 After({ tags: "@pbi-503" }, async function () {
   const c = ctx(this);
-  if (c.cell?.pid !== undefined && c.exitAt === undefined) {
-    try { process.kill(-c.cell.pid, "SIGKILL"); } catch { /* gone */ }
-  }
+  if (c.cell && c.exitAt === undefined) signalGroup(c.cell, "SIGKILL");
   if (c.container) docker(["rm", "-f", c.container]);
   for (const f of c.followers) f.kill("SIGKILL");
   if (c.pids && existsSync(c.pids)) {

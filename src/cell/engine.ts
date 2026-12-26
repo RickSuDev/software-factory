@@ -32,6 +32,7 @@ import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-
 import { NetworkError } from "./retry.ts";
 import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
+import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
 import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
@@ -464,23 +465,18 @@ export function commandEnv(env: NodeJS.ProcessEnv = process.env): Record<string,
  * Runs a command as Run contract 11 says. `out` is the output's last 2000 characters, `all` the whole of it. A command
  * still running after `limitMs` is stopped, `stopped` true (PBI 399). It runs in a process group of its own, so the
  * stop reaches what it started, such as the node that `npm test` runs or cucumber-js's workers, and not only `sh`:
- * SIGTERM first, then SIGKILL for whatever is left after STOP_GRACE_MS.
+ * SIGTERM first, then SIGKILL for whatever is left after STOP_GRACE_MS. On Windows, which has no process groups, the
+ * first ends `sh` and every process under it (#1409).
  */
 export function sh(command: string, cwd: string, limitMs = COMMAND_TIMEOUT_MS, signal?: AbortSignal, onOutput?: OnOutput): Promise<ShResult> {
   return new Promise((resolve) => {
-    const child = spawn("sh", ["-c", command], { cwd, env: commandEnv(), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("sh", ["-c", command], { cwd, env: commandEnv(), detached: GROUPS, stdio: ["ignore", "pipe", "pipe"] });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let size = 0;
     let stopped = false;
     let overflow = false;
-    const kill = (signal: NodeJS.Signals) => {
-      try {
-        if (child.pid !== undefined) process.kill(-child.pid, signal);
-      } catch {
-        // The group has already gone.
-      }
-    };
+    const kill = (signal: NodeJS.Signals) => signalGroup(child, signal);
     // As execFile's maxBuffer did: output past the cap kills the command, which then fails.
     // PBI 636: a decoder per stream, so a character split across two chunks reaches onOutput whole.
     const take = (into: Buffer[], stream: "stdout" | "stderr") => {

@@ -5096,6 +5096,22 @@ Feature: Export invoices to CSV
 
     and the guard's allowlist no longer names those files.
 
+    Tests that start a detached program open no console window on Windows, and leave no process running there (#1409).
+
+    Linux stops such a program and everything it started with one signal to its process group.
+
+    Windows has no process groups, and gives a detached program a console window of its own,
+
+    so there the program is started as any other is, and stopping it ends its process tree.
+
+    A test in <code>npm test</code> reads every <code>.ts</code>, <code>.mjs</code> and <code>.js</code> file under <code>src/</code> and <code>features/</code>,
+
+    the text of a program that a test writes and runs included,
+
+    and fails on each program started with <code>detached: true</code>, naming the file and the line,
+
+    unless a comment on that line says why.
+
     No step starts a server on, or connects to, a port fixed in its code:
 
     a step that starts a server takes a free port,
@@ -5275,7 +5291,7 @@ Feature: Export invoices to CSV
 
     its start time couldn't be read, it isn't running, its start time has changed so its id is another process's now, or killing it failed.
 
-    A guard in a session of its own does the same once the pipe from the run's main process closes,
+    A guard in a session of its own, except on Windows (#1409), does the same once the pipe from the run's main process closes,
 
     so a run that is interrupted, sent SIGTERM, or SIGKILLed as a whole still leaves no server running.
 
@@ -7438,7 +7454,7 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     A command still running at its limit is stopped,
 
-    with SIGTERM to its whole process group and SIGKILL 10 seconds later,
+    with SIGTERM to its whole process group and SIGKILL 10 seconds later, or on Windows by ending its process tree at once (#1409),
 
     and it fails with a finding that names the command and the limit and says the cell stopped it,
 

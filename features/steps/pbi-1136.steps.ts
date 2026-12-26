@@ -38,6 +38,7 @@ import { pathToFileURL } from "node:url";
 import { checkGitProcessLimit, countedGitProcesses, gitStandInScript, parseGitLog, type GitStart, type GitWindow } from "../../src/bdd/git-processes.ts";
 import { classify, type ScenarioResult } from "../../src/bdd/messages.ts";
 import { nestedRun } from "../../src/bdd/nested-run.ts";
+import { signalGroup } from "../../src/core/process-group.ts";
 
 const repo = process.cwd();
 const BRANCH = "factory/pbi-482-r1";
@@ -106,10 +107,7 @@ After(function () {
 /** Kills each process a practice scenario left running, with the git processes it started, that's still running. */
 function endLeftRunning(records: Rec[]): void {
   for (const r of records) {
-    if (r.event !== "left") continue;
-    try {
-      process.kill(-r.pid, "SIGKILL");
-    } catch {}
+    if (r.event === "left") signalGroup(r.pid, "SIGKILL");
   }
 }
 
@@ -243,7 +241,7 @@ Then("the PBI 1136 practice scenario fails", function () {
 
 Then("the PBI 1136 practice scenario leaves a process running that starts a git process every half second for 3 minutes", function () {
   const loop = 'end=$(( $(date +%s) + 180 )); while [ "$(date +%s)" -lt "$end" ]; do git --version >/dev/null 2>&1 & sleep 0.5; done';
-  const child = spawn("sh", ["-c", loop], { detached: true, stdio: "ignore", env: { ...process.env, PBI1232_LEFT_RUNNING: this.pbi1136Name } });
+  const child = spawn("sh", ["-c", loop], { detached: process.platform !== "win32", stdio: "ignore", env: { ...process.env, PBI1232_LEFT_RUNNING: this.pbi1136Name } });
   child.unref();
   write({ event: "left", scenario: this.pbi1136Name, pid: child.pid });
 });

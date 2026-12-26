@@ -8,6 +8,7 @@ import { z } from "zod";
 import { judgedFields, type FactoryItem } from "../adapters/types.ts";
 import { exitCodeOf } from "../core/failure-reason.ts";
 import { fenced } from "../core/fence.ts";
+import { GROUPS } from "../core/process-group.ts";
 import { splitPrompt, TEMPLATE_DOR } from "../gate/split.ts";
 import { READINESS_VERSION, type ReadinessLogic } from "../policy/policy.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -541,7 +542,6 @@ type Spawned = { child?: ChildProcess; stderrTail: string; mark: string };
  */
 const CALL_MARK = "SOFTWARE_FACTORY_CALL";
 const STDERR_TAIL = 2000;
-const GROUPS = process.platform !== "win32";
 
 /**
  * #1173: spawns Claude Code as the SDK does, but at the head of a process group of its own, and with `CALL_MARK` in its

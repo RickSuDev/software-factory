@@ -10652,7 +10652,8 @@ from spec §6 rows 1 to 7:
   The worker's `main` gives `retroSources`: the blob store's reader, and `RepoHost.branchCommits(repo, branch, prNumber)` in the repo of the item's run.
   With the run's `pr_number` it reads the PR's commits, paged, up to GitHub's 250, since GitHub deletes a merged PR's branch; with none, or a PR GitHub doesn't know, it compares the default branch with the item's branch.
   Either way a merge whose other parent the list doesn't hold merged the base (`branchCommitLine`).
-  When neither lists them it answers null, and the log and a record "Commits of <branch>", before the run's second attempt, say the commits are unknown, not none. Any other failure throws.
+  When neither lists them it answers null, and the log and a record "Commits of <branch>", before the run's second attempt, say the commits are unknown, not none.
+  Any other failure throws.
   The prompt lists each digest entry under its record, and says that a finding about what an attempt did must agree with that attempt's transcript digest.
   The worker prints `RETRO_READS_TRANSCRIPTS_LINE` once as it starts, from `src/worker/start-lines/1052.ts`, as #1052's live evidence.
   Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.

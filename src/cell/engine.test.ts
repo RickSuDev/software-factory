@@ -345,7 +345,7 @@ describe("sh's time limit (PBI 399)", () => {
     }
   });
 
-  test("a command ends when its shell exits, though a process it left running still holds its output (PBI 503)", async () => {
+  test("a command ends when its shell exits, though a process it left running still holds its output (PBI 503)", { skip: process.platform === "win32" && "reads /proc, and nothing ends the loop it leaves running on Windows (#1409)" }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-left-"));
     const leftFile = join(dir, "left");
     try {
@@ -367,7 +367,7 @@ describe("sh's time limit (PBI 399)", () => {
     }
   });
 
-  test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", async () => {
+  test("a process that ignores SIGTERM still gets the SIGKILL after a command is stopped at its limit", { skip: process.platform === "win32" && "reads /proc, and nothing ends the background sleep it starts on Windows (#1409)" }, async () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-grace-"));
     const pidFile = join(dir, "pid");
     // sh can send its SIGTERM no sooner than the start, so the grace's SIGKILL can land no sooner than STOP_GRACE_MS after it.
@@ -2210,6 +2210,48 @@ describe("runCell", () => {
     waitOnHead(h);
     assert.equal(await h.run(), "done");
     assert.deepEqual(h.agentCalls.filter((a) => a.agent === "factory-pr-addresser"), []);
+  });
+
+  test("address's claim past a head wait briefs the addresser on a review whose only trusted comment is a summary (#725)", async () => {
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [{ threadId: "r1", path: null, line: null, author: "owner", body: "Split the parser out" }],
+      ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: {}, unread: true } } });
+    waitOnHead(h);
+    assert.equal(await h.run(), "done");
+    const runs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+    assert.equal(runs.length, 1, "the summary is read, not passed over");
+    assert.match(runs[0].prompt, /Split the parser out/);
+  });
+
+  test("address's claim past a head wait whose CI failed runs the addresser on every trusted comment before going back to Green (#725)", async () => {
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, trustedComments: [{ threadId: "r1", path: null, line: null, author: "owner", body: "Split the parser out" },
+      { threadId: "t1", path: "app.txt", line: 1, author: "owner", body: "Rename foo" }], threadCommentCounts: { t1: 1 },
+      ciWait: { stageId: "address", sha: "abc1234", since: new Date().toISOString(), seen: {}, unread: true } },
+      script: (a, stage) => {
+        const file = /The reply file is `([^`]+)`/.exec(a.prompt)?.[1];
+        if (stage === "address" && file) writeFileSync(file, '{"threadId":"r1","body":"Split it once CI is green"}\n{"threadId":"t1","body":"Renaming after the fix"}\n');
+      } });
+    waitOnHead(h);
+    h.deps.api.checks = async () => ({ status: "failure", failedChecks: [{ name: "ci", url: "https://ci/ci", log: "boom" }] });
+    h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "failure", url: "https://ci/ci" }];
+    await h.run();
+    const runs = h.agentCalls.filter((a) => a.agent === "factory-pr-addresser");
+    assert.equal(runs.length, 1, "the review is read before the run goes back to Green");
+    assert.match(runs[0].prompt, /Split the parser out/);
+    assert.match(runs[0].prompt, /Rename foo/);
+    assert.match(runs[0].prompt, /## CI failed on the PR's head[\s\S]*https:\/\/ci\/ci/);
+    assert.deepEqual(h.calls.filter((c) => c.route === "/repo/replyToThread").map((c) => c.body.threadId), ["t1"], "the line comment's reply is posted");
+    assert.ok(h.routes().includes("/repo/commentOnPr"), "the summary's reply is posted");
+    assert.ok(h.started().includes("green"), "Green fixes the failure the addresser left");
+  });
+
+  test("address's pending-CI question carries a head wait's unread on, so the claim after the answer reads every comment (#725)", async () => {
+    const since = new Date(Date.now() - 60 * 60_000).toISOString();
+    const h = harness({ nextStage: "address", ctx: { prNumber: 7, ciWait: { stageId: "address", sha: "abc1234", since, seen: {}, unread: true } } });
+    const waited = waitOnHead(h);
+    h.deps.api.checks = async () => ({ status: "pending", failedChecks: [] });
+    h.deps.api.pendingChecks = async () => ["ci"];
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions()[0].question.pendingCi, { stageId: "address", sha: waited, seen: {}, unread: true });
   });
 
   // #941, #974: a re-run on address's commit ends the claim through ci_pending, as a first CI wait does, after posting

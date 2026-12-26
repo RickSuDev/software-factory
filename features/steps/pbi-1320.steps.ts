@@ -111,6 +111,8 @@ type Mine = {
   running?: Promise<void>;
   done: boolean;
   over: boolean;
+  /** #962: sees each call that reaches the fake cell API, and answers it in its place when it returns a response. */
+  answer?: (call: string, body: Record<string, any>, t: number) => Response | null;
 };
 
 export function isPbi1320(world: object): boolean {
@@ -130,15 +132,30 @@ function cell(world: object): Pbi18 {
 }
 
 Before({ tags: "@pbi-1320" }, function () {
-  (this as { pbi1320?: Mine }).pbi1320 = {
+  begin1320(this);
+});
+
+/** #962: this harness, for a scenario not tagged @pbi-1320. */
+export function begin1320(world: object): void {
+  (world as { pbi1320?: Mine }).pbi1320 = {
     stallMs: 10 * MIN, seq: 0, tokenRules: [], tokens: [], leases: [], reports: [], progress: new Map(), stalls: [],
     commits: new Map(), landed: new Map(), agentRuns: new Map(), sleepers: [], sleeps: 0, inflight: 0, rigged: false,
     done: false, over: false,
   };
-});
+}
+
+/** #962: answers calls to the fake cell API in its place, as `answer` says. */
+export function answerIn1320(world: object, answer: NonNullable<Mine["answer"]>): void {
+  mine(world).answer = answer;
+}
+
+/** #962: whether the cell has finished. */
+export function cellDone1320(world: object): boolean {
+  return mine(world).done;
+}
 
 // A cell still waiting when the scenario ends gets no further: each of its sleeps, calls and git commands fails at once.
-After({ tags: "@pbi-1320" }, async function () {
+After({ tags: "@pbi-1320 or @pbi-962" }, async function () {
   const m = (this as { pbi1320?: Mine }).pbi1320;
   if (!m) return;
   m.over = true;
@@ -258,6 +275,8 @@ function cellFetch(world: object, base: typeof fetch): typeof fetch {
         }
       }
       if (lost) return json(409, { error: "this run's lease generation has moved on" });
+      const own = m.answer?.(call, raw ? JSON.parse(raw) : {}, c.t);
+      if (own) return own;
       const res = await base(input, init);
       if (res.status < 400 && call === "POST /stage") {
         const body = raw ? JSON.parse(raw) : {};

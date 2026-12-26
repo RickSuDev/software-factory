@@ -30,6 +30,7 @@ import { inNestedSlot } from "../../features/support/nested-runs.ts";
 import { startNestedRun } from "./nested-runs.ts";
 import { running } from "./scenario-processes.ts";
 import { stepFilesFor } from "./step-files.ts";
+import { GROUPS } from "../core/process-group.ts";
 import { DEFAULT_IDLE_SECONDS, descendants, idleWindow } from "./watchdog.ts";
 import { REGISTRY_ENV, stopRegistered } from "../store/test-db-registry.ts";
 
@@ -236,6 +237,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     file: "features/steps/pbi-1285.steps.ts",
     reason: "It checks the practice run of the nested-run sample, which is PBI 661's practice run of `npm run bdd`'s memory harness, so it starts that run through PBI 661's practiceRunOfSuiteScenarios, on this list for its own reason.",
   },
+  {
+    file: "features/steps/pbi-1347.steps.ts",
+    reason: "A run of one practice feature in an empty temp directory, with a practice step file whose Then throws and nothing from features/steps or features/support, only to read the failing report the practice repo's Red needs, as PBI 503 reads its dry-run report.",
+  },
 ];
 
 /** The arguments cucumber-js's bin gets for a nested run that loads `stepFiles`, writing its report to `report`. */
@@ -311,7 +316,7 @@ function coordinate(options: NestedRunOptions, stepFiles: string[], env: NodeJS.
     args: ["--import", PROBE, bin, ...nestedArgs(options, stepFiles, report)],
     cwd: options.cwd,
     env,
-    detached: true,
+    detached: GROUPS,
     pipes: PROBE_FD - 2,
   });
   const child = nested.child;

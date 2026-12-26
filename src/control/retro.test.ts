@@ -302,6 +302,20 @@ describe("the Retro queue", dbTest, () => {
     assert.deepEqual(await retroWaiting(db.pool, id), { dueAt: new Date(at.getTime() + RETRY_BASE_MS), tries: 1 });
   });
 
+  test("a Retro call names the coding model set when it runs, and records it (#1404)", async () => {
+    const id = await item("Accepted");
+    const d = deps([new Error("never started")]);
+    await close(id);
+    await db.pool.query("update wip_policy set coding_model = 'claude-opus-5-6'");
+    try {
+      await runDueRetros(d);
+    } finally {
+      await db.pool.query("update wip_policy set coding_model = default");
+    }
+    assert.deepEqual(d.calls.map((a) => a.model), ["claude-opus-5-6"]);
+    assert.equal((await retroCalls(db.pool, id))[0].model, "claude-opus-5-6");
+  });
+
   test("a usage limit waits for its reset, and a later readable reply is recorded", async () => {
     const id = await item("Accepted");
     const resets = new Date("2026-12-05T14:00:00Z");

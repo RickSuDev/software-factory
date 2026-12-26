@@ -46,26 +46,27 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { loadSop } from "../../src/config/sop.ts";
+import { GROUPS, signalGroup } from "../../src/core/process-group.ts";
 import { CELL_NETWORK, dockerLauncher } from "../../src/scheduler/launcher.ts";
 import { tryWaitFor } from "../../src/testing/wait.ts";
 
-const repo = process.cwd();
+export const repo = process.cwd();
 const FIXTURES = join(repo, "features", "fixtures", "pbi-503");
 const IMAGE = "factory-cell:local";
-const ID = "9001";
+export const ID = "9001";
 const TAG = `@pbi-${ID}`;
 const BRANCH = `factory/pbi-${ID}-r1`;
-const FEATURE = `features/pbi-${ID}.feature`;
-const FEATURE_TEXT = `${TAG}\nFeature: Practice\n\n  @ac-1\n  Scenario: It works\n    Given a thing\n    Then it works\n`;
+export const FEATURE = `features/pbi-${ID}.feature`;
+export const FEATURE_TEXT = `${TAG}\nFeature: Practice\n\n  @ac-1\n  Scenario: It works\n    Given a thing\n    Then it works\n`;
 const OUTCOMES = new Set(["done", "waiting", "failed", "stopped", "limited", "restarting"]);
 /** How long a cell may take to reach its outcome before a Then gives up on it. A held command stops at 1 minute. */
-const OUTCOME_MS = 150_000;
-const slow = { timeout: 240_000 };
+export const OUTCOME_MS = 150_000;
+export const slow = { timeout: 240_000 };
 
 type Line = { text: string; at: number };
 type Call = { method: string; path: string; body: Record<string, any>; at: number };
 
-type Ctx = {
+export type Ctx = {
   root: string;
   pids: string;
   /** Where what the run left notes that it ended by itself, and preload.ts what was still open as the cell exited. */
@@ -77,6 +78,13 @@ type Ctx = {
   nextStage?: string;
   /** A pr-review.md the cell can't read, so the item waits for the owner's input. */
   badPolicy: boolean;
+  /** #1347: the practice repo's bdd.parse and bdd.run, in place of copying the dry-run report, and files it adds. */
+  bddConfig?: { parse: string; run: string };
+  files: Record<string, string>;
+  /** #1347: variables the cell's process gets on top of those the When sets, such as what the stand-in agent does. */
+  env: Record<string, string>;
+  /** #1347: the highest attempt the run has recorded per stage, in place of the one the stage gives. */
+  stageAttempts?: Record<string, number>;
   /** The practice repo's BDD run, as lines of tools/bdd.sh after its PIDS line. */
   bdd: string[];
   hold: string[];
@@ -107,10 +115,10 @@ type Ctx = {
   token: string;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi503?: Ctx };
   w.pbi503 ??= {
-    root: "", pids: "", ended: "", stage: "last", repoName: "practice/repo", badPolicy: false, bdd: [], hold: [], agent: [],
+    root: "", pids: "", ended: "", stage: "last", repoName: "practice/repo", badPolicy: false, files: {}, env: {}, bdd: [], hold: [], agent: [],
     refuseToken: false, connSockets: [], runId: randomUUID(), runToken: randomBytes(16).toString("hex"), calls: [],
     out: [], err: "", local: false, followers: [], token: `pbi503-${randomBytes(6).toString("hex")}`,
   };
@@ -158,8 +166,8 @@ function makePracticeRepo(c: Ctx): { configSha: string; lockSha: string | null }
   writeFileSync(join(work, "README.md"), "# Practice\n\nA repo the cell works on in PBI 503's scenarios.\n");
   writeFileSync(join(work, ".factory", "config.yml"), [
     "bdd:",
-    "  parse: mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson",
-    "  run: mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson",
+    `  parse: ${c.bddConfig?.parse ?? "mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson"}`,
+    `  run: ${c.bddConfig?.run ?? "mkdir -p reports && cp tools/report.ndjson reports/bdd.ndjson"}`,
     "  report: reports/bdd.ndjson",
     "commands:",
     "  test: \"true\"",
@@ -176,6 +184,7 @@ function makePracticeRepo(c: Ctx): { configSha: string; lockSha: string | null }
   copyFileSync(join(FIXTURES, "pg.mjs"), join(work, "tools", "pg.mjs"));
   writeFileSync(join(work, "tools", "report.ndjson"), dryRunReport());
   writeFileSync(join(work, ".gitignore"), "reports/\ntools/.pg-ready\n");
+  for (const [path, text] of Object.entries(c.files)) writeFileSync(join(work, path), text);
   git(work, "add", "-A");
   git(work, "commit", "-q", "-m", "practice repo");
   const configSha = git(work, "rev-parse", "HEAD");
@@ -209,7 +218,7 @@ function contextOf(c: Ctx, configSha: string, lockSha: string | null): Record<st
     dodVerdicts: [], dodCheckedSha: null, effort: "medium", scenarioNotes: [],
     trustedComments: past ? [{ threadId: "t1", path: "README.md", line: 1, author: "owner", body: "Please say what the repo is for." }] : [],
     trustedBot: null, trustedLogins: ["owner"],
-    stageAttempts: past ? { understand: 1, specify: 1, red: 1, green: 1, "self-review": 1, "open-pr": 1 } : {},
+    stageAttempts: c.stageAttempts ?? (past ? { understand: 1, specify: 1, red: 1, green: 1, "self-review": 1, "open-pr": 1 } : {}),
   };
 }
 
@@ -356,7 +365,7 @@ Given("the practice repo's BDD run starts a BFF server that keeps running after 
 });
 
 /** Waits for a server's pid file, for up to 60 seconds, when the run has a pid directory. */
-const SERVER_UP = `i=0; while [ -n "$PIDS" ] && ! ls "$PIDS" | grep -q '^server-' && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done`;
+export const SERVER_UP = `i=0; while [ -n "$PIDS" ] && ! ls "$PIDS" | grep -q '^server-' && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done`;
 
 /** Waits for tools/pg.mjs's server to be up, for up to 50 seconds, and fails the run if it never is. */
 const PG_READY = "i=0; while [ ! -f tools/.pg-ready ] && [ $i -lt 500 ]; do sleep 0.1; i=$((i+1)); done; [ -f tools/.pg-ready ] || exit 1";
@@ -415,9 +424,10 @@ When("a cell takes item {string}", slow, async function (_item: string) {
     PBI503_HOLD: c.hold.join(","), PBI503_CONNECT: connect, PBI503_AGENT: c.agent.join(","), PBI503_PIDS: c.pids,
     PBI503_ENDED: c.ended,
     PBI503_REVIEWS: c.stage === "two" ? "1" : "0",
+    ...c.env,
   };
   c.cell = spawn(process.execPath, ["--import", pathToFileURL(join(FIXTURES, "preload.ts")).href, "src/cell/main.ts"],
-    { cwd: repo, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    { cwd: repo, env, detached: GROUPS, stdio: ["ignore", "pipe", "pipe"] });
   follow(c, c.cell);
   c.cell.on("exit", (code) => { c.exitAt = Date.now(); c.exitCode = code; });
 });
@@ -432,7 +442,7 @@ async function outcome(c: Ctx): Promise<Line | null> {
 }
 
 /** Whether the cell's process has exited, waiting for it until it does or OUTCOME_MS passes. */
-const exited = (c: Ctx) => tryWaitFor("the cell's process exits", () => c.exitAt !== undefined, { limitMs: OUTCOME_MS });
+export const exited = (c: Ctx) => tryWaitFor("the cell's process exits", () => c.exitAt !== undefined, { limitMs: OUTCOME_MS });
 
 /** Whether Docker has stopped listing `container`, waiting for it until it does or OUTCOME_MS passes. */
 const unlisted = (container: string) => tryWaitFor("Docker no longer lists the cell's container", () => !listed(container), { limitMs: OUTCOME_MS });
@@ -458,7 +468,7 @@ function stillOpen(c: Ctx, when: string): void {
   assert.deepEqual(closed, [], `these were closed by the time the cell's process exited: ${closed.join(", ")}`);
 }
 
-const tail = (c: Ctx) => `its output: ${JSON.stringify(c.out.map((l) => l.text).slice(-10))}; its error output: ${c.err.slice(-1500)}`;
+export const tail = (c: Ctx) => `its output: ${JSON.stringify(c.out.map((l) => l.text).slice(-10))}; its error output: ${c.err.slice(-1500)}`;
 
 Then("the cell prints {string}", slow, async function (want: string) {
   const c = ctx(this);
@@ -481,9 +491,10 @@ Then("the cell's process exits with status {int}", slow, async function (status:
   assert.equal(c.exitCode, status, `the cell's process exited with ${c.exitCode}; ${tail(c)}`);
 });
 
-Then("{string} is the last line the cell printed", function (want: string) {
+// #1347: a scenario may check the last line first, so this waits for the cell's process to exit.
+Then("{string} is the last line the cell printed", slow, async function (want: string) {
   const c = ctx(this);
-  assert.ok(c.exitAt !== undefined, "the cell's process hasn't exited");
+  assert.ok(await exited(c), `the cell's process hasn't exited; ${tail(c)}`);
   const lines = c.out.filter((l) => l.text !== "");
   assert.equal(lines.at(-1)?.text, want, `the cell's last line was ${JSON.stringify(lines.at(-1)?.text)}; ${tail(c)}`);
 });
@@ -620,11 +631,10 @@ Then("Docker no longer lists the cell's container", slow, async function () {
 
 // ---- cleanup ----
 
-After({ tags: "@pbi-503" }, async function () {
+// #1347's scenarios run on this file's cell, so they share its cleanup.
+After({ tags: "@pbi-503 or @pbi-1347" }, async function () {
   const c = ctx(this);
-  if (c.cell?.pid !== undefined && c.exitAt === undefined) {
-    try { process.kill(-c.cell.pid, "SIGKILL"); } catch { /* gone */ }
-  }
+  if (c.cell && c.exitAt === undefined) signalGroup(c.cell, "SIGKILL");
   if (c.container) docker(["rm", "-f", c.container]);
   for (const f of c.followers) f.kill("SIGKILL");
   if (c.pids && existsSync(c.pids)) {

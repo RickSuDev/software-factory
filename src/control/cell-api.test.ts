@@ -476,7 +476,7 @@ describe("cell API", dbTest, () => {
       stageAttempts: { specify: 2 },
       failedCiHeads: [],
       gateRuns: [],
-      effort: "medium",
+      effort: "medium", codingModel: null,
       resume: null,
       retry: null,
       fixesBreak: false,
@@ -656,6 +656,91 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.retry, null);
   });
 
+  // #950: a cell whose request for its context failed on every try hands back its claim.
+  test("a hand-back after a failed context request sends the item back to Queued at its stage, counting no cell death", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("update run set cell_deaths = 1, cell_death_stage = 'green' where id = $1", [cell.runId]);
+    const message = "The cell's request for its context, GET /context, failed on all 5 tries: the cell API answered 502 \"Bad Gateway\".";
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 502, error: "Bad Gateway", resetAt: null, message });
+    assert.equal(r.status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    const run = (await db.pool.query("select next_stage, cell_deaths, cell_death_stage from run where id = $1", [cell.runId])).rows[0];
+    assert.deepEqual([run.next_stage, run.cell_deaths, run.cell_death_stage], ["green", 1, "green"]);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'from' = 'InProgress'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((x) => [x.payload.event, x.payload.reason, x.payload.status, x.payload.message]), [["lease_expired", "context_failed", 502, message]]);
+  });
+
+  test("a hand-back naming GitHub's reset time goes through rate_limited, so the scheduler waits for the reset (#950)", async () => {
+    const cell = await claimed("green");
+    const until = "2026-11-06T10:30:00.000Z";
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 503, error: "rate limit", resetAt: until, message: "GET /context failed" });
+    assert.equal(r.status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    assert.equal((await waitingOnRateLimit(db.pool, at)).has(cell.itemId), true);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(until))).has(cell.itemId), false);
+  });
+
+  test("a cell that started an attempt in its claim can't hand the claim back (#950)", async () => {
+    const cell = await claimed("green");
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started" })).status, 200);
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 502, error: "x", resetAt: null, message: "GET /context failed" });
+    assert.equal(r.status, 400);
+    assert.equal((await item(cell.itemId)).state, "InProgress");
+  });
+
+  test("a hand-back naming a call other than GET /context is turned down (#950)", async () => {
+    const cell = await claimed("green");
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /checks", status: 502, error: "x", resetAt: null, message: "m" });
+    assert.equal(r.status, 400);
+  });
+
+  test("a hand-back whose last 5xx had an empty body is accepted, as one naming no error (#950)", async () => {
+    const cell = await claimed("green");
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 502, error: "", resetAt: null, message: "GET /context failed" });
+    assert.deepEqual([r.status, r.body], [200, { ok: true }]);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+  });
+
+  test("a cell whose GET /context tries each answer 503 after 40 seconds keeps its lease renewed, so its hand-back counts no death (#950)", async () => {
+    const { httpCellApi } = await import("../cell/api-client.ts");
+    const { contextOrHandBack, CONTEXT_RENEW_MS } = await import("../cell/context-claim.ts");
+    const cell = await claimed("green");
+    const renewals: { fn: () => Promise<void>; ms: number; last: number }[] = [];
+    const api = httpCellApi({ controlUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, runId: cell.runId, runToken: cell.token, generation: cell.generation }, {
+      fetch: (async (url: string, init: RequestInit) => {
+        if (!url.endsWith("/context")) return fetch(url, init);
+        clock = new Date(clock.getTime() + 40_000);
+        return new Response('{"error":"GitHub failed: timeout"}', { status: 503 });
+      }) as typeof fetch,
+      // The scheduler expires leases every 15 seconds (TICK_MS); a renewal due on the cell's clock runs first.
+      sleep: async (ms) => {
+        for (let left = ms; left > 0; left -= 15_000) {
+          clock = new Date(clock.getTime() + Math.min(left, 15_000));
+          for (const r of renewals) {
+            if (clock.getTime() - r.last >= r.ms) {
+              r.last = clock.getTime();
+              await r.fn();
+            }
+          }
+          await withTx(db.pool, (c) => expireLeases(c, clock));
+        }
+      },
+      log: () => {},
+    });
+    const logged: string[] = [];
+    await assert.rejects(contextOrHandBack(api, (l) => logged.push(l), (fn, ms) => {
+      const r = { fn, ms, last: clock.getTime() };
+      renewals.push(r);
+      return () => void renewals.splice(renewals.indexOf(r), 1);
+    }));
+    assert.equal(renewals.length, 0, "the renewal stops once the cell is done with its context");
+    assert.equal(CONTEXT_RENEW_MS, 60_000);
+    assert.match(logged.join("\n"), /handed back its claim/);
+    assert.equal((await db.pool.query("select cell_deaths from run where id = $1", [cell.runId])).rows[0].cell_deaths, 0);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+  });
+
   // #1167: a call GitHub's rate limit still refused after all of the cell's tries.
   test("a stopped attempt refused for GitHub's rate limit ends the claim through rate_limited, at its own stage, and counts against no retries", async () => {
     const cell = await claimed("open-pr");
@@ -829,6 +914,24 @@ describe("cell API", dbTest, () => {
       const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-12-06T09:00:00Z", rerun } });
       assert.equal(r.status, 400, JSON.stringify(rerun));
     }
+  });
+
+  // #1040: a stage whose CI run a person cancelled ends its claim through ci_pending, with when the run was cancelled.
+  test("a stopped attempt on a run a person cancelled records when it was cancelled on its ci_pending transition, and a bad time is turned down", async () => {
+    const cell = await claimed("open-pr");
+    const post = (body: unknown) => send(cell.runId, cell.token, "POST", "/stage", body);
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "started" })).status, 200);
+    for (const cancelledAt of ["not a time", 5, null]) {
+      const r = await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since: "2026-11-06T09:55:00.000Z", cancelledAt } });
+      assert.equal(r.status, 400, JSON.stringify(cancelledAt));
+    }
+    const since = "2026-11-06T09:55:00.000Z";
+    assert.equal((await post({ stageId: "open-pr", attempt: 1, status: "stopped", ciPending: { sha: "c0ffee1", since, cancelledAt: "2026-11-06T09:50:00.000Z" }, message: "CI on c0ffee1 was cancelled" })).status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    assert.equal((await runRow(cell.runId)).next_stage, "open-pr");
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'ci_pending'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((r) => [r.payload.sha, r.payload.since, r.payload.cancelledAt]), [["c0ffee1", since, "2026-11-06T09:50:00.000Z"]]);
   });
 
   test("a ciPending that names no commit or no time is turned down", async () => {
@@ -1141,6 +1244,21 @@ describe("cell API", dbTest, () => {
     assert.equal(await fixesBreak(), true);
     await db.pool.query("update main_break set cleared_at = $1", [at]);
     assert.equal(await fixesBreak(), false);
+  });
+
+  test("context hands a red main's bug item the failed checks its break records, and no other item any (#996)", async () => {
+    const cell = await claimed("green");
+    const ctx = async () => (await send(cell.runId, cell.token, "GET", "/context")).body;
+    await charged();
+    await standingBreak(null);
+    const checks = [{ name: "test", url: "https://github.com/acme/widgets/runs/901", tests: ["parses the config"] }];
+    await db.pool.query("update main_break set failed_checks = $1", [JSON.stringify(checks)]);
+    assert.equal("redMainChecks" in await ctx(), false);
+    await db.pool.query("update main_break set bug_item_id = $1", [cell.itemId]);
+    assert.deepEqual((await ctx()).redMainChecks, checks);
+    // A cleared break's bug item stays open until its own change merges, so its briefs still name the checks.
+    await db.pool.query("update main_break set cleared_at = $1", [at]);
+    assert.deepEqual((await ctx()).redMainChecks, checks);
   });
 
   test("a break with no item charged, which gets no bug item, drains nothing", async () => {
@@ -2230,6 +2348,17 @@ describe("cell API", dbTest, () => {
       assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.effort, "max");
     } finally {
       await db.pool.query("update wip_policy set effort = default");
+    }
+  });
+
+  test("a cell's context carries the coding model as it's set when the cell asks, null while none is (#1404)", async () => {
+    const cell = await claimed();
+    assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.codingModel, null);
+    await db.pool.query("update wip_policy set coding_model = 'claude-opus-5-6'");
+    try {
+      assert.equal((await send(cell.runId, cell.token, "GET", "/context")).body.codingModel, "claude-opus-5-6");
+    } finally {
+      await db.pool.query("update wip_policy set coding_model = default");
     }
   });
 

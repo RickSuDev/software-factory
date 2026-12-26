@@ -23,6 +23,7 @@ import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
+import { currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort } from "../store/effort.ts";
 import type { SplitDeps } from "../gate/split.ts";
 import { blobReader, githubSources, missing, pacedApps, sop, type Source } from "../sources.ts";
@@ -44,7 +45,8 @@ import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { retroSources, runDueRetros, stageRecords, type RecordSources, type RetroDeps } from "../control/retro.ts";
 import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
-import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import { githubFlakyTracker, githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { takeoverWatch } from "./takeover.ts";
 import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
@@ -127,6 +129,8 @@ export type WorkerDeps = {
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
   retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
+  /** #1019: where the scheduler files a flaky-test issue for a main check that failed and passed on its re-run. */
+  flakyTracker?: FlakyTracker;
   /**
    * PBI 1076: keeps each repo's package cache filled. With it, the worker polls it on each board poll's interval, and
    * each cell of a repo with a filled cache starts with it mounted read-only. Without it, no cell has a cache mount.
@@ -605,6 +609,7 @@ function jobs(
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
+        ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
         ...(d.setupCache ? { cacheVolumeFor: (repo: string) => d.setupCache!.volumeFor(repo) } : {}),
         ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation, boards: boardTokens } } : {}),
       });
@@ -803,12 +808,17 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // a request before then is still counted, since a count ends the hour under way itself.
   const stopCounting = counts.start();
   const started = startWorker({
-    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }),
+    // #1019: a main check that passes on its re-run files its tests as flaky through the same paced installation.
+    ...(installationId === null ? {} : { flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>) }),
+    launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.
-    split: { sop, agent: runAgent, seen: new Map(), effort },
-    // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451).
+    // #1404: each split and rewrite reads the coding model setting as it runs too, the SOP's while none is set.
+    split: { sop, agent: runAgent, seen: new Map(), effort, codingModel: () => currentCodingModel(pool) },
+    // Each Retro runs on the coding model, at the effort set when its call runs (PBI 451): the coding model setting as it
+    // is then, or the SOP's while none is set (#1404).
     // #1052: its records read each attempt's stored transcript and the commits the item's branch gained between attempts.
     retro: {
       agent: runAgent, model: sop.models.coding,
@@ -824,7 +834,7 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
     cellImage: { checkout, builder: dockerBuilder(), tag: image },
     // PBI 960: the live evidence check reads this process's output, its checkout's HEAD, and the API's answers from the
     // API's own app built in this process, as a viewer. Only the factory's own repo's items are held for it.
-    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env } }) }),
+    runningFactory: processFactory({ checkout, repo: factoryRepo || null, api: viewerApi({ pool, repoHost, readBlob: blobReader(blob), env: { ...env }, sop }) }),
   });
   let worker: Worker;
   try {

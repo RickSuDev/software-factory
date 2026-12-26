@@ -252,6 +252,34 @@ describe("sh's time limit (PBI 399)", () => {
       return false;
     }
   };
+  /**
+   * #1368: whether `pid` is still running, for a test that passes on "still running". A process just sent SIGKILL can
+   * still show as running in `/proc` for a moment, so a SIGKILL through process.kill, to the process or its group,
+   * counts it as no longer running whatever `/proc` shows. A SIGTERM doesn't, since the process may ignore it. One read
+   * gives both the state and the group, so the process can't go in between, and a process with no group, which a read
+   * can show as the system clears it away, has gone. Call it inside `killsWatched`, with the kills it records.
+   */
+  const stillRunning = (pid: number, kills: () => [number, string][]) => {
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch {
+      return false;
+    }
+    const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const group = Number(pgrp);
+    if (state === "Z" || state === "X" || !(group > 0)) return false;
+    return !kills().some(([p, s]) => s === "SIGKILL" && (p === pid || p === -group));
+  };
+  /** The signals sent through process.kill while `fn` runs, each as [pid, signal], with the real clock. */
+  async function killsWatched<T>(fn: (kills: () => [number, string][]) => Promise<T>): Promise<T> {
+    const kill = mock.method(process, "kill");
+    try {
+      return await fn(() => kill.mock.calls.map((c) => [Number(c.arguments[0]), String(c.arguments[1])]));
+    } finally {
+      kill.mock.restore();
+    }
+  }
   const killGroup = (pid: number | undefined) => {
     try {
       if (pid !== undefined) process.kill(-pid, "SIGKILL");
@@ -321,15 +349,18 @@ describe("sh's time limit (PBI 399)", () => {
     const dir = mkdtempSync(join(tmpdir(), "sh-left-"));
     const leftFile = join(dir, "left");
     try {
-      const r = await sh(`echo begun; (trap '' TERM PIPE; while :; do echo still here; sleep 0.1; done) & echo $! > "${leftFile}"; echo ended`, cwd, 60_000);
-      // The process the command left running never ends by itself: it is still running now that sh has given its result.
-      const left = pidIn(leftFile);
-      assert.ok(left !== undefined, "the command left no process running");
-      assert.equal(running(left), true, "sh gave its result only once the process the command left running had ended");
-      assert.equal(r.code, 0);
-      assert.equal(r.stopped, false);
-      assert.match(r.all, /^begun$/m);
-      assert.match(r.all, /^ended$/m);
+      await killsWatched(async (kills) => {
+        const r = await sh(`echo begun; (trap '' TERM PIPE; while :; do echo still here; sleep 0.1; done) & echo $! > "${leftFile}"; echo ended`, cwd, 60_000);
+        // The process the command left running never ends by itself: it is still running now that sh has given its
+        // result, and no kill has reached it, even one `/proc` doesn't show yet (#1368).
+        const left = pidIn(leftFile);
+        assert.ok(left !== undefined, "the command left no process running");
+        assert.equal(stillRunning(left, kills), true, "sh gave its result only once the process the command left running had ended or been killed");
+        assert.equal(r.code, 0);
+        assert.equal(r.stopped, false);
+        assert.match(r.all, /^begun$/m);
+        assert.match(r.all, /^ended$/m);
+      });
     } finally {
       stopLeftovers();
       rmSync(dir, { recursive: true, force: true });
@@ -343,14 +374,18 @@ describe("sh's time limit (PBI 399)", () => {
     const start = Date.now();
     let pid: number | undefined;
     try {
-      const r = await sh(`(trap '' TERM; exec sleep 600) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
-      assert.equal(r.stopped, true);
-      pid = Number(readFileSync(pidFile, "utf8").trim());
-      assert.equal(running(pid), true, "the process that ignores SIGTERM should outlive the SIGTERM");
+      const ignoring = await killsWatched(async (kills) => {
+        const r = await sh(`(trap '' TERM; exec sleep 600) & echo $! > ${pidFile}; sleep 30`, cwd, 300);
+        assert.equal(r.stopped, true);
+        const ignoring = (pid = Number(readFileSync(pidFile, "utf8").trim()));
+        // A SIGKILL already sent counts the process as gone, even while `/proc` still shows it (#1368).
+        assert.equal(stillRunning(ignoring, kills), true, "the process that ignores SIGTERM had not outlived the SIGTERM: it had ended or been killed");
+        return ignoring;
+      });
       // The process would sleep 600 seconds, long past the wait's 60, so it is gone in time only if sh's grace SIGKILL
       // killed it: without that kill the wait fails. A busy machine slows the SIGKILL but can't fail this, since the
       // wait gives up only after 60 seconds (#1210).
-      await waitUntilGone(pid, 60_000);
+      await waitUntilGone(ignoring, 60_000);
       const goneAfter = Date.now() - start;
       assert.ok(goneAfter >= STOP_GRACE_MS, `the process was gone ${goneAfter} ms after the start, before the ${STOP_GRACE_MS} ms grace had passed`);
     } finally {

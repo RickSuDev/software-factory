@@ -36,6 +36,14 @@ describe("checkChange", () => {
     assert.deepEqual(checkChange(policy, "coding_model", "", why), { ok: false, status: 400, message: "There's no coding model set to clear." });
   });
 
+  test("saves nothing when the SOP's own coding model is submitted while none is set, so the setting keeps following the SOP (#1404)", () => {
+    const sop = { models: { coding: "claude-opus-5-5" } };
+    assert.deepEqual(checkChange(policy, "coding_model", " claude-opus-5-5 ", why, new Date(), sop), { ok: true, reason: why, updates: [] });
+    assert.deepEqual(checkChange(policy, "coding_model", "claude-opus-5-6", why, new Date(), sop), { ok: true, reason: why, updates: [{ key: "coding_model", column: "coding_model", value: "claude-opus-5-6" }] });
+    const set = { ...policy, coding_model: "claude-opus-5-6" };
+    assert.deepEqual(checkChange(set, "coding_model", "claude-opus-5-5", why, new Date(), sop), { ok: true, reason: why, updates: [{ key: "coding_model", column: "coding_model", value: "claude-opus-5-5" }] });
+  });
+
   test("shows the SOP's coding model while none is set (#1404)", () => {
     const sop = { models: { coding: "claude-opus-5-5" } };
     assert.deepEqual(codingModelShown(null, sop), { value: "claude-opus-5-5", fromSop: true });

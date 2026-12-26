@@ -290,6 +290,8 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     const str = (v: unknown) => (typeof v === "string" ? v : "");
     const outcome = await changeSetting(d.pool, user.id, str(b.setting), str(b.value), str(b.reason), now(), d.sop);
     if (!outcome.ok) throw new Refused(400, outcome.message);
+    // #1404: the SOP's own coding model, submitted while none is set, writes nothing.
+    if (outcome.updates.length === 0) return c.json({ ok: true, changed: str(b.setting), notice: "Nothing changed: that's the SOP's coding model, already in use." });
     const changed = RUNTIME_SETTINGS.find((s) => s.key === outcome.updates[0].key)!;
     const cleared = changed.clearable || (changed.key === "coding_model" && outcome.updates[0].value === null);
     return c.json({ ok: true, changed: changed.key, notice: `Setting saved: ${changed.label} ${cleared ? "cleared" : "changed"}.` });

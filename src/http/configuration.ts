@@ -106,10 +106,11 @@ const turnDown = (message: string): TurnedDown => ({ ok: false, status: 400, mes
  * Checks a change against the policy as it is now, and returns the columns it writes. A new WIP minimum or maximum
  * that leaves the current WIP outside the range moves the current WIP to the nearest end, so min <= current <= max
  * always holds. A value that breaks a rule is turned down with that rule first; a value that keeps every rule still needs
- * a reason that isn't only spaces (PBI 176).
+ * a reason that isn't only spaces (PBI 176). While no coding model is set, a value equal to the SOP's `models.coding` is
+ * no change, so the setting keeps following the SOP (#1404).
  */
-export function checkChange(now: RuntimeValues, key: string, value: string, reason?: string, at: Date = new Date()): Checked {
-  const updates = checkValue(now, key, value, at);
+export function checkChange(now: RuntimeValues, key: string, value: string, reason?: string, at: Date = new Date(), sop?: SopModels): Checked {
+  const updates = checkValue(now, key, value, at, sop);
   if (!Array.isArray(updates)) return updates;
   const why = (reason ?? "").trim();
   if (why === "") return turnDown("Give a reason for the change.");
@@ -117,7 +118,7 @@ export function checkChange(now: RuntimeValues, key: string, value: string, reas
 }
 
 /** The columns a change writes, or why it's turned down. */
-function checkValue(now: RuntimeValues, key: string, value: string, at: Date): Update[] | TurnedDown {
+function checkValue(now: RuntimeValues, key: string, value: string, at: Date, sop?: SopModels): Update[] | TurnedDown {
   const setting = RUNTIME_SETTINGS.find((s) => s.key === key);
   const raw = value.trim();
   if (setting?.clearable) {
@@ -176,7 +177,10 @@ function checkValue(now: RuntimeValues, key: string, value: string, at: Date): U
     case "coding_model":
       // #1404: a model ID, or empty to clear it, so the SOP's `models.coding` is the one in use again.
       if (raw === "") return now.coding_model === null ? turnDown("There's no coding model set to clear.") : one(null);
-      return isModelId(raw) ? one(raw) : turnDown(MODEL_ID_RULE);
+      if (!isModelId(raw)) return turnDown(MODEL_ID_RULE);
+      // The page fills the field with the SOP's model while none is set, so saving it unchanged writes nothing.
+      if (now.coding_model === null && sop && raw === sop.models.coding) return [];
+      return one(raw);
     default:
       return turnDown("That setting can't be changed from the page.");
   }
@@ -193,7 +197,7 @@ export async function changeSetting(pool: pg.Pool, by: string, key: string, valu
   try {
     await c.query("begin");
     const now = await runtimeValues(c, true);
-    const checked = checkChange(now, key, value, reason, at);
+    const checked = checkChange(now, key, value, reason, at, sop);
     if (!checked.ok) {
       await c.query("rollback");
       return checked;

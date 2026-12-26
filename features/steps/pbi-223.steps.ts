@@ -31,7 +31,7 @@ import { createServer, request, type Server } from "node:http";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { runToken } from "../../src/control/cell-api.ts";
-import { freePort, scenarioPorts } from "../../src/bdd/ports.ts";
+import { freePort, ScenarioPorts, scenarioPorts } from "../../src/bdd/ports.ts";
 import { startOnPort } from "../../src/bdd/start-on-port.ts";
 import { CELL_NETWORK, EGRESS, egressAllow, ensureEgress } from "../../src/scheduler/launcher.ts";
 import { load, long, need } from "./pbi-8.steps.ts";
@@ -331,11 +331,14 @@ Given("the owner holds a sign-in token that the orchestrator API accepts", long,
   // The orchestrator API takes it, so it is a good sign-in token and only the cell API refuses it.
   const mod = await load<ApiModule>("src/api/main.ts");
   assert.ok(mod?.startApi, "src/api/main.ts has no startApi");
-  const port = await freePort();
-  const api = await mod.startApi({
-    pool: need().pool, issuer: p.issuerUrl, audience: AUDIENCE, webhookSecret: "pbi-223-webhook-secret",
-    readBlob: async () => null, env: {},
-  }, port);
+  // Another worker's server can take the free port before the API listens on it, so move to another port then.
+  const { port, api } = await new ScenarioPorts().listen(0, async (port) => ({
+    port,
+    api: await mod.startApi!({
+      pool: need().pool, issuer: p.issuerUrl, audience: AUDIENCE, webhookSecret: "pbi-223-webhook-secret",
+      readBlob: async () => null, env: {},
+    }, port),
+  }));
   try {
     const r = await fetch(`http://127.0.0.1:${port}/v1/floor`, { headers: { authorization: bearer(token) } });
     await r.text();

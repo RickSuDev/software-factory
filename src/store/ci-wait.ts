@@ -139,6 +139,9 @@ export async function waitingOnCi(c: pg.Pool | pg.PoolClient, repoHost: CiReader
  */
 type CiOnCommit = "running" | "none" | "cancelled" | "free" | "passed" | { failed: CiCheck[] };
 
+/** #759: the hold acts only in the short gap before a required check reports, so the worker prints this once as it starts, as its live evidence. */
+export const REQUIRED_CHECKS_LINE = `worker: an item waiting on CI is passed over until every check its repo requires on main has reported on its commit, for at most ${NONE_AFTER_MS / 60_000} minutes (#759)`;
+
 /**
  * PBI 728: the items of `waits` that CI holds back. Every commit is read at once, once per repo and commit however many
  * items wait on it, so a slow host costs about one answer, not one per item. A read that fails frees only the items on

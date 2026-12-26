@@ -6667,6 +6667,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `requiredChecks` names the required checks, which the GitHub host reads from the branch's protection and its rulesets,
     and `reportedChecksOnSha` names the check runs and commit statuses on the commit, in any state,
     so a fast `lint` that passed before `ci` started doesn't free the item (#759).
+    The worker prints `REQUIRED_CHECKS_LINE` once as it starts, as #759's live evidence.
     It asks each repo's required checks at most once per pass, and only for a commit whose CI otherwise passed.
     A `cancelled` commit skips this test: only the cancelled run's rule below holds it (#1040).
     A host without `requiredChecks`, or a read of them that fails for any reason but GitHub's rate limit, requires none,

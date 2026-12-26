@@ -229,7 +229,10 @@ export function fakeRepoHost(): RepoHost & {
   branchRules: Map<string, string[]>;
   /** #725: the commits, as `repo@sha`, whose CI the host can't read. */
   unreadable: Set<string>;
+  /** #759: the checks each repo requires before a merge, by repo, whatever the branch, beside its `branchRules`. */
+  required: Map<string, string[]>;
 } {
+  const required = new Map<string, string[]>();
   const diffs = new Map<string, DiffRange[]>();
   const mergeCalls: MergeCall[] = [];
   const permissionsMissing = new Map<string, string[]>();
@@ -292,6 +295,7 @@ export function fakeRepoHost(): RepoHost & {
     statuses,
     branchRules,
     unreadable,
+    required,
     async cellToken(repo) {
       return { token: `fake-token-${repo}`, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
     },
@@ -340,7 +344,7 @@ export function fakeRepoHost(): RepoHost & {
         ...(statuses.get(key) ?? []).map((x) => ({ name: x.context, pending: x.state === "pending", status: true as const }))];
     },
     async requiredChecks(repo, branch) {
-      return [...(branchRules.get(`${repo}@${branch}`) ?? [])];
+      return [...new Set([...(required.get(repo) ?? []), ...(branchRules.get(`${repo}@${branch}`) ?? [])])];
     },
     async rerunChecksOnSha(repo, sha, names) {
       const failed = (ciChecks.get(`${repo}@${sha}`) ?? []).filter((c) => c.conclusion === "failure").map((c) => c.name);

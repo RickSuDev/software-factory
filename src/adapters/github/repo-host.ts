@@ -432,10 +432,10 @@ async function reportedOn(gh: GitHubClient, r: { owner: string; repo: string }, 
 }
 
 /**
- * #725: the checks a PR into `branch` must pass, by name, once each: its branch protection's required contexts, as the
+ * #725, #759: the checks a PR into `branch` must pass, by name, once each: its branch protection's required contexts, as the
  * branch itself shows them on a read any reader may make, then each ruleset's required_status_checks rule that applies
  * to it. The protection endpoint isn't read: it needs `administration: read`, which the factory doesn't ask for. A
- * branch or ruleset read that GitHub answers 404 requires none. This matches #759's read of the same name.
+ * branch or ruleset read that GitHub answers 404 requires none.
  */
 async function requiredOn(gh: GitHubClient, r: { owner: string; repo: string }, branch: string): Promise<string[]> {
   const orNone = <T>(p: Promise<T>, none: T) => p.catch((e) => { if (notFound(e)) return none; throw e; });
@@ -443,7 +443,7 @@ async function requiredOn(gh: GitHubClient, r: { owner: string; repo: string }, 
     orNone(gh.request("GET /repos/{owner}/{repo}/branches/{branch}", { ...r, branch }).then((x) => x.data as { protection?: { required_status_checks?: { contexts?: string[]; checks?: { context: string }[] } } }), {}),
     orNone(gh.request("GET /repos/{owner}/{repo}/rules/branches/{branch}", { ...r, branch, per_page: 100 }).then((x) => x.data as { type: string; parameters?: { required_status_checks?: { context: string }[] } }[]), []),
   ]);
-  const protection = (b as { protection?: { required_status_checks?: { contexts?: string[]; checks?: { context: string }[] } } }).protection?.required_status_checks;
+  const protection = b.protection?.required_status_checks;
   return [...new Set([
     ...(protection?.contexts ?? []),
     ...(protection?.checks ?? []).map((c) => c.context),

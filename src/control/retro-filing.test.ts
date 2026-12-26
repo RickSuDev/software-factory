@@ -563,6 +563,27 @@ describe("filing a Retro", dbTest, () => {
     assert.equal(calls.length, 1);
   });
 
+  test("#1404: the writer and the coverage check name the coding model set on the page, and the SOP's once it's cleared", async () => {
+    await recorded([imp]);
+    const calls: AgentArgs[] = [];
+    const covering = agentCovering(async (a) => {
+      calls.push(a);
+      return { ok: true, text: JSON.stringify({ covering: [] }), model: "m", tokensIn: 1, tokensOut: 1, costUsd: 0, usage: null, transcript: "", limit: null };
+    }, "m", db.pool);
+    await db.pool.query("update wip_policy set coding_model = 'claude-opus-5-6'");
+    try {
+      const d = deps(fake());
+      await fileDueRetros(d);
+      await covering(imp, [{ ...issue(1), labels: [] }]);
+      assert.equal(d.writes[0]!.model, "claude-opus-5-6");
+      assert.equal(calls[0]!.model, "claude-opus-5-6");
+    } finally {
+      await db.pool.query("update wip_policy set coding_model = default");
+    }
+    await covering(imp, [{ ...issue(1), labels: [] }]);
+    assert.equal(calls[1]!.model, "m");
+  });
+
   test("a refused filing is tried again after the backoff, and files nothing twice", async () => {
     const id = await recorded([imp, { ...imp, text: "Other" }]);
     const t = fake();

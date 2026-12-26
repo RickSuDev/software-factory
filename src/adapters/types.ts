@@ -324,14 +324,15 @@ export interface RepoHost {
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;
   /**
-   * #725: every check run and commit status reported on `sha`, by name (a status by its context), and whether it is
-   * still unfinished: a check run queued or in progress, a status pending. It reads no logs, so the scheduler can ask it
-   * every tick for each item it holds before address. Empty when nothing has reported.
+   * #725, #759: every check run and commit status reported on `sha`, by name (a status by its context), and whether it
+   * is still unfinished: a check run queued or in progress, a status pending. It reads no logs, so the scheduler can ask
+   * it every tick for each item it holds. Empty when nothing has reported. For the required checks that haven't reported
+   * (#759), a host without it is read through `ciChecksOnSha`'s names.
    */
   reportedChecksOnSha?(repo: string, sha: string): Promise<ReportedCheck[]>;
   /**
-   * #725: the checks `branch`'s rules require before a PR into it can merge, by name: check runs and commit status
-   * contexts alike. Empty when the branch requires none.
+   * #725, #759: the checks `branch`'s protection or rulesets require before a PR into it can merge, by name: check runs
+   * and commit status contexts alike. Empty when the branch requires none. A host without it is taken to require none.
    */
   requiredChecks?(repo: string, branch: string): Promise<string[]>;
   /**

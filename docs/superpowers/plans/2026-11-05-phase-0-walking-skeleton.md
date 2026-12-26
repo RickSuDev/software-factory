@@ -50,7 +50,7 @@ Node 26.13.0 LTS running `.ts` files directly through type stripping,
 TypeScript 7.0.2 for type checks only,
 `pg` 8.23.1,
 `yaml` 2.9.1,
-`@anthropic-ai/claude-agent-sdk` 0.3.318,
+`@anthropic-ai/claude-agent-sdk` 0.3.358,
 `@octokit/app` 16.1.4,
 `@azure/identity` 4.14.1,
 `@azure/arm-appcontainers` 4.0.0,
@@ -517,6 +517,19 @@ A task that touches one of them follows this section and does not restate it.
      true when a `main_break` row with no `cleared_at` names the run's item as its `bug_item_id`,
      and false otherwise,
      so the cell skips the base check of PBI 215 and PBI 292 for a standing break's bug item (PBI 564);
+   - `redMainChecks`,
+     the `failed_checks` of the newest `main_break` row that names the run's item as its `bug_item_id`,
+     cleared or not,
+     and absent for any other item,
+     so every stage's brief holds them in the item's data as `failedChecks`,
+     each check's name, URL and `failingTests`, after the acceptance criteria (#996).
+     A check lists at most `TESTS_PER_CHECK` (20) failing tests, as the item's body does,
+     and counts the rest in `moreFailingTests`.
+     The self-review and PR review briefs, which hold no item data for any other item, hold it for this one;
+   - `itemBody`,
+     the item's body as the board holds it,
+     left out when it's empty,
+     so Green's and the PR addresser's briefs carry the After texts of its `## Changes the factory's rules` section and self-review checks the branch for them (#638);
    - `resume`,
      which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
@@ -1878,6 +1891,19 @@ A task that touches one of them follows this section and does not restate it.
       `fileOne` in `src/control/retro-filing.ts` counts no try when every improvement that failed was refused with `RateLimited`, and sets `filing_due_at` to the latest reset.
       `mirror` in `src/control/board.ts` throws `RateLimited` when every call that failed was refused that way, and `workRows` in `src/worker/outbox.ts` then sets the row's `next_attempt_at` to the reset and leaves `attempts` as it was.
       The worker prints the line in `src/worker/start-lines/1167.ts` as it starts.
+    - **A cell whose context request fails hands back its claim (#950).**
+      `contextOrHandBack` in `src/cell/context-claim.ts` wraps the cell's first call, `GET /context`, in `src/cell/main.ts`.
+      When that call ends in `NetworkError` or `RateLimitedCall`, every try failed on the network or a 5xx, so `contextHandBack` builds the hand-back from the last try: the client's `Transient` now carries the cell API's `status` and `why`, and `RateLimitedCall` keeps the last `RateLimitRefusal` as its cause.
+      The client's `handBack` sends it to the cell API's `POST hand-back` as `{ call, status, error, resetAt, message }`, and the cell then ends with the call's error as before; a hand-back that fails is logged, and the lease runs out as it did.
+      A lost lease or any other 4xx hands back nothing.
+      While the call and the hand-back are tried, `contextOrHandBack` renews the lease with `lease({ once: true })` every `CONTEXT_RENEW_MS` (60 seconds), ignoring a renewal that fails, since slow 5xx answers and the waits between tries can outlast the 300-second lease.
+      The route turns down a call other than `GET /context` and a claim whose cell started an attempt since its `claimed` move.
+      An empty `error`, from a 5xx with no body, is taken as none.
+      It sets `run.cell_stopped_generation` through `markCellStopped`, so `countDeath` counts nothing should the lease run out, and under an operator's `stop_run` keeps the claim.
+      Otherwise it moves the item to Queued, leaving `run.next_stage`, `cell_deaths` and `cell_death_stage` as they were: through `rate_limited` with `until` cut by `rateLimitResetOf` when the cell named a reset, so `waitingOnRateLimit` holds it, and through `lease_expired` otherwise.
+      Either payload carries `reason: "context_failed"` (`CONTEXT_FAILED` in `src/core/hand-back.ts`), the stage, the call, the status, the error and the message, cut to `HAND_BACK_MESSAGE_CHARS`.
+      `itemDetail` answers `handedBack`, that message and when, while that move is the item's last, and Run detail shows it.
+      The worker prints the line in `src/worker/start-lines/950.ts` as it starts.
     - **A rate-limited push waits for the reset (#1320).**
       `afterReset` in `src/cell/engine.ts` catches a push's first `RateLimitedCall` and calls `waitForReset`, which sleeps on the cell's clock until the refusal's `resetAt`, or `RESET_WAIT_CAP_MS` (an hour) from then if that comes first, at most `RENEW_MS` (a minute) at a time.
       `push` uses it, and so does `pushWorkInProgress` for Green's work before the base question.
@@ -2091,17 +2117,21 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   an `AbortSignal.timeout(...)`, or a `timeout` or `timeoutMs` option, each with a time written in number literals.
   It takes in each wait that #1211's `checkSource` in `src/testing/wait-check.ts` reads as giving up early, read with its `guard` option:
   a race against a sleep or a timer, in its own block or not, or against a function of the file's own that sleeps,
-  a short limit given to a wait helper that is awaited, a deadline kept in a named constant,
+  a short limit given to a wait helper that is awaited, unless its limit is a name the check can't work out that reads as a limit, such as an imported `WAIT_LIMIT_MS`, `limits.WAIT_LIMIT_MS` or a `limitMs` parameter, so its pause between checks is no limit (#1312), a deadline kept in a named constant,
   and a loop that counts its sleeps and stops early, `for (let i = 0; i < 50 && !done; i++) await sleep(100)`, whose sleeps come to under 60 seconds.
   A date built from `Date.now()`, and a time compared with `Date.now() + slack`, are no waits.
   That finding says to give up after 60 seconds or more, or to wait on a fake clock.
   And it fails on a step definition that sleeps for a fixed time and then asserts something in the same block (#1209):
   with `sleep`, `delay`, a name the file imports `node:timers/promises`'s `setTimeout` under,
-  or a `setTimeout` that resolves an awaited promise, through a name or an arrow, in the promise's statement or its block.
-  A sleep that is the body of a polling loop, bare or in its block, though the loop then asserts it is inside its deadline,
+  or a `setTimeout` that resolves an awaited promise, through the promise's own resolver or a function that only calls it, bare or in a block, `() => { resolve(); }` (#1312), in the promise's statement or its block.
+  A callback that calls anything else, such as `() => { stop(); }`, is no sleep.
+  A sleep that is the body of a polling loop, bare or in its block, looked for from where the sleep is awaited, though the loop then asserts it is inside its deadline,
   a timer in a `Promise.race`, and a fake clock's move, such as `clock.tickAsync(5_000)`, pass.
   `src/bdd/elapsed-guard-allowlist.json` maps each file that broke the rule before the guard read it to its count of breaks, of every kind together, and the written reason it reads the real clock,
   and a file that holds more than its count fails the guard.
+  The count must match the file's breaks, so the allowlist can only shrink (#1312):
+  a file that holds fewer fails the guard with a finding that says the number to write,
+  and an entry for a file with no break, or one the guard doesn't read, such as one that's gone, fails it with a finding that says to remove the entry.
   The briefs of Specify, Red and Green, from `sop/prompts/specify.md`, `red.md` and `tdd.md`, state the rule and say to use a fake clock or a count of the work in flight in place of a time check,
   and the factory's checks in the self-review and PR review briefs make a test whose result depends on how busy the machine is a finding (#1209).
   #1210 takes the files the guard first found in #280, #290, #334, #396, #503, #634, #649, #944, #993 and #1073's names-ambiguous-steps,
@@ -5219,6 +5249,23 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
+    `judgedRuleNames` reads every place an entry names, each `§N` and each path, as its own rule,
+    and keeps a §6 stage's name from an entry such as `§6 address stage`,
+    and a few words naming a rule from one such as `§5 NotReady state`,
+    so the reason names the stage or rule (PBI 687).
+    A found entry that is a plain §7 or §8 is never one to cover, since `isFactoryRule` leaves out WIP and scheduling and the dashboard,
+    but one that says more than §7 or §8 and names no other place the engine can read, such as `§7 and the state machine`, is one to cover, through the `rule` that `judgedRuleNames` sets on it, whatever else the judge named and whether or not the item's section holds;
+    and when the item has no rules section at all (`rulesSection` is null),
+    `onlyOutsideRules` finds every entry of the judge's raw list names §7 or §8 and nothing else,
+    and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
+    the engine sets the rules line to passed with its own reason.
+    When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a word as a path only under `policy/` or `.factory/` or as a bare `.md` name,
+    and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
+    `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
+    then gives the coding model `dor.md` without that line when the whole body has no section and passed it,
+    and drops any rules section from the body it returns,
+    returning null, so the item's body is left alone, when nothing but that section was there.
     When the section has entries,
     none of them off,
     and it covers every found rule,
@@ -5239,10 +5286,21 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     step 3 closes its open PR, then ends its open run with outcome `rules_edited` and closes its open questions in the move's transaction,
     and step 2 doesn't merge the PR of an item whose rules section no longer reads as approved,
     so nothing built from the edited section ships.
+    #638: `GET /internal/cells/:runId/context` hands the cell the item's body as `itemBody`, read from the board item, only while its rules section's hash is the one the owner last approved,
+    and `src/cell/approved-text.ts` gives Green's and the PR addresser's briefs an `## Owner-approved text` block,
+    one `### <label>` entry per heading with its After exactly as the item gives it, its quote lines kept (`ruleChangeAfters`),
+    and a `## Using approved wording` section that says owner-approved text is used word for word, never split or added to, and reported when it can't be used as written.
+    `missingApprovedText` holds each After to the spec section or policy file in the cell's work tree with `placeHolds`,
+    read as a Before is read,
+    and `missingTextBlock` puts each one the branch lacks under `## Owner-approved text the branch lacks` in the self-reviewer's and the PR addresser's briefs,
+    asking for a finding or a fix and saying the branch keeps `main`'s newer words where `main` changed the same sentence after the approval and adds what the After adds.
+    The block doesn't change how self-review passes.
     Holding the section's Before to `main` and holding an item that changes the rules for the owner are engine rules,
     so PBI 395 raised `READINESS_VERSION` to 4.
     The engine passing the rules line (PBI 414) is an engine rule too,
-    so `READINESS_VERSION` is 5,
+    so PBI 414 raised `READINESS_VERSION` to 5.
+    PBI 687's pass for a §7 or §8 item is one too,
+    so `READINESS_VERSION` is 6,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,
@@ -6162,7 +6220,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     user or plugin config starts;
   - `disallowedTools: ["*"]`,
     which the SDK reference gives as the way "to deny every tool" ([TypeScript reference](https://code.claude.com/docs/en/agent-sdk/typescript)).
-    The pinned 0.3.318 types don't mention `"*"`,
+    The pinned 0.3.358 types don't mention `"*"`,
     so judge mode sets all three.
     A live judge-mode run on Haiku succeeded,
     and its `init` message listed no tools and no MCP servers.
@@ -8230,6 +8288,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   trustedLogins?: string[];   // the allowlist's logins as stored, whose replies in the factory's threads reach the PR review's briefs (PBI 328)
   failedCiHeads?: CiFailure[];   // each head CI failed on in the run's earlier claims, oldest first (PBI 315)
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
+  redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
+  itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
@@ -8324,6 +8384,16 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   ends the attempt failed,
   posts `feature_change_requested` with each such file's `path`, `reason`, `before` and `after`,
   and returns `waiting` (PBI 364).
+  At address and pr-review, `keepLock` is called with `hold` (#962):
+  a request for a locked file whose proposed text differs from the lock commit goes into `heldAsk`, keyed by path, the first version and reason winning,
+  and while `heldAsk` holds anything the locked files aren't restored, so `holdFailingPush` runs the lines at the PR addresser's own commit.
+  Once a commit passes, `settleHeld` restores the locked files, commits the restore and throws `FeatureChange` with the held request, so `finish` pushes as above.
+  A commit still failing fails the attempt with nothing pushed and no request sent.
+  `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
+  A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
+  so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
+  and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).
+  The worker prints `src/worker/start-lines/962.ts`'s line as it starts, as #962's live evidence.
   Every brief after sign-off says how to ask.
   An edit no line asks for is restored silently, as before.
   The restore's note,

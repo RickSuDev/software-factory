@@ -956,6 +956,8 @@ stateDiagram-v2
 
     nor does one whose cell reported it stopped, or released, and kept the claim under a pause, the kill switch or an operator's stop,
 
+    nor one whose cell released it because GitHub failed before its first attempt began,
+
     since that cell was alive to report.
 
     A death at another stage counts from 1 again,
@@ -4332,6 +4334,28 @@ Feature: Export invoices to CSV
 
     where its run goes no further.
 
+    That push is checked as every other push of the stage is (#962).
+
+    At address and PR review, the Definition of Done lines with a <code>run:</code> command and no <code>ci:</code> check run at the PR addresser's own commit before it's pushed,
+
+    and a failed line goes back to the PR addresser in the same attempt, at most 2 times, as for any of its commits (#1074).
+
+    The locked files stay as it left them meanwhile, and nothing is pushed.
+
+    Once a commit passes, the factory restores the locked files, pushes, and moves the item to FeatureChangeRequest with the version and reason first asked for,
+
+    even when the later commit's report doesn't ask again.
+
+    A commit still failing after the 2 hand-backs fails the attempt with the line as its reason, and no request reaches the owner.
+
+    At address the request stays held for the stage's next attempt in the same claim, which goes on from the same commits.
+
+    At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
+
+    A feature change's push that fails ends the claim at once through attempt_failed and counts towards the push-failure cap (PBI 634),
+
+    and a report the cell API turns down after it, as the stopped report after a push the rate limit refuses again past its reset, blocks the item (#806).
+
     The request holds each file's text at the lock commit and the version the stage proposed.
 
     The item page shows it under "Feature change request":
@@ -5053,6 +5077,8 @@ Feature: Export invoices to CSV
     A wait on a fake clock passes it.
 
     Files that broke the rule before the guard read them are on its allowlist, each with its count, so none can gain another.
+
+    Each file's count must match the breaks it holds, so the allowlist can only shrink: a count above them fails the guard and says what number to write, and an entry for a file with no break, or one that's gone, fails it and says to remove the entry.
 
     The briefs of Specify, Red and Green state the rule and what to use in place of a time check, and the review's checks make a break of it a finding.
 
@@ -7035,6 +7061,26 @@ Feature: Export invoices to CSV
     such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604),
 
     so the judge doesn't name §6 for an item that changes only how a stage does its work.
+    The judge names a change to what a stage in the §6 stage table does by its stage, such as <code>§6 address stage</code>,
+    and a §5 or §6 rule in a few words, such as <code>§5 NotReady state</code>,
+
+    and the finding names that stage or rule (PBI 687).
+
+    WIP and scheduling in §7 and the dashboard in §8 aren't among the factory's rules,
+
+    so a §7 or §8 change the judge finds needs no section,
+
+    and an item with no section whose every change the judge finds is to §7 or §8 passes that line.
+    Each place an entry of the judge's list names counts on its own, so an entry such as <code>§7/§6</code> or <code>policy/dor.md, on WIP in §7</code> isn't §7 alone,
+    and a judge that failed the line for a reason naming another rule, such as a §6 stage, the state machine, a lease or a policy file, keeps its failure.
+    Only a <code>§</code>, or a list such as <code>§§7, 6</code>, makes a number a section, and only a policy file's path is a path, so the other words of an entry such as <code>§6 leases/claims</code> name no rule of their own.
+    When every change the judge finds is to §7 or §8 and the item can't pass that line this way, as when an entry or the judge's reason names another rule in words, or the item has a section the engine can't read, the line asks for the section, whatever the judge said of it.
+    An entry that says more than §7 or §8 and names no other place the engine can read, such as <code>§7 and the state machine</code>, needs cover whatever else the judge named, and whether or not the item's section holds.
+
+    A rewrite of an item or of a split's child that passed that line with no section isn't given the line to meet,
+
+    and a rules section the coding model adds anyway is dropped from the rewrite;
+    a rewrite that holds nothing but that section leaves the item's body alone.
 
     An item whose section covers every rule the judge finds,
 
@@ -7089,6 +7135,18 @@ Feature: Export invoices to CSV
     An edit anywhere else in the item doesn't ask for approval again,
 
     and an item that changes no rule and has no such section is checked as before.
+
+    Green's brief and the PR addresser's brief carry each After the owner approved, exactly as the item gives it, its quote lines kept, under its heading's label (#638).
+
+    Every such brief says owner-approved text is used word for word, not reworded, split or merged, with no sentence added inside it, and is reported when it can't be used as written.
+
+    The cell reads the item's body from its context, which the control plane fills from the board item as it stands, only while its rules section is the one the owner last approved, so a run's briefs only ever see the section the owner approved.
+
+    The self-reviewer's brief and the PR addresser's brief name each After that the spec section, or the policy file its heading names, doesn't hold on the run's branch, read as prose as a Before is read; in a policy file, each line of the After that opens a list item or heading has to open a line too.
+
+    They quote it, ask for a finding on it, or a fix from the addresser, and say the branch keeps <code>main</code>'s newer words where <code>main</code> changed the same sentence after the approval, and adds what the After adds.
+
+    Self-review still passes or fails on the reviewer's own answer.
 
     The judge's prompt says a rule change that still needs the owner's approval is never a flag,
 
@@ -9700,6 +9758,24 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     so the judge reads that too (#1185).
 
+    Every stage's brief for the break's bug item holds,
+
+    in the item's data beside its title and acceptance criteria,
+
+    each failed check's name and URL and the failing tests its log names,
+
+    as the break's <code>main_break</code> row records them,
+
+    the self-review and PR review briefs included, though they hold no item data for any other item,
+
+    with at most 20 failing tests for each check, as the item's body lists them, and a count of the rest,
+
+    so a criterion that points at the checks below names checks the brief holds.
+
+    Any other item's brief holds only its title and acceptance criteria as item data,
+
+    a bug item a person filed included, whatever its body lists (#996).
+
     The scheduler claims it before anything else in the queue,
 
     so the factory fixes <code>main</code> before it builds anything more.
@@ -10400,6 +10476,13 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     That holds for the push of Green's work before the question about a failing base as well as for a stage's own push.
     A stop or a lost lease during the wait leaves that commit unpushed, and the next claim starts the stage afresh.
     A call whose last try fails for any other reason, such as GitHub answering 502, ends the attempt failed as before, except a read of CI on a commit, which counts as CI still running (#1150).
+    The first call a claimed cell makes, its request for its context, reads part of that context from GitHub, so a 5xx there is GitHub failing, not the item or its cell (#950).
+    When that request fails on every try, the cell hands its claim back to the factory before it ends, with a message that names the request, the cell API's answer and its error, and GitHub's reset time when the answer named one.
+    The item goes back to Queued at the stage it was claimed at, and its count of cell deaths in a row stays as it was, so however many claims in a row end this way, none sends the item to Failed.
+    With a reset time the scheduler passes the item over until that reset, as after a stage the rate limit stopped.
+    The lease is renewed every minute while the request and the hand-back are tried, since slow answers and the waits between tries can outlast it.
+    Run detail shows the message until a cell claims the item again.
+    A cell that stops renewing its lease without reporting still counts as a death, and the third in a row at one stage still sends the item to Failed through <code>cell_died</code>.
     A Retro's filing whose every failed call was refused for the rate limit keeps its count of tries and is filed again once the reset has passed.
     An outbox row whose calls were refused for the rate limit keeps its count of attempts and runs again once the reset has passed, so neither is given up or set aside for the hour.
     A running cell's own GitHub calls, such as reading its PR's state or posting its review, keep to the same holds (#1166).

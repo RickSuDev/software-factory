@@ -895,6 +895,23 @@ describe("runCell", () => {
     });
   }
 
+  // #962: a feature change's push that fails ends the claim the same way, and asks the owner nothing.
+  test("a green asking for a feature change whose push is rejected ends the claim with its failed report, with no request (#962)", async () => {
+    const boom = new Error("Command failed: git push -q origin HEAD:refs/heads/x\n ! [rejected]        HEAD -> x (fetch first)");
+    const h = harness({ nextStage: "green", script: (a, stage) => {
+      if (stage !== "green" || !a.prompt.includes("## The locked feature files")) return;
+      appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+      return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held` };
+    } });
+    h.deps.git = { ...h.deps.git, push: async () => { throw boom; } };
+    await assert.rejects(h.run(), (e) => e === boom);
+    const stages = h.calls.filter((c) => c.route === "/stage").map((c) => c.body);
+    assert.deepEqual(stages.map((b) => `${b.stageId} ${b.status}`), ["green started", "green failed"]);
+    assert.ok(stages.at(-1).message.startsWith(boom.message), stages.at(-1).message);
+    assert.equal(stages.at(-1).endsClaim, true);
+    assert.deepEqual(h.transitions(), []);
+  });
+
   // PBI 634, PBI 961: the cell API keeps a message's first 500 characters, so a failed push's error goes before the
   // stage's notes, such as Red's scoped command, and the record still says why the push failed.
   test("a red attempt whose push fails leads its message with the push's error, then Red's scoped command", async () => {
@@ -3658,6 +3675,26 @@ describe("runCell", () => {
     for (const a of own) assert.match(a.prompt, /## The locked feature files[\s\S]*features\/pbi-482\.feature/, `the ${a.stage} brief`);
   });
 
+  test("a red main's bug item's self-review and PR review briefs hold its failed checks and failing tests (#996)", async () => {
+    const h = harness({ nextStage: "self-review", ctx: { redMainChecks: [{ name: "test", url: "https://github.com/acme/widgets/runs/901", tests: ["parses the config", "reads the board"] }] } });
+    assert.equal(await h.run(), "done");
+    const self = h.agentCalls.find((a) => a.agent === "factory-self-reviewer")!;
+    const pr = h.agentCalls.find((a) => a.agent === "factory-pr-reviewer")!;
+    for (const p of [self.prompt, pr.prompt]) {
+      assert.match(p, /The item follows as JSON/);
+      assert.ok(p.includes("https://github.com/acme/widgets/runs/901"), p);
+      assert.ok(p.includes('"reads the board"'), p);
+    }
+  });
+
+  test("any other item's self-review and PR review briefs hold no item data, as before (#996)", async () => {
+    const h = harness({ nextStage: "self-review" });
+    assert.equal(await h.run(), "done");
+    for (const agent of ["factory-self-reviewer", "factory-pr-reviewer"]) {
+      assert.doesNotMatch(h.agentCalls.find((a) => a.agent === agent)!.prompt, /The item follows as JSON/, agent);
+    }
+  });
+
   test("with locked feature files, both review briefs except the own-branch scenario check from the no-scenario-change rule (#1091)", async () => {
     const h = harness({ nextStage: "self-review" });
     assert.equal(await h.run(), "done");
@@ -5823,6 +5860,54 @@ describe("the PR review's hand-back of a failed line (#1074)", () => {
   });
 });
 
+describe("a held feature-change request (#962)", () => {
+  test("the held line fixed in a commit that also puts the locked file back still asks for the change", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser") return;
+      n++;
+      if (n === 1) {
+        appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+        commitWork(a.cwd, "bad.txt", "bad\n");
+        return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held\n${ADDRESS_DONE}` };
+      }
+      git(a.cwd, "rm", "-q", "bad.txt");
+      git(a.cwd, "checkout", h.lockSha!, "--", FEATURE);
+      git(a.cwd, "commit", "-q", "-m", "fix the line, put the locked file back");
+      return { text: `Done.\n${ADDRESS_DONE}` };
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+    const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    assert.equal(await h.run(), "waiting");
+    assert.equal(n, 2);
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "feature_change_requested");
+    assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
+  });
+
+  test("a PR review whose commit never passes restores the locked files before Green, so Green's attempt doesn't fail on them", async () => {
+    let reviews = 0, fixes = 0;
+    const h = harness({ nextStage: "open-pr", script: (a, stage) => {
+      if (a.agent === "factory-pr-reviewer" && ++reviews === 1) return { text: '{"finding":"Rename it.","path":"app.txt","line":1}\nOPEN: 1' };
+      if (a.agent === "factory-pr-addresser" && ++fixes === 1) {
+        appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+        commitWork(a.cwd, "bad.txt", "bad\n");
+        return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held\n${ADDRESS_DONE}` };
+      }
+      if (stage === "green" && !a.agent && existsSync(join(a.cwd, "bad.txt"))) {
+        git(a.cwd, "rm", "-q", "bad.txt");
+        git(a.cwd, "commit", "-q", "-m", "drop bad.txt");
+      }
+    } });
+    h.deps.policies.dod = policy("dod", "- [ ] Prose rules hold. `run: test ! -f bad.txt`\n");
+    await h.run().catch(() => {});
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.status !== "started").map((c) => `${c.body.stageId} ${c.body.status}`);
+    assert.ok(ends.includes("pr-review failed"), ends.join(", "));
+    assert.equal(ends.find((e) => e.startsWith("green")), "green passed", ends.join(", "));
+    assert.ok(h.transitions().every((t) => t.event !== "feature_change_requested"));
+  });
+});
+
 describe("a test run a stage's agent starts in the background (PBI 437)", () => {
   test("a run that sent its output to a file and appended its own exit line is pointed at that file", async () => {
     const dir = mkdtempSync(join(tmpdir(), "r437-"));
@@ -6949,6 +7034,25 @@ describe("a stage's push refused for GitHub's rate limit", () => {
     const out = await h.run().catch((e: Error) => `threw ${e.name}`);
     const ends = h.calls.filter((c) => c.route === "/stage" && c.body.status !== "started").map((c) => c.body.status);
     assert.deepEqual([out, ends], ["stopped", ["stopped"]]);
+  });
+
+  // #962: the stopped report after a feature change's push refused again, turned down, blocks the item.
+  test("a feature change's push refused again after the reset, whose stopped report is turned down, blocks the item (#962)", async () => {
+    let t = t0;
+    const h = harness({ nextStage: "green", deps: { now: () => new Date(t), sleep: async (ms) => { t += ms; } }, script: (a, stage) => {
+      if (stage !== "green" || !a.prompt.includes("## The locked feature files")) return;
+      appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+      return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held` };
+    } });
+    h.deps.git = { ...h.deps.git, push: async () => { throw new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T14:40:00Z")); } };
+    const stage = h.deps.api.stage;
+    h.deps.api.stage = async (b) => {
+      if (b.status === "stopped") throw new Rejected("POST /stage", 400, "rateLimitedUntil must be a time");
+      return stage(b);
+    };
+    assert.equal(await h.run(), "waiting");
+    assert.deepEqual(h.transitions().map((x) => x.event), ["blocked"]);
+    assert.match(h.transitions()[0]!.question.body, /400: "rateLimitedUntil must be a time"/);
   });
 
   test("a feature change's push stopped during the wait stops the attempt with nothing pushed", async () => {

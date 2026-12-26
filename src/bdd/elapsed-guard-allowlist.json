@@ -127,10 +127,6 @@
     "checks": 1,
     "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
   },
-  "src/agent/own-group.test.ts": {
-    "checks": 2,
-    "reason": "Waits on a real process, server or stream it started, and gives up after less than 60 seconds. It held the wait before #1209 added waits to the guard."
-  },
   "src/api/main.test.ts": {
     "checks": 2,
     "reason": "Races a real API process's signal handling and exit against a timer under 60 seconds. It held the races before #1209 read races against a timer that resolves as waits."

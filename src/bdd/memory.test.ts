@@ -172,10 +172,10 @@ test("the other worker threads' growth over the scenario is left out of its incr
   assert.match(why, /other worker threads/);
 });
 
-test("the other worker threads' growth counts each thread's growth, not its shrinking, and a thread that started in full", () => {
-  const before = new Map([[1, 100 * MIB], [2, 500 * MIB]]);
-  const after = new Map([[1, 300 * MIB], [2, 200 * MIB], [3, 50 * MIB]]);
-  assert.equal(othersGrowth(before, after), 250 * MIB);
+test("the other worker threads' growth counts each thread's growth, not its shrinking, and nothing of a thread with no report from after the start", () => {
+  const from = new Map([[1, 100 * MIB], [2, 500 * MIB]]);
+  const to = new Map([[1, 300 * MIB], [2, 200 * MIB], [3, 50 * MIB]]);
+  assert.equal(othersGrowth(from, to), 200 * MIB);
   assert.equal(othersGrowth(new Map(), new Map()), 0);
 });
 

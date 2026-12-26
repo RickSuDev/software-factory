@@ -2145,7 +2145,9 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   On GitHub Actions, unless `BDD_MEMORY_BUDGET_MIB` is set, it writes the same to stderr and the scenario keeps its result,
   so #661's practice run of a scenario that keeps 512 MiB sets the suite's budget to stay held to the threshold there.
   cucumber-js's worker threads share the test process, so each thread tells the others the size of its own isolate, its heap and its external memory, every second on a `BroadcastChannel`.
-  The increase leaves out what the other threads' isolates grew by between the two reads, as `othersGrowth` in `src/bdd/memory.ts` counts it,
+  Each report carries the time the thread measured it.
+  The increase leaves out what the other threads' isolates grew by from each thread's first report measured at or after the scenario's start to its last, as `othersGrowth` in `src/bdd/memory.ts` counts it.
+  A thread with no report from after the start counts for nothing, so memory it held before the start, reported late or not at all, never shrinks the increase (#1317),
   and the memory record keeps that amount as the scenario's `othersGrowthBytes`.
   PBI 157's own scenarios run their first, second and third workers in a worker host, `features/fixtures/pbi-157-worker-host.ts`, started as a nested run with an IPC channel.
   Each worker's proxy, board view, launcher, readiness judge, the repo host and the egress set-up stay in the test process, and the host's workers call them over the channel.

@@ -9,9 +9,12 @@
 // - fails a scenario that started a nested run and grew the test process's resident memory by more than the harness's
 //   threshold, naming the threshold, the increase and the scenario, where the run is held to its budget. On GitHub
 //   Actions, unless the run is given a budget of its own, it writes the same to stderr and the scenario keeps its result
-//   (growthVerdict in src/bdd/memory.ts). The other worker threads' scenarios grow the same process at the same time, so the increase leaves out what their own isolates grew by over the scenario: each
-//   thread tells the others its isolate's size every second, on a BroadcastChannel, and this hook reads what it last
-//   heard from each just before the scenario and just after it (othersGrowth in src/bdd/memory.ts);
+//   (growthVerdict in src/bdd/memory.ts). The other worker threads' scenarios grow the same process at the same time, so
+//   the increase leaves out what their own isolates grew by over the scenario: each thread tells the others its
+//   isolate's size every second, on a BroadcastChannel, with the time it measured it. This hook takes each thread's
+//   first report measured at or after the scenario's start, and its last report, and counts the growth between them
+//   (othersGrowth in src/bdd/memory.ts). A report measured before the start, however late it arrives, is never the
+//   starting point, so memory a thread held before the start isn't taken away from the scenario's increase (#1317);
 // - writes what it recorded of the scenario to the run's directory, which `npm run bdd` names in RUN_MEMORY, for the
 //   run's memory record.
 import { After, Before } from "@cucumber/cucumber";
@@ -21,18 +24,19 @@ import { BroadcastChannel, threadId } from "node:worker_threads";
 import { grewTooMuch, growthVerdict, isolateBytes, othersGrowth, runMemoryDir, SCENARIO_LINES, type ScenarioLine } from "../../src/bdd/memory.ts";
 import { beginScenario, endScenario } from "../../src/bdd/nested-runs.ts";
 
-type Open = { id: string; name: string; startedAt: number; rssBeforeBytes: number; othersBefore: Map<number, number> };
+type Open = { id: string; name: string; startedAt: number; rssBeforeBytes: number; othersFrom: Map<number, number> };
 let open: Open | undefined;
 
 /** What each other worker thread last said its isolate holds, by thread id. */
 const others = new Map<number, number>();
 const channel = new BroadcastChannel("bdd-memory-isolates");
 channel.onmessage = (e) => {
-  const { thread, bytes } = (e as MessageEvent<{ thread: number; bytes: number }>).data;
+  const { thread, bytes, at } = (e as MessageEvent<{ thread: number; bytes: number; at: number }>).data;
   others.set(thread, bytes);
+  if (open && at >= open.startedAt && !open.othersFrom.has(thread)) open.othersFrom.set(thread, bytes);
 };
 channel.unref();
-const tell = () => channel.postMessage({ thread: threadId, bytes: isolateBytes() });
+const tell = () => channel.postMessage({ thread: threadId, bytes: isolateBytes(), at: Date.now() });
 setInterval(tell, 1_000).unref();
 tell();
 
@@ -47,7 +51,7 @@ function write(line: ScenarioLine): void {
 }
 
 Before(function ({ pickle, testCaseStartedId }) {
-  open = { id: testCaseStartedId, name: pickle.name, startedAt: Date.now(), rssBeforeBytes: process.memoryUsage.rss(), othersBefore: new Map(others) };
+  open = { id: testCaseStartedId, name: pickle.name, startedAt: Date.now(), rssBeforeBytes: process.memoryUsage.rss(), othersFrom: new Map() };
   beginScenario(pickle.name);
   write({ event: "start", id: open.id, name: open.name, startedAt: open.startedAt });
 });
@@ -58,7 +62,7 @@ After({ timeout: 30_000 }, async function () {
   const ended = await endScenario();
   if (!o) return;
   const rssAfterBytes = process.memoryUsage.rss();
-  const othersGrowthBytes = othersGrowth(o.othersBefore, others);
+  const othersGrowthBytes = othersGrowth(o.othersFrom, others);
   const finishedAt = Date.now();
   write({
     event: "finish",

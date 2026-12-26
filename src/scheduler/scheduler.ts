@@ -7,6 +7,7 @@ import type pg from "pg";
 import type { BacklogAdapter, CheckRun, RepoHost } from "../adapters/types.ts";
 import { DEFAULT_FAILED_RECHECK_HOURS, failedRecheckHours } from "../config/repo-config.ts";
 import { BASE, runToken } from "../control/cell-api.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { minutes, SLOW_TICK_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { ItemEvent } from "../core/states.ts";
 import { withTx } from "../store/db.ts";
@@ -73,6 +74,11 @@ export type TickDeps = {
    * while it has none. Absent, or for a repo with none, a cell starts with no cache mount.
    */
   cacheVolumeFor?: (repo: string) => Promise<string | null>;
+  /**
+   * #1019: where the merged-CI pass files an issue labelled `flaky` for each test that failed on a merge commit's check
+   * that passed when the factory re-ran it there. Absent, no flaky issue is filed.
+   */
+  flakyTracker?: FlakyTracker;
   /**
    * #826: the rate-limit tracker and the installation the tick's GitHub calls go to. While the tracker holds the
    * installation's background reads back, the tick reads no CI and passes over the items waiting on it. #1165: while it
@@ -479,7 +485,7 @@ export type CiMemo = Map<string, number>;
 export type FilesMemo = Map<string, boolean>;
 const FILES_MEMO_MAX = 10_000;
 
-type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo" | "factory">;
+type MergedCiDeps = Pick<TickDeps, "pool" | "repoHost" | "backlogFor" | "now" | "ciMemo" | "filesMemo" | "factory" | "flakyTracker">;
 
 /**
  * An Accepted item is Done once CI on its merge commit passes, and Failed when it never reports within an hour. A red

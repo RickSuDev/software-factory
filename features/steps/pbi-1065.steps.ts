@@ -121,6 +121,14 @@ export const pbi1065 = {
   thatCommentNamesCommit(world: object, label: string) {
     thatComment(world, "names the commit", label);
   },
+  /** #1019: the fake issue host, which the scheduler's merged-CI pass files flaky issues through. */
+  tracker: (world: object): FlakyTracker => tracker(world),
+  /** #1019: issue #<n> in the item's repo, with its comments, as this file keeps it. */
+  issue: (world: object, n: number) => issueNo(world, n),
+  /** #1019: each issue labelled `flaky` in `repo`, open or closed, the factory filed or a step put there. */
+  flaky: (world: object, repo: string) => mine(world).issues.filter((i) => i.repo === repo && i.labels.includes(FLAKY_LABEL)),
+  /** #1019: the one flaky issue the factory filed, as "that flaky issue" reads it. */
+  that: (world: object) => that(world),
 };
 
 // ---- the fake issue host ----

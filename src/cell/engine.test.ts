@@ -252,25 +252,24 @@ describe("sh's time limit (PBI 399)", () => {
       return false;
     }
   };
-  /** The process group of `pid`, by `/proc`, or undefined once it shows there no more. */
-  const groupOf = (pid: number) => {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]) || undefined;
-    } catch {
-      return undefined;
-    }
-  };
   /**
    * #1368: whether `pid` is still running, for a test that passes on "still running". A process just sent SIGKILL can
    * still show as running in `/proc` for a moment, so a SIGKILL through process.kill, to the process or its group,
-   * counts it as no longer running whatever `/proc` shows. A SIGTERM doesn't, since the process may ignore it. Call
-   * it inside `killsWatched`, with the kills it records.
+   * counts it as no longer running whatever `/proc` shows. A SIGTERM doesn't, since the process may ignore it. One read
+   * gives both the state and the group, so the process can't go in between, and a process with no group, which a read
+   * can show as the system clears it away, has gone. Call it inside `killsWatched`, with the kills it records.
    */
   const stillRunning = (pid: number, kills: () => [number, string][]) => {
-    if (!running(pid)) return false;
-    const group = groupOf(pid);
-    return !kills().some(([p, s]) => s === "SIGKILL" && (p === pid || (group !== undefined && p === -group)));
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    } catch {
+      return false;
+    }
+    const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const group = Number(pgrp);
+    if (state === "Z" || state === "X" || !(group > 0)) return false;
+    return !kills().some(([p, s]) => s === "SIGKILL" && (p === pid || p === -group));
   };
   /** The signals sent through process.kill while `fn` runs, each as [pid, signal], with the real clock. */
   async function killsWatched<T>(fn: (kills: () => [number, string][]) => Promise<T>): Promise<T> {

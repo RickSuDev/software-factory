@@ -47,7 +47,7 @@ After({ tags: "@pbi-221" }, async function () {
 type Found = Row & { kind: string; payload: Record<string, unknown> };
 
 /** The item's outbox rows for `consumer`, in seq order, with their event's kind and payload. */
-async function rows(world: object, issue: string, consumer: Consumer, boardName = MAIN): Promise<Found[]> {
+export async function rows(world: object, issue: string, consumer: Consumer, boardName = MAIN): Promise<Found[]> {
   const id = await item(world, issue, boardName);
   const r = await pool().query<{ id: string; kind: string; payload: Record<string, unknown> }>(
     "select e.id, e.kind, e.payload from event e join outbox o on o.event_id = e.id where o.item_id = $1", [id],
@@ -149,7 +149,7 @@ Given("the board {string} fails the next {int} times the factory reads item {str
 });
 
 /** The worker's passes in which the factory asked the board for a call on the item that `matches`. */
-function attemptsAsking(world: object, issue: string, matches: (call: Asked) => boolean): number {
+export function attemptsAsking(world: object, issue: string, matches: (call: Asked) => boolean): number {
   const passes = new Set(p219(world).asked.filter((c) => c.pass !== null && on(c, MAIN, issue) && matches(c)).map((c) => c.pass));
   return passes.size;
 }
@@ -201,7 +201,7 @@ async function shift(world: object, ms: number): Promise<void> {
  * Moves the factory's clock on by `ms`, and works through the outbox at each moment within it that a row falls due.
  * With `until`, it stops as soon as `until` holds, and fails if it doesn't hold within UNTIL_AT_MOST.
  */
-async function moveOn(world: object, ms: number, until?: () => Promise<boolean>): Promise<void> {
+export async function moveOn(world: object, ms: number, until?: () => Promise<boolean>): Promise<void> {
   const end = (await factoryNow(world)) + ms;
   // `covered` is the factory time at which the last pass started: a row due by then was the pass's to take, so the next
   // pass is for the earliest row due after it. Measuring from the pass, not from the clock now, keeps a row that falls

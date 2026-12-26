@@ -3,9 +3,10 @@ run-name: "CI - #${{ github.run_number }}"
 
 # Push only, on every branch, so a PR's push runs once. Every PR here comes from a branch in this repo. Don't swap it
 # for pull_request: GitHub runs no pull_request workflow on a PR with a merge conflict, and a factory cell would wait
-# on CI that never runs.
+# on CI that never runs. The factory's temporary merge-check/ branches get merge-check.yml alone.
 on:
   push:
+    branches-ignore: ["merge-check/**"]
 
 # A new push to a branch cancels that branch's run still going, since only its newest head matters. The factory reads
 # a cancelled run as neither failed nor passed (PBI 423). Each push to main gets a group of its own, keyed by its
@@ -20,6 +21,8 @@ jobs:
   # The `ci` job below turns their results into the one required check. Every shard's failure shows, not just the first.
   # How many machines is the repository variable CI_MACHINES, 1 to 8, under Settings, Secrets and variables, Actions.
   # Unset, or anything else, it's 4. GitHub caps the jobs an account runs at once, at 20 on Free, and the rest wait.
+  # On 1 or 2 machines the scenarios may need more than their step's 45 minutes: they took about 79 machine-minutes on
+  # 2026-12-26.
   tests:
     runs-on: ubuntu-latest
     strategy:
@@ -38,11 +41,12 @@ jobs:
       # check of a filtered-out workflow Pending and blocks the merge. The list below is what may skip. Any other path,
       # a new kind of file included, runs everything. The tests read README.md, the plan, the spikes, the spec and
       # .factory/, so none of those is on it. One scenario (features/pbi-294) prose-lints every tracked .md, the
-      # listed files included; prose.yml runs that same lint on every push as the required `lint` check, so keep it
-      # running on every path while this list stands. The branch is diffed against its merge base with main, all of its
-      # commits, so a docs-only push on top of a code change still runs everything. main always runs everything: the
-      # factory clears a red main, and marks a merged item Done, on the first green run on main at or after a commit
-      # (greenSince in src/scheduler/scheduler.ts), and a skipped run would vouch for code it never tested.
+      # listed files included; prose.yml runs that same lint as the required `lint` check on every push except those to
+      # merge-check/ branches, so keep it running on every path while this list stands. The branch is diffed against its
+      # merge base with main, all of its commits, so a docs-only push on top of a code change still runs everything.
+      # main always runs everything: the factory clears a red main, and marks a merged item Done, on the first green run
+      # on main at or after a commit (greenSince in src/scheduler/scheduler.ts), and a skipped run would vouch for code
+      # it never tested.
       - id: scope
         run: |
           skip=false
@@ -81,21 +85,30 @@ jobs:
         run: npm run --if-present build
       # The AppHost is its own npm project, and its types come from .aspire/modules, which aspire restore generates and
       # git ignores. The root typecheck never sees it (PBI 303). Keep the CLI at sdk.version in aspire.config.json.
-      - if: steps.scope.outputs.docs_only != 'true'
+      # No test needs these four steps, which took 54 to 82 seconds a machine on 2026-12-26, so only the last machine runs
+      # them. The first machine runs the unit tests.
+      - if: steps.scope.outputs.docs_only != 'true' && matrix.shard == strategy.job-total
         run: npm install -g @microsoft/aspire-cli@13.6.4
-      - if: steps.scope.outputs.docs_only != 'true'
+      - if: steps.scope.outputs.docs_only != 'true' && matrix.shard == strategy.job-total
         run: npm ci
         working-directory: aspire-apphost
-      - if: steps.scope.outputs.docs_only != 'true'
+      - if: steps.scope.outputs.docs_only != 'true' && matrix.shard == strategy.job-total
         run: aspire restore --non-interactive
-      - if: steps.scope.outputs.docs_only != 'true'
+      - if: steps.scope.outputs.docs_only != 'true' && matrix.shard == strategy.job-total
         run: npx tsc -p tsconfig.apphost.json --noEmit && npx eslint apphost.mts
         working-directory: aspire-apphost
       # The unit tests aren't split. One shard runs them.
+      # The two test steps have time limits, so tests that hang fail the check. The factory re-runs it once, and sends the
+      # item back to Green when it fails again. The limits go on the steps: GitHub ends a job past its own limit as
+      # cancelled, which the factory reads as neither failed nor passed (#1282). Together they stay 30 minutes below
+      # ci_pending_minutes in .factory/config.yml, for the setup steps and the `ci` job's wait for a machine, or the
+      # factory asks its owner first. src/config/ci-time-limits.test.ts checks both.
       - if: steps.scope.outputs.docs_only != 'true' && matrix.shard == 1
         run: npm test
+        timeout-minutes: 15
       - if: steps.scope.outputs.docs_only != 'true'
         run: npm run bdd -- --tags "not @local" --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+        timeout-minutes: 45
       # The scenario report (src/bdd/run.ts writes it), kept when the scenarios fail too, so the factory can judge a
       # commit's scenarios from this run in place of running the suite again in a cell. Not on a cancelled run, whose
       # report a killed suite left half written. A failed upload leaves the check green: the factory runs the suite
@@ -109,11 +122,13 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  # The required check. It passes only when every shard passed. always() keeps it from being skipped, since GitHub and
-  # the factory both count a skipped check as passed.
+  # The required check. GitHub and the factory both count a skipped check as passed, so when every shard passed this job
+  # is skipped: it reports at once, where a run waited about 7 minutes, and up to 27, for a machine to say so. Any other
+  # result runs it, and it fails or ends cancelled. always() is what makes that so: without it, GitHub skips the job
+  # when a shard failed, and the check would read as passed.
   ci:
     needs: tests
-    if: always()
+    if: always() && needs.tests.result != 'success'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -131,9 +146,10 @@ jobs:
           done
           sleep 120
           exit 1
-      # One report for the whole suite, as before the split, kept when scenarios fail too. A shard with no report leaves
-      # the run with none, since a part would read as scenarios that never ran.
-      - if: needs.tests.result == 'success' || needs.tests.result == 'failure'
+      # One report for the whole suite of a failed run, as before the split. A shard with no report, or one cut short
+      # before its testRunFinished, leaves the run with none, since a part would read as scenarios that never ran. A run
+      # that passed keeps only its shards' reports.
+      - if: needs.tests.result == 'failure'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -142,7 +158,7 @@ jobs:
       - id: report
         run: |
           mkdir -p shards reports
-          if [ "$(find shards -name bdd.ndjson | wc -l)" = "${{ needs.tests.outputs.machines }}" ]; then
+          if [ "$(grep -rl --include=bdd.ndjson '^{"testRunFinished"' shards | wc -l)" = "${{ needs.tests.outputs.machines }}" ]; then
             cat shards/*/bdd.ndjson > reports/bdd.ndjson
             echo "whole=true" >> "$GITHUB_OUTPUT"
           fi
@@ -172,4 +188,4 @@ jobs:
             curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -o "logs/$id.txt" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" || rm -f "logs/$id.txt"
           done
           node scripts/ci-failures.ts logs/*.txt
-      - run: test "${{ needs.tests.result }}" = success
+      - run: exit 1

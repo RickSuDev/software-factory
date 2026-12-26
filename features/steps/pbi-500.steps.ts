@@ -234,6 +234,9 @@ When(re(`a cell next claims item ([0-9]+)`), LONG, async function (n: string) {
 });
 
 When(re(`a cell next claims item ([0-9]+) and runs the "([^"]+)" stage`), LONG, async function (n: string, stage: string) {
+  // PBI 1091's scenarios run the claim's cell with no control plane.
+  const p1091 = (this as { pbi1091?: { claimAndRun(n: string, stage: string): Promise<void> } }).pbi1091;
+  if (p1091) return p1091.claimAndRun(n, stage);
   await claim(this, n);
   await runStage(this, n, stage, stage === "specify" ? "leaves" : null, null);
 });

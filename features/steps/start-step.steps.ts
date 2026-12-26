@@ -8,6 +8,8 @@
 import { Then } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
+import type { Server as NetServer } from "node:net";
+import { probe } from "../support/pbi-815-probe.ts";
 
 export const MARK = "x-pbi-418-other";
 
@@ -25,20 +27,48 @@ export function startStep(world: object): StartStep {
   return w.startStep;
 }
 
-/** Takes `port` with an HTTP server that records every call it gets. */
-export async function takePort(s: StartStep, port: number): Promise<void> {
+import { SetupError, takeOwnPort } from "../support/own-port.ts";
+
+export { SetupError, takeOwnPort };
+
+/** An HTTP stand-in on `port` that records every call it gets, PBI 466's and PBI 418's other program. Not yet listening. */
+export function httpOther(port: number): Other {
   const o: Other = { port, server: createServer(), calls: [] };
   o.server.on("request", (req, res) => {
     o.calls.push({ method: req.method ?? "", path: req.url ?? "" });
     req.resume();
     res.writeHead(200, { [MARK]: "1", "content-type": "application/json" }).end("{}");
   });
-  const err = await new Promise<Error | null>((resolve) => {
-    o.server.once("error", resolve);
-    o.server.listen({ port, exclusive: true }, () => resolve(null));
-  });
-  assert.ok(!err, `the other program couldn't take port ${port}: ${err?.message}`);
-  s.others.push(o);
+  return o;
+}
+
+/**
+ * Takes a port with a stand-in that `make` builds for it, and gives back the port it took. It tries `port` first. When
+ * another worker's server takes that port between its pick and the listen, it picks another free port and tries there
+ * (PBI 815), so the caller must offer the program under test the port this gives back. When it can't take any port, it
+ * throws a SetupError, which the step or hook under test passes on rather than counting as its own failure. PBI 466 and
+ * PBI 418 pass httpOther; PBI 876 passes a TCP server that counts connections.
+ */
+export async function takePort<O extends { port: number; server: NetServer }>(
+  owner: { others: O[] },
+  port: number,
+  make: (port: number) => O,
+): Promise<number> {
+  const standIn = owner.others.length;
+  const { port: took, held } = await takeOwnPort(
+    async (p) => {
+      const o = make(p);
+      await new Promise<void>((resolve, reject) => {
+        o.server.once("error", reject);
+        o.server.listen({ port: p, exclusive: true }, () => resolve());
+      });
+      return o;
+    },
+    { first: port, picked: (p) => probe.standInPicked(owner, standIn, p) },
+  );
+  owner.others.push(held);
+  await probe.standInTook(owner, standIn, took);
+  return took;
 }
 
 /** Stops every other program the scenario started. */

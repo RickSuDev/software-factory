@@ -28,6 +28,7 @@ import { runTheCell, setUp, type Ctx as Pbi18 } from "./pbi-18.steps.ts";
 import { ctx as p16ctx } from "./pbi-16.steps.ts";
 import { ctx as p222ctx, deps as p222deps } from "./pbi-222.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { greenEndsFailed, isPbi858 } from "./pbi-858.steps.ts";
 
 const run = promisify(execFile);
 const BRANCH = "factory/pbi-482-r1";
@@ -499,6 +500,8 @@ Then("the green attempt ends stopped through ci_pending, as a read of CI that ke
 });
 
 Then("the green attempt ends failed", function () {
+  // #858's green attempt is the one that asked for checks on Green's commit, in the latest claim.
+  if (isPbi858(this)) return greenEndsFailed(this);
   assert.equal(stageReports(cell(this)).at(-1)?.status, "failed", "the cell's last attempt didn't end failed");
   lastFailed(this);
 });

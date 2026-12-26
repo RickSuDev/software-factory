@@ -79,9 +79,11 @@ type Mine = {
   /** Whether the run is on PBI 550's harness, for Green's gate. */
   green: boolean;
   prFails: boolean;
+  /** #858: told of each call asking for checks, with the stage the cell was in, before its tries are answered. */
+  onAsk?: (sha: string, stage: string) => void;
 };
 
-function mine(world: object): Mine {
+export function mine(world: object): Mine {
   const w = world as { pbi1150?: Mine };
   w.pbi1150 ??= { plans: [], planned: null, tries: [], callIds: 0, claim: 1, claims: [], subject: null, green: false, prFails: false };
   return w.pbi1150;
@@ -101,7 +103,7 @@ const utc = (s: string) => Date.parse(`${s.replace(" ", "T")}:00Z`);
 // ---- commits by label, on whichever harness the run is on ----
 
 /** The real commit a label names now, or null while the cell hasn't asked CI about it. */
-function shaNow(world: object, label: string): string | null {
+export function shaNow(world: object, label: string): string | null {
   if (mine(world).green) return m389(world).labels.get(label) ?? pbi515.shaNow(world, label);
   return pbi515.shaNow(world, label);
 }
@@ -168,6 +170,7 @@ function wrap(world: object) {
     type Checks = ((sha: string) => Promise<unknown>) & { [WRAPPED]?: boolean };
     const outer: Checks = async (sha: string) => {
       const callId = ++m.callIds;
+      m.onAsk?.(sha, run.stage);
       if (!m.green) checksAt(world, sha); // gives the commit its PBI 292 role the first time CI is asked about it
       shareLabels(world);
       return withRetries("GET /checks", async () => {
@@ -212,14 +215,14 @@ function wrap(world: object) {
 }
 
 /** Readies the run for its first claim on its harness, then puts the cell's tries over it. */
-function ready(world: object) {
+export function ready(world: object) {
   if (mine(world).green) prepare550(world);
   else prepare515(world);
   wrap(world);
 }
 
 /** Readies the next claim: the claim that ran is kept, and the cell's tries go over the harness's CI again. */
-function readyNext(world: object) {
+export function readyNext(world: object) {
   const m = mine(world);
   const run = cell(world);
   if (m.claims.at(-1) !== run.calls) m.claims.push(run.calls);
@@ -233,17 +236,20 @@ function readyNext(world: object) {
 const GREEN_STEP = /^Green's implementation is at commit "|^green pushed the commit "/;
 
 Before({ tags: "@pbi-1150" }, function ({ pickle }) {
-  const m = mine(this);
-  if (pickle.steps.some((s) => GREEN_STEP.test(s.text))) {
-    m.green = true;
-    begin550(this);
-    // The repo's gate commands, as PBI 550's Background names them, all reach the harness's fake npm.
-    const p = m389(this);
-    p.bddRun = 'npm run bdd -- --tags "not @local"';
-    p.test = "npm test";
-    p.lint = "npm run lint";
-  }
+  if (pickle.steps.some((s) => GREEN_STEP.test(s.text))) enterGreen(this);
 });
+
+/** Puts a scenario on PBI 550's harness for Green's gate, with this file's tries over it. #858's scenarios run so. */
+export function enterGreen(world: object): void {
+  const m = mine(world);
+  m.green = true;
+  begin550(world);
+  // The repo's gate commands, as PBI 550's Background names them, all reach the harness's fake npm.
+  const p = m389(world);
+  p.bddRun = 'npm run bdd -- --tags "not @local"';
+  p.test = "npm test";
+  p.lint = "npm run lint";
+}
 
 BeforeStep({ tags: "@pbi-1150" }, function ({ pickleStep }) {
   if (!(this as { pbi18?: unknown }).pbi18) return;
@@ -290,7 +296,7 @@ Given("open-pr pushes the PR's first head {string} at {string} UTC", function (l
 
 // ---- Given: the cell API's answers ----
 
-function plan(world: object, label: string, scope: Scope, p: Pick<Plan, "tries" | "every">): Plan {
+export function plan(world: object, label: string, scope: Scope, p: Pick<Plan, "tries" | "every">): Plan {
   const m = mine(world);
   const full: Plan = { label, scope, ...p };
   m.plans.push(full);
@@ -352,6 +358,8 @@ Given("CI has passed on {string} by the next claim", function (label: string) {
 });
 
 Given(/^the check "([^"]+)" is still running on "([^"]+)" when the (?:next|first) claim reads CI on it$/, function (check: string, label: string) {
+  // On PBI 550's harness, as #858's scenarios run, CI is by Green's commit labels.
+  if (mine(this).green) return setCi(this, label, { check, status: "running" });
   setRunning(this, label, [[check, "https://github.com/acme/widgets/actions/runs/7000"]]);
 });
 
@@ -387,13 +395,13 @@ When(/^a third claim's cell runs from (address|open-pr|pr-review) at "([^"]+)" U
 
 // ---- Thens: the claims ----
 
-function allCalls(world: object): Call[] {
+export function allCalls(world: object): Call[] {
   const m = mine(world);
   const run = cell(world);
   return [...m.claims.flat(), ...(m.claims.at(-1) === run.calls ? [] : run.calls)];
 }
 
-function claimCalls(world: object, n: number): Call[] {
+export function claimCalls(world: object, n: number): Call[] {
   const m = mine(world);
   const run = cell(world);
   const all = m.claims.at(-1) === run.calls ? m.claims : [...m.claims, run.calls];

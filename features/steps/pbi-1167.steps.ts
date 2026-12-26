@@ -63,6 +63,7 @@ import { ctx as retroCtx, close, item as retroItem, now as retroNow, setNow as s
 import { prReviewRetriesFor } from "./pbi-574.steps.ts";
 import { timeOfDay } from "./pbi-826.steps.ts";
 import { long, need } from "./pbi-8.steps.ts";
+import { greenCharged, isPbi858 } from "./pbi-858.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const CELL_DAY = "2026-11-14";
@@ -260,6 +261,8 @@ Then("the pr-review attempt doesn't end as failed", function () {
 });
 
 Then(/^the (pr-review|green) attempt counts against the stage's retries$/, function (stage: string) {
+  // #858's green attempt is the one that asked for checks on Green's commit, in the latest claim.
+  if (stage === "green" && isPbi858(this)) return greenCharged(this);
   const b = lastEnded(this, stage);
   assert.ok(b.status === "failed" || b.retryCarry !== undefined, `the ${stage} ${describe(b)}, and handed the next claim no retry`);
 });

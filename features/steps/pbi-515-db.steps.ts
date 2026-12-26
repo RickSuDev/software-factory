@@ -45,6 +45,7 @@ import { lease, openPr, run, setPriority, stages } from "./pbi-320.steps.ts";
 import { rowFor } from "./pbi-430.steps.ts";
 import { CELL_SECRET, ctx as p89 } from "./pbi-89.steps.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
+import { ciPassed as ciPassed858, isPbi858 } from "./pbi-858.steps.ts";
 import { pbi947 } from "./pbi-947.steps.ts";
 
 const REPO = "octo/repo";
@@ -330,6 +331,8 @@ Given(re(`the check "([^"]+)" is still running on "([^"]+)" and on "([^"]+)"`), 
 });
 
 Given(re(`CI has passed on "([^"]+)"`), function (sha: string) {
+  // #858's cell scenarios run on PBI 550's harness, whose CI is by Green's commit labels.
+  if (isPbi858(this)) return ciPassed858(this, sha);
   ciPassed(this, sha);
 });
 

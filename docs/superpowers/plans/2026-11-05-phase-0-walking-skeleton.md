@@ -5019,6 +5019,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the Before must appear in it as whole words.
     The judge's last line carries `"rules":[...]`,
     each rule it finds the item changes.
+    `judgedRules` reads each as `§N` or a policy file's path and drops any other path (PBI 857),
+    such as `sop/default.yml`,
+    since no entry can name it,
+    so the section is held only to spec sections and policy files.
     After the judge,
     an entry with no Before,
     no After or a Before off `main` adds a failed `rule change` verdict naming its section.
@@ -5049,6 +5053,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so PBI 395 raised `READINESS_VERSION` to 4.
     The engine passing the rules line (PBI 414) is an engine rule too,
     so `READINESS_VERSION` is 5,
+    and dropping the judge's names no entry can name (PBI 857) raised it to 6,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).
     It's policy text, not engine logic,

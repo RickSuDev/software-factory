@@ -113,6 +113,14 @@ test("the judge's rules are read as spec sections and policy paths", () => {
   assert.equal(placeName({ kind: "spec", section: "§6" }), "spec section §6");
 });
 
+test("#857: the judge's rules keep only spec sections and policy files of the factory", () => {
+  assert.deepEqual(judgedRules(["sop/default.yml", "§6"]), ["§6"]);
+  assert.deepEqual(judgedRules(["`sop/default.yml`", "spec §6"]), ["§6"]);
+  assert.deepEqual(judgedRules(["sop/default.yml", "src/gate/readiness.ts"]), []);
+  assert.deepEqual(judgedRules(["docs/superpowers/plans/2026-11-05-phase-0-walking-skeleton.md", SPEC_PATH, "§6"]), ["§6"]);
+  assert.deepEqual(judgedRules([".factory/dor.md", "`policy/pr-review.md`", "§6"]), [".factory/dor.md", "policy/pr-review.md", "§6"]);
+});
+
 test("the word diff marks only the words that change on each side", () => {
   const d = wordDiff("A lease lasts ten minutes and the worker renews it every minute.", "A lease lasts five minutes and the worker renews it every thirty seconds.");
   assert.deepEqual(d.before.filter((w) => w.changed).map((w) => w.text), ["ten", "minute."]);

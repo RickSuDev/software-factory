@@ -6793,6 +6793,9 @@ Feature: Export invoices to CSV
 
     The judge's last line names each rule it finds the item changes.
 
+    Of those, the section is held only to spec sections and policy files, the places an entry can name (PBI 857),
+    so a judge that also names a file such as <code>sop/default.yml</code> doesn't fail an item whose section covers every spec section and policy file it names.
+
     A rule it finds that the section doesn't cover fails the <code>dor.md</code> line about the factory's own rules,
 
     and the finding names each section the item's section should cover.

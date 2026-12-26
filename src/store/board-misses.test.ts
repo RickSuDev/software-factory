@@ -3,7 +3,10 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { BACK_ON_BOARD } from "../core/questions.ts";
-import { heldAgain, firstMiss, moveOffBoard, recordMiss } from "./board-misses.ts";
+import { answered } from "../api/reads.ts";
+import { decide } from "../control/decisions.ts";
+import { askAgain, heldAgain, firstMiss, moveOffBoard, OFF_BOARD_LINE, recordMiss } from "./board-misses.ts";
+import { readStartLines } from "../worker/start-lines.ts";
 import { withTx } from "./db.ts";
 import { checkStalls, STALL_TIMEOUT_MS } from "../scheduler/stall.ts";
 import { claimNext, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, prWork, transitionItem } from "./items.ts";
@@ -23,7 +26,7 @@ describe("board misses", dbTest, () => {
     await db?.stop();
   });
   beforeEach(async () => {
-    await db.pool.query("truncate item, backlog_source cascade");
+    await db.pool.query(`truncate item, backlog_source, "user" cascade`);
     source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'unit') returning id")).rows[0].id;
   });
 
@@ -124,6 +127,53 @@ describe("board misses", dbTest, () => {
     assert.equal(await claim(), null);
     const work = (await prWork(db.pool)).find((w) => w.id === id);
     assert.deepEqual({ pr: work?.pr, keeps: work?.keeps }, { pr: true, keeps: false });
+  });
+
+  test("an answer while the item is off the board doesn't read as answered, and the next poll that leaves it out asks again", async () => {
+    const id = await item("1", "InProgress", true);
+    await moved(id);
+    await db.pool.query("update question set answer = 'Carry on', decision = 'answer', answered_at = now() where item_id = $1", [id]);
+    assert.equal(await answered(db.pool, id, "NeedsInput"), false, "the item page doesn't say it waits for a cell");
+    const answeredId = (await db.pool.query<{ id: string }>("select id from question where item_id = $1", [id])).rows[0].id;
+    assert.deepEqual(await recordMiss(db.pool, id, NOW), { kind: "reask", answered: answeredId });
+    assert.equal(await askAgain(db.pool, id, "the question"), true);
+    assert.equal(await openQuestions(id), 1, "it's back under Waiting on you, with a new 5-day limit");
+    assert.equal(await askAgain(db.pool, id, "the question"), false, "a second ask finds the open question");
+    assert.deepEqual(await recordMiss(db.pool, id, NOW), { kind: "none" });
+    assert.equal(await claim(), null);
+    assert.equal(await heldAgain(db.pool, id, system), true);
+    assert.equal(await openQuestions(id), 0);
+    assert.equal((await claim())?.itemId, id);
+  });
+
+  test("timing out keeps the item off the board, and a late answer takes it back to NeedsInput, unclaimed, until a read holds it", async () => {
+    const id = await item("1", "InProgress", true);
+    await moved(id);
+    await withTx(db.pool, (c) => transitionItem(c, id, "timed_out", system));
+    assert.equal(await state(id), "Abandoned");
+    assert.equal(await offBoard(id), "InProgress");
+    const user = (await db.pool.query<{ id: string }>(
+      `insert into "user" (issuer, subject, github_login, role, product_owner) values ('https://dev.example.com', 'olu', 'olu', 'operator', false) returning id`,
+    )).rows[0].id;
+    assert.equal(await withTx(db.pool, (c) => decide(c, { itemId: id, userId: user, kind: "answer", text: "Carry on", via: "dashboard" })), "applied");
+    assert.equal(await state(id), "NeedsInput");
+    assert.equal(await offBoard(id), "InProgress");
+    assert.equal(await claim(), null);
+    assert.equal(await heldAgain(db.pool, id, system), true);
+    assert.equal((await claim())?.itemId, id);
+  });
+
+  test("an operator's re-queue out of Abandoned clears the off-board mark", async () => {
+    const id = await item("1", "InProgress", true);
+    await moved(id);
+    await withTx(db.pool, (c) => transitionItem(c, id, "timed_out", system));
+    await withTx(db.pool, (c) => transitionItem(c, id, "requeued", system));
+    assert.equal(await offBoard(id), null);
+  });
+
+  test("the worker prints the start line as it starts (#583)", async () => {
+    const lines = await readStartLines();
+    assert.ok(lines.some((l) => l.file === "583.ts" && "line" in l && l.line === OFF_BOARD_LINE));
   });
 
   test("leaving NeedsInput another way, or moving outside the states a miss counts in, clears the miss and the mark", async () => {

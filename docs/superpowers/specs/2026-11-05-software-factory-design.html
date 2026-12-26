@@ -876,15 +876,17 @@ stateDiagram-v2
   Queued --> InProgress: WIP slot + claim
   InProgress --> SignOff: scenarios written
   SignOff --> InProgress: approved, or changes asked
-  InProgress --> NeedsInput: agent blocked, or left out of two board reads in a row with its issue open and labelled, as from Queued and InReview
-  NeedsInput --> InReview: a board read holds again an item moved off the board from InReview
+  InProgress --> NeedsInput: agent blocked, or off the board on two polls in a row with its issue open and labelled
+  Queued --> NeedsInput: off the board on two polls in a row with its issue open and labelled
+  InReview --> NeedsInput: off the board on two polls in a row with its issue open and labelled
+  NeedsInput --> InReview: back on the board, after it left InReview for being off it
   InProgress --> FeatureChangeRequest: a stage after sign-off asks to change a locked feature file
   FeatureChangeRequest --> Accepted: PR merged by a person while waiting
   FeatureChangeRequest --> Abandoned: label removed, item closed, or PR closed unmerged
   FeatureChangeRequest --> Queued: acceptance criteria changed
   FeatureChangeRequest --> Queued: the Product Owner approves or turns down the request, and the run resumes at the stage that asked
   FeatureChangeRequest --> Eligible: its rules section no longer reads as the owner approved it
-  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed, or once a board read holds again an item taken off the board
+  NeedsInput --> InProgress: answered, by a person, or by the factory once CI passes on the base or the PR conflicts or gets a new review, or its question from before PBI 292 names only CI failures, or CI on the commit its pending-CI question waits on has passed or failed, or once the item is back on the board after it went to Needs input for being off it
   InProgress --> InReview: PR open, CI green
   InReview --> Queued: changes requested, a conflict, or a failed merge check
   InReview --> Accepted: approvals met, or merged by the factory or a person
@@ -903,6 +905,7 @@ stateDiagram-v2
   Abandoned --> Queued: re-queued, or a late answer
   Abandoned --> SignOff: re-queued, sign-off still open
   Abandoned --> NeedsInput: re-queued, question still open, PR not closed
+  Abandoned --> NeedsInput: a late answer while still off the board, after it timed out waiting for being off it
   Done --> [*]
 </pre>
 
@@ -1772,6 +1775,32 @@ stateDiagram-v2
     closes the factory's PR with a comment,
 
     keeps the branch and moves the item to Abandoned.
+
+    A Queued, InProgress or InReview item that two board reads in a row leave out,
+
+    while its issue is open and carries the opt-in label,
+
+    goes to Needs input instead.
+
+    The factory stops the run and frees the slot the same way,
+
+    keeps the PR open,
+
+    and asks the owner on Floor and on the issue whether to withdraw the item.
+
+    Closing the issue or removing its label withdraws it as above.
+
+    Putting it back on the board answers the question:
+
+    an item that left InReview returns to InReview,
+
+    and any other is claimed again at its run's next stage.
+
+    Until a board read holds it again,
+
+    an answer typed on the question doesn't resume it.
+
+    With no answer in 5 days it is Abandoned like any Needs input item.
 
     An Eligible or NotReady item that loses its label or closes is withdrawn to Abandoned the same way,
 

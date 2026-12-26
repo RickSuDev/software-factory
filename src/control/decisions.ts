@@ -60,7 +60,7 @@ function allowed(kind: DecisionKind, u: { role: string; product_owner: boolean }
 export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   const user = (await c.query<{ role: string; product_owner: boolean }>(`select role, product_owner from "user" where id = $1`, [d.userId])).rows[0];
   if (!user || !allowed(d.kind, user)) return "forbidden";
-  const item = (await c.query<{ state: ItemState }>("select state from item where id = $1 for update", [d.itemId])).rows[0];
+  const item = (await c.query<{ state: ItemState; off_board_from: string | null }>("select state, off_board_from from item where id = $1 for update", [d.itemId])).rows[0];
   const kind = d.kind === "answer" ? "needs_input" : "sign_off";
   const question = (await c.query<{ id: string; asked_at: Date }>(
     "select id, asked_at from question where item_id = $1 and kind = $2 and answer is null and closed_at is null order by asked_at desc limit 1",
@@ -82,8 +82,14 @@ export async function decide(c: pg.PoolClient, d: Decision): Promise<Outcome> {
   } else if (d.kind === "changes") {
     await c.query(`update run set next_stage = 'specify' where id = ${run}`, [d.itemId]);
   }
-  if (item.state === "Abandoned") await transitionItem(c, d.itemId, "requeued", { actor: "human", actorId: d.userId });
-  const eventId = await appendEvent(c, { actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision", payload: { kind: d.kind, via: d.via, text: d.text } });
+  // PBI 583: an item that timed out while off the board goes back to NeedsInput, still off it, so no cell claims it
+  // until a board read holds it again. Its announcement says so.
+  const offBoard = item.off_board_from !== null;
+  if (item.state === "Abandoned") await transitionItem(c, d.itemId, offBoard ? "answered_off_board" : "requeued", { actor: "human", actorId: d.userId });
+  const eventId = await appendEvent(c, {
+    actor: "human", actorId: d.userId, itemId: d.itemId, kind: "decision",
+    payload: { kind: d.kind, via: d.via, text: d.text, ...(offBoard ? { offBoard: true } : {}) },
+  });
   await writeOutboxRows(c, CONSUMER.decisionAnnouncement, eventId, [d.itemId]);
   return "applied";
 }
@@ -93,6 +99,12 @@ const announcements: Record<DecisionKind, string> = {
   changes: "Scenarios sent back for changes. The factory rewrites them and asks for sign-off again.",
   answer: "Answer received. The factory picks the item up again.",
 };
+
+/**
+ * PBI 583: the announcement of an answer given while the item is off the board. The factory doesn't pick it up until a
+ * board read holds it again.
+ */
+export const OFF_BOARD_ANSWER = "Answer received. The item is still off the board, so it waits until it's back on the board.";
 
 /** The `about` of a decision event on a feature change request (PBI 365). A sign-off or an answer has none. */
 export const FEATURE_CHANGE = "feature_change";
@@ -106,8 +118,9 @@ const featureChangeAnnouncements: Record<"approve" | "changes", string> = {
  * The comment that announces an applied decision on the item, quoting its text. The worker posts it from the decision's
  * outbox row (PBI 219), so the dashboard and a comment command only apply the decision, and it's announced once.
  */
-export function announcement(kind: DecisionKind, text: string, about?: string): string {
-  const said = about === FEATURE_CHANGE && kind !== "answer" ? featureChangeAnnouncements[kind] : announcements[kind];
+export function announcement(kind: DecisionKind, text: string, about?: string, offBoard = false): string {
+  const said = offBoard && kind === "answer" ? OFF_BOARD_ANSWER
+    : about === FEATURE_CHANGE && kind !== "answer" ? featureChangeAnnouncements[kind] : announcements[kind];
   return text ? `${said}\n\n> ${text.replace(/\n/g, "\n> ")}` : said;
 }
 

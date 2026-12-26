@@ -26,7 +26,7 @@ import type { ActivityRow, CiFailure, MainBreakRow, Phase0Row, Restart, RunDetai
 
 /**
  * True for a SignOff or NeedsInput item whose question was answered, with no newer open question: it waits for a cell,
- * not on a person (Run contract 3, PBI 329).
+ * not on a person (Run contract 3, PBI 329). An item still off the board isn't, since no cell claims it (PBI 583).
  */
 export async function answered(pool: pg.Pool, id: string, state: string): Promise<boolean> {
   return (await answerDecision(pool, id, state)) !== null;
@@ -42,7 +42,7 @@ export async function answerDecision(pool: pg.Pool, id: string, state: string): 
   const r = (await pool.query<{ decision: string | null }>(
     `select (select q.decision from question q where q.item_id = i.id and q.answer is not null
                order by q.answered_at desc nulls last, q.asked_at desc limit 1) as decision
-     from item i where i.id = $1
+     from item i where i.id = $1 and i.off_board_from is null
        and exists (select from question q where q.item_id = i.id and q.answer is not null)
        and not exists (select from question q where q.item_id = i.id and q.answer is null and q.closed_at is null)`, [id],
   )).rows[0];

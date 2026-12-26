@@ -18,7 +18,7 @@ import { parentFinal } from "../core/final-stage.ts";
 import { closedChildren, filedChildren, keepSplit, keepSplitChildren, keptSplit, keptSplits, splitChildren } from "../store/splits.ts";
 import { filedFromMarkers, type ChildIssue, type SplitBoard } from "../gate/file-split.ts";
 import { loadPolicy, PolicyError, readinessSha, type DefaultPolicies, type Policy, type PolicyName, type ReadinessLogic } from "../policy/policy.ts";
-import { heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
+import { askAgain, heldAgain, moveOffBoard, recordMiss } from "../store/board-misses.ts";
 import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { rerunNotShown } from "../store/ci-wait.ts";
@@ -428,12 +428,15 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // PBI 583: the board read left the item out while its issue is open and labelled. The first such poll records a miss;
   // the next moves the item to NeedsInput, asking the owner on the issue and on Floor whether to withdraw it. The
   // comment goes first and is keyed on the miss, so a move that then fails asks no second question on the next poll.
+  // An item that waits off the board with its question answered, and no open one, is asked again, keyed on the answer.
   const offBoardMiss = async (row: Row): Promise<void> => {
     const miss = await recordMiss(pool, row.id, deps.clock?.now() ?? new Date());
-    if (miss.kind !== "again") return;
+    if (miss.kind !== "again" && miss.kind !== "reask") return;
     const question = offBoardQuestion(label);
-    await adapter.comment(row.external_id, question, `off-board:${miss.at.getTime()}`, row.repo ?? repoFromUrl(row.run_repo_url));
-    await moveOffBoard(pool, row.id, question, system);
+    const key = miss.kind === "again" ? `off-board:${miss.at.getTime()}` : `off-board-again:${miss.answered}`;
+    await adapter.comment(row.external_id, question, key, row.repo ?? repoFromUrl(row.run_repo_url));
+    if (miss.kind === "again") await moveOffBoard(pool, row.id, question, system);
+    else await askAgain(pool, row.id, question);
   };
 
   w.step("moving split parents out of Abandoned");

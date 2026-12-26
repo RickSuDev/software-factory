@@ -42,7 +42,7 @@ export async function transitionItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, to]);
   }
-  await clearBoardMiss(c, itemId, from, to);
+  await clearBoardMiss(c, itemId, from, to, event);
   // A withdrawal fences the InProgress item's cell, so its attempts still started are stopped with it (PBI 574).
   if (from === "InProgress" && event === "withdrawn") await closeStartedAttempts(c, itemId, opts.at ?? null, null, ITEM_WITHDRAWN);
   // Taking an InProgress item off the board fences its cell the same way, so its started attempts stop too (PBI 583).
@@ -81,7 +81,7 @@ export async function overrideItem(
   } else {
     await c.query("update item set state = $2 where id = $1", [itemId, target]);
   }
-  await clearBoardMiss(c, itemId, from, target);
+  await clearBoardMiss(c, itemId, from, target, "override");
   // An operator's move closes or reopens the item as a transition does (PBI 451).
   await settleFinalStage(c, itemId, from, target, detail.at ?? null);
   // An override into a wait quotes the item's open question on the board, as a transition into one does, so the
@@ -105,10 +105,12 @@ export async function overrideItem(
 /**
  * PBI 583: a board miss counts only while the item stays in a state a miss moves, or waits off the board in NeedsInput.
  * Leaving NeedsInput, or going anywhere else, clears the recorded miss and the off-board mark, so neither outlives the
- * wait it was about.
+ * wait it was about. Two moves keep the mark: timing out to Abandoned, so a late answer still finds the item off the
+ * board, and that late answer's move back to NeedsInput. Any other move out of Abandoned clears it.
  */
-async function clearBoardMiss(c: pg.PoolClient, itemId: string, from: ItemState, to: ItemState): Promise<void> {
-  if (from !== "NeedsInput" && ["Queued", "InProgress", "InReview", "NeedsInput"].includes(to)) return;
+async function clearBoardMiss(c: pg.PoolClient, itemId: string, from: ItemState, to: ItemState, event: ItemEvent | "override"): Promise<void> {
+  if (from !== "NeedsInput" && from !== "Abandoned" && ["Queued", "InProgress", "InReview", "NeedsInput"].includes(to)) return;
+  if (event === "timed_out" || event === "answered_off_board") return;
   await c.query("update item set board_missed_at = null, off_board_from = null where id = $1 and (board_missed_at is not null or off_board_from is not null)", [itemId]);
 }
 

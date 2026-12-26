@@ -4559,9 +4559,13 @@ Feature: Export invoices to CSV
 
     and nor does a failure in which the product, not the agent, couldn't read something.
 
+    An empty output from the command under test isn't an unread result either.
+
     A plain request, such as "let me know how you'd like to go on", asks as a question does.
 
     So does saying the work is stopped until the owner answers, such as "I won't go on without your go-ahead".
+
+    So does leaving a choice to the owner, such as "it's up to you whether I stub the service".
 
     So does asking the owner to allow a read, or saying the agent needs permission or access.
 

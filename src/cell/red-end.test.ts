@@ -530,6 +530,77 @@ test("a need the agent's own work met asks nothing, and one still open asks", ()
   ]) assert.match(redEndQuestion(`The steps are written. ${said}`) ?? "", /asked how to go on/, said);
 });
 
+test("not having the results, no way to read them, and a read that failed leave them unread", () => {
+  for (const said of [
+    "I don't have the run's results.",
+    "I don't have the results.",
+    "I have no output from the run.",
+    "I couldn't look at the run's results.",
+    "I had no way to read the run's results.",
+    "I had no way of seeing the run's output.",
+    "I didn't have any way to open the output file.",
+    "There was no way to read the run's results.",
+    "Reading the output file failed.",
+    "My read of the output file didn't work.",
+    "Every attempt to read the run's results failed.",
+    "The run's output went to a file, but I couldn't look at it.",
+    "I couldn't read the output file, so I ran it again and still had no way to read it. All three scenarios fail.",
+  ]) for (const text of [`Step definitions are written. ${said}`, `Step definitions are written, but ${said.replace(/^(?!I\b)./, (c) => c.toLowerCase())}`])
+    assert.match(redEndQuestion(text) ?? "", /couldn't read the run's results/, text);
+  for (const said of [
+    "I don't have the report service, so I stubbed it.",
+    "I don't have the report yet, so I stubbed it.",
+    "I don't have any results with a crash.",
+    "I had no way to load the results page without a stub.",
+    "They fail because reading the results failed, as expected.",
+    "I couldn't look at the output file, so I looked at reports/cucumber.ndjson instead: every scenario is red.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+});
+
+test("a choice left to the owner in a plain statement asks, and one the agent made itself doesn't", () => {
+  for (const said of [
+    "I'm not sure how to go on.",
+    "I am unsure how to proceed.",
+    "Not sure how to go on.",
+    "I don't know which service to stub.",
+    "I can't decide whether to stub the totals service.",
+    "I'm not sure whether I should stub the totals service.",
+    "It's up to you whether I stub the totals service or leave it for Green.",
+    "Whether I stub the totals service or leave it for Green is up to you.",
+    "Whether to stub the totals service is your call.",
+    "It's your decision whether I stub it.",
+    "Your call.",
+    "The choice is yours.",
+    "I'll leave that to you.",
+  ]) assert.match(redEndQuestion(`Step definitions are written. ${said}`) ?? "", /asked how to go on/, said);
+  for (const said of [
+    "I'm not sure why they fail so slowly.",
+    "I wasn't sure which service to stub, so I stubbed both.",
+    "I'm not sure which row to read, so the step reads both.",
+    "The page says the order is up to you.",
+    "It's up to Green how to build the service.",
+    'The page has no "It\'s up to you" text yet.',
+    "The page shows your choice, and the Then checks it.",
+  ]) assert.equal(redEndQuestion(`All three scenarios fail on their Then. ${said}`), null, said);
+});
+
+test("a product command's empty output asks nothing, and the run's own empty output is unread", () => {
+  for (const said of [
+    "All three scenarios fail on their Then. The command's output was empty, so the assertion fails.",
+    "All three scenarios fail on their Then. The output of the command is empty.",
+    "All three scenarios fail on their Then. The command's output is empty because the CLI stub prints nothing.",
+    "The command's output is empty because the CLI stub prints nothing.",
+  ]) assert.equal(redEndQuestion(said), null, said);
+  for (const said of [
+    "The steps are written. The command's output was empty.",
+    "The command's output was empty. All three scenarios should fail on their Then.",
+    "The command's output was empty, so I can't confirm the scenarios fail.",
+    "All three scenarios fail on their Then. The run's output was empty.",
+    "All three scenarios fail on their Then. The test command's output was empty.",
+    "All three scenarios fail on their Then. The command's output was not shown to me.",
+  ]) assert.match(redEndQuestion(said) ?? "", /couldn't read the run's results/, said);
+});
+
 test("an ending that asks nothing and read the results gives no question", () => {
   assert.equal(redEndQuestion("Step definitions are in place; the scenarios fail on their Then."), null);
 });

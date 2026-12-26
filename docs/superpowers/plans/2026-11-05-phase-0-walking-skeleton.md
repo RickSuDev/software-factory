@@ -5686,6 +5686,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     pushes the attempt's work and blocks the item in Needs input with the message whole,
     whatever the report holds.
     Saying the work is stopped until the owner answers, such as "waiting for your go-ahead", asks too.
+    So does leaving a choice to the owner, such as "I'm not sure how to go on" or "it's up to you whether I stub it",
+    unless the agent goes on to say what it did about it.
     So does asking the owner to unblock a read, such as "please allow the read of the output file",
     and saying the agent needs permission or access, such as "I need permission to read the output file".
     Never having seen the results, such as "I haven't seen the run's results", is an unread result,
@@ -5693,6 +5695,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Saying what the results don't hold, such as "I did not get any results with an undefined step", is not.
     The ending is read after `keepLock` restores any locked feature file the agent edited,
     and before that edit fails the attempt, so the question isn't lost and says the edit was undone.
+    An empty output from "the command" is the product's when the message says outright that the scenarios fail,
+    or puts it down to a stub or to what isn't built yet. An empty output from the run is still an unread result.
     A report service, a results component or a logs table is the product's, not the run's results.
     A run summary with a failed count, such as "3 scenarios (3 failed)", shows the agent read the run wherever it sits in the message,
     unless the message goes on to a later run it couldn't read.

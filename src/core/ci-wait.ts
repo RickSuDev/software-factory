@@ -25,6 +25,11 @@ export type CarriedPr = {
   reasons: string[];
   selfReviewRounds: number;
   scenarios: [string, string | null, string][];
+  /**
+   * #1202: true when `summary` is a person's: an edit they made on GitHub that the factory kept, or a new summary the PR
+   * addresser wrote on top of one. Every later write keeps a person's summary, even one that matches this record.
+   */
+  byPerson?: boolean;
 };
 
 /**

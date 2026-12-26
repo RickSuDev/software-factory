@@ -14,8 +14,12 @@
 // - the clock: the cell API's `now`, the HTTP client's and git's waits between tries and the engine's clock all read
 //   one clock, which a wait moves on at once, so the retries' minutes take none. "N minutes pass" moves it too.
 //
-// "The failed report" is the cell's /stage report of the attempt as failed, which the cell API answered 200. Its time is
-// the wall clock's when that answer reached the cell, and "within 5 seconds" is measured from it on the wall clock.
+// "The failed report" is the cell's /stage report of the attempt as failed, which the cell API answered 200. The step
+// that waits for the claim to end after it reads the item until the claim has ended, giving up only after WAIT_MS of
+// real time, and moves no clock while it waits. "With the clock not moved on since" is the scenario's clock reading
+// what it read when that answer reached the cell, so the lease, which runs for minutes on that clock, can't have run
+// out and no expiry sweep ran: the claim ended on the failed report (#1210). How long the end took in real time isn't
+// checked, so a busy machine can't fail the step.
 //
 // "The item's history" is its event rows. A claim ends with a `transition` event whose payload is `from` InProgress. One
 // that ends it "because <stage>'s attempt <n> failed" carries that attempt in its payload as `stageId`, `attempt` and
@@ -47,7 +51,10 @@ const REPO = "acme/app";
 const BRANCH = "factory/pbi-482-r1";
 const CELL = "cell-482";
 const SOP_TEXT = readFileSync(join(process.cwd(), "sop", "default.yml"), "utf8");
-const WITHIN_MS = 5_000;
+/** How long, in real time, a step waits for the claim to end before it gives up: well past any machine's slowness. */
+const WAIT_MS = 90_000;
+/** The step limit of a step that waits WAIT_MS, with room for the reads around it. */
+const waits = { timeout: WAIT_MS + 30_000 };
 
 const REJECTED = /\brejected\b/i;
 const DECLINED = /\bdeclined\b/i;
@@ -55,7 +62,7 @@ const NETWORK = /network or GitHub error/i;
 /** Words that say a cell's lease ran out, in a message or an event. */
 const LEASE_OUT = /lease_expired|\blease\b[^"]*\b(ran out|run out|runs out|running out|expired)\b/i;
 
-type Report = { body: Record<string, any>; status: number; wall: number; seq: number };
+type Report = { body: Record<string, any>; status: number; t: number; seq: number };
 type Push = { seq: number; ok: boolean };
 type Event = { kind: string; payload: Record<string, any>; at: Date };
 
@@ -186,7 +193,7 @@ function cellFetch(c: Ctx, r: Pbi18): typeof fetch {
       r.calls.push({ route, body, at: c.t });
       if (route === "/lease" && res.status === 200) c.leases.push(c.seq++);
       if (route === "/stage") {
-        c.reports.push({ body, status: res.status, wall: Date.now(), seq: c.seq++ });
+        c.reports.push({ body, status: res.status, t: c.t, seq: c.seq++ });
         if (res.status === 200 && body.status === "started") r.stage = body.stageId;
       }
     }
@@ -355,13 +362,21 @@ function failedReport(world: object, stage?: string, n?: number): Report {
   return r;
 }
 
-/** Polls `check` until it holds or `by` passes on the wall clock, and returns its last answer. */
-async function until<T>(by: number, read: () => Promise<T>, check: (v: T) => boolean): Promise<T> {
+/** Reads until `check` holds, or WAIT_MS of real time has passed, and returns the last answer read. */
+async function until<T>(read: () => Promise<T>, check: (v: T) => boolean): Promise<T> {
+  const giveUp = Date.now() + WAIT_MS;
   for (;;) {
     const v = await read();
-    if (check(v) || Date.now() > by) return v;
+    if (check(v) || Date.now() > giveUp) return v;
     await sleep(100);
   }
+}
+
+/** Fails unless the scenario's clock still reads what it read when the cell API answered `report`. */
+function clockNotMovedSince(world: object, report: Report): void {
+  const c = ctx(world);
+  assert.equal(new Date(c.t).toISOString(), new Date(report.t).toISOString(),
+    `the scenario's clock moved on ${(c.t - report.t) / 1000}s since the cell's failed report of ${report.body.stageId}'s attempt ${report.body.attempt}`);
 }
 
 /** An optional attempt number a regex step matched, or undefined when the step names none. */
@@ -402,20 +417,21 @@ Then("the cell ran git push at least {int} times before {word}'s attempt {int} e
 
 // ---- Then: the claim ----
 
-Then("within 5 seconds of that failed report, item {int} is no longer InProgress", long, async function (_item: number) {
+Then("after that failed report, item {int} is no longer InProgress, with the clock not moved on since", waits, async function (_item: number) {
   const report = failedReport(this);
-  const s = await until(report.wall + WITHIN_MS, () => stateOf(this), (x) => x.state !== "InProgress");
+  const s = await until(() => stateOf(this), (x) => x.state !== "InProgress");
   assert.notEqual(s.state, "InProgress",
-    `item 482 was still InProgress ${((Date.now() - report.wall) / 1000).toFixed(1)}s after the cell's failed report of ${report.body.stageId}'s attempt ${report.body.attempt}`);
+    `item 482 was still InProgress after the cell's failed report of ${report.body.stageId}'s attempt ${report.body.attempt}, when the wait gave up`);
+  clockNotMovedSince(this, report);
 });
 
-Then("within 5 seconds of {word}'s failed report, no cell holds a lease on item {int}", long, async function (stage: string, _item: number) {
+Then("after {word}'s failed report, no cell holds a lease on item {int}, with the clock not moved on since", waits, async function (stage: string, _item: number) {
   const c = ctx(this);
   const report = failedReport(this, stage);
   const held = (x: { lease_owner: string | null; lease_expires: Date | null }) => x.lease_owner !== null || (x.lease_expires !== null && x.lease_expires.getTime() > c.t);
-  const s = await until(report.wall + WITHIN_MS, () => stateOf(this), (x) => !held(x));
-  assert.ok(!held(s), `${s.lease_owner ?? "a cell"} still holds a lease on item 482, until ${s.lease_expires?.toISOString()}, `
-    + `${((Date.now() - report.wall) / 1000).toFixed(1)}s after the cell's failed report`);
+  const s = await until(() => stateOf(this), (x) => !held(x));
+  assert.ok(!held(s), `${s.lease_owner ?? "a cell"} still holds a lease on item 482, until ${s.lease_expires?.toISOString()}, after the cell's failed report, when the wait gave up`);
+  clockNotMovedSince(this, report);
 });
 
 Then("Floor doesn't count item {int} as running", long, async function (_item: number) {

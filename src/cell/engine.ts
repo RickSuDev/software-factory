@@ -135,6 +135,12 @@ export type CellContext = {
    * unused answers only the newer (src/core/answered-question.ts). Absent or null when there is none.
    */
   answered?: AnsweredQuestion | null;
+  /**
+   * #638: the item's body, as the owner last approved it. Its "## Changes the factory's rules" section gives the After
+   * texts Green's and the PR addresser's briefs carry, and self-review checks the branch for (src/cell/approved-text.ts).
+   * Absent when the control plane hands none.
+   */
+  itemBody?: string;
 };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */

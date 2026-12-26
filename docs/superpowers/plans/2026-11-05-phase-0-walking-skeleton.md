@@ -654,10 +654,15 @@ A task that touches one of them follows this section and does not restate it.
    When that read answers `cancelled` and the branch on GitHub has moved on to another commit,
    the attempt ends through `ci_superseded` with no session, charging no retry (#423).
    `cancelled` with the branch still on the commit starts the session, as `success`, `failure` and `none` do.
+   When the cell's head isn't the branch head it knows is on GitHub, as after its base merge,
+   it restores any changed locked feature file and pushes that head before the read,
+   so CI there answers `pending` and the claim ends with no session.
+   Once the wait on that head has passed `ci_pending_minutes`,
+   CI still running there asks the pending-CI question with no session,
+   and CI that has finished starts the session.
+   A re-run an earlier claim asked for on that head (#974) counts as `pending` until every re-run check shows its new run finished.
    The cell skips the read, and starts the session,
-   when its head isn't the branch head it knows is on GitHub, since that commit has no CI yet,
    when CI already failed on that head in this run,
-   once the wait on that head has passed `ci_pending_minutes`,
    or with `holdClaimOnPendingCi`.
    CI is read again after the session, since a check may be re-run while it runs.
    The session gets `ciStatus` in its `AgentArgs`, served as the `ci_status` tool of an in-process MCP server,
@@ -666,7 +671,8 @@ A task that touches one of them follows this section and does not restate it.
    When that is the branch head the cell knows is on GitHub, it reads `/checks` once and answers at once with the status.
    A `failure` while `/ci-checks` still lists a pending check is answered as `pending`, as in the read before the session.
    For any other commit, such as a local one not pushed yet, it answers `none` without reading `/checks`.
-   A read that fails in the tool is the tool call's error, which the session sees.
+   The tool tries each read once, with none of the waits between tries other calls get,
+   so a read that fails in the tool is the tool call's error at once, which the session sees.
    It doesn't count as `pending` and doesn't end the claim.
    A session told `pending` ends the claim as the read before the session does, whatever it replied.
    Both stops come before open-pr's summary is done,
@@ -680,8 +686,10 @@ A task that touches one of them follows this section and does not restate it.
    That question's `pendingCi` carries `sessionAgain: true` as well,
    so the `ciWait` of the claim after the answer runs the session again too.
    So does the `ciPending` of a claim that finds there that a person cancelled the run, within its hour (#1040).
-   A wait open-pr ended on its read after the session has no `sessionAgain` and takes the shortcut as before,
+   A wait open-pr ended on its read after the session has no `sessionAgain`,
    and neither has a question that read asked.
+   Such a wait takes the shortcut as before,
+   unless a `dod.md` line names a `ci:` check, when the next claim runs open-pr's agent session again (PBI 807).
    The worker prints `OPEN_PR_CI_CHECK_LINE` once as it starts, from `src/worker/start-lines/701.ts`, as #701's live evidence.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.

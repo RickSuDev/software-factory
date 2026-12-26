@@ -3115,7 +3115,7 @@ stateDiagram-v2
 
       So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
 
-      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again.
+      A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again, unless a <code>dod.md</code> line names a <code>ci:</code> check, when Open PR's agent runs again (PBI 807).
 
       At Open PR, a check that failed while another still runs counts as CI still running, in the read before its agent runs and in the agent's own reads.
 

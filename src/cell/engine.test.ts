@@ -7004,8 +7004,22 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
       })(h.deps.agent);
     };
 
-    test("the read after the session asks the pending-CI question once the cap has passed", async () => {
+    test("CI still running past the cap asks the pending-CI question with no session, and marks its wait", async () => {
       const { h } = resumedAfter(70, () => "pending");
+      assert.equal(await h.run(), "waiting");
+      assert.deepEqual(sessions(h), []);
+      assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
+      assert.equal(h.transitions()[0].question.pendingCi.sessionAgain, true);
+    });
+
+    test("CI that has finished past the cap starts the session", async () => {
+      const { h } = resumedAfter(70, () => "success");
+      assert.equal(await h.run(), "done");
+      assert.equal(sessions(h).length, 1);
+    });
+
+    test("the read after the session asks the pending-CI question once the cap has passed", async () => {
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : "pending"));
       assert.equal(await h.run(), "waiting");
       assert.equal(sessions(h).length, 1);
       assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
@@ -7028,9 +7042,10 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     });
 
     test("a session told CI is pending past the cap asks the pending-CI question, instead of running a session every claim", async () => {
-      const { h } = resumedAfter(70, () => "pending");
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : "pending"));
       readsCiInSession(h);
       assert.equal(await h.run(), "waiting");
+      assert.equal(sessions(h).length, 1);
       const { body, pendingCi } = h.transitions()[0].question;
       assert.match(body, /stayed pending for 60 minutes/);
       assert.equal(pendingCi.sessionAgain, true);
@@ -7045,24 +7060,118 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     });
 
     test("a session told CI is pending past the cap, with one check failed and another still running, asks the question too", async () => {
-      const { h } = resumedAfter(70, () => "failure");
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : "failure"));
       h.deps.api.ciChecks = async () => LINT_FAILED_CI_RUNNING;
       readsCiInSession(h);
       assert.equal(await h.run(), "waiting");
+      assert.equal(sessions(h).length, 1);
       assert.equal(h.transitions()[0].question.pendingCi.sessionAgain, true);
     });
 
     test("a session told CI is pending past the cap, whose run a person then cancelled, marks the wait it ends on", async () => {
-      const { h } = resumedAfter(70, (n) => (n === 1 ? "pending" : "cancelled"));
+      const { h } = resumedAfter(70, (n) => (n === 1 ? "success" : n === 2 ? "pending" : "cancelled"));
       h.deps.api.ciChecks = async () => [];
       // A cap shorter than the cancelled run's hour, so the claim ends on that run instead of asking about it.
       h.deps.ctx.ciWait!.since = new Date(now - 40 * 60_000).toISOString();
       h.deps.config = { ...h.deps.config, ciPendingMinutes: 30 };
       readsCiInSession(h);
       assert.equal(await h.run(), "stopped");
+      assert.equal(sessions(h).length, 1);
       assert.ok(lastOpenPr(h).ciPending.cancelledAt);
       assert.equal(lastOpenPr(h).ciPending.sessionAgain, true);
     });
+  });
+
+  // The claim's base merge makes a head GitHub lacks. It's pushed first, so CI is read on it before a session is spent.
+  describe("a claim whose base merge moved the head", () => {
+    const merged = (ci: (n: number) => CheckAnswer["status"]) => {
+      const h = atOpenPr({}, ci);
+      const before = git(h.origin, "rev-parse", BRANCH);
+      const seed = join(h.root, "seed");
+      git(seed, "checkout", "-q", "main");
+      writeFileSync(join(seed, "main.txt"), "main moved\n");
+      git(seed, "add", "-A");
+      git(seed, "commit", "-q", "-m", "main moves");
+      git(seed, "push", "-q", "origin", "main");
+      git(seed, "checkout", "-q", BRANCH);
+      return { h, before };
+    };
+
+    test("pushes the merged head, reads CI on it and starts no session while CI there runs", async () => {
+      const { h, before } = merged(() => "pending");
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+      const head = git(h.origin, "rev-parse", BRANCH);
+      assert.notEqual(head, before, "the merged head wasn't pushed");
+      assert.equal(head, git(h.dir, "rev-parse", "HEAD"));
+      assert.deepEqual(h.calls.filter((c) => c.route === "/checks").map((c) => c.body.sha), [head]);
+      const last = lastOpenPr(h);
+      assert.equal(last.reason, "CI pending");
+      assert.equal(last.ciPending.sha, head);
+      assert.equal(last.ciPending.sessionAgain, true);
+    });
+
+    test("starts the session once CI on the merged head has finished", async () => {
+      const { h } = merged(() => "success");
+      assert.equal(await h.run(), "done");
+      assert.equal(sessions(h).length, 1);
+    });
+  });
+
+  // #974: right after a re-run is asked for, the repo host may still show the old failed run, or list no run at all.
+  describe("a re-run an earlier claim asked for", () => {
+    const OLD = { name: "ci", url: "https://ci/1" };
+    const rerun = (status: CheckAnswer["status"], url: string) => {
+      const h = atOpenPr({}, () => status);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since: new Date().toISOString(), sessionAgain: true, rerun: { checks: ["ci"], old: [OLD] } };
+      h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: status === "failure" ? "failure" : "success", url }];
+      return h;
+    };
+
+    test("that still shows its old failed run counts as CI running, so no session starts and the re-run is handed on", async () => {
+      const h = rerun("failure", OLD.url);
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+      assert.equal(lastOpenPr(h).reason, "CI pending");
+      assert.deepEqual(lastOpenPr(h).ciPending.rerun.checks, ["ci"]);
+    });
+
+    test("that isn't listed yet, while the other checks passed, counts as CI running", async () => {
+      const h = rerun("success", "https://ci/2");
+      h.deps.api.ciChecks = async () => [{ name: "lint", conclusion: "success", url: "https://ci/lint" }];
+      assert.equal(await h.run(), "stopped");
+      assert.deepEqual(sessions(h), []);
+    });
+
+    test("that has finished lets the session start", async () => {
+      const h = rerun("success", "https://ci/2");
+      assert.equal(await h.run(), "done");
+      assert.equal(sessions(h).length, 1);
+    });
+  });
+
+  test("the CI status tool tries each of its reads once, and the read before the session keeps its retries", async () => {
+    const h = atOpenPr({}, () => "success");
+    const reads: string[] = [];
+    let inSession = false;
+    h.deps.api.checks = async (_sha, opts) => {
+      reads.push(`checks ${inSession ? "tool" : "cell"} ${opts?.once === true}`);
+      return { status: inSession ? "failure" : "success", failedChecks: [] };
+    };
+    h.deps.api.ciChecks = async (_sha, _on, opts) => {
+      if (inSession) reads.push(`ciChecks tool ${opts?.once === true}`);
+      return [];
+    };
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      if (a.ciStatus) {
+        inSession = true;
+        await a.ciStatus(git(h.dir, "rev-parse", "HEAD"));
+        inSession = false;
+      }
+      return base(a);
+    })(h.deps.agent);
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(reads.slice(0, 3), ["checks cell false", "checks tool true", "ciChecks tool true"]);
   });
 
   test("CI that has finished lets the session start as before", async () => {

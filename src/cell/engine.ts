@@ -2670,9 +2670,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #974: each re-run asked for whose CI this cell hasn't read since, by sha: the one this claim's ciWait names, then
   // one this claim asks for, which its stopped report hands the next claim.
   const rerunWaits = new Map<string, CarriedRerun>();
-  const rerunRunning = async (sha: string, asked: CarriedRerun) => {
+  const rerunRunning = async (sha: string, asked: CarriedRerun, opts?: { once?: boolean }) => {
     // A `/ci-checks` that can't be read is taken as it reads, so it comes back undefined, apart from null.
-    const now = await api.ciChecks!(sha).catch((e: unknown) => {
+    const now = await api.ciChecks!(sha, undefined, opts).catch((e: unknown) => {
       if (e instanceof LeaseLost || e instanceof RateLimitedCall) throw e;
       console.error("reading CI's checks failed, so the re-run is taken as CI reads:", e);
       return undefined;
@@ -3439,9 +3439,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // nothing, and the item goes back to Queued at open-pr. A retry's tries already spent are handed on, as a stop's are.
   // `/checks` answers failure as soon as one check fails, so a failure while another check still runs is CI still
   // running here and in the CI status tool, as it is in readCi and to the scheduler.
-  // The commit is the branch head on GitHub: a head this claim hasn't pushed has no CI to read. With
-  // `holdClaimOnPendingCi`, or once the repo's `ci_pending_minutes` cap has passed on a wait, the session starts as
-  // before, and the CI read after it waits or asks as it did (#853).
+  // The commit is the branch head on GitHub. A head this claim hasn't pushed, as after its base merge, is pushed first,
+  // once the locked feature files are as they were at the lock commit, so CI starts on it before a session is spent.
+  // Once the repo's `ci_pending_minutes` cap has passed on a wait, CI still running asks the pending-CI question, with
+  // no session either (#853). With `holdClaimOnPendingCi` the session starts, and the CI read after it waits.
   // #1150: a read there that GitHub kept failing past all the cell's tries counts as CI still running too, so it ends
   // the claim the same way, naming the failed read, and CI isn't read again in the claim.
   const pendingStop = (sha: string, since: Date, spent: number, findings: string[], failedRead?: string) => {
@@ -3450,26 +3451,50 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     e.sessionAgain = true;
     return e;
   };
-  const othersRunning = async (sha: string) => !!api.ciChecks && stillRunning(await orNull(api.ciChecks(sha)));
-  const pendingOn = async (sha: string, s: CheckAnswer) => s.status === "pending" || (s.status === "failure" && await othersRunning(sha));
+  // #974: a re-run an earlier claim asked for on the commit, whose check still runs, still shows its old run or isn't
+  // listed yet, is CI still running too, as readCi has it.
+  const runningOn = async (sha: string, opts?: { once?: boolean }): Promise<boolean> => {
+    if (!api.ciChecks) return false;
+    const asked = rerunWaits.get(sha);
+    if (asked && await rerunRunning(sha, asked, opts)) return true;
+    return stillRunning(await orNull(api.ciChecks(sha, undefined, opts)));
+  };
+  const pendingOn = async (sha: string, s: CheckAnswer, opts?: { once?: boolean }) => s.status === "pending"
+    || ((s.status === "failure" || (s.status !== "cancelled" && rerunWaits.has(sha))) && await runningOn(sha, opts));
+  // Reads CI on a commit whose wait has passed the cap. CI still running there throws the pending-CI question, and a run
+  // a person cancelled ends as waitForChecks has it. Open-pr's summary isn't done, so either marks its wait to run the
+  // session again. CI that has finished is returned.
+  const readPastCap = (sha: string, since: Date, spent: number, findings: string[]): Promise<CheckAnswer> =>
+    waitForChecks(sha, undefined, { since, endClaim: true, running: () => runningOn(sha), rerun: rerunWaits.has(sha) }).catch((e: unknown) => {
+      if (e instanceof PendingCi || e instanceof CiRunning) e.sessionAgain = true;
+      if (e instanceof CiRunning && current && spent > 0) current.retryCarry = { tried: spent, findings };
+      throw e;
+    });
   const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]) => {
     if (d.holdClaimOnPendingCi) return;
-    const head = await git.head();
-    if (!pushedTip || head !== pushedTip || failedHeads.has(head)) return;
+    let head = await git.head();
+    if (head !== pushedTip) {
+      const undone = await keepLock("open-pr", `open-pr(${tag}): work before the summary`);
+      if (current && undone.length) current.notes = [...(current.notes ?? []), ...undone];
+      head = await push();
+    }
+    if (failedHeads.has(head)) return;
     const since = waited?.sha === head ? new Date(waited.since) : d.now();
-    if (d.now().getTime() - since.getTime() >= ciCapMs) return;
-    const s = await api.checks(head).catch((e: unknown) => {
+    const pastCap = d.now().getTime() - since.getTime() >= ciCapMs;
+    const s = await (pastCap ? readPastCap(head, since, spent, findings) : api.checks(head).catch((e: unknown) => {
       if (e instanceof NetworkError) {
         console.log(`open-pr: the read of CI on ${head} failed on every try, which counts as CI still running, so no agent session starts and the claim ends with the reason "${CI_PENDING_REASON}"`);
         throw pendingStop(head, since, spent, findings, e.message);
       }
       return checksRefused(head, e);
-    }).catch((e: unknown) => {
-      if (endsAttempt(e) || e instanceof AlreadyMerged || e instanceof ClosedUnmerged || e instanceof CiRunning) throw e;
+    })).catch((e: unknown) => {
+      // PBI 809: a resumed wait that left a clean base unmerged says so on the question too.
+      if (e instanceof PendingCi) keptNote(head);
+      if (endsAttempt(e) || e instanceof AlreadyMerged || e instanceof ClosedUnmerged || e instanceof CiRunning || e instanceof Blocked || e instanceof Superseded) throw e;
       console.error(`reading CI on ${head} before open-pr's session failed, so the session starts:`, e);
       return null;
     });
-    if (!s) return;
+    if (!s || pastCap) return;
     if (await pendingOn(head, s)) {
       // PBI 809: a resumed wait that left a clean base unmerged says so, naming the commit CI was read on.
       keptNote(head);
@@ -3483,7 +3508,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     }
   };
   // #701: the CI status tool an open-pr session gets. It reads CI on the commit once and answers at once: it never
-  // waits, sleeps or polls. A pending answer is kept, so the session's end releases the claim through CI pending.
+  // waits, sleeps or polls, so each read is tried once and a failed one is the tool's error. A pending answer is kept,
+  // so the session's end releases the claim through CI pending.
   let toldPending: { sha: string; since: Date } | null = null;
   // Read through a call, since the tool sets it during the session, where narrowing can't see it.
   const toldOf = () => toldPending;
@@ -3491,8 +3517,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // branch and then refuse it, so the tool answers `none` without asking.
   const ciStatus = async (sha: string): Promise<CiStatusAnswer> => {
     if (!pushedTip || sha !== pushedTip) return { sha, status: "none" };
-    const s = await api.checks(sha);
-    if (!(await pendingOn(sha, s))) return { sha, status: s.status };
+    const s = await api.checks(sha, { once: true });
+    if (!(await pendingOn(sha, s, { once: true }))) return { sha, status: s.status };
     toldPending ??= { sha, since: d.now() };
     return { sha, status: "pending" };
   };
@@ -3572,12 +3598,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (told) {
         const since = waited?.sha === told.sha ? new Date(waited.since) : told.since;
         if (d.now().getTime() - since.getTime() >= ciCapMs) {
-          await waitForChecks(told.sha, undefined, { since, endClaim: true, running: () => othersRunning(told.sha) }).catch((e: unknown) => {
-            // The summary isn't done, so the question, or the stop on a run a person cancelled, marks its wait too.
-            if (e instanceof PendingCi || e instanceof CiRunning) e.sessionAgain = true;
-            if (e instanceof CiRunning && current && tried > 1) current.retryCarry = { tried: tried - 1, findings: last };
-            throw e;
-          });
+          await readPastCap(told.sha, since, tried - 1, last);
         }
         throw pendingStop(told.sha, since, tried - 1, last);
       }

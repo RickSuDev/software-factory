@@ -201,15 +201,17 @@ export type CellApi = {
   transition(b: TransitionBody): Promise<void>;
   policyResults(b: PolicyResults): Promise<void>;
   pr(b: { prNumber: number; prUrl: string }): Promise<void>;
-  checks(sha: string): Promise<CheckAnswer>;
+  /** #701: `once` tries the read a single time, for the CI status tool, which answers at once: a failed read is its error. */
+  checks(sha: string, opts?: { once?: boolean }): Promise<CheckAnswer>;
   /** PBI 234: the names of the checks still pending on `sha`, for the question when CI stays pending past the repo's `ci_pending_minutes`. */
   pendingChecks?(sha: string): Promise<string[]>;
   /**
    * The checks CI named on one of the run's own commits, or null when none has reported there (PBI 229). A cell API
    * without it judges every dod.md line by its command or the judge, as before. With `on: "base"` it reads a commit on
-   * the base branch instead, as PBI 292 does to tell a CI failure the base shares from the item's own.
+   * the base branch instead, as PBI 292 does to tell a CI failure the base shares from the item's own. `once` is as
+   * for `checks` (#701).
    */
-  ciChecks?(sha: string, on?: "base"): Promise<CiCheck[] | null>;
+  ciChecks?(sha: string, on?: "base", opts?: { once?: boolean }): Promise<CiCheck[] | null>;
   /**
    * PBI 233: asks the repo host to re-run the named checks that failed on `sha`, one of the run's own commits. It
    * rejects when the repo host re-ran none of them. When it re-ran some, it answers which, and which it refused and
@@ -357,8 +359,8 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       return a?.hold ?? null;
     },
     reportRateLimit: async (answer) => void (await call("POST", "/rate-limit", answer)),
-    checks: async (sha) => {
-      const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`);
+    checks: async (sha, opts) => {
+      const a = await call("GET", `/checks?sha=${encodeURIComponent(sha)}`, undefined, opts);
       return { status: a.status, failedChecks: Array.isArray(a.failedChecks) ? a.failedChecks : [] };
     },
     pendingChecks: async (sha) => (await call("GET", `/pending-checks?sha=${encodeURIComponent(sha)}`)).checks,
@@ -372,7 +374,7 @@ export function httpCellApi(cfg: { controlUrl: string; runId: string; runToken: 
       const a = await call("POST", "/flaky", { sha, reruns: reruns.map((r) => ({ check: r.check, firstRunUrl: r.firstRunUrl, tests: r.tests })) });
       return Array.isArray(a?.outcomes) ? a.outcomes : [];
     },
-    ciChecks: async (sha, on) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`)).checks,
+    ciChecks: async (sha, on, opts) => (await call("GET", `/ci-checks?sha=${encodeURIComponent(sha)}${on ? `&on=${on}` : ""}`, undefined, opts)).checks,
     async upload({ kind, stageId, attempt, body }) {
       const { url } = await call("POST", "/upload-url", { kind, stageId, attempt });
       const res = await fetch(url, { method: "PUT", headers: { "x-ms-blob-type": "BlockBlob" }, body });

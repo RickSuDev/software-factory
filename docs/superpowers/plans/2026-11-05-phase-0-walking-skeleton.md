@@ -6060,6 +6060,35 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while `ask` waits on the runs,
     stops them too,
     and `ask` then ends the stage with no further call.
+  - Since PBI 636 `backgroundRun` gives back the run's id,
+    and the hook's reason (`BACKGROUND_RUN_TAKEN(command, id)`) names that id
+    and the tool that reads the run's output, `mcp__factory__background_output`.
+    A cell call given `AgentArgs.readBackground` gets that tool from an in-process MCP server named `factory`
+    (`backgroundOutputTool`, made with the SDK's `createSdkMcpServer` and `tool`, its input `{ id, offset? }` a zod shape),
+    whose handler answers with what `readBackground` read,
+    as an error result when the cell denied the request.
+    When the call names a factory agent whose definition lists `tools`, `agentOptions` passes a copy with the tool added,
+    since Claude Code holds the main conversation to a named agent's tools.
+    The engine keeps one `BackgroundRuns` record per cell (`src/cell/background-runs.ts`),
+    each run under its owner, the run's branch with the stage and attempt open when the call started.
+    `sh` takes an optional `onOutput` that hears each chunk of stdout and stderr as it comes,
+    and `ask` writes those chunks into the record in the order printed,
+    or, with a `Shell` that hands none on, the run's whole output once it ends,
+    then the run's end: its exit code, and the limit when the cell stopped it there.
+    A read by the run's own attempt says first that the run is still running,
+    or that it has printed nothing yet,
+    or, once it has ended, its exit code or the time limit the cell stopped it at,
+    then gives at most `MAX_READ_CHARS` (20,000) characters of its stdout and stderr:
+    the end of the output, or the part from `offset` on,
+    with how many characters it has printed and the offset to read the rest or only what comes next,
+    since Claude Code doesn't hand the model a tool result much larger than that.
+    A read of a run another attempt or another cell started, or of an id the cell never gave out, is denied,
+    with a reason that says the agent can only read the output of background processes its own attempt started,
+    and none of the run's output.
+    Each read adds a `{"type":"background_output","id":...,"command":...,"denied":...}` line to the attempt's record,
+    naming the run's id, and its command when this cell started the run (null for an id it never gave out, such as another cell's run),
+    a denied one with its `reason` too,
+    and the engine's `end` appends the attempt's lines to the transcript it uploads.
 - [ ] **Step 2:
   Run the tests.**
   Expected:

@@ -68,7 +68,7 @@ export const NESTED_HEAP_CAP_MIB = 1536;
  * in a 6 GiB cell with 2 has been shown to stay under the budget. CI's runners have more than 6 GiB, so they keep 2.
  */
 export function nestedSlotsFor(limitBytes: number): number {
-  return limitBytes <= 6 * 1024 * MIB ? 1 : 2;
+  return limitBytes <= 6 * 1024 * MIB ? 1 : 4;
 }
 
 /**

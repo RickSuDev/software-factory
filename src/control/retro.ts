@@ -54,7 +54,38 @@ export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.t
  * One record of a PBI's run the Retro reads and cites: a stage attempt's transcript, a review round's findings, a CI
  * run. `detail` is what the factory knows of it, given to the agent beside its name.
  */
-export type RetroRecord = { stage: string; record: string; detail?: string };
+export type RetroRecord = {
+  stage: string; record: string; detail?: string;
+  /**
+   * #1052: a stage attempt's transcript digest, when its transcript is stored: each agent message's text and each tool
+   * call's command, in order, each with its time. Cut to TRANSCRIPT_DIGEST_LIMIT, keeping the first and last entries.
+   */
+  digest?: DigestEntry[];
+  /** #1052: each commit the item's branch gained between two stage attempts, with whether it merged the base. */
+  commits?: RecordCommit[];
+};
+
+/** #1052: one entry of a transcript digest. `at` is the entry's time as an ISO string, or null when the line had none. */
+export type DigestEntry = { kind: "agent message" | "tool call"; text: string; at: string | null };
+
+/** #1052: a commit a record lists: its sha, its subject, and whether it merged the base branch into the item's branch. */
+export type RecordCommit = { sha: string; subject: string; mergedBase: boolean };
+
+/** #1052: the most characters a digest's entries' texts hold between them. */
+export const TRANSCRIPT_DIGEST_LIMIT = 40_000;
+
+/** #1052: a commit on an item's branch, as a branch reader gives it, oldest first. `at` is its committer time. */
+export type BranchCommit = { sha: string; subject: string; at: Date; mergedBase: boolean };
+
+/**
+ * #1052: where stageRecords reads what the database doesn't hold. `transcript` reads a stored transcript by its blob
+ * path, or null when none is stored there. `branchCommits` lists the commits the item's branch holds that its base
+ * doesn't, oldest first, following the branch's first parents.
+ */
+export type RecordSources = {
+  transcript?: (ref: string) => Promise<string | null>;
+  branchCommits?: (itemId: string, branch: string) => Promise<BranchCommit[]>;
+};
 
 /**
  * One item under "What can be improved". `about` says where the problem lies (PBI 452): the factory's own process, or
@@ -288,7 +319,7 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict, each base
  * merge, and the stage transcripts themselves.
  */
-export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string): Promise<RetroRecord[]> {
+export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, _sources: RecordSources = {}): Promise<RetroRecord[]> {
   const out: RetroRecord[] = [];
   const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; ran_at: Date }>(
     "select kind, child, verdict, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],

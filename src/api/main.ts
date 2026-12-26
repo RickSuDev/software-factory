@@ -19,9 +19,9 @@ import type { RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
 import { acceptProposedRewrite, type RewriteDeps } from "../control/rewrite-acceptance.ts";
 import { requireRole, type Role } from "../http/auth.ts";
-import { changeSetting, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
+import { changeSetting, codingModelShown, envSettings, RUNTIME_SETTINGS, runtimeValues } from "../http/configuration.ts";
 import { activity, BLOB_PATH, floor, phase0, selectable, tokenBanner } from "./reads.ts";
-import { blobReader, githubSources, missing, pacedApps } from "../sources.ts";
+import { blobReader, githubSources, missing, pacedApps, sop } from "../sources.ts";
 import { createPool, withTx } from "../store/db.ts";
 import { moveInQueue } from "../store/items.ts";
 import { setOverride, type OverrideKind } from "../store/overrides.ts";
@@ -268,7 +268,13 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
   app.get("/v1/configuration", async (c) => {
     const values = await runtimeValues(d.pool);
     return c.json({
-      runtime: RUNTIME_SETTINGS.map((s) => ({ key: s.key, label: s.label, value: values[s.key], editable: s.editable, clearable: s.clearable ?? false, note: s.note ?? null })),
+      runtime: RUNTIME_SETTINGS.map((s) => {
+        const row = { key: s.key, label: s.label, value: values[s.key], editable: s.editable, clearable: s.clearable ?? false, note: s.note ?? null };
+        if (s.key !== "coding_model") return row;
+        // #1404: the coding model in use, the SOP's while none is set, which the page says it is.
+        const shown = codingModelShown(values.coding_model, d.sop);
+        return { ...row, value: shown.value, fromSop: shown.fromSop };
+      }),
       env: envSettings(startEnv),
       canOperate: requireRole(c.get("user"), "operator"),
       at: now().toISOString(),
@@ -282,10 +288,11 @@ export function apiApp(d: ApiDeps & { verify: VerifyBearer; asViewer?: User }): 
     if (!requireRole(user, "operator")) throw new Refused(403, "Only an operator can change the factory's settings.");
     const b = await body(c);
     const str = (v: unknown) => (typeof v === "string" ? v : "");
-    const outcome = await changeSetting(d.pool, user.id, str(b.setting), str(b.value), str(b.reason), now());
+    const outcome = await changeSetting(d.pool, user.id, str(b.setting), str(b.value), str(b.reason), now(), d.sop);
     if (!outcome.ok) throw new Refused(400, outcome.message);
     const changed = RUNTIME_SETTINGS.find((s) => s.key === outcome.updates[0].key)!;
-    return c.json({ ok: true, changed: changed.key, notice: `Setting saved: ${changed.label} ${changed.clearable ? "cleared" : "changed"}.` });
+    const cleared = changed.clearable || (changed.key === "coding_model" && outcome.updates[0].value === null);
+    return c.json({ ok: true, changed: changed.key, notice: `Setting saved: ${changed.label} ${cleared ? "cleared" : "changed"}.` });
   });
 
   // Server-sent events, each stream ended after five minutes.
@@ -501,7 +508,7 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
       editBody: (externalId, text) => board.editBody!(externalId, text),
       recheck: async () => {},
     } : undefined;
-    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, rewrites, readBlob: blobReader(blob), env: { ...env } }, port);
+    const api = await startApi({ pool, issuer, audience, webhookSecret, repoHost, rewrites, readBlob: blobReader(blob), env: { ...env }, sop }, port);
     console.log(`The orchestrator API answers on port ${port}.`);
     return {
       async stop() {

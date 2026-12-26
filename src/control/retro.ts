@@ -46,6 +46,7 @@ import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
 import { repoName } from "../store/runs.ts";
+import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
 import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
@@ -160,7 +161,10 @@ export type RetroDeps = {
   pool: pg.Pool;
   /** The Retro agent, runAgent in the worker. */
   agent: (a: AgentArgs) => Promise<AgentResult>;
-  /** The model each Retro call runs on. The effort is the effort setting as it is when the call runs (PBI 319). */
+  /**
+   * The SOP's coding model, which a Retro call runs on while no coding model is set. The coding model setting (#1404) and
+   * the effort setting (PBI 319) are read as they are when the call runs.
+   */
   model: string;
   now: () => Date;
   /** The records of the item's run the Retro is given to cite. */
@@ -273,11 +277,12 @@ export async function runDueRetros(d: Pick<RetroDeps, "pool" | "agent" | "model"
 async function runOne(d: Pick<RetroDeps, "pool" | "agent" | "model" | "now" | "records">, r: Due, startedAt: Date): Promise<void> {
   // Read before the call: a setting or records that can't be read send nothing, and spend nothing.
   const effort = await currentEffort(d.pool);
+  const model = codingModelInUse(await currentCodingModel(d.pool), { models: { coding: d.model } });
   const records = await d.records(r.item_id);
   const prompt = retroPrompt(r.title, records);
   let result: AgentResult | null = null;
   try {
-    result = await d.agent({ prompt, model: d.model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(RETRO_TIMEOUT_MS) });
+    result = await d.agent({ prompt, model, effort, cwd: tmpdir(), maxTurns: 1, mode: "judge", signal: AbortSignal.timeout(RETRO_TIMEOUT_MS) });
   } catch (e) {
     // runAgent folds its own failures, so a throw means the call never started. It spent nothing, and says so.
     console.error(`The Retro call on item ${r.item_id} failed before it started:`, e);
@@ -296,7 +301,7 @@ async function runOne(d: Pick<RetroDeps, "pool" | "agent" | "model" | "now" | "r
     await c.query(
       `insert into retro_call (retro_id, item_id, outcome, model, effort, tokens_in, tokens_out, cost_usd, ran_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-      [r.id, r.item_id, outcome, result?.model || d.model, effort, result?.tokensIn ?? 0, result?.tokensOut ?? 0, result?.costUsd ?? 0, startedAt],
+      [r.id, r.item_id, outcome, result?.model || model, effort, result?.tokensIn ?? 0, result?.tokensOut ?? 0, result?.costUsd ?? 0, startedAt],
     );
     if (retro) {
       await c.query("update retro set tries = $2, body = $3, recorded_at = $4 where id = $1", [r.id, tries, JSON.stringify(retro), endedAt]);

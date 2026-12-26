@@ -280,11 +280,12 @@ export type Phase0Data = {
 
 export type ActivityData = {
   events: { at: string; external_id: string | null; repo: string | null; title: string | null; kind: string; from: string | null; to: string | null; event: string | null;
-    actor?: string | null; setting?: string | null; reason?: string | null }[];
+    actor?: string | null; setting?: string | null; reason?: string | null; cleared?: boolean }[];
 };
 
 /** One setting as the Configuration page lists it: its value is null when it has none. */
-export type ConfigSetting = { key: string; label: string; value: string | null; editable?: boolean; clearable?: boolean; note?: string | null };
+/** `fromSop` marks the coding model while none is set, so its value is the SOP's `models.coding` (#1404). */
+export type ConfigSetting = { key: string; label: string; value: string | null; editable?: boolean; clearable?: boolean; note?: string | null; fromSop?: boolean };
 
 export type ConfigurationData = {
   runtime: ConfigSetting[];

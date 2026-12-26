@@ -1,15 +1,16 @@
 // The Configuration page's settings (PBI 175). Runtime settings are the one wip_policy row, read fresh on every request,
-// and an operator can change seven of them, the effort every agent call names included (PBI 319), each change with a reason that the logged event keeps (PBI 176). An operator can
+// and an operator can change eight of them, the effort every agent call names (PBI 319) and the coding model (#1404) included, each change with a reason that the logged event keeps (PBI 176). An operator can
 // also clear an active usage pause, with a reason, but never set one: only a usage report sets it (PBI 178). The scheduler picks up the current WIP and review capacity on its next tick, and a
 // cell reads the usage reserve. The WIP minimum and maximum only bound the current WIP, and the daily budget is stored but
 // not enforced yet. Env-backed settings are the
 // values the control plane read from its environment at start, shown read-only. Only the names in ENV_SETTINGS ever
 // reach the page, so a secret such as GITHUB_APP_KEY or FACTORY_DB_URI can't show by being added to the environment.
 import type pg from "pg";
+import { codingModelInUse, isModelId, MODEL_ID_RULE } from "../store/coding-model.ts";
 import { EFFORT_RULE, isEffort } from "../store/effort.ts";
 import { appendEvent } from "../store/events.ts";
 
-export type RuntimeKey = "mode" | "wip_min" | "wip_max" | "current_wip" | "review_capacity" | "usage_reserve" | "daily_budget" | "usage_pause" | "effort";
+export type RuntimeKey = "mode" | "wip_min" | "wip_max" | "current_wip" | "review_capacity" | "usage_reserve" | "daily_budget" | "usage_pause" | "effort" | "coding_model";
 
 /**
  * Each runtime setting in the order the page lists it: its label, its wip_policy column, whether an operator can change
@@ -28,7 +29,14 @@ export const RUNTIME_SETTINGS: { key: RuntimeKey; label: string; column: string;
   // PBI 319: the effort every agent call names. A cell reads it once as it starts, and a readiness judge or split
   // call each time it runs, so a change reaches only cells that start after it.
   { key: "effort", label: "effort", column: "effort", editable: true, note: "Applies to cells that start after the change, and to the next readiness or split call." },
+  // #1404: the coding model every coding call names, beside the effort. Empty, the SOP's `models.coding` is the one in
+  // use. A cell reads it once as it starts, and a split, rewrite or Retro call each time it runs.
+  { key: "coding_model", label: "coding model", column: "coding_model", editable: true,
+    note: "Applies to cells that start after the change, and to the next split, rewrite or Retro call. Leave it empty to use the SOP's." },
 ];
+
+/** #1404: the SOP whose `models.coding` is the coding model in use while none is set. */
+export type SopModels = { models: { coding: string } };
 
 /** The env names the page lists. A secret is never one of them: its value never leaves the process. */
 export const ENV_SETTINGS = [
@@ -48,6 +56,15 @@ export const ENV_SETTINGS = [
 export type RuntimeValues = Record<RuntimeKey, string | null>;
 
 export type Setting = { key: string; label: string; value: string | null };
+
+/**
+ * #1404: the coding model as the page shows it: the one in use, and whether it's the SOP's because none is set. Without
+ * the SOP, the stored value alone.
+ */
+export function codingModelShown(stored: string | null, sop?: SopModels): { value: string | null; fromSop: boolean } {
+  if (!sop) return { value: stored, fromSop: false };
+  return { value: codingModelInUse(stored, sop), fromSop: !stored };
+}
 
 const show = (v: unknown): string | null => {
   if (v === null || v === undefined) return null;
@@ -156,6 +173,10 @@ function checkValue(now: RuntimeValues, key: string, value: string, at: Date): U
     case "effort":
       // Always one of the five, written as the page lists them: never empty, so it can't be cleared (PBI 319).
       return isEffort(raw) ? one(raw) : turnDown(EFFORT_RULE);
+    case "coding_model":
+      // #1404: a model ID, or empty to clear it, so the SOP's `models.coding` is the one in use again.
+      if (raw === "") return now.coding_model === null ? turnDown("There's no coding model set to clear.") : one(null);
+      return isModelId(raw) ? one(raw) : turnDown(MODEL_ID_RULE);
     default:
       return turnDown("That setting can't be changed from the page.");
   }
@@ -164,9 +185,10 @@ function checkValue(now: RuntimeValues, key: string, value: string, at: Date): U
 /**
  * Applies one change in a transaction, against the policy row locked as it is now, and logs each column it moved as a
  * `setting` event whose actor_id is the user's id, as for every other human event, from what, to what and why. A change
- * to the value already there logs nothing.
+ * to the value already there logs nothing. The coding model's event names the models in use before and after, the
+ * SOP's while none is set, and a clear says so (#1404).
  */
-export async function changeSetting(pool: pg.Pool, by: string, key: string, value: string, reason?: string, at: Date = new Date()): Promise<Checked> {
+export async function changeSetting(pool: pg.Pool, by: string, key: string, value: string, reason?: string, at: Date = new Date(), sop?: SopModels): Promise<Checked> {
   const c = await pool.connect();
   try {
     await c.query("begin");
@@ -183,6 +205,12 @@ export async function changeSetting(pool: pg.Pool, by: string, key: string, valu
       if (from !== null && to !== null && Number(from) === Number(to)) continue;
       if (from === to) continue;
       const label = RUNTIME_SETTINGS.find((s) => s.key === u.key)!.label;
+      if (u.key === "coding_model") {
+        const shown = (v: string | null) => codingModelShown(v, sop).value;
+        await appendEvent(c, { actor: "human", actorId: by, itemId: null, kind: "setting",
+          payload: { setting: label, from: shown(from), to: shown(to), reason: checked.reason, ...(to === null ? { cleared: true } : {}) } });
+        continue;
+      }
       await appendEvent(c, { actor: "human", actorId: by, itemId: null, kind: "setting", payload: { setting: label, from, to, reason: checked.reason } });
     }
     await c.query("commit");

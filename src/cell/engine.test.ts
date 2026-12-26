@@ -794,6 +794,17 @@ describe("runCell", () => {
     assert.deepEqual([...new Set(reports.map((c) => c.body.effort))], ["xhigh"]);
   });
 
+  test("every agent call and every stage report name the coding model the cell started with, the SOP's while none is set (#1404)", async () => {
+    const set = harness({ ctx: { codingModel: "claude-opus-5-6" } });
+    assert.equal(await set.run(), "done");
+    assert.ok(set.agentCalls.some((a) => a.mode === "judge"), "the risk classifier ran");
+    assert.deepEqual([...new Set(set.agentCalls.map((a) => a.model))], ["claude-opus-5-6"]);
+    assert.deepEqual([...new Set(set.calls.filter((c) => c.route === "/stage").map((c) => c.body.model))], ["claude-opus-5-6"]);
+    const none = harness({ ctx: { codingModel: null } });
+    assert.equal(await none.run(), "done");
+    assert.deepEqual([...new Set(none.agentCalls.map((a) => a.model))], [SOP.models.coding]);
+  });
+
   test("a cell with no effort to pass on fails its attempt naming the effort, and no call reaches the agent (PBI 319)", async () => {
     const h = harness({ ctx: { effort: undefined } });
     await assert.rejects(h.run(), /names no effort/);

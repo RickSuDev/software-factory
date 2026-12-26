@@ -652,6 +652,8 @@ A task that touches one of them follows this section and does not restate it.
    the next claim runs open-pr's agent session, its Definition of Done check and the PR body update again,
    since none of them has run on that head yet.
    The read after that session keeps the wait's `since`, so the cap counts from when open-pr began waiting.
+   A session told `pending` on that head keeps it too,
+   and once the cap has passed, the claim asks the pending-CI question instead of ending with `CI pending`.
    A wait open-pr ended on its read after the session has no `sessionAgain` and takes the shortcut as before.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.

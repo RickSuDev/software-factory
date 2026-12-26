@@ -3545,7 +3545,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #701: a session the CI status tool told CI is pending ends the claim through CI pending, whatever it replied,
       // so the attempt isn't failed and charges nothing.
       const told = toldOf();
-      if (told) throw pendingStop(told.sha, told.since, tried - 1, last);
+      // On the commit an earlier claim ended waiting on, the wait counts from when that one began. Past the cap CI is read
+      // here, which asks the question as the read after the session does, so claims don't each run a session for nothing.
+      if (told) {
+        const since = waited?.sha === told.sha ? new Date(waited.since) : told.since;
+        if (d.now().getTime() - since.getTime() >= ciCapMs) await waitForChecks(told.sha, undefined, { since, endClaim: true });
+        throw pendingStop(told.sha, since, tried - 1, last);
+      }
       const clean = summaryOf(reply);
       let failed: string[];
       if ("body" in clean) {
@@ -3624,7 +3630,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     prSummary = pr.summary;
     await rejecting(api.pr({ prNumber: pr.number, prUrl: pr.url }), () => `its report of PR #${pr.number}`, { stageId: "open-pr" });
     opened = { number: pr.number, url: pr.url, summary: pr.summary, risk };
-    return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head));
+    // #701: the wait an earlier claim ended on before its session began then, so the cap counts from that claim's `since`.
+    return afterOpenPrCi(head, ci && ciReadAt === head ? ci : await readCi(head, waited?.sha === head ? waited.since : undefined));
   };
 
   // What open-pr does with CI on the head it pushed: a failure goes back to Green, and a pass hands the PR on.

@@ -6920,6 +6920,54 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     assert.equal(reads, 0);
   });
 
+  // The wait a claim ended on before its session keeps counting from when it began, through the session and past it.
+  describe("the next claim after a stop before the session keeps when open-pr began waiting", () => {
+    const now = Date.parse("2026-12-06T09:00:00Z");
+    const resumedAfter = (minutes: number, ci: (n: number) => CheckAnswer["status"]) => {
+      const h = atOpenPr({ prNumber: 7 }, ci);
+      const since = new Date(now - minutes * 60_000).toISOString();
+      h.deps.now = () => new Date(now);
+      h.deps.ctx.ciWait = { stageId: "open-pr", sha: git(h.dir, "rev-parse", "HEAD"), since, sessionAgain: true };
+      return { h, since };
+    };
+    const readsCiInSession = (h: ReturnType<typeof harness>) => {
+      h.deps.agent = ((base) => async (a: AgentArgs) => {
+        const r = await base(a);
+        if (a.ciStatus) await a.ciStatus(git(h.dir, "rev-parse", "HEAD"));
+        return r;
+      })(h.deps.agent);
+    };
+
+    test("the read after the session asks the pending-CI question once the cap has passed", async () => {
+      const { h } = resumedAfter(70, () => "pending");
+      assert.equal(await h.run(), "waiting");
+      assert.equal(sessions(h).length, 1);
+      assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
+    });
+
+    test("the read after the session, still inside the cap, ends the claim with the earlier claim's since", async () => {
+      const { h, since } = resumedAfter(30, (n) => (n === 1 ? "success" : "pending"));
+      assert.equal(await h.run(), "stopped");
+      assert.equal(sessions(h).length, 1);
+      assert.equal(lastOpenPr(h).ciPending.since, since);
+    });
+
+    test("a session told CI is pending inside the cap ends the claim with the earlier claim's since", async () => {
+      const { h, since } = resumedAfter(30, (n) => (n === 1 ? "success" : "pending"));
+      readsCiInSession(h);
+      assert.equal(await h.run(), "stopped");
+      assert.equal(lastOpenPr(h).ciPending.since, since);
+      assert.equal(lastOpenPr(h).ciPending.sessionAgain, true);
+    });
+
+    test("a session told CI is pending past the cap asks the pending-CI question, instead of running a session every claim", async () => {
+      const { h } = resumedAfter(70, () => "pending");
+      readsCiInSession(h);
+      assert.equal(await h.run(), "waiting");
+      assert.match(h.transitions()[0].question.body, /stayed pending for 60 minutes/);
+    });
+  });
+
   test("CI that has finished lets the session start as before", async () => {
     const h = atOpenPr({}, () => "success");
     assert.equal(await h.run(), "done");

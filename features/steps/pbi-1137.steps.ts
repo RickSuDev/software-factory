@@ -327,14 +327,14 @@ When("that flaky issue is closed", function () {
 
 // ---- the log ----
 
-function lines(world: object): string[] {
+function linesLogged(world: object): string[] {
   const c = pollCtx(world);
   assert.equal(c.error, undefined, `the poll failed: ${String(c.error)}`);
   return mine(world).log;
 }
 
 function noTestLines(world: object): string[] {
-  return lines(world).filter((l) => RERUN_WORD.test(l) && /pass/i.test(l) && /\b(no|none|didn't name|did not name)\b/i.test(l) && /\btests?\b/i.test(l));
+  return linesLogged(world).filter((l) => RERUN_WORD.test(l) && /pass/i.test(l) && /\b(no|none|didn't name|did not name)\b/i.test(l) && /\btests?\b/i.test(l));
 }
 
 Then("the log says exactly once that a re-run passed for a check whose first run named no failing test", function () {
@@ -344,7 +344,7 @@ Then("the log says exactly once that a re-run passed for a check whose first run
 });
 
 Then("the log says the flaky issue for the test {string} couldn't be filed for item {int}", function (test: string, ext: number) {
-  const all = lines(this);
+  const all = linesLogged(this);
   const found = all.filter((l) => l.includes(test) && /flaky/i.test(l) && namesWord(l, String(ext))
     && /couldn't|could not|can't|cannot|failed|wasn't|was not|not filed|refused/i.test(l));
   assert.ok(found.length > 0, `no log line says the flaky issue for the test "${test}" couldn't be filed for item ${ext}:\n${all.join("\n")}`);

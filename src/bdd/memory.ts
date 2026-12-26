@@ -474,12 +474,21 @@ export function isolateBytes(m: NodeJS.MemoryUsage = process.memoryUsage()): num
 }
 
 /**
- * How far the other worker threads' isolates grew between two readings of them, each a map from thread id to
- * isolateBytes: a thread's growth counts and its shrinking doesn't, since the process keeps pages a heap gives back,
- * and a thread first read after the scenario started counts in full.
+ * How far the other worker threads' isolates grew while a scenario ran. `from` holds, by thread id, the isolateBytes of
+ * each thread's first report measured at or after the scenario started, and `to` each thread's last report. A
+ * thread's growth counts and its shrinking doesn't, since the process keeps pages a heap gives back. A thread with no
+ * report measured after the start counts for nothing: a report that arrives late, or one sent before the thread took
+ * more memory, doesn't say when that memory came, and counting it would take away from the scenario's increase what the
+ * thread held before the scenario started (#1317). The harness asks every thread for its size as the scenario starts,
+ * so the first report comes one turn of the thread's event loop later. What a thread takes before that report, as when
+ * its event loop is blocked from the start until after it takes the memory, is left out of its growth and so charged to
+ * the scenario.
  */
-export function othersGrowth(before: ReadonlyMap<number, number>, after: ReadonlyMap<number, number>): number {
+export function othersGrowth(from: ReadonlyMap<number, number>, to: ReadonlyMap<number, number>): number {
   let sum = 0;
-  for (const [thread, bytes] of after) sum += Math.max(0, bytes - (before.get(thread) ?? 0));
+  for (const [thread, bytes] of to) {
+    const start = from.get(thread);
+    if (start !== undefined) sum += Math.max(0, bytes - start);
+  }
   return sum;
 }

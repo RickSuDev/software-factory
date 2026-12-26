@@ -10116,6 +10116,16 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     The remembered answers' bodies together hold at most 32 MiB, and past that the answer used longest ago is dropped too.
     An answer remembered for one installation or token is never sent, nor its ETag, for another, and a POST, PUT, PATCH, DELETE or GraphQL request never carries <code>If-None-Match</code>.
 
+    The worker, the API and the cell API each count their GitHub requests by route, so the reads that spend the hourly limit can be found and cut (#1318).
+    A route is its template, such as <code>GET /repos/{owner}/{repo}/commits/{ref}/check-runs</code>, never a filled-in path.
+    An answer GitHub gives as 304 counts as free, any other answer counts as used, and a refusal counts as neither.
+    At the end of each clock hour each process logs one count line, such as <code>github requests (worker, hour): GET /repos/{owner}/{repo}/commits/{ref}/check-runs 1 used 9 free; the rest 0 used; 0 ETag answers dropped</code>.
+    The line names the ten routes that used the most, most first, gives the other routes' use as one number, and says how many remembered answers the ETag store dropped in the hour.
+    When an installation's answers first report 10% or less of the limit left before a reset, which stops the background reads, each process logs its line for the hour so far once, as <code>stop</code>.
+    When GitHub then refuses with nothing left, each logs it once more, as <code>limit</code>, so the two lines show what it used after the stop.
+    After such a stop, the first answer past the reset logs <code>github requests (worker, reset): 37 left before the reset</code>, with what the last answer before the reset said was left, 0 once the limit was reached.
+    No count line holds a repo name, an issue or pull request number, a commit, a token or a URL.
+
     The lease renewal loop renews once a tick and keeps its own tolerance of 3 minutes of failed renewals.
 
     The lease fences the retries of a push or fetch:

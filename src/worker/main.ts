@@ -18,6 +18,8 @@ import { loadAppKey } from "../adapters/github/app-key.ts";
 import pg from "pg";
 import { githubRepoHost, type GitHubClient } from "../adapters/github/repo-host.ts";
 import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
+import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
+import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { BacklogAdapter, RepoHost } from "../adapters/types.ts";
 import { haikuJudge, runAgent } from "../agent/run.ts";
@@ -756,7 +758,10 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   const pool = createPool(dbUri);
   // #826: each installation's requests go through its own App, paced by one tracker of every installation's rate limit.
   // The holds GitHub announces are shared with the API and the cell API through the database.
-  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+  // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
+  const counts = new GitHubRequestCounts({ process: "worker", etag: GITHUB_ETAG_CACHE });
+  counts.start();
+  const rateLimits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
   const appFor = pacedApps(rateLimits, appId, appKey);
   const { sources, installationId } = await githubSources(pool, jwtApp(appId, appKey), env.GITHUB_PROJECT_TOKEN || null, appFor, rateLimits);
   if (!sources.length) console.warn("No backlog source is configured yet, so the factory takes no item. Add config/sources.yml and restart aspire run.");

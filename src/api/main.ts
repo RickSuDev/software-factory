@@ -12,6 +12,8 @@ import type pg from "pg";
 import { loadAppKey } from "../adapters/github/app-key.ts";
 import { githubRepoHost } from "../adapters/github/repo-host.ts";
 import { GitHubRateLimits, jwtApp } from "../adapters/github/rate-limit.ts";
+import { GitHubRequestCounts } from "../adapters/github/request-counts.ts";
+import { GITHUB_ETAG_CACHE } from "../adapters/github/timed.ts";
 import { pgHoldStore } from "../store/rate-holds.ts";
 import type { RepoHost } from "../adapters/types.ts";
 import { decide, decideFeatureChange, type DecisionKind } from "../control/decisions.ts";
@@ -476,7 +478,10 @@ export async function main(env: Record<string, string | undefined>): Promise<{ s
   try {
     // #826: the API's GitHub calls, Floor's CI reads among them, are paced by the installation's rate limit too, and keep
     // to the holds GitHub announced to the worker and the cell API.
-    const limits = new GitHubRateLimits({ store: pgHoldStore(pool) });
+    // #1318: the requests the tracker's clients send are counted by route, and logged each hour, at a stop and at the limit.
+    const counts = new GitHubRequestCounts({ process: "API", etag: GITHUB_ETAG_CACHE });
+    counts.start();
+    const limits = new GitHubRateLimits({ store: pgHoldStore(pool), counts });
     // The API has no loop of its own, so it reads the other processes' holds in the background.
     stopSharing = limits.share();
     const appFor = pacedApps(limits, appId, appKey);

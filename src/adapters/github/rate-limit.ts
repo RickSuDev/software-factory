@@ -19,11 +19,12 @@
 // A key is an installation's id, or `board:<login>` for the owner's board token (boardKey), which has a budget of its own.
 // A refusal's hold goes to the hold store as well, when the tracker has one, so the worker, the API and the cell API
 // each keep to a hold GitHub announced to any of them. Each learns the remaining count from its own answers.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { App } from "@octokit/app";
 import { Octokit } from "@octokit/core";
 import { etagCache, etagFetch, type EtagCache } from "./etag.ts";
 import { GITHUB_ETAG_CACHE, GITHUB_REQUEST_TIMEOUT_MS, timedFetch } from "./timed.ts";
-import type { GitHubRequestCounts } from "./request-counts.ts";
+import { routeTemplate, type GitHubRequestCounts } from "./request-counts.ts";
 import { RateLimitedCall, Stop } from "../../cell/retry.ts";
 import { LeaseLost } from "../../cell/api-client.ts";
 
@@ -221,7 +222,12 @@ export class GitHubRateLimits {
     const resource = header(answer.headers, "x-ratelimit-resource") ?? "core";
     const count = remaining === null ? null : { limit, remaining, reset: reset === null ? null : new Date(reset * 1000) };
     if (count) b.counts.set(resource, count);
-    if (!refusal(answer)) return;
+    const refused = refusal(answer);
+    // #1318: the stop, limit and reset lines are about an installation's budget, not the owner's board token's.
+    if (this.counts && !installation.startsWith(BOARD_PREFIX)) {
+      this.counts.answered(installation, { resource, limit, remaining, reset: count?.reset ?? null, refused });
+    }
+    if (!refused) return;
     const retryAfter = num(header(answer.headers, "retry-after"));
     if (retryAfter !== null) {
       b.retryUntil = later(b.retryUntil, new Date(now.getTime() + retryAfter * 1000));
@@ -346,6 +352,9 @@ type HookRequest = ((options: Record<string, unknown>) => Promise<{ status: numb
  * #1106: a plain read asks again with the ETag of the answer `cache` remembers, GITHUB_ETAG_CACHE by default, or a cache
  * of its own when the test passes `fetch`. The ETag is asked outside the pacing, so the tracker records GitHub's 304 and
  * its rate-limit headers, not the remembered answer's.
+ * #1318: when the tracker has `counts`, each request GitHub answers is counted under its route's template, a 304 as
+ * free, before the tracker records the answer, so a stop's count line holds the answer that stopped the reads. A
+ * refusal counts nothing.
  */
 export function githubOctokit(opts: {
   limits: GitHubRateLimits;
@@ -356,6 +365,8 @@ export function githubOctokit(opts: {
 }): typeof Octokit {
   const timed = timedFetch(GITHUB_REQUEST_TIMEOUT_MS, opts.fetch ?? fetch, opts.timeout);
   const { limits, installation } = opts;
+  /** The route template of the request under way, which the request hook sets for the fetch below it to count. */
+  const routes = new AsyncLocalStorage<string>();
   const paced = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const res = await timed(input, init);
     if (!appRequest(input)) {
@@ -369,7 +380,10 @@ export function githubOctokit(opts: {
           // Not JSON: the headers say all there is.
         }
       }
-      limits.record(installation, { status: res.status, headers: res.headers, ...(message === undefined ? {} : { message }) });
+      const answer = { status: res.status, headers: res.headers, ...(message === undefined ? {} : { message }) };
+      const route = routes.getStore();
+      if (limits.counts && route !== undefined && !refusal(answer)) limits.counts.count(route, res.status);
+      limits.record(installation, answer);
     }
     return res;
   };
@@ -401,7 +415,7 @@ export function githubOctokit(opts: {
         await limits.hold(installation);
         let res: Awaited<ReturnType<HookRequest>>;
         try {
-          res = await request(options);
+          res = await (limits.counts ? routes.run(routeTemplate(String(options.method ?? "GET"), String(options.url ?? "")), () => request(options)) : request(options));
         } catch (e) {
           const r = (e as { response?: { status: number; headers: Record<string, string | number | undefined>; data: unknown } }).response;
           const limited = r ? refused(r.status, r.headers, r.data) : null;

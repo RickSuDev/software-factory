@@ -8,7 +8,7 @@ import { withTx } from "../store/db.ts";
 import { appendEvent } from "../store/events.ts";
 import { IllegalTransition, transitionItem } from "../store/items.ts";
 import { CONSUMER, writeOutboxRows } from "../store/outbox.ts";
-import { fileWorkerReruns } from "./flaky-reruns.ts";
+import { tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi } from "./ci-head.ts";
 import { dropMergeCheckBranch } from "./merge-check.ts";
 import { logAttemptedMerge } from "./merge.ts";
@@ -154,7 +154,7 @@ async function applyChecksCompleted(
 ): Promise<void> {
   // #1137: a re-run the worker asked for on this commit, on a PR's head or a merge check, that has finished files the
   // tests its passing checks' first runs failed as flaky. It reads CI only when such a re-run waits to be filed.
-  await fileWorkerReruns(pool, host, flakyTracker, e.repo, e.sha).catch((err) => console.error(`filing the flaky tests of the re-runs on ${e.sha} in ${e.repo} failed, the poller retries it:`, err));
+  await tryFileWorkerReruns(pool, host, flakyTracker, e.repo, e.sha);
   // Most deliveries are for CI that passed, so one read of the commit's checks spares reading every PR's head.
   if ((await host.checksOnSha(e.repo, e.sha)) !== "failure") return;
   const rows = (await pool.query<{ item_id: string; external_id: string; run_id: string; pr_number: number }>(

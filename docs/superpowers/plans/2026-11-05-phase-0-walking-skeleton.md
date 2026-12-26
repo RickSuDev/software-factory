@@ -792,7 +792,9 @@ A task that touches one of them follows this section and does not restate it.
    Once every re-run check has finished, it sets `flaky_filed_at` and runs `fileFlaky` on the checks that passed, under the route's lock, in the item's repo.
    A first run whose log named no test files nothing and logs one line naming the check and the commit,
    a check that failed again files nothing, and a filing GitHub refuses is logged and not tried again.
-   GitHub failing rolls `flaky_filed_at` back for the next read.
+   Once `RERUN_DEADLINE_MS` has passed, a check still showing its old failed run counts as finished and not passed, so the others are filed.
+   GitHub failing rolls `flaky_filed_at` back and sets `flaky_failed_at`. It's logged, and never stops the merge or the send-back.
+   Each poll tries such a filing again for 24 hours from its first failure (`retryFailedFilings`), whatever state the item is in by then.
    The poller runs it on an In review PR's head after `headCiFailure`, whether or not the item goes back,
    `mergeCheck` runs it through `onPass` on the merged commit before the PR merges, and a `checks_completed` delivery runs it on the delivered commit.
    The worker and the API pass `githubFlakyTracker` as `flakyTracker` to the poller and the webhook handler.

@@ -4,19 +4,24 @@
 // has finished, each one that passed had a flaky first run, so each test that first run named is filed as a flaky-test
 // issue in the item's repo, or commented on in the open one naming it (src/control/flaky-filing.ts). A first run that
 // named no test files nothing, and the worker logs a line naming the check and the commit. A check that failed again is
-// a real failure, so nothing is filed for it.
+// a real failure, so nothing is filed for it. So is a check GitHub still shows at its old failed run once
+// RERUN_DEADLINE_MS has passed, since the item goes back then (PBI 394), and the checks that passed are filed without it.
 //
 // `ci_rerun.flaky_filed_at` is set in the filing's transaction, so the poller and a webhook delivery reading the same
 // re-run file once between them, and a later read files nothing, even after the issue was closed. Filing that GitHub
-// refuses is logged, and not tried again. GitHub failing or out of reach rolls the mark back, so the next read tries again, and the
-// markers fileFlaky leaves keep that retry from filing twice.
+// refuses is logged, and not tried again. GitHub failing or out of reach rolls the mark back and sets
+// `flaky_failed_at`, and each poll tries such a re-run again for FILING_RETRY_HOURS (retryFailedFilings), since a PR that
+// merged or an item that went back has its commit read by nothing else. The markers fileFlaky leaves keep that retry from
+// filing twice. A failed filing never holds up the merge or the send-back it comes before (tryFileWorkerReruns).
 import type pg from "pg";
 import type { CiCheck, RepoHost } from "../adapters/types.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { rateLimited } from "../adapters/github/rate-limit.ts";
+import { realClock, type Clock } from "../clock.ts";
 import type { FirstRun } from "../cell/ci-rerun.ts";
 import { withTx } from "../store/db.ts";
 import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "../control/flaky-filing.ts";
+import { RERUN_DEADLINE_MS } from "./ci-head.ts";
 
 /**
  * #1137: the worker prints this as it starts. A worker re-run that passes is rare, so the line is the live evidence that
@@ -25,18 +30,22 @@ import { fileFlaky, MAX_FLAKY_TESTS, type FlakyRerun, type FlakyTracker } from "
 export const WORKER_FLAKY_RERUN_LINE =
   "poller: files flaky-test issues for the CI re-runs it asks for on a PR in review and on a merge check, naming each test a first run failed once its re-run goes green (#1137)";
 
+/** How long, from its first failure, a filing GitHub failed is tried again by each poll. */
+const FILING_RETRY_HOURS = 24;
+
 /** A re-run the worker asked for and hasn't filed for: the item it belongs to, its checks, when it was asked, and their first runs. */
 type Row = { run_id: string; external_id: string; checks: string[]; requested_at: Date; first_runs: FirstRun[] };
 
 /**
  * Whether the re-run of `name` has finished: GitHub lists it, none of its runs is pending, and a failed run finished
  * after the ask, since GitHub may still show the old failed run for a while after it. A run with no finish time is taken
- * as it reads, as afterRerun takes it.
+ * as it reads, as afterRerun takes it. Once `late`, past the re-run deadline, only a pending run is still waited for.
  */
-function settled(name: string, checks: CiCheck[], requestedAt: Date): boolean {
+function settled(name: string, checks: CiCheck[], requestedAt: Date, late: boolean): boolean {
   const mine = checks.filter((c) => c.name === name);
-  if (!mine.length || mine.some((c) => c.conclusion === "pending")) return false;
-  return !mine.some((c) => c.conclusion !== "success" && !!c.completedAt && Date.parse(c.completedAt) <= requestedAt.getTime());
+  if (mine.some((c) => c.conclusion === "pending")) return false;
+  if (late) return true;
+  return mine.length > 0 && !mine.some((c) => c.conclusion !== "success" && !!c.completedAt && Date.parse(c.completedAt) <= requestedAt.getTime());
 }
 
 const passed = (name: string, checks: CiCheck[]) => {
@@ -58,10 +67,12 @@ export function passedWorkerReruns(sha: string, row: Pick<Row, "checks" | "first
 /**
  * Files the flaky tests of each re-run the worker asked for on `sha` in `repo` that has finished and hasn't been filed
  * for, whichever item's run asked for it. Reads CI on `sha` only when such a re-run is recorded. Never throws for a
- * filing GitHub refuses, which it logs and doesn't try again; GitHub failing or out of reach throws, and the mark is
- * rolled back so the next read tries again.
+ * filing GitHub refuses, which it logs and doesn't try again; GitHub failing or out of reach throws, and the re-run is
+ * recorded for retryFailedFilings to try again. `clock` tells whether a re-run's deadline has passed.
  */
-export async function fileWorkerReruns(pool: pg.Pool, host: RepoHost, tracker: FlakyTracker | undefined, repo: string, sha: string): Promise<void> {
+export async function fileWorkerReruns(
+  pool: pg.Pool, host: RepoHost, tracker: FlakyTracker | undefined, repo: string, sha: string, clock: Clock = realClock,
+): Promise<void> {
   if (!tracker) return;
   const rows = (await pool.query<Row>(
     `select cr.run_id, i.external_id, cr.checks, cr.requested_at, cr.first_runs
@@ -71,18 +82,52 @@ export async function fileWorkerReruns(pool: pg.Pool, host: RepoHost, tracker: F
     [`https://github.com/${repo}`, sha],
   )).rows;
   if (!rows.length) return;
-  const checks = await host.ciChecksOnSha(repo, sha);
-  if (!checks) return;
-  for (const row of rows) {
-    if (!row.checks.every((n) => settled(n, checks, row.requested_at))) continue;
-    await withTx(pool, (c) => fileOne(c, tracker, repo, sha, row, checks));
+  try {
+    const checks = await host.ciChecksOnSha(repo, sha);
+    if (!checks) return;
+    for (const row of rows) {
+      const late = clock.now().getTime() > row.requested_at.getTime() + RERUN_DEADLINE_MS;
+      if (!row.checks.every((n) => settled(n, checks, row.requested_at, late))) continue;
+      await withTx(pool, (c) => fileOne(c, tracker, repo, sha, row, checks));
+    }
+  } catch (e) {
+    // Every re-run on the commit not filed yet, since the failure stopped the ones after it too.
+    await pool.query(
+      "update ci_rerun set flaky_failed_at = coalesce(flaky_failed_at, now()) where sha = $1 and run_id = any($2) and flaky_filed_at is null",
+      [sha, rows.map((r) => r.run_id)],
+    );
+    throw e;
   }
+}
+
+/**
+ * fileWorkerReruns for a caller with a merge or a send-back of its own to make, which a failed filing must not stop:
+ * the failure is logged, and a later poll tries the filing again.
+ */
+export async function tryFileWorkerReruns(...args: Parameters<typeof fileWorkerReruns>): Promise<void> {
+  const [, , , repo, sha] = args;
+  await fileWorkerReruns(...args).catch((e: unknown) => console.error(`filing the flaky tests of the re-runs on ${sha} in ${repo} failed, the poller retries it:`, e));
+}
+
+/**
+ * Tries again each filing GitHub failed in the last FILING_RETRY_HOURS for an item of the backlog `sourceId`, whatever
+ * state the item is in now. Never throws for one that fails again.
+ */
+export async function retryFailedFilings(pool: pg.Pool, host: RepoHost, tracker: FlakyTracker | undefined, sourceId: string, clock?: Clock): Promise<void> {
+  if (!tracker) return;
+  const rows = (await pool.query<{ url: string; sha: string }>(
+    `select distinct repo.url, cr.sha
+     from ci_rerun cr join run r on r.id = cr.run_id join item i on i.id = r.item_id join repo on repo.id = r.repo_id
+     where i.source_id = $1 and cr.flaky_filed_at is null and cr.flaky_failed_at > now() - make_interval(hours => $2)`,
+    [sourceId, FILING_RETRY_HOURS],
+  )).rows;
+  for (const { url, sha } of rows) await tryFileWorkerReruns(pool, host, tracker, url.replace(/^https:\/\/github\.com\//i, ""), sha, clock);
 }
 
 /**
  * Marks `row`'s re-run filed and files it, in one transaction under the cell API's per-repo lock on flaky filing, so
  * two runs that hit the same flake at once file one issue. GitHub failing or out of reach throws, which rolls the
- * mark back for the next read to try again.
+ * mark back for a later poll to try again.
  */
 async function fileOne(c: pg.PoolClient, tracker: FlakyTracker, repo: string, sha: string, row: Row, checks: CiCheck[]): Promise<void> {
   const took = await c.query(

@@ -6,7 +6,8 @@ import type { CiCheck } from "../adapters/types.ts";
 import { type FlakyIssue, type FlakyTracker } from "../control/flaky-filing.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { fileWorkerReruns, passedWorkerReruns, WORKER_FLAKY_RERUN_LINE } from "./flaky-reruns.ts";
-import { rerunLedger } from "./ci-head.ts";
+import { fakeClock } from "../clock.ts";
+import { rerunLedger, RERUN_DEADLINE_MS } from "./ci-head.ts";
 
 const FIRST = "https://github.com/o/r/actions/runs/1";
 const AGAIN = "https://github.com/o/r/actions/runs/2";
@@ -108,6 +109,30 @@ describe("fileWorkerReruns", dbTest, () => {
     ]);
     await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha);
     assert.deepEqual(t.filed.map((i) => i.title), ["Flaky test: totals"], "only the check that passed is filed");
+  });
+
+  test("files the check that passed once the deadline has passed with another check's re-run never shown", async () => {
+    const { ledger } = await run();
+    const host = fakeRepoHost();
+    const sha = `s${n}`;
+    const clock = fakeClock(asked);
+    await ledger.claim(sha, ["ci", "e2e", "gone"], asked, [
+      { name: "ci", url: FIRST, tests: ["totals"] }, { name: "e2e", url: "u", tests: ["signs in"] }, { name: "gone", url: "u9", tests: ["left"] },
+    ]);
+    const t = issues();
+    const old = { name: "e2e", conclusion: "failure" as const, url: "u", completedAt: new Date(asked.getTime() - 1000).toISOString() };
+    host.ciChecks.set(`o/r@${sha}`, [{ name: "ci", conclusion: "success", url: AGAIN }, old]);
+    await clock.advance(RERUN_DEADLINE_MS);
+    await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha, clock);
+    assert.equal(t.filed.length, 0, "at the deadline the re-run is still waited for");
+    await clock.advance(1000);
+    host.ciChecks.set(`o/r@${sha}`, [{ name: "ci", conclusion: "success", url: AGAIN }, { name: "e2e", conclusion: "pending", url: "" }]);
+    await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha, clock);
+    assert.equal(t.filed.length, 0, "a re-run GitHub shows running is waited for past the deadline");
+    host.ciChecks.set(`o/r@${sha}`, [{ name: "ci", conclusion: "success", url: AGAIN }, old]);
+    await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha, clock);
+    await fileWorkerReruns(db.pool, host, t.tracker, "o/r", sha, clock);
+    assert.deepEqual(t.filed.map((i) => i.title), ["Flaky test: totals"]);
   });
 
   test("a re-run a cell asked for, with no first runs recorded, is left to the cell", async () => {

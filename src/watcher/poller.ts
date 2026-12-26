@@ -26,7 +26,7 @@ import { rerunNotShown } from "../store/ci-wait.ts";
 import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
-import { fileWorkerReruns } from "./flaky-reruns.ts";
+import { retryFailedFilings, tryFileWorkerReruns } from "./flaky-reruns.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
@@ -482,6 +482,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   });
 
   w.step("reading the PRs of items in review");
+  // #1137: a flaky-test filing GitHub failed on an earlier poll goes first, since its item may have merged or gone back.
+  await retryFailedFilings(pool, repoHost, deps.flakyTracker, sourceId, deps.clock);
   // 2. PRs of InReview items, and of InProgress and NeedsInput items whose run has opened one, before withdrawal, so a
   //    merge just before the item closes still counts as a merge. A merge or a close while the item is InProgress,
   //    during address for example, is the fallback for a webhook that never came (PBI 142). So is one while the item
@@ -501,12 +503,13 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     const pr = await repoHost.prState(repo, row.pr_number, trusted, bot);
     let failed: HeadCiFailure | null = null;
     // The CI failure on the PR's head, if any (PBI 235). Then each re-run the worker asked for there that has finished
-    // files the tests its passing checks' first runs failed as flaky, whether or not the item goes back (#1137).
+    // files the tests its passing checks' first runs failed as flaky, whether or not the item goes back (#1137). A filing
+    // that fails is only logged, so the item still moves.
     const inReviewCi = async (head: string | null | undefined) => {
       const f = await headCiFailure(
         repoHost, repo, row.pr_number!, { head, fixesBreak: await fixesStandingBreak(pool, row.id) }, row.run_id ? rerunLedger(pool, row.run_id) : undefined, deps.clock,
       );
-      if (head) await fileWorkerReruns(pool, repoHost, deps.flakyTracker, repo, head);
+      if (head) await tryFileWorkerReruns(pool, repoHost, deps.flakyTracker, repo, head, deps.clock);
       return f;
     };
     if (pr.merged) {
@@ -1094,8 +1097,9 @@ async function mergeChecked(
   const check = mergeCheckName(await host.readFile(repo, baseSha, ".factory/config.yml"));
   if (!check) return yes;
   const ledger = row.run_id ? rerunLedger(pool, row.run_id) : undefined;
-  // #1137: a pass on the check's re-run files the tests its first run failed as flaky, before the PR merges.
-  const onPass = (sha: string) => fileWorkerReruns(pool, host, flakyTracker, repo, sha);
+  // #1137: a pass on the check's re-run files the tests its first run failed as flaky, before the PR merges. A filing that
+  // fails is only logged, so the PR still merges.
+  const onPass = (sha: string) => tryFileWorkerReruns(pool, host, flakyTracker, repo, sha, clock);
   const v = await mergeCheck(host, { repo, prNumber, headSha, base: { name: MERGE_BASE, sha: baseSha }, check, ready, onPass }, ledger, clock);
   if (v.kind === "merge") return { merge: true, ...(v.branch ? { branch: v.branch } : {}) };
   // Only an InReview item goes back to Queued on a failure, and its branch goes once the send-back is stored, or once

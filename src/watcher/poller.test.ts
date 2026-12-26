@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import type { FactoryItem } from "../adapters/types.ts";
+import type { FlakyIssue, FlakyTracker } from "../control/flaky-filing.ts";
 import type { Policy } from "../policy/policy.ts";
 import { fakeClock } from "../clock.ts";
 import { RERUN_DEADLINE_MS } from "./ci-head.ts";
@@ -45,6 +46,26 @@ describe("pollOnce", dbTest, () => {
   const row = async (ext: string) =>
     (await db.pool.query("select id, state, blocked_by, readiness_policy_sha, criteria_hash from item where source_id = $1 and external_id = $2", [sourceId, ext])).rows[0];
   const seed = (extra: Partial<FactoryItem> = {}) => fake.seed({ labels: ["factory"], repo: REPO, ...extra });
+
+  /** #1137: an issue host that answers 502 while `down`, and a poll that files flaky tests through it on `clock`. */
+  function flakyPoll(clock = fakeClock(new Date())) {
+    const filed: FlakyIssue[] = [];
+    const at = { down: true };
+    const tracker: FlakyTracker = {
+      label: async (_r, name) => ({ name, color: "", description: "" }),
+      createLabel: async () => {},
+      issuesWithLabel: async () => {
+        if (at.down) throw Object.assign(new Error("Bad gateway"), { name: "HttpError", status: 502 });
+        return [...filed];
+      },
+      comments: async () => [],
+      comment: async () => {},
+      fileIssue: async (repo, p) => filed.push({ repo, number: filed.length + 1, title: p.title, body: p.body, open: true, labels: p.labels }),
+    };
+    return { filed, at, clock, tick: () => pollOnce({ pool: db.pool, adapter: fake.adapter, repoHost: host, judge, sourceId, clock, flakyTracker: tracker }) };
+  }
+  /** Gives the run the repo it works in, as a claim does. */
+  const inRepo = (run: string) => db.pool.query("update run set repo_id = (select id from repo where url = $2) where id = $1", [run, `https://github.com/${REPO}`]);
 
   /** An item the factory already holds in `state`, with an open run, optionally with a PR. */
   async function held(state: string, opts: { pr?: boolean; criteriaHash?: string; reviewsSeenAt?: string } = {}) {
@@ -1514,6 +1535,33 @@ describe("pollOnce", dbTest, () => {
     assert.match(said[0], /"ci" on h394/);
   });
 
+  test("GitHub failing the flaky filing doesn't stop a failed re-run's send-back, and a later poll files it (#1137)", async () => {
+    const { filed, at, clock, tick } = flakyPoll();
+    const a = await held("InReview", { pr: true });
+    await inRepo(a.run);
+    host.prs.find((x) => x.number === a.pr)!.headSha = "h1137";
+    const when = (ms: number) => new Date(clock.now().getTime() + ms).toISOString();
+    host.checks.set(`${REPO}@h1137`, "failure");
+    host.ciChecks.set(`${REPO}@h1137`, [
+      { name: "ci", conclusion: "failure", url: "u1", failingTests: ["adds up"], completedAt: when(-600_000) },
+      { name: "e2e", conclusion: "failure", url: "u2", failingTests: ["signs in"], completedAt: when(-600_000) },
+    ]);
+    await tick();
+    assert.equal((await row(a.ext)).state, "InReview");
+    host.ciChecks.set(`${REPO}@h1137`, [
+      { name: "ci", conclusion: "success", url: "u3", completedAt: when(60_000) },
+      { name: "e2e", conclusion: "failure", url: "u4", failingTests: ["signs in"], completedAt: when(60_000) },
+    ]);
+    await tick();
+    assert.equal((await row(a.ext)).state, "Queued");
+    assert.equal((await db.pool.query("select next_stage from run where id = $1", [a.run])).rows[0].next_stage, "address");
+    assert.equal(filed.length, 0);
+    at.down = false;
+    await tick();
+    await tick();
+    assert.deepEqual(filed.map((i) => i.title), ["Flaky test: adds up"]);
+  });
+
   test("a review older than the address run's claim leaves the item in InReview", async () => {
     await db.pool.query(`insert into "user" (issuer, subject, role, github_login) values ('https://dev.example.com', 'octo', 'owner', 'octo')`);
     const { ext, pr } = await held("InReview", { pr: true, reviewsSeenAt: "2026-11-06T10:00:00Z" });
@@ -2007,6 +2055,26 @@ describe("pollOnce", dbTest, () => {
         assert.equal((await row(ext)).state, "Accepted");
         assert.ok(!host.branches.has(`${REPO}@merge-check/pr-${pr}`), "the branch goes once GitHub merged the PR");
         assert.equal(merges, 1, "no second merge check started for the same pair");
+      });
+
+      test("GitHub failing the flaky filing doesn't stop the merge, and a later poll files it (#1137)", async () => {
+        await allow("octo");
+        withMergeCheck(false);
+        const { filed, at, tick } = flakyPoll();
+        const { ext, run } = await ready();
+        await inRepo(run);
+        await tick();
+        host.ciChecks.set(`${REPO}@m-h1-b1`, [{ name: "mc", conclusion: "failure", url: "u1", failingTests: ["adds up"] }]);
+        await tick();
+        assert.equal((await row(ext)).state, "InReview");
+        report("m-h1-b1", "success");
+        await tick();
+        assert.equal((await row(ext)).state, "Accepted");
+        assert.equal(filed.length, 0);
+        at.down = false;
+        await tick();
+        await tick();
+        assert.deepEqual(filed.map((i) => i.title), ["Flaky test: adds up"]);
       });
 
       test("a merge check that fails again on its re-run sends the item to Queued at green, naming the failure", async () => {

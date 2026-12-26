@@ -3,13 +3,69 @@
 // again as for any call (PBI 259). When every try fails, the cell hands its claim back to the factory with a message
 // naming the call and the cell API's error, and GitHub's reset time when the answer named one. The item then goes back
 // to Queued at the stage it was claimed at, and no cell death is counted (#549), since nothing was wrong with the cell.
-import type { HttpCellApi } from "./api-client.ts";
+import type { HandBack, HttpCellApi } from "./api-client.ts";
 import type { CellContext } from "./engine.ts";
+import { NetworkError, RateLimitedCall, Transient } from "./retry.ts";
+
+/** The call a cell hands back its claim on. */
+const CALL = "GET /context";
+
+/** The most of the cell API's error the message keeps, so an HTML error page doesn't fill Run detail. */
+export const HAND_BACK_ERROR_CHARS = 300;
+
+/**
+ * #950: the line the worker prints as it starts (src/worker/start-lines/950.ts), the live evidence that this code is
+ * in the running factory, since a context request failing on every try is rare.
+ */
+export const HAND_BACK_LINE =
+  "cell: a cell whose GET /context fails on every try hands back its claim through POST /hand-back, charging no cell death (#950)";
+
+const clip = (s: string) => (s.length > HAND_BACK_ERROR_CHARS ? `${s.slice(0, HAND_BACK_ERROR_CHARS)}…` : s);
+
+/**
+ * What the cell hands back its claim with when `e`, the error GET /context ended with, says every try failed on the
+ * network or a 5xx, or null for any other error: a lost lease or a 4xx says the call itself was wrong or the claim is gone.
+ */
+export function contextHandBack(e: unknown): HandBack | null {
+  let tries: number;
+  let last: unknown;
+  let resetAt: string | null = null;
+  if (e instanceof RateLimitedCall) {
+    tries = e.tries;
+    last = e.cause;
+    resetAt = e.resetAt.toISOString();
+  } else if (e instanceof NetworkError) {
+    tries = e.tries;
+    last = e.cause;
+  } else {
+    return null;
+  }
+  const t = last instanceof Transient ? last : null;
+  const status = t?.status ?? (resetAt ? 503 : null);
+  const error = clip(t?.why ?? (resetAt ? "GitHub's rate limit was reached" : t?.message ?? (last instanceof Error ? last.message : String(last))));
+  const answered = status === null ? `it got no answer: ${error}` : `the cell API answered ${status} "${error}"`;
+  const reset = resetAt ? `, and GitHub's rate limit resets at ${resetAt}` : "";
+  const message = `The cell's request for its context, ${CALL}, failed on all ${tries} tries: ${answered}${reset}. ` +
+    "The cell handed back its claim, so the item waits Queued at the stage it was claimed at and no cell death is counted.";
+  return { call: CALL, status, error, resetAt, message };
+}
 
 /**
  * The run's context, as `api.context()` answers it. When that call fails on every try, the cell hands back its claim
- * before the error goes on to the caller.
+ * before the error goes on to the caller. A hand-back that fails itself is logged, and the lease then runs out as before.
  */
-export async function contextOrHandBack(api: HttpCellApi): Promise<CellContext> {
-  return api.context();
+export async function contextOrHandBack(api: HttpCellApi, log: (line: string) => void = (l) => console.error(l)): Promise<CellContext> {
+  try {
+    return await api.context();
+  } catch (e) {
+    const b = contextHandBack(e);
+    if (!b) throw e;
+    try {
+      await api.handBack(b);
+      log(`the cell handed back its claim: ${b.message}`);
+    } catch (h) {
+      log(`the cell couldn't hand back its claim after ${CALL} failed: ${h instanceof Error ? h.message : String(h)}`);
+    }
+    throw e;
+  }
 }

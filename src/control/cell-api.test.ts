@@ -653,6 +653,45 @@ describe("cell API", dbTest, () => {
     assert.equal(ctx.retry, null);
   });
 
+  // #950: a cell whose request for its context failed on every try hands back its claim.
+  test("a hand-back after a failed context request sends the item back to Queued at its stage, counting no cell death", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("update run set cell_deaths = 1, cell_death_stage = 'green' where id = $1", [cell.runId]);
+    const message = "The cell's request for its context, GET /context, failed on all 5 tries: the cell API answered 502 \"Bad Gateway\".";
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 502, error: "Bad Gateway", resetAt: null, message });
+    assert.equal(r.status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    const run = (await db.pool.query("select next_stage, cell_deaths, cell_death_stage from run where id = $1", [cell.runId])).rows[0];
+    assert.deepEqual([run.next_stage, run.cell_deaths, run.cell_death_stage], ["green", 1, "green"]);
+    const e = await db.pool.query<{ payload: Record<string, unknown> }>(
+      "select payload from event where item_id = $1 and kind = 'transition' and payload->>'from' = 'InProgress'", [cell.itemId]);
+    assert.deepEqual(e.rows.map((x) => [x.payload.event, x.payload.reason, x.payload.status, x.payload.message]), [["lease_expired", "context_failed", 502, message]]);
+  });
+
+  test("a hand-back naming GitHub's reset time goes through rate_limited, so the scheduler waits for the reset (#950)", async () => {
+    const cell = await claimed("green");
+    const until = "2026-11-06T10:30:00.000Z";
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 503, error: "rate limit", resetAt: until, message: "GET /context failed" });
+    assert.equal(r.status, 200);
+    assert.equal((await item(cell.itemId)).state, "Queued");
+    assert.equal((await waitingOnRateLimit(db.pool, at)).has(cell.itemId), true);
+    assert.equal((await waitingOnRateLimit(db.pool, new Date(until))).has(cell.itemId), false);
+  });
+
+  test("a cell that started an attempt in its claim can't hand the claim back (#950)", async () => {
+    const cell = await claimed("green");
+    assert.equal((await send(cell.runId, cell.token, "POST", "/stage", { stageId: "green", attempt: 1, status: "started" })).status, 200);
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /context", status: 502, error: "x", resetAt: null, message: "GET /context failed" });
+    assert.equal(r.status, 400);
+    assert.equal((await item(cell.itemId)).state, "InProgress");
+  });
+
+  test("a hand-back naming a call other than GET /context is turned down (#950)", async () => {
+    const cell = await claimed("green");
+    const r = await send(cell.runId, cell.token, "POST", "/hand-back", { call: "GET /checks", status: 502, error: "x", resetAt: null, message: "m" });
+    assert.equal(r.status, 400);
+  });
+
   // #1167: a call GitHub's rate limit still refused after all of the cell's tries.
   test("a stopped attempt refused for GitHub's rate limit ends the claim through rate_limited, at its own stage, and counts against no retries", async () => {
     const cell = await claimed("open-pr");

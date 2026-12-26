@@ -21,6 +21,7 @@ import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { waitUntilGone } from "../bdd/scenario-processes.ts";
 import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
+import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const FEATURE = "features/pbi-482.feature";
@@ -6471,6 +6472,80 @@ describe("a stage's push refused for GitHub's rate limit", () => {
     assert.equal(x.pushes.length, 1);
     assert.equal(x.greenEnd()?.status, "stopped");
     assert.ok(x.now() <= stopAt + 60_000, `the wait went on to ${new Date(x.now()).toISOString()}`);
+  });
+
+  test("a stop during the wait sends a report the cell API won't resume from, with its message first", async () => {
+    const stopAt = Date.parse("2026-12-25T14:30:00Z");
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z", lease: (at) => ({ stop: at >= stopAt }) });
+    assert.equal(await x.h.run(), "stopped");
+    assert.ok((x.greenEnd()?.message as string).startsWith(PUSH_WAIT_STOPPED));
+  });
+
+  test("a progress report that fails during the wait doesn't end it", async () => {
+    const x = rig({ reset: "2026-12-25T14:40:00Z", okFrom: "2026-12-25T14:40:00Z" });
+    const stage = x.h.deps.api.stage;
+    let failed = false;
+    x.h.deps.api.stage = async (b) => {
+      if (!failed && b.status === "started" && x.now() > t0 + 120_000) { failed = true; throw new Error("POST /stage: 500"); }
+      return stage(b);
+    };
+    assert.equal(await x.h.run(), "done");
+    assert.ok(failed);
+    assert.equal(x.greenEnd()?.status, "passed");
+  });
+
+  test("the log line names the call, the reset and when the wait ends", async () => {
+    const x = rig({ reset: "2026-12-25T16:26:30Z", okFrom: "2026-12-25T15:00:00Z" });
+    const lines: string[] = [];
+    const err = console.error;
+    console.error = (...a: unknown[]) => { lines.push(a.map(String).join(" ")); };
+    try { assert.equal(await x.h.run(), "done"); } finally { console.error = err; }
+    assert.ok(lines.includes("cell: a push was refused because POST /github-token reached GitHub's rate limit, which resets at 2026-12-25T16:26:30.000Z; waiting until 2026-12-25T15:26:30.000Z to push the same commit again (#1320)"), lines.join("\n"));
+  });
+
+  test("the push before the base question waits for the reset too", async () => {
+    let t = t0;
+    const h = harness({ nextStage: "green", ctx: { prNumber: null }, deps: { now: () => new Date(t), sleep: async (ms) => { t += ms; } },
+      script: (a, stage) => { if (stage === "green" && a.mode === "cell" && !a.agent) commitWork(a.cwd, "app.txt", "green's work\n"); } });
+    h.deps.policies.dod = policy("dod", "- [ ] Unit tests pass. `run: test -f fixed.txt || { echo 'not ok 1 - parses the config'; exit 1; }`\n");
+    const real = h.deps.git.push;
+    h.deps.git = { ...h.deps.git, push: async (f) => {
+      if (t < Date.parse("2026-12-25T14:40:00Z")) throw new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T14:40:00Z"));
+      return real(f);
+    } };
+    assert.equal(await h.run(), "waiting");
+    assert.equal(git(h.root, "--git-dir", h.origin, "show", `${BRANCH}:app.txt`), "green's work");
+  });
+
+  test("a feature change's push refused again after the reset stops the attempt", async () => {
+    let t = t0;
+    const h = harness({ nextStage: "green", deps: { now: () => new Date(t), sleep: async (ms) => { t += ms; } }, script: (a, stage) => {
+      if (stage !== "green" || !a.prompt.includes("## The locked feature files")) return;
+      appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+      return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held` };
+    } });
+    h.deps.git = { ...h.deps.git, push: async () => { throw new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T14:40:00Z")); } };
+    const out = await h.run().catch((e: Error) => `threw ${e.name}`);
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.status !== "started").map((c) => c.body.status);
+    assert.deepEqual([out, ends], ["stopped", ["stopped"]]);
+  });
+
+  test("a feature change's push stopped during the wait stops the attempt with nothing pushed", async () => {
+    let t = t0;
+    const stopAt = Date.parse("2026-12-25T14:30:00Z");
+    const pushes: number[] = [];
+    const h = harness({ nextStage: "green", deps: { now: () => new Date(t), sleep: async (ms) => { t += ms; } },
+      lease: async () => ({ stop: t >= stopAt }), script: (a, stage) => {
+        if (stage !== "green" || !a.prompt.includes("## The locked feature files")) return;
+        appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+        return { text: `Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held` };
+      } });
+    h.deps.git = { ...h.deps.git, push: async () => { pushes.push(t); throw new RateLimitedCall("POST /github-token", 5, new Date("2026-12-25T14:40:00Z")); } };
+    assert.equal(await h.run(), "stopped");
+    const ends = h.calls.filter((c) => c.route === "/stage" && c.body.status !== "started").map((c) => c.body);
+    assert.deepEqual(ends.map((b) => b.status), ["stopped"]);
+    assert.ok((ends[0]!.message as string).startsWith(PUSH_WAIT_STOPPED));
+    assert.equal(pushes.length, 1);
   });
 
   test("a lease lost during the wait pushes nothing", async () => {

@@ -39,6 +39,7 @@ import type { Git } from "./git.ts";
 import { RateLimitedCall, Stop, withRetries } from "./retry.ts";
 import { startFromCache, type CacheCopy } from "./setup-cache.ts";
 import { answeredBrief, answeredNote, type AnsweredQuestion } from "../core/answered-question.ts";
+import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 
 /** The body of GET /context (Run contract 5). */
 export type CellContext = {
@@ -1739,12 +1740,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     // #1320: a push still refused for GitHub's rate limit after all its tries waits for the reset, an hour at most,
     // and is made once more with the same commit, so the stage's work isn't lost. Refused again, it stops as #1167 does.
-    await once().catch(async (e: unknown) => {
-      if (!(e instanceof RateLimitedCall)) throw e;
-      await waitForReset(e);
-      await guard();
-      await once();
-    });
+    await afterReset(once);
     pushedTip = head;
     return head;
   };
@@ -1752,12 +1748,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // minute it renews the lease and reports the attempt's progress, so the lease never runs out and the stall check
   // doesn't fail the attempt. It asks for no token meanwhile. A stop ends the wait at once with StoppedWaiting, and a
   // lost lease with LeaseLost, so nothing is pushed.
+  // `onWait` runs as the wait begins, so a caller can tell an error from after the wait from one before it.
+  const afterReset = (once: () => Promise<void>, onWait?: () => void): Promise<void> => once().catch(async (e: unknown) => {
+    if (!(e instanceof RateLimitedCall)) throw e;
+    onWait?.();
+    await waitForReset(e);
+    // A stop the guard finds once the wait is over pushes nothing either: it ends the attempt as a stop during it does.
+    await guard().catch((x: unknown) => { throw x instanceof Stop ? new StoppedWaiting(PUSH_WAIT_STOPPED) : x; });
+    await once();
+  });
   const waitForReset = async (e: RateLimitedCall): Promise<void> => {
     const until = Math.min(e.resetAt.getTime(), d.now().getTime() + RESET_WAIT_CAP_MS);
-    console.error(`cell: a push was refused because GitHub's rate limit was reached; waiting until ${new Date(until).toISOString()} to push the same commit again (#1320)`);
+    console.error(`cell: a push was refused because ${e.what} reached GitHub's rate limit, which resets at ${e.resetAt.toISOString()}; waiting until ${new Date(until).toISOString()} to push the same commit again (#1320)`);
     const halted = () => {
       if (fence.signal.aborted) throw fence.signal.reason instanceof Error ? fence.signal.reason : new LeaseLost("the lease was lost");
-      if (abort.signal.aborted) throw new StoppedWaiting("stopped by the control plane while a push waited for GitHub's rate limit to reset");
+      if (abort.signal.aborted) throw new StoppedWaiting(PUSH_WAIT_STOPPED);
     };
     for (let left = until - d.now().getTime(); left > 0; left = until - d.now().getTime()) {
       halted();
@@ -1774,8 +1779,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const r = await api.lease();
       restarting = r.restarting === true;
       mainRed = r.mainRed === true;
-      if (r.stop) throw new StoppedWaiting("stopped by the control plane while a push waited for GitHub's rate limit to reset");
-      if (startedReport && current && current.stageId === startedReport.stageId && current.attempt === startedReport.attempt) await api.stage(startedReport);
+      if (r.stop) throw new StoppedWaiting(PUSH_WAIT_STOPPED);
+      if (startedReport && current && current.stageId === startedReport.stageId && current.attempt === startedReport.attempt) {
+        // A failed progress report doesn't end the wait: a lost lease shows at the next renewal or guard.
+        await api.stage(startedReport).catch((x: unknown) => console.error("reporting the attempt's progress while its push waits failed:", x));
+      }
     }
     halted();
   };
@@ -4293,6 +4301,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     try {
       return await finish(e);
     } catch (again) {
+      // #1320: a push that waited for GitHub's rate limit inside an exit, as a feature change's or the one before the
+      // base question, may be stopped during the wait or refused again after it. The attempt still open ends as
+      // `finish` ends one for either, so it's recorded stopped and no retry is spent.
+      if (current && !lost && (again instanceof StoppedWaiting || again instanceof RateLimitedCall)) {
+        try {
+          return await finish(again);
+        } catch (last) {
+          if (last instanceof LeaseLost || last instanceof Stop) return "stopped";
+          throw last;
+        }
+      }
       // A stop or a lost lease while reporting an exit, such as a block under the kill switch, still just stops.
       if (again instanceof LeaseLost || again instanceof Stop) return "stopped";
       // An exit's own report turned down, such as the stopped report on running CI (PBI 784), or its block (#806).
@@ -4324,7 +4343,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // commit pushed, which is where the next cell carries on. `pushed` is true only when the push went through.
   // PBI 614: a stopped agent that rewrote a commit already on GitHub has its work put back on top of the pushed tip
   // first, as each stage's commit does, so this push is a fast-forward too.
-  async function pushWorkInProgress(msg: string): Promise<{ leased: boolean; pushed: boolean }> {
+  // #1320: with `waits`, as before the base question, a push still refused for GitHub's rate limit waits for the reset
+  // and is made once more, as a stage's push is. A stop, a lost lease or a second refusal after the wait is thrown, so
+  // the claim ends as it does in a stage's push, without the question.
+  async function pushWorkInProgress(msg: string, waits = false): Promise<{ leased: boolean; pushed: boolean }> {
     await keepPushed().catch((e) => console.error("putting the work back on top of the pushed tip failed:", e));
     await git.commitAll(msg).catch(() => {});
     try {
@@ -4343,7 +4365,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       console.error("taking skip-CI markers out of the work in progress failed, so it's pushed as it is:", e);
       return git.head();
     });
-    const pushed = await git.push({ signal: fence.signal, beforeRetry: leased }).then(() => true, (e) => { console.error("pushing the work in progress failed:", e); return false; });
+    const once = () => git.push({ signal: fence.signal, beforeRetry: leased });
+    let waited = false;
+    const pushed = await (waits ? afterReset(once, () => { waited = true; }) : once()).then(() => true, (e: unknown) => {
+      if (waited && (e instanceof Stop || e instanceof LeaseLost || e instanceof RateLimitedCall || fence.signal.aborted)) throw e;
+      console.error("pushing the work in progress failed:", e);
+      return false;
+    });
     if (pushed) pushedTip = head;
     return { leased: true, pushed };
   }
@@ -4403,7 +4431,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await release();
         return "stopped";
       }
-      current.message = e.message;
+      // The message goes first, so the cell API reads it and starts the stage afresh: nothing reached the branch.
+      current.message = PUSH_WAIT_STOPPED;
+      current.messageFirst = true;
       await end("stopped");
       return "stopped";
     }
@@ -4484,7 +4514,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // stage runs again on that work instead of from scratch. A commit that changed a locked feature file isn't pushed.
       // The question says the work is on the branch only when this push put it there.
       // #1074: a base failure found while a push was held pushes nothing: the held commit fails the line.
-      const body = e instanceof BaseFails ? (e.held ? e.question(false) : e.question((await pushWorkInProgress("work in progress, the base fails")).pushed)) : e.message;
+      const body = e instanceof BaseFails ? (e.held ? e.question(false) : e.question((await pushWorkInProgress("work in progress, the base fails", true)).pushed)) : e.message;
       // #941: the pending-CI question names the stage that waited and the commit, and at address the threads its wait
       // names, as a CiRunning report does, so the first claim after the answer reads CI on that commit.
       // #974: and the re-run the claim asked for on it, so that claim asks for no second one and keeps its notes.

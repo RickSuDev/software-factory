@@ -7071,6 +7071,24 @@ describe("open-pr's check for pending CI before every attempt (#701)", () => {
     assert.equal(sessions(h).length, 1);
     assert.ok(sessions(h)[0]!.ciStatus, "the open-pr session got no CI status tool");
   });
+
+  test("only the summary call gets the CI status tool, not the Definition of Done judge's", async () => {
+    const h = atOpenPr({}, () => "success");
+    h.deps.policies.dod = policy("dod", "- [ ] Prose holds.\n");
+    const judges: AgentArgs[] = [];
+    h.deps.agent = ((base) => async (a: AgentArgs) => {
+      const r = await base(a);
+      if (!a.prompt.startsWith("# Definition of Done")) return r;
+      judges.push(a);
+      const index = Number(/"index":(\d+)/.exec(a.prompt)![1]);
+      return { ...r, text: JSON.stringify({ index, status: "passed", reason: "ok" }) };
+    })(h.deps.agent);
+    assert.equal(await h.run(), "done");
+    assert.ok(sessions(h)[0]!.ciStatus, "the open-pr session got no CI status tool");
+    assert.ok(judges.length, "no judge ran");
+    assert.deepEqual(judges.filter((a) => a.ciStatus), []);
+  });
+
   // With the PR open and no `ci:` line, a wait open-pr ended on after its session (PBI 515) goes on from the CI read
   // alone. A #701 stop before the session marks its wait, so the next claim runs the session, the Definition of Done
   // check and the PR body update on the head instead.

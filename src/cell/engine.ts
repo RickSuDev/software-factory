@@ -1969,7 +1969,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // their results.
   // #756: `limit` is the stage's time limit, as the time it runs out at on the cell's clock. A call still going then is
   // aborted, and the ask ends with TimedOut.
-  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }): Promise<AgentResult> => {
+  // #701: `tools` holds the CI status tool, which only open-pr's summary call hands on: its pending answer ends the
+  // claim there, so a call whose answer nobody reads, as the Definition of Done judge's, must not get it.
+  const ask = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, limit?: { at: number; minutes: number }, tools: Pick<AgentArgs, "ciStatus"> = {}): Promise<AgentResult> => {
     let next = prompt;
     let session = resume;
     let rebriefed = false;
@@ -2026,7 +2028,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       try {
         r = settle(await meter.ask({ prompt: next, model: modelOf(stageId), effort, cwd: dir, agent, mode: "cell", webTools: config.webTools,
           signal: AbortSignal.any([abort.signal, call.signal]), interrupt: interrupt.signal, backgroundRun, readBackground, ...(session ? { resume: session } : {}),
-          ...(stageId === "open-pr" ? { ciStatus } : {}) }).finally(() => { over = true; clearInterval(watch); }));
+          ...tools }).finally(() => { over = true; clearInterval(watch); }));
         // PBI 545: a call stopped at its time limit still hands on the tool calls it was denied.
         if (timedOut) throw new TimedOut(stageId, limit!.minutes, [...denied, ...tookOver(r.deniedTools)]);
       } catch (e) {
@@ -2067,12 +2069,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #756: a stage with a time limit gives its agent that long from the call's start. A call that ends without success
   // leaves the attempt what's known of why, so a failed attempt's reason says it: an exit code before any message, or
   // the agent's last message. A call stopped at the limit leaves the limit.
-  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string): Promise<AgentResult> => {
+  const say = async (stageId: Recorded, prompt: string, agent?: string, resume?: string, tools?: Pick<AgentArgs, "ciStatus">): Promise<AgentResult> => {
     const stage = sop.stages.find((x) => x.id === stageId);
     const minutes = stage ? timeoutMinutes(stage) : null;
     let r: AgentResult;
     try {
-      r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes });
+      r = await ask(stageId, prompt, agent, resume, minutes === null ? undefined : { at: d.now().getTime() + minutes * 60_000, minutes }, tools);
     } catch (e) {
       if (e instanceof TimedOut && current) {
         current.failure = { timeoutMinutes: e.minutes };
@@ -3560,7 +3562,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // the item back after a lease expired, reads CI before its session. CI still pending ends the claim with no session.
       await holdIfCiPending(waited, tried - 1, last);
       toldPending = null;
-      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), CI_STATUS_NOTE));
+      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       // #701: a session the CI status tool told CI is pending ends the claim through CI pending, whatever it replied,
       // so the attempt isn't failed and charges nothing.

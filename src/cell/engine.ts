@@ -257,6 +257,8 @@ class PendingCi extends Blocked {
   readonly sha: string;
   /** #1150: the question came after the last read of CI on `sha` failed on every try, so the attempt spends no retry. */
   readonly readFailed: boolean;
+  /** #701: as CiRunning's: open-pr asked before its summary was done, so the claim after the answer runs its session. */
+  sessionAgain = false;
   constructor(question: string, sha: string, readFailed = false) {
     super(question);
     this.sha = sha;
@@ -3420,6 +3422,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #701: CI on the commit open-pr's attempt works on is read once before its agent session starts. While a check there
   // is queued or in progress, no session starts: the claim ends through CI pending (CiRunning), the attempt charges
   // nothing, and the item goes back to Queued at open-pr. A retry's tries already spent are handed on, as a stop's are.
+  // `/checks` answers failure as soon as one check fails, so a failure while another check still runs is CI still
+  // running here and in the CI status tool, as it is in readCi and to the scheduler.
   // The commit is the branch head on GitHub: a head this claim hasn't pushed has no CI to read. With
   // `holdClaimOnPendingCi`, or once the repo's `ci_pending_minutes` cap has passed on a wait, the session starts as
   // before, and the CI read after it waits or asks as it did (#853).
@@ -3431,6 +3435,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     e.sessionAgain = true;
     return e;
   };
+  const othersRunning = async (sha: string) => !!api.ciChecks && stillRunning(await orNull(api.ciChecks(sha)));
+  const pendingOn = async (sha: string, s: CheckAnswer) => s.status === "pending" || (s.status === "failure" && await othersRunning(sha));
   const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]) => {
     if (d.holdClaimOnPendingCi) return;
     const head = await git.head();
@@ -3449,7 +3455,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       return null;
     });
     if (!s) return;
-    if (s.status === "pending") {
+    if (await pendingOn(head, s)) {
       // PBI 809: a resumed wait that left a clean base unmerged says so, naming the commit CI was read on.
       keptNote(head);
       console.log(`open-pr: CI on ${head} is pending, so no agent session starts and the claim ends with the reason "${CI_PENDING_REASON}"`);
@@ -3471,8 +3477,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const ciStatus = async (sha: string): Promise<CiStatusAnswer> => {
     if (!pushedTip || sha !== pushedTip) return { sha, status: "none" };
     const s = await api.checks(sha);
-    if (s.status === "pending") toldPending ??= { sha, since: d.now() };
-    return { sha, status: s.status };
+    if (!(await pendingOn(sha, s))) return { sha, status: s.status };
+    toldPending ??= { sha, since: d.now() };
+    return { sha, status: "pending" };
   };
 
   // Returns findings that send the item back to green, or null once the PR is open and CI passed. The item stays
@@ -3549,7 +3556,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // here, which asks the question as the read after the session does, so claims don't each run a session for nothing.
       if (told) {
         const since = waited?.sha === told.sha ? new Date(waited.since) : told.since;
-        if (d.now().getTime() - since.getTime() >= ciCapMs) await waitForChecks(told.sha, undefined, { since, endClaim: true });
+        if (d.now().getTime() - since.getTime() >= ciCapMs) {
+          await waitForChecks(told.sha, undefined, { since, endClaim: true, running: () => othersRunning(told.sha) }).catch((e: unknown) => {
+            // The summary isn't done, so the question, or the stop on a run a person cancelled, marks its wait too.
+            if (e instanceof PendingCi || e instanceof CiRunning) e.sessionAgain = true;
+            if (e instanceof CiRunning && current && tried > 1) current.retryCarry = { tried: tried - 1, findings: last };
+            throw e;
+          });
+        }
         throw pendingStop(told.sha, since, tried - 1, last);
       }
       const clean = summaryOf(reply);
@@ -4804,9 +4818,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #941: the pending-CI question names the stage that waited and the commit, and at address the threads its wait
       // names, as a CiRunning report does, so the first claim after the answer reads CI on that commit.
       // #974: and the re-run the claim asked for on it, so that claim asks for no second one and keeps its notes.
+      // #701: and `sessionAgain` when open-pr asked before its summary was done, so that claim runs its session.
       const pendingCi = e instanceof PendingCi && current ? { stageId: current.stageId, sha: e.sha,
         ...(pendingFixed && Object.keys(pendingFixed).length ? { fixed: pendingFixed } : {}), ...(pendingSeen ? { seen: pendingSeen } : {}),
-        ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}) } : null;
+        ...(rerunWaits.has(e.sha) ? { rerun: rerunWaits.get(e.sha) } : {}), ...(e.sessionAgain ? { sessionAgain: true as const } : {}) } : null;
       // #1150: a stage whose last read of CI failed on every try did its work and pushed it, so its attempt is
       // recorded as stopped, spending no retry, and the question goes on as for CI that stayed pending.
       // Its report says the question follows, so the cell API keeps the claim for it under a restart or a red main.

@@ -173,9 +173,10 @@ export type TransitionBody = {
    * `pendingCi` (#941) marks the pending-CI question of PBI 234: the stage that waited, the commit CI stayed pending on,
    * and for address the threads its wait names as `fixed` and `seen` (#808). The first claim after the question is
    * answered gets it back as its `ciWait`, so it reads CI on that commit instead of merging the base and waiting again.
+   * #701: `sessionAgain` marks a question open-pr asked before its summary was done, so that claim runs its session.
    */
   question?: { kind: "needs_input" | "sign_off"; body: string; baseFailure?: { sha: string; tests: string[]; base?: string };
-    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun } }; scenariosSha?: string; lockedFiles?: string[];
+    pendingCi?: { stageId: string; sha: string; fixed?: Record<string, number>; seen?: Record<string, number>; rerun?: CarriedRerun; sessionAgain?: true } }; scenariosSha?: string; lockedFiles?: string[];
   prNumber?: number; prUrl?: string; resumeAt?: string; tier?: "Low" | "Medium" | "High"; tierReasons?: string[];
   /** PBI 364: on `feature_change_requested`, each locked feature file the stage asks to change. */
   featureChange?: FeatureChangeFile[];

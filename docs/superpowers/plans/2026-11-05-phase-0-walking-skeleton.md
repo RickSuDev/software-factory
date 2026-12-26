@@ -641,6 +641,9 @@ A task that touches one of them follows this section and does not restate it.
    through the same `stopped` report with `ciPending` and `reason: "CI pending"`,
    carrying a retry's spent tries as `retryCarry`.
    Every other stage's stop with `ciPending` gives that `reason` too.
+   `/checks` answers `failure` as soon as one check fails,
+   so on `failure` the cell reads `/ci-checks` too, and a check still pending there counts as `pending`.
+   A `/ci-checks` that can't be read leaves the `failure` as it is.
    A read before the session that fails on a network or GitHub error on every try counts as `pending` too,
    as the read after the session does (#1150),
    so it ends the claim with no session.
@@ -662,6 +665,7 @@ A task that touches one of them follows this section and does not restate it.
    and its brief says to use that tool and never wait on CI.
    The tool takes the commit the session's checkout is at.
    When that is the branch head the cell knows is on GitHub, it reads `/checks` once and answers at once with the status.
+   A `failure` while `/ci-checks` still lists a pending check is answered as `pending`, as in the read before the session.
    For any other commit, such as a local one not pushed yet, it answers `none` without reading `/checks`.
    A read that fails in the tool is the tool call's error, which the session sees.
    It doesn't count as `pending` and doesn't end the claim.
@@ -674,7 +678,11 @@ A task that touches one of them follows this section and does not restate it.
    The read after that session keeps the wait's `since`, so the cap counts from when open-pr began waiting.
    A session told `pending` on that head keeps it too,
    and once the cap has passed, the claim asks the pending-CI question instead of ending with `CI pending`.
-   A wait open-pr ended on its read after the session has no `sessionAgain` and takes the shortcut as before.
+   That question's `pendingCi` carries `sessionAgain: true` as well,
+   so the `ciWait` of the claim after the answer runs the session again too.
+   So does the `ciPending` of a claim that finds there that a person cancelled the run, within its hour (#1040).
+   A wait open-pr ended on its read after the session has no `sessionAgain` and takes the shortcut as before,
+   and neither has a question that read asked.
    CI on the waited commit is read first,
    so a failure there goes back to green as it would have in the claim that pushed it.
    A pass holds for that commit alone:
@@ -752,7 +760,8 @@ A task that touches one of them follows this section and does not restate it.
    `{ stageId, sha }`, the stage whose attempt was open and the commit CI stayed pending on,
    and at address the `fixed` and `seen` threads its wait names, as `ciPending` does,
    and the `rerun` the waiting claim had asked for on that commit, as `ciPending.rerun` carries it (#974),
-   so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes.
+   so the claim after the answer asks for no second re-run and its question or failure keeps the re-run's notes,
+   and `sessionAgain: true` when open-pr asked before its summary was done (#701).
    A question about cancelled CI names none.
    The control plane keeps it in `question.pending_ci` (migration 033),
    moves the run's `next_stage` to that stage, pr-review included, as `ci_pending` does,
@@ -3452,7 +3461,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and null on an attempt whose brief carried no answer.
   - `question.pending_ci jsonb`,
     added by `db/migrations/033_question_pending_ci.sql` (#941),
-    `{ stageId, sha, fixed?, seen? }` on the pending-CI question,
+    `{ stageId, sha, fixed?, seen?, rerun?, sessionAgain? }` on the pending-CI question,
     the wait the first claim after its answer takes up as its `ciWait`,
     and null on every other.
   - `main_break` and `run.waits_on_branch text`,

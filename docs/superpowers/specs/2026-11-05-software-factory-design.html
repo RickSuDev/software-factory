@@ -3102,6 +3102,8 @@ stateDiagram-v2
 
       CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
 
+      A check that failed while another still runs counts as CI still running, here and in the agent's own reads.
+
       CI on the head that has finished starts the agent as before.
 
       The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
@@ -3109,6 +3111,8 @@ stateDiagram-v2
       An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
 
       Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+
+      So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
 
       A claim that ended on the read of CI after Open PR's session still goes on from that read without the agent running again.
 

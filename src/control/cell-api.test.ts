@@ -7,6 +7,7 @@ import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { RerunRefused } from "../adapters/types.ts";
 import { startServer } from "../http/server.ts";
 import { withTx } from "../store/db.ts";
+import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
 import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
@@ -1667,6 +1668,15 @@ describe("cell API", dbTest, () => {
   test("context offers no resume for an attempt stopped when its item was taken off the board (PBI 583)", async () => {
     const cell = await claimed("green");
     await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 1, 'stopped', $2)", [cell.runId, ITEM_TAKEN_OFF_BOARD]);
+    const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
+    assert.equal(body.resume, null);
+    assert.equal(body.stageAttempts.green, 1);
+  });
+
+  test("context offers no resume for an attempt stopped while its push waited for the rate limit to reset, which pushed nothing (#1320)", async () => {
+    const cell = await claimed("green");
+    await db.pool.query("insert into stage_run (run_id, stage_id, attempt, status, message) values ($1, 'green', 1, 'stopped', $2)",
+      [cell.runId, `${PUSH_WAIT_STOPPED}\n\nA note after it.`]);
     const body = (await send(cell.runId, cell.token, "GET", "/context")).body;
     assert.equal(body.resume, null);
     assert.equal(body.stageAttempts.green, 1);

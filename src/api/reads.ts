@@ -77,7 +77,7 @@ function withheld<T extends { merge_withheld?: MergeWithheld | null }>(r: T): T 
   return rest as T;
 }
 
-export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile">>; now?: Date } = {}) {
+export async function floor(pool: pg.Pool, opts: { repoHost?: Pick<RepoHost, "checksOnSha" | "ciChecksOnSha"> & Partial<Pick<RepoHost, "readFile" | "requiredChecks" | "reportedChecksOnSha">>; now?: Date } = {}) {
   // One row per item, by its oldest open question, counted as the scheduler counts the waiting (Run contract 3). The
   // question shown is that oldest one's.
   // PBI 985: a NeedsInput or InReview row whose PR the poller passes over for a failed Definition of Done line carries

@@ -6663,6 +6663,18 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     while its cap hasn't passed since `since` and `checksOnSha` on that commit answers `pending`,
     or `none` within `NONE_AFTER_MS`, 10 minutes, of `since`,
     as `GET checks` reads no checks yet as pending that long.
+    It reads `success` or a finished `failure` as `none` too while a check the repo requires on `main` has reported neither a check run nor a commit status on the commit.
+    `requiredChecks` names the required checks, which the GitHub host reads from the branch's protection and its rulesets,
+    and `reportedChecksOnSha` names the check runs and commit statuses on the commit, in any state,
+    so a fast `lint` that passed or failed before `ci` started doesn't free the item (#759).
+    The worker prints `REQUIRED_CHECKS_LINE` once as it starts, as #759's live evidence.
+    It asks each repo's required checks at most once per pass, and only for a commit whose CI otherwise passed or failed
+    and that some item has waited on for less than those 10 minutes, since past them the answer can't hold it.
+    A `cancelled` commit skips this test: only the cancelled run's rule below holds it (#1040).
+    A host without `requiredChecks`, or a read of them that fails for any reason but GitHub's rate limit, requires none,
+    and a read of the commit's reported checks that fails for any other reason counts none as missing.
+    When the rate limit refuses either read, the commit's items are held within those 10 minutes.
+    When it refuses any other read of CI, they are held as while CI still runs (#826).
     The cap is the `capMinutes` the ci_pending transition recorded,
     the `ci_pending_minutes` the cell waited under,
     so the scheduler frees the item when the cell would ask,

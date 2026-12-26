@@ -45,7 +45,8 @@ import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { retroSources, runDueRetros, stageRecords, type RecordSources, type RetroDeps } from "../control/retro.ts";
 import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
-import { githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import { githubFlakyTracker, githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
+import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { takeoverWatch } from "./takeover.ts";
 import { cellCapWatch, dockerCellEvents, type CellEvent } from "./cell-caps.ts";
 
@@ -128,6 +129,12 @@ export type WorkerDeps = {
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
   retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
+  /**
+   * The issue host flaky-test issues are filed through: by the scheduler, for a main check that failed and passed on its
+   * re-run (#1019), and by the poller, for a CI re-run it asked for on a PR in review or on a merge check that passed
+   * (#1137). Unset, neither files any.
+   */
+  flakyTracker?: FlakyTracker;
   /**
    * PBI 1076: keeps each repo's package cache filled. With it, the worker polls it on each board poll's interval, and
    * each cell of a repo with a filled cache starts with it mounted read-only. Without it, no cell has a cache mount.
@@ -606,6 +613,7 @@ function jobs(
         pool: d.pool, launcher: d.launcher, now, killFlag: d.killFlag, repoHost: d.repoHost, backlogFor,
         secret: d.secret, controlUrl: d.controlUrl, sopVersion: d.sopVersion, ciMemo, filesMemo, recheckHours, liveEvidence,
         slow, claimTx, ...(d.runningFactory ? { factory: d.runningFactory } : {}),
+        ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
         ...(d.setupCache ? { cacheVolumeFor: (repo: string) => d.setupCache!.volumeFor(repo) } : {}),
         ...(d.rateLimits && d.installation ? { rateLimits: { limits: d.rateLimits, installation: d.installation, boards: boardTokens } } : {}),
       });
@@ -678,6 +686,7 @@ function jobs(
     let last: Promise<unknown> = Promise.resolve();
     const poll = () => (last = last.catch(() => undefined).then(() => pollOnce({
       pool: d.pool, adapter: s.adapter, repoHost: d.repoHost, judge: d.judge, sourceId: s.id, split, slow, ...(defaults ? { defaults } : {}),
+      ...(d.flakyTracker ? { flakyTracker: d.flakyTracker } : {}),
       ...(factoryRepo ? { factoryRepo } : {}),
       ...(d.rateLimits && s.installation ? { rateLimits: { limits: d.rateLimits, installation: s.installation, ...(s.board ? { board: s.board } : {}) } } : {}),
     })));
@@ -804,7 +813,11 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
   // a request before then is still counted, since a count ends the hour under way itself.
   const stopCounting = counts.start();
   const started = startWorker({
-    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }), launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
+    pool, sources, repoHost, rateLimits, ...(installationId === null ? {} : { installation: String(installationId) }),
+    // A main check that passes on its re-run (#1019), and a re-run the poller asked for that passes (#1137), file their
+    // tests as flaky through the same paced installation.
+    ...(installationId === null ? {} : { flakyTracker: githubFlakyTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>) }),
+    launcher: dockerLauncher({ image, watch: (id) => watchCell(id) }), egress, image, controlUrl, blob,
     // Each judge and split call reads the effort setting as it runs, so a change reaches the next one (PBI 319).
     judge: haikuJudge(sop, runAgent, effort),
     // One split cache for every poll, so a re-gate of item text already split doesn't ask the coding model again.

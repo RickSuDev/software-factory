@@ -14,7 +14,7 @@ import { waitingOnRateLimit } from "../store/rate-limit-wait.ts";
 import { claimNext, deadCellMessage, expireLeases, ITEM_TAKEN_OFF_BOARD, ITEM_WITHDRAWN, LEASE_RAN_OUT, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { workOutbox } from "../worker/outbox.ts";
-import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, passedReviewOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
+import { BRIEFED_FINDING_CHARS, briefedFindingsOf, cellApi, ciPendingOf, passedReviewOf, pendingCiOf, PUSH_FAILURES_TO_FAIL, rateLimitReportOf, runToken } from "./cell-api.ts";
 import { CI_LOGS_CHARS, ciLogs } from "../cell/engine.ts";
 import { FAILED_LOG_CHARS } from "../adapters/types.ts";
 import { UNLOCK_STOPPED, unlockScenarios } from "./unlock.ts";
@@ -904,6 +904,64 @@ describe("cell API", dbTest, () => {
     // The claim that resumes address from its own wait leaves the reviews seen where the claim that began it marked them.
     const now = (await db.pool.query<{ reviews_seen_at: Date | null }>("select reviews_seen_at from run where id = $1", [cell.runId])).rows[0].reviews_seen_at;
     assert.equal(now?.toISOString(), marked.toISOString());
+  });
+
+  test("a claim past its wait on a newer head than address's own wait names takes up that head, with the threads fixed and read (#725)", async () => {
+    const cell = await claimed("address");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
+    const fixed = { PRRT_kwDOabc: 2 };
+    const seen = { PRRT_kwDOabc: 2, PRRT_kwDOdef: 1 };
+    const rerun = { checks: ["ci"] };
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: { sha: "f1x0001", since: "2026-11-06T08:00:00.000Z", fixed, seen, rerun }, message: "CI on f1x0001 is still running" })).status, 200);
+    const headWait = { sha: "f1x0002", since: "2026-11-06T08:30:00.000Z" };
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at, { claimDetail: async () => ({ headWait }) }));
+    assert.ok(next);
+    const ctx = (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", "/context")).body;
+    assert.deepEqual(ctx.ciWait, { stageId: "address", ...headWait, fixed, seen });
+  });
+
+  test("a claim past address's own wait reads its commit pending while a required check never reported, and keeps the wait whole (#725)", async () => {
+    const cell = await claimed("address");
+    const post = (route: string, body: unknown) => send(cell.runId, cell.token, "POST", route, body);
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "started" })).status, 200);
+    const wait = { sha: "abc1234", since: "2026-11-06T08:00:00.000Z", fixed: { PRRT_kwDOabc: 2 }, seen: { PRRT_kwDOabc: 2 }, rerun: { checks: ["ci"] } };
+    assert.equal((await post("/stage", { stageId: "address", attempt: 1, status: "stopped", ciPending: wait, message: "CI on abc1234 is still running" })).status, 200);
+    const next = await withTx(db.pool, (c) => claimNext(c, "cell-b", at, { claimDetail: async () => ({ headWait: { sha: wait.sha, since: wait.since } }) }));
+    assert.ok(next);
+    const get = async (route: string) => (await send(next.runId, runToken(secret, next.runId, next.generation), "GET", route)).body;
+    assert.deepEqual((await get("/context")).ciWait, { stageId: "address", ...wait });
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    host.checks.set(`${repo}@abc1234`, "success");
+    host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "success", url: "https://ci/ci" }]);
+    host.branchRules.set(`${repo}@main`, ["ci", "scenarios"]);
+    try {
+      assert.deepEqual(await get("/checks?sha=abc1234"), { status: "pending", failedChecks: [] });
+      assert.deepEqual(await get("/pending-checks?sha=abc1234"), { checks: ["scenarios"] });
+    } finally {
+      host.branchRules.delete(`${repo}@main`);
+    }
+  });
+
+  test("after a person's answer, address reads a commit whose only check is the status the question named as passed, and as before without one (#725)", async () => {
+    const cell = await claimed("address");
+    const get = async (route: string) => (await send(cell.runId, cell.token, "GET", route)).body;
+    const item = (await db.pool.query<{ item_id: string }>("select item_id from run where id = $1", [cell.runId])).rows[0].item_id;
+    const user = (await db.pool.query<{ id: string }>(`insert into "user" (issuer, subject, role) values ('test', 'answers-725', 'owner') returning id`)).rows[0].id;
+    host.branches.set(`${repo}@factory/pbi-7-r1`, ["abc1234"]);
+    host.checks.set(`${repo}@abc1234`, "pending");
+    host.statuses.set(`${repo}@abc1234`, [{ context: "deploy/preview", state: "pending" }]);
+    try {
+      assert.equal((await get("/checks?sha=abc1234")).status, "pending");
+      await db.pool.query("insert into question (item_id, kind, body, answer, decision, answered_by, answered_at, pending_ci) values ($1, 'needs_input', $2, 'Go on', 'answer', $3, $4, $5)",
+        [item, 'CI on abc1234 stayed pending for 60 minutes, so the cell stopped waiting. This check is still pending: "deploy/preview". Look at why the check hasn\'t reported, then rerun it or answer how the run should go on.',
+          user, at, JSON.stringify({ stageId: "address", sha: "abc1234", unread: true })]);
+      assert.deepEqual(await get("/checks?sha=abc1234"), { status: "success", failedChecks: [] });
+      host.ciChecks.set(`${repo}@abc1234`, [{ name: "ci", conclusion: "pending", url: "https://ci/ci" }]);
+      assert.equal((await get("/checks?sha=abc1234")).status, "pending", "a check run still counts");
+    } finally {
+      for (const m of [host.checks, host.statuses, host.ciChecks]) m.delete(`${repo}@abc1234`);
+    }
   });
 
   test("open-pr's ciPending carries what the PR body was written from, and the next claim's wait hands it back (PBI 515)", async () => {
@@ -2384,5 +2442,18 @@ describe("briefedFindingsOf (#1292)", () => {
     assert.equal(BRIEFED_FINDING_CHARS, CI_LOGS_CHARS);
     assert.deepEqual(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1), "lint failed"]), ["lint failed"]);
     assert.equal(briefedFindingsOf("started", ["x".repeat(BRIEFED_FINDING_CHARS + 1)]), null);
+  });
+});
+
+describe("a wait's unread (#725)", () => {
+  test("ciPending and the pending-CI question keep unread: true, drop false or absent, and refuse anything else", () => {
+    const now = new Date("2026-12-26T12:00:00Z");
+    const since = "2026-12-26T11:00:00.000Z";
+    assert.deepEqual(ciPendingOf({ sha: "abc1234", since, seen: {}, unread: true }, now), { sha: "abc1234", since, seen: {}, unread: true });
+    assert.deepEqual(ciPendingOf({ sha: "abc1234", since, unread: false }, now), { sha: "abc1234", since });
+    assert.throws(() => ciPendingOf({ sha: "abc1234", since, unread: "yes" }, now), /ciPending\.unread must be true/);
+    assert.deepEqual(pendingCiOf({ pendingCi: { stageId: "address", sha: "abc1234", unread: true } }), { stageId: "address", sha: "abc1234", unread: true });
+    assert.deepEqual(pendingCiOf({ pendingCi: { stageId: "address", sha: "abc1234" } }), { stageId: "address", sha: "abc1234" });
+    assert.throws(() => pendingCiOf({ pendingCi: { stageId: "address", sha: "abc1234", unread: 1 } }), /question\.pendingCi\.unread must be true/);
   });
 });

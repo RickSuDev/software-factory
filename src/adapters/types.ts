@@ -258,6 +258,14 @@ export type CiCheck = {
   completedAt?: string;
 };
 
+/**
+ * #725: a commit status a CI or other app reported on a commit, by its context, as GitHub's combined status lists it.
+ * `pending` hasn't finished; `success`, `failure` and `error` are final.
+ */
+export type CommitStatus = { context: string; state: "pending" | "success" | "failure" | "error" };
+/** #725: a check run or commit status reported on a commit, by name, and whether it is still unfinished. `status` marks a commit status. */
+export type ReportedCheck = { name: string; pending: boolean; status?: true };
+
 /** GitHub's `mergeable_state` for a PR, lower case. Only `clean` lets the factory merge (PBI 181). */
 export type MergeState = "clean" | "blocked" | "behind" | "unstable" | "unknown" | "dirty" | "draft" | "has_hooks";
 
@@ -277,13 +285,19 @@ export type MergeView = {
 /** A merge GitHub made, with its commit, or one it refused, with GitHub's message. A refusal never throws. */
 export type MergeResult = { merged: true; sha: string } | { merged: false; reason: string };
 
+/**
+ * A check the host didn't re-run, and why. #1019: `askAgain` is set when the host didn't turn it down but failed, or its
+ * rate limit refused the request, so the same ask may succeed later.
+ */
+export type RefusedCheck = { check: string; reason: string; askAgain?: true };
+
 /** PBI 233: the checks a re-run started, and each named check the host refused to re-run, with why. */
-export type RerunAnswer = { rerun: string[]; refused: { check: string; reason: string }[] };
+export type RerunAnswer = { rerun: string[]; refused: RefusedCheck[] };
 
 /** PBI 420: a re-run the host refused for every check asked for, with each check's reason, so each can be logged. */
 export class RerunRefused extends Error {
-  readonly refused: { check: string; reason: string }[];
-  constructor(refused: { check: string; reason: string }[]) {
+  readonly refused: RefusedCheck[];
+  constructor(refused: RefusedCheck[]) {
     super(refused.map((r) => `${r.check}: ${r.reason}`).join("; "));
     this.name = "RerunRefused";
     this.refused = refused;
@@ -316,15 +330,17 @@ export interface RepoHost {
   /** Each check CI reported on the sha, by name, or null when none has (PBI 229). A dod.md `ci:` line reads its own. */
   ciChecksOnSha(repo: string, sha: string): Promise<CiCheck[] | null>;
   /**
-   * #759: the names of the checks the repo requires to pass on a commit before it merges into `branch`, by its branch
-   * protection or rulesets. Empty when it requires none. A host without it is taken to require none.
+   * #725, #759: every check run and commit status reported on `sha`, by name (a status by its context), and whether it
+   * is still unfinished: a check run queued or in progress, a status pending. It reads no logs, so the scheduler can ask
+   * it every tick for each item it holds. Empty when nothing has reported. For the required checks that haven't reported
+   * (#759), a host without it is read through `ciChecksOnSha`'s names.
+   */
+  reportedChecksOnSha?(repo: string, sha: string): Promise<ReportedCheck[]>;
+  /**
+   * #725, #759: the checks `branch`'s protection or rulesets require before a PR into it can merge, by name: check runs
+   * and commit status contexts alike. Empty when the branch requires none. A host without it is taken to require none.
    */
   requiredChecks?(repo: string, branch: string): Promise<string[]>;
-  /**
-   * #759: the name of each check that has reported on `sha` in any state: each check run's name and each commit
-   * status's context, since a required check can be either. A host without it is read through `ciChecksOnSha`'s names.
-   */
-  reportedChecksOnSha?(repo: string, sha: string): Promise<string[]>;
   /**
    * PBI 233: re-runs the named checks that failed on `sha`, once, so a flaky check gets a second go before a red CI is
    * charged. Rejects when a named check didn't fail on `sha`, or when the host started no re-run at all. When it started

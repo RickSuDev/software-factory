@@ -784,6 +784,21 @@ A task that touches one of them follows this section and does not restate it.
    Each issue and comment carries a hidden `flakyMarker` for each check run and test, by the first run's URL or else the check on the commit,
    so a check run found in any flaky issue naming the test, open or closed, or in one of its comments, files nothing again.
    The worker prints `FLAKY_RERUN_LINE` as it starts, from `src/worker/start-lines/1065.ts`, as #1065's live evidence.
+   Since #1137 the re-runs the worker asks for itself file flaky tests too: on the head of an In review PR (PBI 233) and on a merge check (#1073).
+   When it records such a re-run in `ci_rerun`, the ledger's `claim` stores each re-run check's `firstRuns` in its `first_runs` column,
+   which a cell's `POST /rerun-checks` leaves null, since the cell files its own.
+   `fileWorkerReruns` in `src/watcher/flaky-reruns.ts` reads the rows for a commit in the repo with first runs and no `flaky_filed_at`.
+   Once every re-run check has finished, it sets `flaky_filed_at` and runs `fileFlaky` on the checks that passed, under the route's lock, in the item's repo.
+   A first run whose log named no test files nothing and logs one line naming the check and the commit,
+   a check that failed again files nothing, and a filing GitHub refuses is logged and not tried again.
+   Once `RERUN_DEADLINE_MS` has passed, a check still showing its old failed run counts as finished and not passed, so the others are filed.
+   GitHub failing rolls `flaky_filed_at` back and sets `flaky_failed_at`.
+   It's logged, and never stops the merge or the send-back.
+   Each poll tries such a filing again for 24 hours from its first failure (`retryFailedFilings`), whatever state the item is in by then.
+   The poller runs it on an In review PR's head after `headCiFailure`, whether or not the item goes back,
+   `mergeCheck` runs it through `onPass` on the merged commit before the PR merges, and a `checks_completed` delivery runs it on the delivered commit.
+   The worker and the API pass `githubFlakyTracker` as `flakyTracker` to the poller and the webhook handler.
+   The worker prints `WORKER_FLAKY_RERUN_LINE` as it starts, from `src/worker/start-lines/1137.ts`, as #1137's live evidence.
    Since PBI 550 Green does the same when any `dod.md` line names a `ci:` check.
    Green's gate then pushes Green's commit and reads CI on it,
    instead of running `bdd.run`, `commands.test` and `commands.lint` in the cell.
@@ -2145,7 +2160,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and refuses a count that isn't a whole number above zero with "the worker count must be a whole number above zero" before anything runs.
   It makes a registry for the run's local Postgres servers and names it in `FACTORY_TEST_PG_REGISTRY` for cucumber-js (PBI 486).
   Once cucumber-js exits it stops every server still recorded there.
-  It also starts `src/bdd/pg-guard.ts` in a session of its own, reading a pipe it holds,
+  It also starts `src/bdd/pg-guard.ts` in a session of its own, except on Windows, where the guard ignores a Ctrl+C in the run's console instead (#1409), reading a pipe it holds,
   and the guard stops what is still recorded once that pipe closes,
   so a run interrupted, sent SIGTERM or SIGKILLed as a whole leaves no server running either.
   A watchdog keeps the run from hanging silently (#649, `src/bdd/watchdog.ts`).
@@ -2223,6 +2238,18 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   For this, `timedOctokit` in `src/adapters/github/rate-limit.ts` builds an Octokit as `TimedOctokit` is with the limit's signal and the fetch a test hands it,
   and the worker prints `GITHUB_REQUEST_LIMIT_LINE` as it starts (`src/worker/start-lines/1210.ts`);
   `waitUntilGone` in `src/bdd/scenario-processes.ts` takes optional hooks for its asks and pauses, so a test counts them.
+  `detachedStarts` in `src/bdd/detached-start.ts`, run by `src/bdd/detached-start.test.ts` over the repo (#1409),
+  reads every `.ts`, `.mjs` and `.js` file under `src/` and `features/`, `node_modules` aside,
+  and fails on each `detached: true`, naming the file and the line that holds it.
+  It reads the text of a string or a template literal as code too, since a test may write that text to a file and run it.
+  A comment with a word in it on the same line excuses the start, and a comment inside a program's text counts for that text alone.
+  Any other value passes, such as `detached: process.platform !== "win32"` or a constant's name, and the check doesn't work out what a constant holds.
+  `src/core/process-group.ts` gives `GROUPS`, true on every platform but Windows, to start a program with,
+  and `signalGroup`, which sends a signal to the program's process group, and on Windows ends the program with `taskkill /t /f`, along with every process that finds under it by parent id.
+  A Git Bash program that `sh` started in the background has lost its parent by then, so it isn't found and runs on until it ends by itself.
+  On Windows it leaves a child that has exited alone, since its process id may be another's by then.
+  `sh` in `src/cell/engine.ts`, `startNestedRun`'s `kill` and the steps that stop a cell they started go through it.
+  As it starts, the worker prints how a cell stops a command past its time limit (`src/worker/start-lines/1409.ts`), as #1409's live evidence.
   cucumber-js 13.3.0 runs its workers as worker threads of one process,
   so each worker has its own module state,
   and so its own test database,
@@ -3512,6 +3539,13 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and clears the flag, so a comment that fails is retried next tick (#1058).
     The bug item stays where it is.
     A withdrawn bug item, one in Abandoned, gets no comment, and its flag stays set, so it gets the comment if it's re-queued.
+    `main_rerun`, added by `db/migrations/039_main_rerun.sql` (#1019), is a check the factory re-ran once on a merge commit on main before recording a break:
+    its repo, `merge_sha` and `check_name` as the key,
+    the failed first run's `first_url` and the `tests` its log named,
+    `requested_at`,
+    `refused` when the host didn't re-run it,
+    `flaky_filed_at` once the tests of a re-run that passed are filed as flaky,
+    and `settled_at` once the merge is charged with the check not passed on its re-run, so a later pass never files its tests as flaky.
     `run.waits_on_branch` names the branch an Accepted item waits on because its merge commit failed only checks its first parent failed too,
     or because a person re-queued the Failed item after its PR merged (PBI 440),
     and is null on every other run.
@@ -6789,6 +6823,35 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A read that fails leaves only the items on its commit claimable.
     Floor's "Production Line" reads an item held back this way as "Waiting on CI".
     A host that can't answer doesn't hold the item back.
+    #725: `waitingOnCi` also skips each item of `headWaits`, Queued or answered and neither held nor blocked, as `prWaits` picks them, whose open run is at address with a PR,
+    while `ciOnHead` finds anything unfinished on the PR's head, as `prState` reads it:
+    a check run, status or check suite `reportedChecksOnSha` names as pending, or a check `requiredChecks(repo, "main")` names that it doesn't list.
+    `reportedChecksOnSha` reads names and states only, never a job's log, so a held item costs the same few requests each tick whether its checks failed or not.
+    `heldOnHead` reads each repo's rules once, and each PR and head once, all at once, and holds the item while the repo's `ci_pending_minutes` on `main` haven't passed since its wait on the current head began.
+    A read GitHub's rate limit refused holds the item too, as `ciOn` does (#826).
+    When every unfinished thing on the head is a required check that hasn't reported and `checksOnSha` reads the head as cancelled, the item is neither held nor overdue, whichever way it came to wait, and `unfinishedOnHead` names nothing there.
+    `heldOnHead` also names in `moved` each `ci_pending` item whose PR's head was read and isn't its commit any more, and `waitingOnCi` drops those from what `heldOnCi` holds.
+    `waitingOnCi` asks the host for each repo's required checks, and each commit's checks, once for both functions.
+    A `ci_pending` item is a head wait as well, with its recorded `since` and cap while the head is still the commit it waited on.
+    Past that cap it is overdue on that commit too, so `GET checks` reads the commit by `unfinishedOnHead`, and `GET context` hands back the item's own wait whole.
+    It isn't overdue while `checksOnSha` reads that commit as cancelled, so its claim asks about the cancelled run (#1040).
+    On a newer head it is overdue once that head's own limit has passed, and `GET context` then hands the cell its wait with `headWait`'s commit and start, keeping the threads it fixed and read.
+    When its transition names `cancelledAt` and the head is still its commit, `heldOnHead` leaves it to `heldOnCi`'s hour while `checksOnSha` reads `cancelled`, so a required check the cancelled run never reached doesn't hold it longer.
+    `headSince` keeps that in `head_wait`, one row per item: every head read and when its wait began, the item's last transition, its answer, or its recorded wait for the first head read in a wait, and the read's time for each head after it, so a push while the item waits restarts the limit.
+    An item queued by a cell's hand-back of a claim it did no work in (#1408) keeps the start `head_wait` has for the same head.
+    So does one whose claim recorded a `headWait` and ended with no attempt past it: none but the base merge's, or only ones stopped with no transcript and no tokens, whose agent never ran.
+    Once the `ci_pending_minutes` have passed, the item is claimable, and `claimNext`'s `claimDetail` hook records `headWait: { sha, since }` on the claim's `claimed` transition through `overdueHeadWait`.
+    `GET context` hands that to the cell as its `ciWait` at address, with an empty `seen` and `unread: true`, when no other wait applies,
+    and `GET checks` and `GET pending-checks` read that head by `unfinishedOnHead`, the same rule, so the cell asks the pending-CI question at once and names what is unfinished.
+    The cell carries `unread` on through a `ci_pending` report and the question's `pendingCi`, and once CI has finished the addresser is briefed on every trusted comment, review summaries included.
+    When CI on that head failed, the addresser answers those comments first, with the failure in its brief, before the run goes back to Green.
+    `pendingCiOutcome` in `src/watcher/poller.ts` leaves a head wait's question open while `unfinishedOnHead` names anything on its commit.
+    It knows such a question by `unread` in its `pendingCi`, or by the `headWait` of the item's last `claimed` transition naming the same commit.
+    A required check that hasn't reported is left out of all of these reads while `prState` answers `mergeable: false`, since only address's merge of the base lets a `pull_request` workflow report it.
+    So is each commit status and unreported required check that a pending-CI question about the same commit named, once a person answered it (`answered_by` set), as `answeredOnHead` and `pendingCiNames` read them from the question's `pending_ci` and body.
+    A check run is never left out.
+    At address, `GET checks` answers `success` for such an answered commit when nothing else on it is unfinished and `checksOnSha` reads `pending` or `none`, as it does when no check run reported.
+    The GitHub host reads `reportedChecksOnSha` from the check runs, the combined status and, when neither is unfinished, the check suites, and required checks from the branch read's `protection.required_status_checks` and from the rulesets that apply to the branch.
   - `POST /release` takes `{}`.
     A cell that a stop found between a stage's `passed` report and its transition has no open attempt to report `stopped`,
     so it sends this instead before it exits (PBI 140).
@@ -7990,7 +8053,32 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     `pollMergedCi` compares the merge commit's `checkRuns` with its `firstParent`'s,
     through `compareWithParent` in `src/scheduler/main-break.ts`.
     When a check failed that the first parent passed or never ran,
-    the merge broke main.
+    `failedOnlyOnMerge` names it,
+    and `settleMerges` re-runs it once on the merge commit through `askRerun` in `src/scheduler/main-rerun.ts` (#1019),
+    which records a `main_rerun` row per check first, with the first run's URL and the tests its log names,
+    and then calls `rerunChecksOnSha`.
+    The row keeps a later read, and a restarted control plane, from re-running the check again.
+    While the re-run runs, or the check still shows the first run's URL or has no run on the commit less than `MAIN_RERUN_DEADLINE_MS` (30 minutes) after the ask, the item stays Accepted, nothing is charged and no break is recorded.
+    A re-run still running holds the verdict for up to `MAIN_RERUN_PENDING_MS` (an hour) after the ask, even when the merge is more than an hour old.
+    `statusWithReruns` reads such a commit as pending wherever the pass asks for its status, since GitHub drops the old run before it lists the new one and the checks left would read as passed.
+    Once a re-run check has failed again (`failedAgain`), no other check is re-run there, since GitHub's re-run would run the failed one a second time, and the merge is charged.
+    A merge whose first parent is itself waiting for such a re-run, one due, not yet shown or still running, isn't judged until that settles (`parentRerunOpen`).
+    A check the host refuses to re-run, or GitHub refusing the ask with an error other than a failure or the rate limit, leaves its first run standing as it failed.
+    While another check still runs on the commit, `settleMerges` waits without asking, until `MAIN_RERUN_PENDING_MS` past the merge's first hour, since GitHub refuses a re-run until the workflow run ends.
+    A refusal while a check runs that started after that read, or once the check no longer shows its first run, deletes the row instead, so a later pass asks again, until that same limit.
+    GitHub failing the ask, or its rate limit refusing it, deletes the rows, so the next pass asks again.
+    GitHub failing the read of a first run's log, or its rate limit refusing it, stops the ask before any row is written, since the re-run replaces that log.
+    The GitHub adapter marks a check whose re-run request failed so with `askAgain`, so a partly failed ask keeps only the rows of the checks GitHub re-ran or turned down.
+    When the re-run passes, `fileFlakyReruns` files each test its first run named through #1065's `fileFlaky`, with the tick's `flakyTracker`, in the item's repo,
+    at most `MAX_FLAKY_TESTS` (20) for each check, logging the rest,
+    and sets `flaky_filed_at` so the tests are filed once,
+    before the item moves on as after a passing CI,
+    or waits on main because its other failed checks failed on the first parent too,
+    or is charged because another check failed again.
+    GitHub failing that filing, or its rate limit refusing it, holds the move or the charge, and the next pass tries again.
+    When the merge is charged, `settleReruns` sets `settled_at` on each re-run check that didn't pass, in the same transaction.
+    The merge broke main only when a re-run check fails again.
+    The worker's `main` prints `MAIN_RERUN_LINE` once as it starts, from `src/worker/start-lines/1019.ts`, as #1019's live evidence.
     `checkRuns` reports a cancelled run as `cancelled`,
     and a check cancelled on the first parent counts as one that never ran there.
     The item moves to Failed through `dod_failed` with its comment,

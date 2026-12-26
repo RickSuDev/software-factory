@@ -83,12 +83,15 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.requiredChecks!("o/r", "main"), []);
   });
 
-  test("reportedChecksOnSha names each check run and each commit status context on the sha, each once (#759)", async () => {
+  test("reportedChecksOnSha names each check run and each commit status context on the sha, whatever its state (#759)", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ name: "ci", status: "in_progress" }, { name: "lint", status: "completed" }] }),
       "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 2, statuses: [{ context: "ext/build", state: "success" }, { context: "ci", state: "pending" }] }),
     });
-    assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), ["ci", "lint", "ext/build"]);
+    assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), [
+      { name: "ci", pending: true }, { name: "lint", pending: false },
+      { name: "ext/build", pending: false, status: true }, { name: "ci", pending: true, status: true },
+    ]);
     assert.ok(calls.every((c) => c.params.ref === "abc" && c.params.owner === "o" && c.params.repo === "r"));
   });
 
@@ -588,6 +591,68 @@ describe("githubRepoHost", () => {
     assert.deepEqual(await host.pendingChecksOnSha("o/r", "abc"), ["ci", "e2e", "deploy/preview"]);
   });
 
+  test("reportedChecksOnSha names each check run and commit status with whether it is unfinished, reads no log, and none when none reported (#725)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [
+        { id: 7, name: "lint", status: "completed", conclusion: "failure", app: { slug: "github-actions" } },
+        { name: "e2e", status: "queued", conclusion: null },
+      ] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 2, statuses: [
+        { context: "deploy/preview", state: "pending" },
+        { context: "license", state: "error" },
+      ] }),
+    });
+    assert.deepEqual(await host.reportedChecksOnSha!("o/r", "abc"), [
+      { name: "lint", pending: false }, { name: "e2e", pending: true },
+      { name: "deploy/preview", pending: true, status: true }, { name: "license", pending: false, status: true },
+    ]);
+    assert.equal(calls.length, 2, "a failed Actions job's log isn't downloaded");
+    assert.ok(calls.every((c) => c.params.ref === "abc"));
+    const none = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 0, statuses: [] }),
+    });
+    assert.deepEqual(await none.host.reportedChecksOnSha!("o/r", "abc"), []);
+  });
+
+  test("requiredChecks names the checks a branch's protection and rulesets require, once each, and none when neither does (#725)", async () => {
+    const { host, calls } = stubGitHub({
+      // The protection endpoint needs administration: read, so GitHub refuses it; the branch read carries the names.
+      "GET /repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks": () => { throw Object.assign(new Error("403"), { status: 403 }); },
+      "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ name: "main", protection: { required_status_checks: { contexts: ["lint", "ci"], checks: [{ context: "ci" }] } } }),
+      "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => ([
+        { type: "pull_request" },
+        { type: "required_status_checks", parameters: { required_status_checks: [{ context: "scenarios" }, { context: "lint" }] } },
+      ]),
+    });
+    assert.deepEqual(await host.requiredChecks!("o/r", "main"), ["lint", "ci", "scenarios"]);
+    assert.ok(calls.every((c) => c.params.branch === "main"));
+    assert.ok(!calls.some((c) => c.route.includes("/protection")), "the protection endpoint isn't read");
+    // This repo's own answers: classic protection on the branch, an empty ruleset.
+    const classic = stubGitHub({
+      "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ protection: { required_status_checks: { contexts: ["lint", "ci"] } } }),
+      "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => [{ type: "required_status_checks", parameters: { required_status_checks: [] } }],
+    });
+    assert.deepEqual(await classic.host.requiredChecks!("acme/shop", "main"), ["lint", "ci"]);
+    // A branch without protection shows none, and a branch GitHub answers 404 for requires none.
+    const none = stubGitHub({ "GET /repos/{owner}/{repo}/branches/{branch}": () => ({ name: "main" }), "GET /repos/{owner}/{repo}/rules/branches/{branch}": () => [] });
+    assert.deepEqual(await none.host.requiredChecks!("o/r", "main"), []);
+    const gone = stubGitHub({});
+    assert.deepEqual(await gone.host.requiredChecks!("o/r", "main"), []);
+  });
+
+  test("reportedChecksOnSha names an unfinished check suite holding a run when every listed run and status has finished (#725, #1175)", async () => {
+    const suites: { id: number; status: string; latest_check_runs_count: number }[] = [{ id: 5, status: "in_progress", latest_check_runs_count: 1 }];
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [{ id: 1, name: "build", status: "completed", conclusion: "success", check_suite: { id: 5 } }] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/status": () => ({ total_count: 0, statuses: [] }),
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-suites": () => ({ check_suites: suites }),
+    });
+    assert.deepEqual(await host.reportedChecksOnSha!("acme/shop", "abc1234"), [{ name: "build", pending: false }, { name: "check suite 5", pending: true }]);
+    suites[0]!.status = "completed";
+    assert.deepEqual(await host.reportedChecksOnSha!("acme/shop", "abc1234"), [{ name: "build", pending: false }]);
+  });
+
   test("ciChecksOnSha names each check run with its verdict and URL, and gives null when none reported (PBI 229)", async () => {
     const run = (name: string, status: string, conclusion: string | null) => ({ name, status, conclusion, html_url: `https://github.com/o/r/runs/${name}` });
     const { host, calls } = stubGitHub({
@@ -805,6 +870,18 @@ describe("githubRepoHost", () => {
     const e2 = await h2.rerunChecksOnSha!("o/r", "abc", ["ci"]).then(() => null, (x: unknown) => x);
     assert.equal(e2, down);
     assert.ok(githubFailed(e2));
+  });
+
+  test("rerunChecksOnSha marks a check whose re-run GitHub failed on to be asked again, and not one it turned down (#1019)", async () => {
+    const run = (id: number, name: string) => ({ id, name, status: "completed", conclusion: "failure", app: { slug: "github-actions" } });
+    const { host } = stubGitHub({
+      "GET /repos/{owner}/{repo}/commits/{ref}/check-runs": () => ({ check_runs: [run(2, "ci"), run(3, "e2e")] }),
+      "GET /repos/{owner}/{repo}/actions/jobs/{job_id}": (p) => ({ run_id: p.job_id }),
+      "POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs": (p) => { throw Object.assign(new Error("no"), { name: "HttpError", status: p.run_id === 2 ? 502 : 403 }); },
+    });
+    const e = await host.rerunChecksOnSha!("o/r", "abc", ["ci", "e2e"]).then(() => null, (x: unknown) => x);
+    assert.ok(e instanceof RerunRefused, String(e));
+    assert.deepEqual(e.refused.map((r) => [r.check, r.askAgain]), [["ci", true], ["e2e", undefined]]);
   });
 
   test("fakeRepoHost re-runs only checks that failed on the sha, and records each re-run", async () => {

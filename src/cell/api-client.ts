@@ -1,5 +1,6 @@
 // The cell's side of the cell API (plan Task 12), over HTTP with the run token. A 409 means the lease generation
 // moved on, so the cell must stop at once (Run contract 2). Any other 4xx means the call is wrong as sent (#806).
+import type { EvidenceBack } from "./live-evidence-back.ts";
 import type { Effort } from "../store/effort.ts";
 import type { FeatureChangeFile } from "../core/feature-change.ts";
 import type { ItemEvent } from "../core/states.ts";
@@ -95,6 +96,21 @@ export type StageReport = {
    */
   bodyFindings?: string[];
   /**
+   * #1322: set on a failed Open PR attempt that sends the item back to Green because only a change to the branch can
+   * meet the "Live evidence" line. The next claim's context hands it back as `evidenceBack`.
+   */
+  evidenceBack?: EvidenceBack;
+  /**
+   * #1322: set on an Open PR attempt whose body was checked after Green passed since the send-back, whatever its end.
+   * The next claim's context hands it back as `evidenceBack.judged`.
+   */
+  evidenceJudged?: true;
+  /**
+   * #1322: the line the branch prints that Green's reply named after the send-back, for Open PR's next brief. Set on a
+   * passed Green attempt, or one stopped while CI on its commit runs, since the claim that takes that wait runs no agent.
+   */
+  evidenceLine?: string;
+  /**
    * #1202: set on an attempt that wrote the PR's description: what it wrote it from, the summary and the factory's own
    * parts. The next claim's context hands the newest back as `prWrittenFrom`.
    */
@@ -162,7 +178,14 @@ export type StageReport = {
   finished?: boolean;
   /** PBI 545: set on an address attempt, each tool call its agent was denied, empty when none was. */
   deniedTools?: DeniedCall[];
+  /**
+   * #820: set on a Red attempt that reached its real run, the red evidence it keeps: the report path the real run of bdd.run wrote during the
+   * attempt, and each expected scenario's verdict from it, `not run` for one with none.
+   */
+  redEvidence?: RedEvidence;
 };
+/** #820: a Red attempt's red evidence: the report it read, and each scenario Red expects with its verdict. */
+export type RedEvidence = { report: string; scenarios: { name: string; verdict: "red" | "green" | "crash" | "not run" }[] };
 /** PBI 550: one line of Green's gate, the repo's command for it, and its verdict. */
 export type GateLine = { line: "bdd.run" | "commands.test" | "commands.lint"; command: string; status: "passed"; reason: string };
 /** PBI 292: a CI failure on a commit a stage pushed, as Green gets it back to fix. */

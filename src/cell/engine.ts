@@ -11,6 +11,7 @@ import { StringDecoder } from "node:string_decoder";
 import { factoryThread, FAILED_LOG_CHARS, LOGGED_CHECKS, loginKey, type CiCheck, type DiffRange, type FailedCheck, type LineComment, type OpenedThread, type Review, type ReviewComment, type RepoHost } from "../adapters/types.ts";
 import { BACKGROUND_STOPPED, backgroundTestRun, shellBackgroundedTestRun, type AgentArgs, type AgentResult, type CiStatusAnswer, type DeniedCall } from "../agent/run.ts";
 import { addressEnd, addressUnfinished, type AddressEnd } from "./address-end.ts";
+import { redEndQuestion, redEvidence, redPassRefusal, scenarioTitles } from "./red-end.ts";
 import { inBashPipefail } from "../core/pipefail.ts";
 import { withCodingModel } from "../store/coding-model.ts";
 import { assertNamed, type Effort } from "../store/effort.ts";
@@ -22,8 +23,9 @@ import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
 import { prTextBrief, readPrText } from "./pr-text.ts";
-import { checkLiveEvidenceFindable } from "./live-evidence-check.ts";
-import { describeCheck, parseLiveEvidence } from "../core/live-evidence-reading.ts";
+import { evidenceBackNote, evidenceFinding, evidenceLineIn, needsNote, needsOf, sinceEvidenceBackNote, type CarriedEvidenceBack, type EvidenceBack } from "./live-evidence-back.ts";
+import { checkLiveEvidenceFindable, printing } from "./live-evidence-check.ts";
+import { describeCheck, liveEvidenceSection, parseLiveEvidence } from "../core/live-evidence-reading.ts";
 import { criterionChangeQuestion } from "./criterion-change.ts";
 import { classifyRisk, type Tier } from "../risk/shadow.ts";
 import { STAGE_IDS, timeoutMinutes, type Sop, type SopStage, type StageId } from "../config/sop.ts";
@@ -31,7 +33,7 @@ import { failureReason, limitText, type FailureDetail } from "../core/failure-re
 import { jsonLines, loadPolicy, parseAnswers, parseJudgement, PolicyError, type Answer, type Criterion, type Judged, type Policy, type Verdict } from "../policy/policy.ts";
 import { cancelledCiQuestion, PENDING_CI_CAP_MS, pendingCiQuestion } from "./ci-cap.ts";
 import { NetworkError } from "./retry.ts";
-import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type StageReport, type TransitionBody } from "./api-client.ts";
+import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, type RedEvidence, type StageReport, type TransitionBody } from "./api-client.ts";
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
@@ -146,6 +148,13 @@ export type CellContext = {
    * branch, for Open PR's next brief. Absent or empty when none wait.
    */
   heldBodyFindings?: string[];
+  /**
+   * #1322: why Open PR sent the run back to Green for its live evidence, from the attempt that did, and whether Green
+   * has yet to pass since. Absent when the run was never sent back for it.
+   */
+  evidenceBack?: CarriedEvidenceBack;
+  /** #1322: the line Green named after that send-back as one the branch prints. Absent when it named none. */
+  evidenceLine?: string;
   /**
    * #1202: what the factory last wrote the PR's description from: the summary, the shadow risk tier and its reasons, the
    * self-review rounds and each scenario's results. Address writes a new summary the PR addresser gives above the
@@ -1796,6 +1805,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     briefedWith?: { tried: number; findings: string[] };
     /** #1075: the PR body's findings this failed Open PR attempt holds for Open PR's next brief, past this claim. */
     bodyFindings?: string[];
+    /** #1322: why this failed Open PR attempt sends the item back to Green for its live evidence. */
+    evidenceBack?: EvidenceBack;
+    /** #1322: this Open PR attempt's body was checked after Green passed since that send-back. */
+    evidenceJudged?: true;
+    /** #1322: the line this Green attempt's reply named as one the branch prints. */
+    evidenceLine?: string;
     /** #1202: what this attempt last wrote the PR's description from, so a later claim knows the summary it wrote. */
     prWrittenFrom?: CarriedPr;
     /** PBI 423: the branch's head on origin, when a later push cancelled CI on the commit this attempt pushed. */
@@ -1812,15 +1827,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     gate?: GateLine[];
     /** PBI 545: how an address attempt's agent ended: whether it finished, its denied tool calls, and why it failed. */
     addressEnd?: AddressEnd;
+    /** #820: a Red attempt's red evidence, the report its real run of bdd.run wrote and each expected scenario's verdict. */
+    redEvidence?: RedEvidence;
     /** #756: what's known of why the attempt failed, beyond its message: its time limit, an exit code, an error's text. */
     failure?: FailureDetail;
     /** #1102: when the owner answered, when this attempt's agent was briefed with the question and the answer. */
     answeredAt?: string;
   } | null = null;
   // #1102: the question and the owner's answer the claim's next agent that can change the branch is briefed with:
-  // Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
+  // Red's (#820, #1181), Green's, Open PR's, the base merge's or the addresser's, at Address or PR review.
   // Each attempt whose agent runs gets them until one passes, so a failed attempt's retry gets them again, and no agent
-  // after that one is briefed with them.
+  // after that one is briefed with them. A base merge before Red is briefed with them too, but its pass leaves them for Red.
   let answered: AnsweredQuestion | null = ctx.answered ?? null;
   // #1102: the stage that took up a wait on a commit an attempt briefed with an answer pushed, and that answer's time.
   // An attempt of that stage that passes uses the answer, though its own agent didn't run, as the cell API counts it.
@@ -1998,6 +2015,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const uploadsFirst = status === "stopped" || (status === "failed" && endsClaim);
     const c = current;
     if (!c) return;
+    // #820: a Red pass is recorded only with red evidence that proves it. The attempt is still open here, so the item is
+    // blocked with the reason and the attempt reported failed.
+    const refusal = status === "passed" && c.stageId === "red" ? redPassRefusal(c.redEvidence) : null;
+    if (refusal) throw new Blocked(refusal);
     current = null;
     const m = meter.close()!;
     // PBI 209: an upload of the transcript so far that's still going lands before the complete one, never after it.
@@ -2034,12 +2055,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(c.gateRun ? { gateRun: c.gateRun } : {}),
       ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
+      ...(status === "failed" && c.evidenceBack ? { evidenceBack: c.evidenceBack } : {}),
+      ...(c.evidenceJudged ? { evidenceJudged: true as const } : {}),
+      ...(status !== "failed" && c.evidenceLine !== undefined ? { evidenceLine: c.evidenceLine } : {}),
       ...(c.prWrittenFrom ? { prWrittenFrom: c.prWrittenFrom } : {}),
       ...(status === "stopped" && c.supersededBy ? { supersededBy: c.supersededBy } : {}),
       ...(status === "stopped" && c.ciPending ? { ciPending: c.ciPending, reason: CI_PENDING_REASON } : {}),
       ...(status === "stopped" && c.rateLimitedUntil ? { rateLimitedUntil: c.rateLimitedUntil, workPushed: c.rateLimitedPushed !== false } : {}),
       ...(status === "stopped" && c.questionFollows ? { questionFollows: true as const } : {}),
       ...(status === "passed" && c.gate ? { gate: c.gate } : {}),
+      ...(c.redEvidence ? { redEvidence: c.redEvidence } : {}),
       ...(c.addressEnd ? { finished: c.addressEnd.finished, deniedTools: c.addressEnd.deniedTools } : {}),
       // #756: a failed attempt always says why, falling back to "unknown: no message captured". PBI 545: an address
       // agent that didn't finish gives its last message, unless the call's own failure detail says more.
@@ -2339,10 +2364,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const owedNote = (findings: string[]) => `## What the earlier attempt still had to fix\n\nThe earlier attempt was given these findings and was stopped before it finished. Check each one against the branch, and fix any that still stands:\n${findings.map((f) => `- ${f}`).join("\n")}`;
   const brief = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
   // #1102: the question and the owner's answer, for the brief of the agent the attempt in flight runs, which the attempt
-  // then records. Empty when there's none to brief.
-  const answeredNow = (): string => {
+  // then records. Empty when there's none to brief. #1181: with `keep`, the attempt only notes it in its message and
+  // records no `answeredAt`, so neither this claim nor the cell API counts its pass as using the answer.
+  const answeredNow = ({ keep = false } = {}): string => {
     if (!answered || !current) return "";
-    current.answeredAt = answered.at;
+    if (keep) current.notes = [...(current.notes ?? []), answeredNote(answered.at)];
+    else current.answeredAt = answered.at;
     return answeredBrief(answered);
   };
   // PBI 140: a stage whose last attempt a stop cut short resumes from the work in progress that attempt pushed.
@@ -2446,6 +2473,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // Green on a failed line about the branch. They're stored on the failed Open PR attempt too, so a claim that starts
   // between that pass back to Green and Open PR reads them back from its context.
   let heldBodyFindings: string[] = ctx.heldBodyFindings ?? [];
+  // #1322: why Open PR sent the run back to Green for its live evidence, once in a run, and whether Green has yet to pass
+  // since. Each Green attempt until then is briefed with it, and each Open PR attempt after with what Green did.
+  let evidenceBack: CarriedEvidenceBack | null = ctx.evidenceBack ?? null;
+  // #1322: the line Green named then as one the branch prints. It's looked for on the branch before a brief names it.
+  let evidenceLine: string | null = ctx.evidenceLine ?? null;
+  // #1322: what the judge last said about each line it judged: what could meet it, and why.
+  const judgeSaid = new Map<number, { needs: ReturnType<typeof needsOf>; answer: string }>();
   // #1075: PR review's Definition of Done check failed only lines about the PR body, as when the addresser's fix renamed
   // the log line the body's "Live evidence" section names. Green can't fix a PR body, so the run goes back to Open PR,
   // whose agent writes the body again on its own retry, and Green and Self-review don't run.
@@ -2497,8 +2531,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
             "You were asked about this line before and answered as follows, one JSON line per answer. Judge it again, afresh, and give one answer only.",
             fenced(earlier.map((a) => JSON.stringify({ index: judged[0]!.index, status: a.status, reason: a.reason })).join("\n") || "(no answer)", "json"),
           ].join("\n\n") : "",
+          // #1322: at Open PR, the judge says whether a new body on this commit could meet the "Live evidence" line.
+          stageId === "open-pr" ? judged.filter((c) => isLiveEvidence(prBodySection(c.text) ?? "")).map((c) => needsNote(c.index)).join("\n") : "",
           'Answer one JSON line per criterion, {"index":<n>,"status":"passed"|"failed"|"person","reason":"<why>"}. Use "person" for a line only a person can check, or one that can only hold after merge, such as a deploy. Write nothing else, and change no file.',
         ));
+        const said = jsonLines(r.text);
+        for (const c of judged) {
+          const mine = said.filter((x) => x.index === c.index);
+          judgeSaid.set(c.index, { needs: needsOf(mine), answer: mine.flatMap((x) => (typeof x.reason === "string" ? [x.reason] : [])).join("\n") });
+        }
         return parseAnswers(r.text, { ...dod, criteria: judged });
       },
       // PBI 564: a standing break's bug item runs nothing on the base. The base fails because main is red, and making
@@ -2547,6 +2588,28 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       branch: dodFindings(dodVerdicts.filter((v) => !body.has(v.index))),
       body: dodFindings(dodVerdicts.filter((v) => body.has(v.index))),
     };
+  };
+  // #1322: why no body written on this commit can meet the failed "Live evidence" line of the last check: no code file
+  // prints the log line `body` names, or the judge says only a change to the branch can meet it. Null otherwise.
+  const onlyBranchCanMeet = async (body: string): Promise<EvidenceBack | null> => {
+    const lines = new Set(policies.dod.criteria.filter((c) => aboutBody(c) && isLiveEvidence(prBodySection(c.text)!)).map((c) => c.index));
+    const section = liveEvidenceSection(body);
+    const failed = dodVerdicts.find((v) => v.status === "failed" && lines.has(v.index));
+    if (!failed || section === null) return null;
+    const back = { criterion: failed.criterion, sha: dodSha!, section };
+    const { evidence, problem, unprinted } = await checkLiveEvidenceFindable({ dir, body });
+    if (unprinted && evidence?.kind === "log") return { ...back, lookedFor: evidence.line };
+    const said = judgeSaid.get(failed.index);
+    return problem === null && said?.needs === "branch" ? { ...back, answer: said.answer } : null;
+  };
+  // #1322: for Open PR's brief, what Green did since the send-back, whichever claim it ran in. Empty before one.
+  const sinceEvidenceBack = async (): Promise<string> => {
+    if (!evidenceBack || evidenceBack.pending) return "";
+    // The first parent alone, with no merges, leaves out what a merge of the base brought in.
+    const commits = (await run("git", ["log", "--first-parent", "--no-merges", "--reverse", "--format=%h %s", `${evidenceBack.sha}..HEAD`], { cwd: dir })
+      .then((r) => r.stdout.split("\n").filter(Boolean), () => null));
+    return sinceEvidenceBackNote(evidenceBack, commits, evidenceLine === null ? null
+      : { line: evidenceLine, printed: (await printing(dir, evidenceLine)).length > 0 });
   };
   // #1074: before address or PR review pushes the PR addresser's commit, the Definition of Done lines that name no CI
   // check run at it. A failed line holds the push and goes back to the addresser, through `again`, as a finding in the
@@ -3033,8 +3096,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
   const red = async () => {
     const findings = await attempts("red", retriesOf("red") + 1, async (_attempt, last) => {
-      const said = await say("red", brief(await promptOf("red"), item(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
+      const said = await say("red", brief(await promptOf("red"), item(), answeredNow(), lockedNote(), await commitNote(), resumed("red"), retryNote(last)));
       const undone = await keepLock("red", `red(${tag}): step definitions`, said.text);
+      // #820: an agent that ends saying it couldn't read the run's results, or asking how to go on, never passes Red,
+      // whatever the report holds: the item goes to Needs input with its words. Its work is pushed for the next claim.
+      // That holds for one that also edited a locked file, so its ending is read first, and the question says the edit was undone.
+      const titles = [...(await features(dir)).values()].filter((text) => featureTags(text).includes(tag)).flatMap(scenarioTitles);
+      const asked = redEndQuestion(said.ok ? said.text : said.lastMessage ?? "", titles);
+      if (asked) {
+        await push();
+        throw new Blocked([asked, ...undone].join("\n\n"));
+      }
       if (undone.length) return undone;
       const parse = await bdd("parse");
       if (parse.code !== 0) return [failedRun("bdd.parse", config.bdd.parse, parse)];
@@ -3045,8 +3117,16 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const expected = [...dry.results.values()].filter((r) => r.tags.includes(tag)).map((r) => r.name);
       // PBI 961: only the item's own scenarios run, so another item's scenario that fails or hangs on main can't sway Red.
       const command = itemRun(config.bdd.run, tag);
-      const run = { ...(await exec(command)), report: await readReport() };
+      // #820: the report is removed first, so neither one left from before the attempt nor the dry run's stands in for
+      // a report this run never wrote. A run that writes none has run no expected scenario.
+      const reportPath = join(dir, config.bdd.report);
+      await rm(reportPath, { force: true });
+      const ran = await exec(command);
+      const wrote = existsSync(reportPath);
+      const run = { ...ran, report: wrote ? await readFile(reportPath, "utf8") : "" };
+      const classified = classify(run.report);
       if (current) {
+        current.redEvidence = redEvidence(config.bdd.report, wrote ? classified : null, tag, expected, unfinishedRun(run.report)?.finished);
         current.report = run.report;
         current.notes = [...(current.notes ?? []), `Red ran \`${command}\`: the repo's bdd.run with the item's tag filter added, so only the item's own scenarios ran, and CI runs the rest of the suite.`];
       }
@@ -3054,7 +3134,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // A run that didn't finish proves nothing red: its unfinished scenarios neither failed nor crashed (PBI 399).
       const cut = bddRunUnfinished(run, command, limitMinutes);
       if (cut) return [cut];
-      return redGate(classify(run.report), tag, expected, listed).findings;
+      const gate = redGate(classified, tag, expected, listed).findings;
+      return wrote ? gate : [`bdd.run wrote no Cucumber Messages report to ${config.bdd.report} during the attempt (exit ${ran.code}), so no scenario it expects ran`, ...gate];
     });
     if (findings.length) throw new Blocked(`Red failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await push();
@@ -3240,10 +3321,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     let wait = takeWait("green");
     // #850: a claim that starts at Green after an earlier Green attempt first looks for a gate pass at the branch's
     // head, whether or not it resumes that attempt. One that owes Green work the gate can't judge, such as a CI failure
-    // to fix, findings an earlier attempt or stage left or a stopped one was briefed with, or the owner's answer, runs the agent. So does one whose head CI
-    // failed on, whatever the cell's own gate said there, and one with no Green attempt yet, whose head is Red's.
+    // to fix, findings an earlier attempt or stage left or a stopped one was briefed with, the owner's answer, or Open
+    // PR's send-back for its live evidence (#1322), runs the agent. So does one whose head CI failed on, whatever the cell's own gate said there, and one with no Green attempt yet, whose head is Red's.
     let looksForPass = ctx.nextStage === "green" && greenTries === from.spent && (ctx.stageAttempts.green ?? 0) > 0
-      && !wait && !fix && !answered && !carried.length && !failedHeads.has(await git.head());
+      && !wait && !fix && !answered && !evidenceBack?.pending && !carried.length && !failedHeads.has(await git.head());
     const findings = await attempts("green", max, async (attempt, last) => {
       // The tries spent before this one, and the findings that brief it, which a stop on running CI hands the next claim.
       const before = greenTries;
@@ -3257,8 +3338,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (earlier?.passed) return [];
       if (!waited) {
         const tree = await treeSnapshot();
+        // #1322: every attempt until one passes is told of the send-back, since a retry's findings are its last attempt's.
+        const sentBack = evidenceBack?.pending ? evidenceBackNote(evidenceBack) : "";
         const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"),
-          earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed)));
+          earlier ? earlierDodNote(earlier) : owedByStopped && !last.length ? owedNote(briefed) : retryNote(briefed), sentBack));
+        const named = sentBack ? evidenceLineIn(said.text) : null;
+        if (named !== null) {
+          evidenceLine = named;
+          if (current) current.evidenceLine = named;
+        }
         const left = await uncommitted(tree);
         if (left.length) return left;
         const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
@@ -3288,6 +3376,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     if (findings.length) throw new Exhausted(`Green failed after ${max} attempts:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await push();
     await end("passed");
+    if (evidenceBack) evidenceBack = { ...evidenceBack, pending: false };
   };
 
   // The repo's pr-review.md, then the factory's BDD checks under a heading that says they outrank it. Self-review
@@ -3704,6 +3793,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // That pass may have come from stale Definition of Done verdicts or a moved head, which leave no head CI failed on,
     // so the claim goes back to green on the carry itself, and green spends its tries and findings.
     if (carry?.stageId === "green") return carry.findings;
+    // #1322: an earlier claim's Open PR sent the item back to Green for its live evidence, and Green hasn't passed since.
+    if (evidenceBack?.pending) return [evidenceFinding(evidenceBack)];
     // Open-pr's own carry, from an earlier claim that ended at its attempt boundary (PBI 393), seeds its tries and findings.
     const from = carriedOver("open-pr");
     // PBI 754: a claim that began at Red, Green or Self-review with no PR open left the base unmerged. The PR is about to
@@ -3745,13 +3836,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       bodyNow = body;
       if (current) current.bodyFindings = body.length ? body : undefined;
     };
+    // #1322: the check judged this attempt's body, so its findings are newer than what Green did after the send-back, and
+    // the next brief lets them stand. The attempt's report carries that to a later claim.
+    const holdJudged = (body: string[]) => {
+      holdBody(body);
+      if (!evidenceBack || evidenceBack.pending) return;
+      evidenceBack = { ...evidenceBack, judged: true };
+      if (current) current.evidenceJudged = true;
+    };
     for (let tried = from.spent + 1, last: string[] = firstBriefed; ; tried++) {
       holdBody(bodyNow);
       // #701: every attempt, a first one, a retry in this claim or one carried from an earlier claim, and one that takes
       // the item back after a lease expired, reads CI before its session. CI still pending ends the claim with no session.
       if (await holdIfCiPending(waited, tried - 1, last)) waited = null;
       toldPending = null;
-      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
+      const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), await sinceEvidenceBack(), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
       // #701: a session the CI status tool told CI is pending ends the claim through CI pending, whatever it replied,
       // so the attempt isn't failed and charges nothing.
@@ -3791,7 +3890,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
               await checkDod("open-pr", attempt);
               const { branch, body } = splitFindings();
               heldBodyFindings = body;
-              holdBody(body);
+              holdJudged(body);
               // The failed line goes first in the attempt's message, before the CI failure's findings.
               if (current) current.notes = [...(current.notes ?? []), ...branch];
               return failOn([...branch, ...backToGreen(await ciFailed(pushed))]);
@@ -3801,7 +3900,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           await freshDod("open-pr", attempt);
         }
         const { branch, body } = splitFindings();
-        holdBody(body);
+        holdJudged(body);
         if (branch.length) {
           heldBodyFindings = body;
           return failOn(branch);
@@ -3809,6 +3908,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         const moved = await dodHeadHeld();
         if (moved.length) return failOn(moved);
         if (!body.length) break;
+        // #1322: with every line about the branch passing, a "Live evidence" line no body on this commit can meet sends
+        // the item back to Green, once in a run, whether or not Open PR has a retry left. The body's findings wait for
+        // Open PR's next brief. Green gets a try for it even when it has spent its own.
+        const back = evidenceBack ? null : await onlyBranchCanMeet(text);
+        if (back) {
+          evidenceBack = { ...back, pending: true, judged: false };
+          greenTries = Math.min(greenTries, retriesOf("green"));
+          heldBodyFindings = body;
+          if (current) {
+            current.evidenceBack = back;
+            current.message = [...body, "Only a change to the branch can meet the \"Live evidence\" line, so the item goes back to Green for it, once in a run."].join("\n");
+          }
+          await failOn(body);
+          return [evidenceFinding(back)];
+        }
         branchHeld = head;
         failed = body;
         if (current) current.failure = { findings: failed, ...current.failure };
@@ -4645,8 +4759,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     });
     if (conflict.length) {
       await begin("merge");
+      // #1181: a merge before Red leaves the answer for Red, which keeps getting it until an attempt of its own passes.
       await say("merge", brief("# Resolve a merge conflict",
-        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow(), lockedNote(), await commitNote()));
+        `Merging \`origin/${ctx.base}\` into this branch left conflicts in: ${conflict.join(", ")}. Resolve them, keeping both sides' intent, and commit the merge.`, answeredNow({ keep: stage === "red" }), lockedNote(), await commitNote()));
       // Checked before commitAll, which would otherwise commit the conflict markers as the resolution.
       const marked = /^(<{7}|>{7})( |$)/m;
       const left: string[] = [];

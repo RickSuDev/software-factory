@@ -10,6 +10,7 @@ import { githubFailed } from "../adapters/github/errors.ts";
 import { botKey, loginKey, RerunRefused, withoutFactoryThreads, withoutNul, type BacklogAdapter, type RepoHost, type ReviewComment } from "../adapters/types.ts";
 import type { CiFailure } from "../cell/api-client.ts";
 import type { GateRun, ResumeStop } from "../cell/engine.ts";
+import type { CarriedEvidenceBack, EvidenceBack } from "../cell/live-evidence-back.ts";
 import { SOP_MOVED } from "../cell/sop-move.ts";
 import { NONE_AFTER_MS, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { answeredOnHead, unfinishedOnHead } from "../store/ci-wait.ts";
@@ -110,6 +111,18 @@ export function deniedToolsOf(v: unknown): { tool: string; input: Record<string,
     : Array.isArray(x) ? x.slice(0, 50).map(capped)
     : isObject(x) ? Object.fromEntries(Object.entries(x).map(([k, y]) => [text(k, 1000), capped(y)])) : x;
   return v.slice(0, 50).map((d) => ({ tool: text(d.tool as string, 200), input: capped(d.input) as Record<string, unknown> }));
+}
+/** #820: a Red attempt's `redEvidence`, the report its real run wrote and each expected scenario's verdict, at most 500
+ * scenarios with names cut to 1,000 characters, each NUL or unpaired surrogate replaced by U+FFFD. Anything else is turned down. */
+export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: string; verdict: string }[] } {
+  const verdicts = ["red", "green", "crash", "not run"];
+  const e = v as { report?: unknown; scenarios?: unknown } | null;
+  if (!e || typeof e !== "object" || typeof e.report !== "string" || !Array.isArray(e.scenarios)
+    || !e.scenarios.every((x) => typeof x?.name === "string" && verdicts.includes(x?.verdict))) {
+    throw new BadRequest(`redEvidence must be { report, scenarios: [{ name, verdict }] }, each verdict one of ${verdicts.join(", ")}`);
+  }
+  const text = (x: string) => Array.from(x.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 1000).join("");
+  return { report: text(e.report), scenarios: (e.scenarios as { name: string; verdict: string }[]).slice(0, 500).map((x) => ({ name: text(x.name), verdict: x.verdict })) };
 }
 /** Reads a failed `/stage` report's `retryCarry` (PBI 393), or that of one stopped on running CI (PBI 550): the tries its
  * stage spent, and the attempt's findings, at most 50 of 4,000 characters each, for the next claim's brief. A first try
@@ -368,6 +381,22 @@ function carriedPrOf(v: unknown, field = "ciPending.pr"): CarriedPr {
   }
   return { summary: Array.from(p.summary).slice(0, 60_000).join(""), tier: p.tier, reasons: p.reasons.slice(0, 20).map((x) => cut(x)!),
     ...carriedResultsOf(v, field), ...(p.byPerson === true ? { byPerson: true } : {}) };
+}
+
+/** #1322: text Postgres takes, at most 60,000 characters of it. */
+const storable = (s: string) => Array.from(s.toWellFormed().replaceAll("\0", "\uFFFD")).slice(0, 60_000).join("");
+
+/** #1322: reads a failed Open PR report's `evidenceBack`, why the item goes back to Green for its live evidence. */
+function evidenceBackOf(v: unknown): EvidenceBack {
+  const b = v as Record<string, unknown> | null;
+  const optional = (x: unknown) => x === undefined || typeof x === "string";
+  if (!b || typeof b.criterion !== "string" || typeof b.section !== "string" || typeof b.sha !== "string" || !/^[0-9a-f]{40}$/.test(b.sha)
+    || !optional(b.lookedFor) || !optional(b.answer)) {
+    throw new BadRequest("evidenceBack must be { criterion, sha, section, lookedFor?, answer? }");
+  }
+  return { criterion: storable(b.criterion), sha: b.sha, section: storable(b.section),
+    ...(typeof b.lookedFor === "string" ? { lookedFor: storable(b.lookedFor) } : {}),
+    ...(typeof b.answer === "string" ? { answer: storable(b.answer) } : {}) };
 }
 
 /**
@@ -960,6 +989,19 @@ const routes: Record<string, Route> = {
        order by started_at desc, attempt desc limit 1`,
       [run.run_id],
     )).rows[0]?.body_findings ?? [];
+    // #1322: why Open PR sent the run back to Green for its live evidence, for the rest of the run, so it's sent back
+    // once, whether a Green attempt has passed since, and whether an Open PR body has been checked after that. With it, the
+    // line Green named then.
+    const sentBack = (await c.query<{ evidence_back: EvidenceBack; pending: boolean; judged: boolean; line: string | null }>(
+      `select b.evidence_back,
+         not exists (select from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.status = 'passed' and g.started_at >= b.started_at) as pending,
+         exists (select from stage_run o where o.run_id = b.run_id and o.stage_id = 'open-pr' and o.evidence_judged and o.started_at >= b.started_at) as judged,
+         (select g.evidence_line from stage_run g where g.run_id = b.run_id and g.stage_id = 'green' and g.evidence_line is not null
+          order by g.started_at desc, g.attempt desc limit 1) as line
+       from stage_run b where b.run_id = $1 and b.evidence_back is not null order by b.started_at desc, b.attempt desc limit 1`,
+      [run.run_id],
+    )).rows[0];
+    const evidenceBack: CarriedEvidenceBack | null = sentBack ? { ...sentBack.evidence_back, pending: sentBack.pending, judged: sentBack.judged } : null;
     // #1202: what the factory last wrote the PR's description from: the newest attempt that wrote it, whatever its end.
     const prWrittenFrom = (await c.query<{ pr_written_from: CarriedPr }>(
       `select pr_written_from from stage_run where run_id = $1 and pr_written_from is not null
@@ -1174,6 +1216,8 @@ const routes: Record<string, Route> = {
       failedCiHeads,
       gateRuns,
       ...(heldBodyFindings.length ? { heldBodyFindings } : {}),
+      ...(evidenceBack ? { evidenceBack } : {}),
+      ...(sentBack?.line ? { evidenceLine: sentBack.line } : {}),
       ...(prWrittenFrom ? { prWrittenFrom } : {}),
       // PBI 319: the effort setting as it is now. The cell asks for its context once, as it starts, and passes this
       // effort on every agent call until it ends, so a later change reaches only cells that start after it.
@@ -1414,6 +1458,12 @@ const routes: Record<string, Route> = {
       : Array.isArray(body.bodyFindings) && body.bodyFindings.every((f: unknown) => typeof f === "string")
         ? JSON.stringify(body.bodyFindings)
         : (() => { throw new BadRequest("bodyFindings must be a list of strings"); })();
+    // #1322: why a failed Open PR attempt sends the item back to Green, and the line a Green attempt that didn't fail named.
+    const evidenceBack = body.evidenceBack === undefined || status !== "failed" || stageId !== "open-pr" ? null : JSON.stringify(evidenceBackOf(body.evidenceBack));
+    if (body.evidenceJudged !== undefined && typeof body.evidenceJudged !== "boolean") throw new BadRequest("evidenceJudged must be true or false");
+    const evidenceJudged = body.evidenceJudged === true && stageId === "open-pr" && status !== "started" ? true : null;
+    if (body.evidenceLine !== undefined && typeof body.evidenceLine !== "string") throw new BadRequest("evidenceLine must be text");
+    const evidenceLine = typeof body.evidenceLine === "string" && stageId === "green" && (status === "passed" || status === "stopped") ? storable(body.evidenceLine) : null;
     // #1202: what an attempt that wrote the PR's description wrote it from, read before anything is written.
     const prWrittenFrom = body.prWrittenFrom === undefined || status === "started" ? null : JSON.stringify(carriedPrOf(body.prWrittenFrom, "prWrittenFrom"));
     // PBI 319: every attempt names the model and the effort its calls ran at, so a report without either is turned down.
@@ -1424,6 +1474,7 @@ const routes: Record<string, Route> = {
     if (body.finished !== undefined && typeof body.finished !== "boolean") throw new BadRequest("finished must be true or false");
     const finished = body.finished === undefined ? null : body.finished;
     const deniedTools = body.deniedTools === undefined ? null : JSON.stringify(deniedToolsOf(body.deniedTools));
+    const redEvidence = body.redEvidence === undefined ? null : JSON.stringify(redEvidenceOf(body.redEvidence));
     // #1292: read before anything is written, so a malformed list changes nothing.
     const briefed = briefedFindingsOf(status, body.briefedFindings);
     const values = [run.run_id, stageId, attempt, status, model, num(body.tokensIn), num(body.tokensOut), num(body.costUsd),
@@ -1435,21 +1486,24 @@ const routes: Record<string, Route> = {
       status === "started" ? now : null,
       // #1102: when the owner answered, on an attempt whose agent's brief carried the answer.
       answeredAtOf(body.answeredAt),
-      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom];
+      bodyFindings, finished, deniedTools, briefed === null ? null : JSON.stringify(briefed), prWrittenFrom,
+      evidenceBack, evidenceLine, evidenceJudged, redEvidence];
     const updated = await c.query(
       `update stage_run set status = $4, progress_at = coalesce($19, progress_at), model = coalesce($5, model), tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out),
          cost_usd = coalesce($8, cost_usd), transcript_ref = coalesce($9, transcript_ref), report_ref = coalesce($10, report_ref), ended_at = $11,
          message = coalesce($12, message), restates = coalesce($13::jsonb, restates), ci_failure = coalesce($14::jsonb, ci_failure),
          retry_carry = coalesce($15::jsonb, retry_carry), effort = $16, gate_run = coalesce($17::jsonb, gate_run), failure_reason = $18,
          answered_at = coalesce($20, answered_at), body_findings = coalesce($21::jsonb, body_findings), finished = coalesce($22, finished), denied_tools = coalesce($23::jsonb, denied_tools),
-         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from)
+         briefed_findings = coalesce($24::jsonb, briefed_findings), pr_written_from = coalesce($25::jsonb, pr_written_from),
+         evidence_back = coalesce($26::jsonb, evidence_back), evidence_line = coalesce($27, evidence_line),
+         evidence_judged = coalesce($28, evidence_judged), red_evidence = coalesce($29::jsonb, red_evidence)
        where run_id = $1 and stage_id = $2 and attempt = $3`,
       values,
     );
     if (updated.rowCount === 0) {
       await c.query(
-        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb)`,
+        `insert into stage_run (run_id, stage_id, attempt, status, model, tokens_in, tokens_out, cost_usd, transcript_ref, report_ref, ended_at, message, restates, ci_failure, retry_carry, effort, gate_run, failure_reason, progress_at, answered_at, body_findings, finished, denied_tools, briefed_findings, pr_written_from, evidence_back, evidence_line, evidence_judged, red_evidence)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, coalesce($13::jsonb, '[]'), $14::jsonb, $15::jsonb, $16, $17::jsonb, $18, $19, $20, $21::jsonb, $22, $23::jsonb, $24::jsonb, $25::jsonb, $26::jsonb, $27, $28, $29::jsonb)`,
         values,
       );
     }

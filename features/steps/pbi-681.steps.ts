@@ -21,8 +21,9 @@
 //
 // @ac-3 reads the suite's step files as text, with their comments taken out. A file is a place that starts a nested run
 // when its code starts cucumber-js through its bin, `npx cucumber-js`, `npm run bdd` or `npm run bdd:repeat`
-// (NAMED_WAYS), or some other way: cucumber-js's own API, the scripts behind npm run bdd, or src/bdd/run.ts's main
-// (OTHER_WAYS). Step texts that quote `npm run bdd` start nothing, so a string counts only as a command or its arguments.
+// (NAMED_WAYS), or some other way: cucumber-js's own API, the scripts behind npm run bdd, or the main of
+// src/bdd/run.ts or src/bdd/repeat.ts (OTHER_WAYS). Step texts that quote `npm run bdd` start nothing, so a string
+// counts only as a command or its arguments.
 // A file is a place too when it calls a function another step file exports that starts one, however many calls down,
 // such as PBI 390's runInScratch or PBI 376's repeat: placesIn follows each file's top-level functions and its imports
 // from other step files until no more are found.
@@ -467,6 +468,8 @@ const OTHER_WAYS: { way: string; re: RegExp }[] = [
   // `npm run coverage` starts scripts/bdd.ts under coverage (src/coverage/run.ts).
   { way: "npm run coverage", re: /["'`]run["'`]\s*,\s*(?:["'`]-[\w-]+["'`]\s*,\s*)*["'`]coverage["'`]/ },
   { way: "src/bdd/run.ts's main", re: /import\s*\{[^}]*\bmain\b[^}]*\}\s*from\s*["'][^"']*src\/bdd\/run\.ts["']/ },
+  // The functions of src/bdd/repeat.ts that start cucumber-js. Its exactName, NOTE and notes start nothing.
+  { way: "src/bdd/repeat.ts's main", re: /import\s*\{[^}]*\b(?:main|runScenario|countScenarios)\b[^}]*\}\s*from\s*["'][^"']*src\/bdd\/repeat\.ts["']/ },
 ];
 
 /** `src` with its // and block comments taken out, and its strings and template literals kept. */

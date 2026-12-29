@@ -2074,7 +2074,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `WITHOUT_HELPER` in the same file lists by name, each with its reason, the step files that start cucumber-js some other way,
   such as #390's, #468's, #486's and #649's, which check `npm run bdd` itself, and #376's, which checks `bdd:repeat`.
   #681's @ac-3 scenarios read every step file, comments taken out, for cucumber-js's bin, `npx cucumber-js`, `npm run bdd`, `npm run bdd:repeat`,
-  cucumber-js's API, `scripts/bdd.ts` and `src/bdd/run.ts`'s `main`, and fail on a file that names one and isn't on that list.
+  cucumber-js's API, `scripts/bdd.ts` and the `main` of `src/bdd/run.ts` or `src/bdd/repeat.ts`, and fail on a file that names one and isn't on that list.
   `findRepeats` in `src/bdd/repeats.ts` reads the When steps of the scenarios CI runs, outlines filled in, for a number of runs and a quoted name of one of the suite's scenarios,
   and #681's @ac-4 scenario fails on any that repeats one more than 3 times.
   So #798's and #829's CI scenarios run their scenario 3 times in a row, not 20.

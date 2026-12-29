@@ -3,8 +3,8 @@
 // Every scenario runs PBI 89's control plane on PBI 4's test database, with a fake board and a fake repo host, and
 // builds on the harnesses of the features it reuses steps from:
 // - Items are PBI 265's, on PBI 89's board, so its "Start now", hold and release go through the BFF as the signed-in
-//   operator, and PBI 105's `item "C" is Queued` sets one up here through `itemIs`. Items waiting on a person are PBI
-//   17's, as are the Thens that read an item's state.
+//   operator, and PBI 105's `item "C" is Queued` sets one up here through `itemIs`. Items with open factory PRs are PBI
+//   711's, waiting on a reviewer, and the Thens that read an item's state are PBI 17's.
 // - The scheduler is PBI 17's tick, on the scenario's clock, with its recording launcher and PBI 177's "ticks again".
 //   Its board and repo host are PBI 89's.
 // - A Start now item waiting on CI is PBI 515's: its cell ends its claim through the real cell API with `ciPending`,
@@ -232,12 +232,6 @@ async function openFactoryPrs(world: object, n: number): Promise<void> {
 }
 
 Given("{int} items have open factory PRs, waiting on a reviewer", long, async function (n: number) {
-  await openFactoryPrs(this, n);
-});
-
-// Since PBI 711, review_capacity caps the factory's open PRs, not every item waiting on a person, so each item waits
-// as a PR in review, the one kind of waiting that review_capacity counts.
-Given("{int} items wait on a person: unanswered sign-offs, unanswered questions or PRs in review", long, async function (n: number) {
   await openFactoryPrs(this, n);
 });
 

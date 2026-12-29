@@ -4479,6 +4479,18 @@ Feature: Export invoices to CSV
 
     one line each, <code>FEATURE CHANGE: &lt;path&gt;: &lt;reason&gt;</code>.
 
+    A line in any result of the stage's session asks (#843),
+
+    not only one in its last result:
+
+    a session ends more than once when the cell hands it a background test run's result,
+
+    or when a background task's notification starts another turn in the same call.
+
+    A path named in more than one result is asked for once, with the later result's reason,
+
+    and the session's last result is still the stage's message.
+
     The factory still restores the locked files to the lock commit,
 
     pushes the rest of the stage's work,
@@ -4502,6 +4514,30 @@ Feature: Export invoices to CSV
     A commit still failing after the 2 hand-backs fails the attempt with the line as its reason, and no request reaches the owner.
 
     At address the request stays held for the stage's next attempt in the same claim, which goes on from the same commits.
+
+    A request made in any result of an address session that ends by saying it failed is held for that next attempt too (#843):
+
+    the attempt fails, nothing is pushed, and the locked file stays as the session left it.
+
+    The same holds for an address session stopped at its stage's time limit.
+
+    At any other stage that may ask, a request made before the time limit goes to the owner at once, unless a merge's request is held:
+
+    the attempt fails as timed out, the factory restores the locked files and pushes the stage's work so far, and the item moves to FeatureChangeRequest.
+
+    The exception is Green while the request of a base merge made at address or PR review is held,
+
+    because the merge failed a Definition of Done line that names no CI check and went back to Green (PBI 840).
+
+    A request of Green's own then joins the held one, whether Green's session ended or was stopped at its time limit (#843),
+
+    and for a file both name, the merge's version and reason win.
+
+    After a time limit the attempt still fails as timed out and the locked files are restored, but nothing is pushed and nothing goes to the owner yet.
+
+    A later Green attempt sends the joined request once its commit passes those lines.
+
+    If Green runs out of attempts first, no request reaches the owner.
 
     At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
 
@@ -7813,6 +7849,9 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     so a wrapped run sent to the background with <code>&amp;</code> or <code>nohup</code>, outside or inside the quotes, is refused too, and a wrapped <code>tail -f</code> stays with the agent (PBI 509).
 
+    The quoted command counts too when the shell's <code>-c</code> is followed by a <code>--</code> or the command is quoted as <code>$'...'</code>, as in <code>bash -c -- "npm test"</code> or <code>bash -c $'npm test'</code> (#841).
+    An octal, hex or unicode escape in such a string isn't read, so a test run spelled with one isn't recognised (#841).
+
     Once the run has ended, the stage goes on within 5 minutes, whatever the run's last line of output was,
 
     so an agent waiting on the run's log for a line that never comes can't hold the item's WIP slot.
@@ -8111,6 +8150,8 @@ policy: .factory/               # dor, scenarios, pr-review, risk and dod; defau
   An address attempt whose addresser ends by saying it failed now fails,
 
   and nothing it left is pushed or posted.
+
+  A request to change a locked feature file, made in any of its session's results, is held for the stage's next attempt in the same claim (#843).
 
   <span class="tag call">My call</span></p>
 

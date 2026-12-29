@@ -11,7 +11,9 @@
 //
 // The contract these steps read:
 // - A fetch is one run of the origin's upload-pack from the engine's checkout, counted through the checkout's
-//   `remote.origin.uploadpack`, which wraps git-upload-pack with a line in a log. Pushes don't run it.
+//   `remote.origin.uploadpack`, which wraps git-upload-pack with a line in a log. Pushes don't run it. An `ls-remote`
+//   runs it too but brings no commit in, and the shared push step reads the run's branch with one before each push
+//   (#713), so the cell's `ls-remote` skips the wrapper.
 // - "The branch" is the item's branch as the cell pushed it to origin, the branch the next claim clones. A run that
 //   blocks pushes nothing (PBI 215 pushes only a base failure), so its branch is the one the claim started from.
 // - A blocked item is the cell's `blocked` transition, whose question body is the reason.
@@ -23,9 +25,11 @@
 // stage the poller left the run at.
 import { Before, Given, Then, When } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import type { GitExec } from "../../src/cell/git.ts";
 import { next, type ItemEvent, type ItemState } from "../../src/core/states.ts";
 import { long, need, testDb } from "./pbi-8.steps.ts";
 import { ctx as pollCtx, setup } from "./pbi-12.steps.ts";
@@ -34,6 +38,7 @@ import { pbi727 } from "./pbi-727.steps.ts";
 import { pbi754 } from "./pbi-754.steps.ts";
 import { pbi809 } from "./pbi-809.steps.ts";
 import { pbi928 } from "./pbi-928.steps.ts";
+import { pbi840 } from "./pbi-840.steps.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const PR = 57;
@@ -88,9 +93,13 @@ function commit(dir: string, files: Record<string, string>, msg: string): string
   return git(dir, "rev-parse", "HEAD");
 }
 
-/** Counts every fetch from `dir`'s origin in `log`. */
-function countFetches(dir: string, log: string): void {
-  git(dir, "config", "remote.origin.uploadpack", `sh -c 'echo fetch >> "${log}"; exec git-upload-pack "$@"' upload-pack`);
+/** Counts every fetch from the origin of the cell's checkout in `log`, and none of the cell's `ls-remote` calls. */
+function countFetches(cell: CellCtx, log: string): void {
+  const run = promisify(execFile);
+  const exec: GitExec = ([op = "", ...rest], opts) =>
+    run("git", op === "ls-remote" ? [op, "--upload-pack=git-upload-pack", ...rest] : [op, ...rest], { ...opts, maxBuffer: 64 * 1024 * 1024 });
+  cell.gitDeps = { ...cell.gitDeps, exec };
+  git(cell.dir, "config", "remote.origin.uploadpack", `sh -c 'echo fetch >> "${log}"; exec git-upload-pack "$@"' upload-pack`);
 }
 
 /** A claim at `stage` of an item whose branch conflicts with b4se001 on main in src/app.ts. */
@@ -109,7 +118,7 @@ function claimed(world: object, stage: string): Ctx {
   git(pusher, "push", "-q", "origin", "main");
   assertConflicts(cell.root, cell.origin, b1);
   const fetchLog = join(cell.root, "fetches.log");
-  countFetches(cell.dir, fetchLog);
+  countFetches(cell, fetchLog);
   // PBI 754: a claim merges the base, the pass this feature is about, when the item has a PR open, as the PR conflicting
   // with its base implies. So the item has PR 57 open at every stage.
   cell.prNumber = PR;
@@ -257,6 +266,8 @@ Given("the green, refactor and open-pr stages pass", function () {
 });
 
 When("the cell runs the claim", { timeout: 120_000 }, async function () {
+  // PBI 840's claims run on PBI 152's locked-file harness, with a merge agent of their own.
+  if (pbi840.active(this)) return pbi840.runClaim(this);
   // PBI 727's claim at pr-review runs through the same harness, with no fetch log.
   if (pbi727.active(this)) return pbi727.runClaim(this);
   // PBI 754's claims, one cell per item.
@@ -275,6 +286,7 @@ Then("the item is not blocked", function () {
 });
 
 Then("the {string} attempt ends as passed", function (stage: string) {
+  if (pbi840.active(this)) return pbi840.attemptPassed(this, stage);
   if (pbi928.active(this)) return pbi928.attemptPassed(this, stage);
   if (pbi754.active(this)) return pbi754.attemptPassed(this, stage);
   const c = ctx(this).cell;
@@ -285,6 +297,7 @@ Then("the {string} attempt ends as passed", function (stage: string) {
 });
 
 Then("the run goes on to the green stage", function () {
+  if (pbi840.active(this)) return pbi840.goesOnToGreen(this);
   const c = ctx(this).cell;
   settled(c);
   const starts = c.calls.filter((x) => x.route === "/stage" && x.body.status === "started").map((x) => x.body.stageId as string);
@@ -411,8 +424,8 @@ When("the item is claimed again and its merge agent resolves the conflict in {st
   git(cell.root, "clone", "-q", "-b", BRANCH, cell.origin, dir);
   git(dir, "config", "user.email", "cell@example.com");
   git(dir, "config", "user.name", "cell");
-  countFetches(dir, m.fetchLog);
   Object.assign(cell, { dir, nextStage: stage, prNumber: PR, calls: [], agentCalls: [], prBodies: [], result: null, error: null, startHead: git(dir, "rev-parse", "HEAD") });
+  countFetches(cell, m.fetchLog);
   m.moves = "none";
   m.agent = "resolves";
   writeFileSync(m.fetchLog, "");

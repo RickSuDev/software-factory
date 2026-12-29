@@ -819,12 +819,14 @@ A task that touches one of them follows this section and does not restate it.
    the run's newest `needs_input` question asked since the run's sign-off that a person answered
    (`answered_by` set, so not the poller's own answers), its answer and when it was answered,
    which `answerForBrief` in `src/core/answered-question.ts` picks.
-   The engine puts it in the brief of every agent that can change the branch: Red's (since #820), Green's, Open PR's,
+   The engine puts it in the brief of every agent that can change the branch: Red's (#820, #1181), Green's, Open PR's,
    the base merge's, and the addresser's at address and at PR review,
    in every attempt whose agent runs, until one passes, and then in no later one of the claim.
    Such an attempt sends the answer's time as `answeredAt` on its ended `/stage` report,
    which `/stage` stores in `stage_run.answered_at` (migration 035),
    and its message starts with a line saying its brief carried the owner's answer, with that time.
+   A base merge in a claim that resumes at Red is briefed with the answer and says so in its message,
+   but sends no `answeredAt`, so its pass leaves the answer for Red (#1181).
    `/context` stops handing the answer on once an attempt that carried it has passed,
    so a claim that runs no agent, a cancelled CI run and a failed attempt leave it for the next agent,
    and of two unused answers it hands on only the newer.
@@ -8136,6 +8138,17 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     PR review's `afterFixCi` splits its findings the same way: a failed line about the branch goes back to Green, and lines about the PR body alone set `bodyBack`, store `bodyFindings` on the failed `pr-review` attempt, and send the run back to Open PR without Green or Self-review.
     `/context` reads `heldBodyFindings` from the newest failed or passed `open-pr` or `pr-review` attempt.
     Such a body is rare, so the worker's `main` prints `BODY_REWRITE_LINE` from `src/cell/engine.ts` once as it starts, as #1075's live evidence.
+    #1322: at Open PR, with every line about the branch passing, `onlyBranchCanMeet` tells whether no body on the commit can meet the failed "Live evidence" line.
+    That holds when `checkLiveEvidenceFindable` marks the named log line `unprinted`, or when the judge's last answer about the line holds `"needs":"branch"`, which its prompt asks for (`needsNote` in `src/cell/live-evidence-back.ts`).
+    The first time in a run, the attempt fails with `evidenceBack` on its `/stage` report, `{ criterion, sha, section, lookedFor?, answer? }`, and the item goes back to Green, whether or not Open PR has a retry left.
+    Each Green attempt until one passes has `evidenceBackNote` in its brief, and Green gets a try for it even when it has spent its own.
+    That brief says the factory reads only the worker's own output, so a line another process prints doesn't count.
+    Green's reply names the line the branch prints after `LIVE EVIDENCE LINE:`, which its report carries as `evidenceLine`.
+    Open PR's briefs after that hold `sinceEvidenceBackNote`: the commits since the one that failed, and the named line once a code file on the branch is found to print it.
+    Until an Open PR body has been checked since Green passed, the note also says a finding about the live evidence at the earlier commit may no longer hold, and tells the agent to name Green's line if the worker prints it.
+    After that it keeps the facts alone and lets the newer finding stand; the attempt that was checked sets `evidenceJudged` on its `/stage` report.
+    `stage_run.evidence_back`, `stage_run.evidence_line` and `stage_run.evidence_judged` (migration 040) store the three, and `/context` hands them on for the rest of the run, with `pending` true until a Green attempt passes and `judged` true once a body has been checked after that.
+    The worker prints the line in `src/worker/start-lines/1322.ts` as it starts, as #1322's live evidence.
     #1202: each attempt that writes the PR's description through `writeDescription` sets `prWrittenFrom` on its `/stage` report, `{ summary, tier, reasons, selfReviewRounds, scenarios }` as a CI wait's `pr` carries it, stored in `stage_run.pr_written_from` (migration 038).
     `/context` hands back the newest as `prWrittenFrom`, so address writes the PR addresser's new summary above the factory's own parts without classifying the change again.
     A new summary is rare, so the worker's `main` prints `DESCRIPTION_LINE` from `src/cell/pr-body.ts` once as it starts, from `src/worker/start-lines/1202.ts`, as #1202's live evidence.

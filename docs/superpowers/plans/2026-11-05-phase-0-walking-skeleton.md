@@ -530,7 +530,7 @@ A task that touches one of them follows this section and does not restate it.
      left out when it's empty,
      so Green's and the PR addresser's briefs carry the After texts of its `## Changes the factory's rules` section and self-review checks the branch for them (#638);
    - `resume`,
-     which is `{ stageId, attempt }` when the last attempt at `nextStage` is `stopped`,
+     which is `{ stageId, attempt, stop? }` when the last attempt at `nextStage` is `stopped`,
      and null otherwise (PBI 140).
      The cell then carries on from the work in progress that attempt pushed.
      An attempt the factory closed as `stopped` because its cell's lease ran out,
@@ -609,7 +609,12 @@ A task that touches one of them follows this section and does not restate it.
      with the tries spent before it, unless its gate passed at the pushed tip.
      One that ended by asking the owner reports none.
      A stopped report leaves out a gate run that passed on a commit the branch never got.
-     Next to a `resume`, the brief carries them under "What the earlier attempt still had to fix".
+     Next to a `resume` at green, the brief carries them under "What the earlier attempt still had to fix",
+     which says the stopped attempt was given them.
+     The exception is a claim that also carries the note on a merge's turned-down request (PBI 840),
+     which the stopped attempt was never given.
+     `/context` puts the note in front of any other findings in `retry` and marks it `unread: true`,
+     and the brief then carries them all under "Your last attempt failed".
 6. **CI status.**
    Only the control plane reads checks,
    with the App's own `RepoHost`.
@@ -663,6 +668,8 @@ A task that touches one of them follows this section and does not restate it.
    Green's `retry` beside a `ciWait` holds findings its agent has read already,
    so Green does the same only when `/context` marks them `unread: true`,
    as it does when they hold that note.
+   `/context` sets the same mark when that note comes beside a green `resume`, where there's no CI to read first,
+   and there it only picks the brief's heading, as `retry` above says (#850).
    Open-pr with `retry` findings reads CI on the branch head first, as before every session (#701, below),
    and its agent runs on them once that CI has finished.
    An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
@@ -3767,12 +3774,18 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
     or on a pr-review attempt that went back to another stage before its review with findings no agent had read (PBI 840),
     or, at open-pr, with tries spent (#701, PBI 840),
-    and null on every other.
+    or on a failed green attempt that a usage limit, a failed push or another error ended,
+    with the findings its brief held and the tries spent before it,
+    unless it had none or its gate passed at the pushed tip (#850),
+    or on an attempt the stall check failed with tries left (#1292),
+    and null on every other, apart from the note below.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
     as `{ tried: 0, findings }` with the note in one finding (PBI 365),
     or on its newest `merge` attempt when a merge of the base asked, even when Green sent the held request (PBI 840).
     Approving a later request takes such a merge's note out of the carry of each of the run's attempts,
     and leaves the other findings and the spent tries (PBI 840).
+    It takes the note out of each attempt's `briefed_findings` too,
+    since `/context` hands a stopped green attempt's on as `retry` (#850).
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
@@ -8743,8 +8756,8 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   fixesBreak?: boolean;   // the run's item is a standing break's bug item, so the cell skips the base check (PBI 564)
   redMainChecks?: { name: string; url: string; tests: string[] }[];   // a red main's bug item's failed checks, which every brief's item data holds (#996)
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
-  resume?: { stageId: string; attempt: number } | null;
-  retry?: { stageId: string; tried: number; findings: string[] } | null;
+  resume?: { stageId: string; attempt: number; stop?: ResumeStop } | null;   // stop is #850's: { cause, reason? }, what stopped the attempt
+  retry?: { stageId: string; tried: number; findings: string[]; unread?: true } | null;   // unread: green's findings hold a note no agent has read, beside a ciWait or a resume (PBI 840, #850)
   mergeNote?: string[];   // the note on a merge's turned-down request, beside another stage's findings in retry, or one an Open PR attempt held for PR review (PBI 840)
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit

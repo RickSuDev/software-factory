@@ -1478,7 +1478,10 @@ A task that touches one of them follows this section and does not restate it.
     - **A resumed Green that passes on an earlier gate pass (#850).**
       A claim that starts at green, in a run with an earlier green attempt,
       looks at `HEAD` before its first attempt runs Green's agent, whether or not it has a `resume`.
-      `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
+      It first compares the locked feature files at `HEAD` with the lock commit.
+      When a commit from outside the cell changed one, `restoreOutsideEdit` puts it back in a commit of its own,
+      a note on the attempt says so, and Green runs its agent, since a gate that passed there ran other scenarios.
+      Otherwise, `earlierGateAt` takes the last of `ctx.gateRuns` at `HEAD` with no failed scenario.
       With none, it reads CI at `HEAD` when `dod.md` names a `ci:` check and `HEAD` is the branch's head on GitHub.
       A `HEAD` the claim's base merge made is only in the clone, so it has no CI to read.
       Like `ciGate`, it needs `/checks` to answer `success` for the whole commit,

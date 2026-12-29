@@ -3393,6 +3393,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // that failed. Null when nothing stands in at the head, and Green runs as it did before.
   type EarlierPass = { gate: GateRun; passed: true } | { gate: GateRun; passed: false; findings: string[] };
   const passOnEarlierGate = async (attempt: number): Promise<EarlierPass | null> => {
+    // A commit from outside the cell may have edited a locked feature file, and only keepLock, which runs after the
+    // agent, would put it back. A gate that passed there ran scenarios the owner never signed off, so the file is
+    // restored and Green runs its agent. The restore is a note, since the agent's reply replaces the attempt's message.
+    const said = current?.message;
+    if (await restoreOutsideEdit()) {
+      if (current?.message) note(current.message);
+      if (current) current.message = said;
+      return null;
+    }
     const head = await git.head();
     const gateRuns = ctx.gateRuns ?? [];
     // A head only this clone holds, as after the claim's base merge, has no CI to read, and the cell API would ask

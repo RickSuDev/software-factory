@@ -5944,6 +5944,39 @@ describe("runCell", () => {
     assert.equal((await withCi("pending")).ran, 1);
   });
 
+  for (const by of ["a gate run", "a CI check"] as const) {
+    test(`${by} that passed at a head where an outside commit edited a locked feature file doesn't stand in: the file is restored and Green's agent runs (#850)`, async () => {
+      let h!: ReturnType<typeof harness>;
+      let outside = "";
+      let atAgent = "";
+      const r = await atPassedHead({ gateRuns: [] }, (it) => {
+        h = it;
+        // The commit is on GitHub's branch before the claim clones it, so the clone's head is the branch's.
+        commitWork(h.dir, FEATURE, "@pbi-482\nFeature: Weakened by a person\n");
+        git(h.dir, "push", "-q", "origin", BRANCH);
+        outside = git(h.dir, "rev-parse", "HEAD");
+        if (by === "a gate run") h.deps.ctx.gateRuns = [{ sha: outside, commands: ["npm test"], passed: 2, failed: 0, attempt: 1 }];
+        else {
+          h.deps.policies.dod = policy("dod", "- [ ] Tests pass. `run: true` `ci: ci`\n");
+          h.deps.api.ciChecks = async () => [{ name: "ci", conclusion: "success", url: "https://ci/ci" }];
+        }
+        const agent = h.deps.agent;
+        h.deps.agent = async (a) => {
+          atAgent ||= readFileSync(join(h.dir, FEATURE), "utf8").trim();
+          return agent(a);
+        };
+      });
+      const lock = git(h.origin, "show", `${h.lockSha}:${FEATURE}`);
+      assert.equal(r.ran, 1);
+      assert.equal(atAgent, lock, "Green's agent ran on the outside edit");
+      assert.notEqual(r.passed.gateRun.sha, outside);
+      assert.equal(git(h.origin, "show", `${r.passed.gateRun.sha}:${FEATURE}`), lock, "Green's gate passed on the outside edit");
+      assert.match(r.passed.message, /The factory undid an edit to features\/pbi-482\.feature/);
+      assert.doesNotMatch(r.passed.message, /Green's agent didn't run/);
+      git(h.origin, "merge-base", "--is-ancestor", outside, BRANCH);
+    });
+  }
+
   test("a Green claim whose base merge moved the head runs its agent without asking CI about a commit GitHub doesn't have (#850)", async () => {
     let askedBefore: string[] | null = null;
     const asked: string[] = [];

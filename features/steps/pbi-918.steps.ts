@@ -29,7 +29,8 @@ const BRANCH = "factory/pbi-482-r1";
 const CONFLICTED = "src/app.ts";
 const PR = 7;
 const LONG = { timeout: 180_000 };
-const TOOL = "node_modules/.bin/cucumber-js";
+// A stand-in for whatever the setup command installs. Nothing runs it.
+const TOOL = "node_modules/.bin/stand-in-tool";
 const INSTALLS_TOOLS = `mkdir -p node_modules/.bin && echo installed > ${TOOL}`;
 const FAILS_ON_MARKERS = `if grep -q '^<<<<<<<' ${CONFLICTED}; then echo '${CONFLICTED} holds conflict markers' >&2; exit 1; fi`;
 
@@ -59,7 +60,7 @@ function mine(world: object): Mine {
 
 Before({ tags: "@pbi-918" }, function () {
   (this as { pbi918?: Mine }).pbi918 = {
-    stage: "address", conflicts: false, settings: new Map([["bdd.parse", "npm run bdd -- --dry-run"], ["bdd.report", "reports/bdd.ndjson"]]),
+    stage: "address", conflicts: false, settings: new Map([["bdd.parse", "true"], ["bdd.report", "reports/bdd.ndjson"]]),
     cell: null, refused: null, seq: 0, commands: [], passes: [], staleBranches: null,
   };
 });

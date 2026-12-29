@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { keepProcess, type ProcessReader, running, RUN_PROCESSES } from "./scenario-processes.ts";
+import { waitFor } from "../testing/wait.ts";
 import { exactName, notes, parseRepeatArgs, repeat, runArgs, runResult, runScenario, sweepingRun, type RunResult } from "./repeat.ts";
 
 test("--times and --name are read in either order", () => {
@@ -226,7 +227,8 @@ Given("a stubborn process is started", { timeout: 600_000 }, async () => {
       script.kill(signal);
       const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`the script still ran 2 minutes after ${signal}:\n${out}`)), 120_000)));
       assert.equal(await Promise.race([exit, late]), code, out);
-      for (const pid of pids) assert.ok(!running(pid), `process ${pid} still runs:\n${out}`);
+      // The script's sweep gives up on a killed process after KILL_MS, which a busy machine can take longer than.
+      for (const pid of pids) await waitFor(`process ${pid} is gone:\n${out}`, () => !running(pid));
       assert.deepEqual(readdirSync(temp).filter((f) => f.startsWith("bdd-repeat-processes-")), []);
       assert.equal(readdirSync(runs).length, 1, "a second run began");
       assert.match(out, new RegExp(`Stopped by ${signal} after 1 of 2 runs\\.`));

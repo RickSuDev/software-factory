@@ -4491,9 +4491,23 @@ Feature: Export invoices to CSV
 
     The same holds for an address session stopped at its stage's time limit.
 
-    At any other stage that may ask, a request made before the time limit goes to the owner at once:
+    At any other stage that may ask, a request made before the time limit goes to the owner at once, unless a merge's request is held:
 
     the attempt fails as timed out, the factory restores the locked files and pushes the stage's work so far, and the item moves to FeatureChangeRequest.
+
+    The exception is Green while the request of a base merge made at address or PR review is held,
+
+    because the merge failed a Definition of Done line that names no CI check and went back to Green (PBI 840).
+
+    A request of Green's own then joins the held one, whether Green's session ended or was stopped at its time limit (#843),
+
+    and for a file both name, the merge's version and reason win.
+
+    After a time limit the attempt still fails as timed out and the locked files are restored, but nothing is pushed and nothing goes to the owner yet.
+
+    A later Green attempt sends the joined request once its commit passes those lines.
+
+    If Green runs out of attempts first, no request reaches the owner.
 
     At PR review the factory restores the locked files, the item goes back to Green, and the request is dropped.
 

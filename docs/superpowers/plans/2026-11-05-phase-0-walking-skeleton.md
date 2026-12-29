@@ -8833,6 +8833,13 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   When one asks for a change, `say` calls `keepLock` before the timeout goes on:
   at address with `hold`, as for a failed call, and at red, green, self-review and open-pr without it,
   so the attempt fails as timed out, its work so far is committed and pushed, and the request goes to the owner at once.
+  The exception is Green while a base merge's request is held in `mergeAsk` (PBI 840):
+  `joinMergeAsk` catches the `FeatureChange` from `keepLock` and adds Green's files to the held request, the merge's version winning for a file both name,
+  both when Green's call ends and when it's stopped at its time limit (#843).
+  After a time limit the attempt still fails as timed out, with its work so far committed and the locked files restored,
+  but nothing is pushed and nothing goes to the owner yet.
+  A later Green attempt sends the joined request through `sendMergeAsk`, once its commit passes the Definition of Done lines that name no CI check.
+  If Green runs out of attempts first, no request is sent.
   A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
   so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
   and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).

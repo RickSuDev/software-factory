@@ -2220,7 +2220,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         if (current.addressEnd) current.addressEnd = { ...current.addressEnd, deniedTools: e.deniedTools };
         // #843: a request the session made before its time limit still counts, since the next attempt would find the
         // edited locked file with no line asking for it, and restore it silently. Address holds it for its next attempt,
-        // as when its session fails. Any other stage that restores the locked files asks now, by keepLock's FeatureChange.
+        // as when its session fails. Any other stage that restores the locked files asks now, by keepLock's FeatureChange,
+        // except Green while a merge's request is held, which Green's joins (PBI 840).
         if (["red", "green", "self-review", "open-pr", "address"].includes(stageId) && featureChangeAsks(e.report).size) {
           await keepLock(stageId, `${stageId}(${tag}): work in progress, timed out`, e.report, stageId === "address").catch(joinMergeAsk);
         }

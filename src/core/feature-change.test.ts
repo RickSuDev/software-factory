@@ -59,3 +59,9 @@ test("#843: a session's report reads every result, a path named twice keeping th
   assert.deepEqual([...featureChangeAsks(report)], [["a.feature", "new"], ["b.feature", "b"]]);
   assert.equal(sessionReport({ text: "only" }), "only");
 });
+
+test("the comment of a merge's request says the merge changed the file, not a stage", () => {
+  const body = featureChangeComment([{ path: "features/a.feature", reason: "The merge of main changed it", before: "a\n", after: "b\n", merge: true }]);
+  assert.match(body, /^Feature change request\. The merge of the base into the item's branch changed a locked feature file\./);
+  assert.doesNotMatch(body.split("\n")[0]!, /stage/);
+});

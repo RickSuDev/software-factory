@@ -627,6 +627,24 @@ A task that touches one of them follows this section and does not restate it.
    pr-review reads CI on the addresser's fix before the PR reviewer runs,
    and address posts no reply,
    since the claim that pushed posted them before it ended.
+   When `/context` also hands `retry` findings for address,
+   such as the note on a merge's turned-down request,
+   the stage's agent runs on them first, and CI is read on the head it leaves (PBI 840).
+   Green's `retry` beside a `ciWait` holds findings its agent has read already,
+   so Green does the same only when `/context` marks them `unread: true`,
+   as it does when they hold that note.
+   Open-pr with `retry` findings reads CI on the branch head first, as before every session (#701, below),
+   and its agent runs on them once that CI has finished.
+   An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
+   hands them to the next claim as `retryCarry`, with `tried: 0` when no try is spent,
+   and so does a pr-review claim that ends that way before the review (PBI 840).
+   A pr-review attempt that goes back to Open PR over a stale PR body before its review keeps them for the review after it,
+   or for Green when Open PR goes back there first.
+   Its failed report carries them as `retryCarry`.
+   Each Open PR attempt in between names them on its `started` report as `unreadNote`,
+   apart from its own findings and tries,
+   and while that attempt is the run's last, `/context` hands them on as `mergeNote`, however it ended.
+   Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead (PBI 840).
    Address's `ciPending` also names `seen`,
    each line thread its attempt read and left open, with the thread's trusted comment count then,
    plus the factory's own reply in it when it posted one but the thread wasn't resolved (#808).
@@ -641,7 +659,7 @@ A task that touches one of them follows this section and does not restate it.
    a retry's and a resumed claim's included.
    `pending` there ends the claim with no session,
    through the same `stopped` report with `ciPending` and `reason: "CI pending"`,
-   carrying a retry's spent tries as `retryCarry`.
+   carrying a retry's spent tries, and any findings its session would have been briefed with, as `retryCarry`.
    Every other stage's stop with `ciPending` gives that `reason` too.
    `/checks` answers `failure` as soon as one check fails,
    so on `failure` the cell reads `/ci-checks` too, and a check still pending there counts as `pending`.
@@ -2546,6 +2564,25 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and a passed run's notes follow its "run <i> of <n> passed" line,
   since its output isn't printed.
   `notes()` in `src/bdd/repeat.ts` reads them, and `src/bdd/repeat.test.ts` covers it.
+  PBI 721 sweeps what each run leaves running, as PBI 468 does for `npm run bdd`:
+  `sweepingRun` in `src/bdd/repeat.ts` names a directory of the run's own in `BDD_RUN_PROCESSES`,
+  where `keepProcess` lists each BFF the run's scenario starts,
+  and once cucumber-js has ended, however it ended, `endRunProcesses` kills every process still listed and waits until each is gone,
+  before the next run starts.
+  The sweep starts once cucumber-js has exited and its output has ended or had a second to, `drained` in `src/bdd/drained.ts`,
+  as a process left running may hold that output open.
+  The wait ends after 10 seconds, `KILL_MS` in `src/bdd/scenario-processes.ts`.
+  `runResult` then fails a run that left a process running, even when its scenario passed,
+  as `npm run bdd` exits 1 when that cleanup step fails.
+  The run's output names the processes, and the next run still starts.
+  A process the run never listed is left running.
+  Like `npm run bdd`, the sweep writes to stderr why it skipped a listed process, each line starting "bdd:repeat:",
+  and names one it left running because its start time couldn't be read.
+  Neither fails the run.
+  While the runs go on, `holdSignals` keeps a SIGINT, as from Ctrl+C, or a SIGTERM from ending the script,
+  and passes it on to cucumber-js, as `npm run bdd` does.
+  That run is then swept like any other, no further run starts,
+  and the script exits with 128 plus the signal's number.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:
   `error` for an error on its lock connection or a failed query on it,
@@ -3679,16 +3716,31 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     as a `prUrl` that differs does.
     So a cell can't put a `javascript:` link on the dashboard.
     The views also link only an https URL and show any other check as plain text.
+  - `stage_run.unread_note jsonb`,
+    added by `db/migrations/041_stage_run_unread_note.sql` (PBI 840),
+    the findings that wait for the PR review after an Open PR attempt, a list of strings, null when none wait.
+    `POST /stage` takes it as `unreadNote` on open-pr's `started` report and drops it on any other,
+    keeping at most 50 findings of 4,000 characters each,
+    and gives 400 for one that isn't a list of strings.
+    `/context` hands it on as `mergeNote` while the run's last attempt, a merge aside, is that one.
+    Approving a feature change request takes a merge's turned-down note out of it, since the lock has moved.
   - `stage_run.retry_carry jsonb`,
     added by `db/migrations/019_stage_run_retry_carry.sql` (PBI 393),
     `{ tried, findings }` on a failed attempt whose cell ended its claim at that attempt boundary,
     under a drain or a restart being prepared,
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
+    or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
+    or on a pr-review attempt that went back to another stage before its review with findings no agent had read (PBI 840),
+    or, at open-pr, with tries spent (#701, PBI 840),
     and null on every other.
     A feature change request the Product Owner turns down sets it on the run's last attempt too,
-    as `{ tried: 0, findings }` with the note in one finding (PBI 365).
+    as `{ tried: 0, findings }` with the note in one finding (PBI 365),
+    or on its newest `merge` attempt when a merge of the base asked, even when Green sent the held request (PBI 840).
+    Approving a later request takes such a merge's note out of the carry of each of the run's attempts,
+    and leaves the other findings and the spent tries (PBI 840).
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
+    `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),
     and drops it on any other report,
     keeping at most 50 findings of 4,000 characters each,
     and gives 400 for one of another shape,
@@ -5294,6 +5346,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the attempt fails as timed out.
     Inside a stage's retries the next attempt runs, and anywhere else the item is blocked.
     An address attempt whose addresser ends by saying it failed fails too, and nothing it left is pushed or posted.
+    A `FEATURE CHANGE` request in any of its session's results is held for the stage's next attempt in the same claim (#843).
   - In `src/policy/policy.ts`,
     per Run contract 11:
     - `type Criterion = { index: number; text: string; run: string | null }` and `type Verdict = { index: number; criterion: string; status: "passed" | "failed" | "person"; reason: string }`.
@@ -6281,6 +6334,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since PBI 509 it first puts each `bash -c`, `sh -c`, `zsh -c` (or `dash`, `ksh`) call outside quotes,
     its shell named by a path such as `/bin/sh` or given options such as `-l` in `bash -lc`,
     as its quoted string in parentheses (`unwrapShells`, recursively),
+    a string that follows a `--` after `-c` or is quoted as `$'...'`, with its ANSI-C escapes such as `\'` and `\n` read but not its octal, hex or unicode ones, among them (#841),
     so the quoted command's program, and any `&` or `nohup` in it, are read as the command's own;
     it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
     skips leading variable assignments and words such as `nohup`, `env` or `time`,
@@ -8662,6 +8716,7 @@ type CellContext = { externalId: string; title: string; acceptanceCriteria: stri
   itemBody?: string;   // the item's body from the board, whose rules section gives the approved After texts (#638)
   resume?: { stageId: string; attempt: number } | null;
   retry?: { stageId: string; tried: number; findings: string[] } | null;
+  mergeNote?: string[];   // the note on a merge's turned-down request, beside another stage's findings in retry, or one an Open PR attempt held for PR review (PBI 840)
   effort?: Effort };   // the body of GET /context (Run contract 5); retry is PBI 393's, effort PBI 319's
 type Git = { fetchBase(base: string): Promise<string>;   // fetches the base once per claim, returns origin/<base>'s commit
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
@@ -8734,6 +8789,38 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and the next claim merges the newer base (PBI 331).
   The engine looks for conflict markers in those paths before it calls `commitAll`,
   which would otherwise commit the markers as the resolution.
+  After the check, when the run has a lock,
+  and after a merge with no conflict that changed a locked file,
+  which gets a `merge` attempt of its own with no agent,
+  the engine reads each locked file at the merge's head and runs `restoreLock`,
+  committing any file it put back as `merge(<tag>): restore the locked feature files` (PBI 840).
+  Each restored file whose merged text differs from the branch's before the merge is one the merge changed.
+  For those it first records the request on the `merge` attempt,
+  as `mergeRequest` on a second `started` report,
+  with the commit the push will put on the branch,
+  which the cell API keeps in `stage_run.merge_request` until a request is sent.
+  `/context` hands it to the next claim while the run's lock is the one it was made under,
+  so a claim that ended between the push and the request loses nothing:
+  a branch that holds the commit asks at once, before any stage,
+  and one that doesn't merges the base again and asks afresh.
+  A GitHub rate limit on that push pushes nothing more,
+  and the run stays at the stage the merge came before.
+  When the claim is at address or PR review,
+  the request is held and nothing is pushed until the merge, its locked files restored,
+  passes the Definition of Done lines that name no CI check,
+  which run after `commands.setup` (#1074).
+  A failed line ends the `merge` attempt failed and goes back to Green with the request still held,
+  and Green sends the request, before its gate, once its commit passes those lines.
+  Then it ends the `merge` attempt failed, or Green's when Green sent the held request,
+  with a message that says the merge of the base asks to change them,
+  pushes the rest of the merge,
+  posts `feature_change_requested` with each file's text at the lock commit as `before`,
+  the merge's as `after`, empty for a file it deleted,
+  a `reason` that names the base and says whether the change is the base's own or the agent's,
+  and `merge: true`, which the comment on the item words itself by,
+  and returns `waiting`,
+  as a stage's request does.
+  A merge that changed no locked file passes as before.
   From red onward,
   that is red,
   green,
@@ -8748,7 +8835,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Any locked file it put back is committed as `<stage>(<tag>): restore the locked feature files`,
   so the edited form is never pushed and the next attempt or round starts from the lock (PBI 152).
   When the stage's answer asks to change a locked file it edited,
-  with a line `FEATURE CHANGE: <path>: <reason>`,
+  with a line `FEATURE CHANGE: <path>: <reason>`
+  in any result of the stage's session (#843),
+  read by `sessionReport` from the call's `earlierResults` and its `text`,
+  which `foldMessages` keeps for each turn of one call and `ask` gathers across the calls it resumes the session with,
+  a path named again keeping the later result's reason,
   the engine reads that file's version before the restore,
   and after the restore's commit it pushes,
   ends the attempt failed,
@@ -8760,6 +8851,19 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Once a commit passes, `settleHeld` restores the locked files, commits the restore and throws `FeatureChange` with the held request, so `finish` pushes as above.
   A commit still failing fails the attempt with nothing pushed and no request sent.
   `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
+  When the PR addresser's call at address ends in failure, `runAddresser` calls `keepLock` with `hold` if any of the session's results asks for a change (#843),
+  so the locked file stays as the session left it, nothing is pushed, and the request goes to the stage's next attempt in the same claim.
+  A session stopped at its stage's time limit hands on the results it gave before it as `TimedOut.report` (#843).
+  When one asks for a change, `say` calls `keepLock` before the timeout goes on:
+  at address with `hold`, as for a failed call, and at red, green, self-review and open-pr without it,
+  so the attempt fails as timed out, its work so far is committed and pushed, and the request goes to the owner at once.
+  The exception is Green while a base merge's request is held in `mergeAsk` (PBI 840):
+  `joinMergeAsk` catches the `FeatureChange` from `keepLock` and adds Green's files to the held request, the merge's version winning for a file both name,
+  both when Green's call ends and when it's stopped at its time limit (#843).
+  After a time limit the attempt still fails as timed out, with its work so far committed and the locked files restored,
+  but nothing is pushed and nothing goes to the owner yet.
+  A later Green attempt sends the joined request through `sendMergeAsk`, once its commit passes the Definition of Done lines that name no CI check.
+  If Green runs out of attempts first, no request is sent.
   A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
   so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
   and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).
@@ -10453,9 +10557,30 @@ from spec §6 rows 1 to 7:
       so a decision handled again after its transaction rolled back leaves one approval commit (PBI 412).
       Changes keeps the lock,
       and sets `retry_carry` on the run's last attempt,
-      other than a merge pass,
+      the one that asked,
       to `{ tried: 0, findings: [turnedDownFinding(note)] }`,
       so `/context` hands the note to the stage that asked as its `retry`.
+      A merge's request, told by the `merge: true` its files carry,
+      sets it on the run's newest `merge` attempt instead,
+      even when Green sent the request the merge held.
+      `/context` then hands the note to the run's next stage,
+      the one the merge came before,
+      until an attempt at another stage has started since the decision (PBI 840).
+      At pr-review the PR reviewer and its addresser both read it,
+      and a pass back to green before the review hands it to Green.
+      A claim there that ends before the review,
+      as on running CI or the pending-CI question,
+      reports it as its `retryCarry`,
+      so the next claim still gets it.
+      It goes in front of any findings the claim already carries,
+      whose spent tries stay spent.
+      At address and pr-review,
+      when those findings are another stage's, as a pass back to green's,
+      `/context` hands the note beside them as `mergeNote`,
+      so the claim's stage reads it before any pass back to Green.
+      Approve clears such a note from every attempt of the run that still holds it,
+      since the lock has moved,
+      and leaves the other findings held beside it.
       Either way the item moves through `feature_change_decided` to Queued,
       and `next_stage` is left as it was:
       the stage that asked,

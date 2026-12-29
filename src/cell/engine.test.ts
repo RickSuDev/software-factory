@@ -1201,6 +1201,42 @@ describe("runCell", () => {
         assert.match(h.agentCalls.find((a) => a.prompt.includes("asks to change a locked feature file"))!.prompt, /Prose rules hold/);
       });
 
+      test(`at ${nextStage}, a request Green made before its time limit joins the merge's held one, which waits for the line to pass (#843)`, async () => {
+        let clock = Date.parse("2026-12-18T09:00:00Z"), greens = 0;
+        const { h, pushed } = failing(async (a, stage) => {
+          if (stage !== "green") return;
+          greens++;
+          if (greens === 1) {
+            appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+            commitWork(a.cwd, "app.txt", "asked\n");
+            a.backgroundRun!("echo ran");
+            return { text: `Waiting.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held`, sessionId: "s-843" };
+          }
+          if (greens === 2) {
+            clock += 2 * 60_000 + 1;
+            await new Promise<void>((done) => {
+              if (a.signal.aborted) return done();
+              a.signal.addEventListener("abort", () => done(), { once: true });
+            });
+            return { ok: false, text: "" };
+          }
+          git(a.cwd, "rm", "-q", "bad.txt");
+          git(a.cwd, "commit", "-qm", "remove the bad file");
+        });
+        h.deps.sop = structuredClone(SOP);
+        h.deps.sop.stages.find((s) => s.id === "green")!.timeout = "2m";
+        h.deps.now = () => new Date(clock);
+        assert.equal(await h.run(), "waiting");
+        assert.equal(greens, 3);
+        assert.equal(pushed.length, 1);
+        assert.doesNotMatch(pushed[0]!, /bad\.txt/);
+        assert.deepEqual(h.transitions().map((x) => x.event), ["feature_change_requested"]);
+        const files = h.transitions()[0].featureChange;
+        assert.equal(files.length, 1);
+        assert.match(files[0].after, /# fits the base/);
+        assert.equal(files[0].merge, true);
+      });
+
       test(`at ${nextStage}, a merge that asks and never passes the line is never pushed (#1074)`, async () => {
         const { h, pushed } = failing(() => undefined);
         assert.equal(await h.run(), "failed");
@@ -7098,6 +7134,61 @@ describe("a held feature-change request (#962)", () => {
     const t = h.transitions().at(-1)!;
     assert.equal(t.event, "feature_change_requested");
     assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
+  });
+
+  test("a request in an earlier result of an address session whose last result is an error is held for the next attempt (#843)", async () => {
+    let n = 0;
+    const h = harness({ nextStage: "address", ctx: { trustedComments: [ownerComment] }, script: (a) => {
+      if (a.agent !== "factory-pr-addresser" || ++n > 1) return;
+      appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+      commitWork(a.cwd, "app.txt", "held\n");
+      return { ok: false, text: "API Error: 529 overloaded", earlierResults: [`Done.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held`] };
+    } });
+    const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    assert.equal(await h.run(), "waiting");
+    assert.equal(n, 2);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "address" && c.body.status === "failed");
+    assert.match(JSON.stringify(failed?.body), /API Error: 529 overloaded/);
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "feature_change_requested");
+    assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
+  });
+
+  // The first call asks and starts a test run in the background, and the call resumed with its result runs out the limit.
+  for (const stage of ["green", "address"] as const) test(`a request made before a ${stage} session ran out its time limit is still asked for (#843)`, async () => {
+    let clock = Date.parse("2026-12-18T09:00:00Z");
+    const sop = structuredClone(SOP);
+    sop.stages.find((s) => s.id === stage)!.timeout = "2m";
+    let n = 0;
+    const h = harness({ nextStage: stage, ctx: stage === "green" ? { prNumber: null } : { trustedComments: [ownerComment] }, deps: { sop, now: () => new Date(clock) },
+      script: async (a, at) => {
+        if (stage === "green" ? at !== "green" || a.mode !== "cell" || a.agent : a.agent !== "factory-pr-addresser") return;
+        n++;
+        if (n === 1) {
+          appendFileSync(join(a.cwd, FEATURE), "# proposed\n");
+          commitWork(a.cwd, "app.txt", "asked\n");
+          a.backgroundRun!("echo ran");
+          return { text: `Waiting.\n\nFEATURE CHANGE: ${FEATURE}: An empty order is held`, sessionId: "s-843" };
+        }
+        if (n > 2) return;
+        clock += 2 * 60_000 + 1;
+        await new Promise<void>((done) => {
+          if (a.signal.aborted) return done();
+          a.signal.addEventListener("abort", () => done(), { once: true });
+        });
+        return { ok: false, text: "" };
+      } });
+    const lock = git(h.dir, "show", `${h.lockSha}:${FEATURE}`);
+    assert.equal(await h.run(), "waiting");
+    // Green asks at once. Address holds the request for its next attempt, whose own report asks for nothing.
+    assert.equal(n, stage === "green" ? 2 : 3);
+    const failed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === stage && c.body.status === "failed");
+    assert.equal(failed?.body.failureReason, "timed out: the attempt was still running at its time limit of 2 minutes");
+    const t = h.transitions().at(-1)!;
+    assert.equal(t.event, "feature_change_requested");
+    assert.deepEqual(t.featureChange, [{ path: FEATURE, reason: "An empty order is held", before: `${lock}\n`, after: `${lock}\n# proposed\n` }]);
+    assert.equal(git(h.origin, "show", `${BRANCH}:${FEATURE}`), lock);
+    assert.equal(git(h.origin, "show", `${BRANCH}:app.txt`), "asked");
   });
 
   test("a PR review whose commit never passes restores the locked files before Green, so Green's attempt doesn't fail on them", async () => {

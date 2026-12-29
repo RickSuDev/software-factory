@@ -2628,6 +2628,25 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   and a passed run's notes follow its "run <i> of <n> passed" line,
   since its output isn't printed.
   `notes()` in `src/bdd/repeat.ts` reads them, and `src/bdd/repeat.test.ts` covers it.
+  PBI 721 sweeps what each run leaves running, as PBI 468 does for `npm run bdd`:
+  `sweepingRun` in `src/bdd/repeat.ts` names a directory of the run's own in `BDD_RUN_PROCESSES`,
+  where `keepProcess` lists each BFF the run's scenario starts,
+  and once cucumber-js has ended, however it ended, `endRunProcesses` kills every process still listed and waits until each is gone,
+  before the next run starts.
+  The sweep starts once cucumber-js has exited and its output has ended or had a second to, `drained` in `src/bdd/drained.ts`,
+  as a process left running may hold that output open.
+  The wait ends after 10 seconds, `KILL_MS` in `src/bdd/scenario-processes.ts`.
+  `runResult` then fails a run that left a process running, even when its scenario passed,
+  as `npm run bdd` exits 1 when that cleanup step fails.
+  The run's output names the processes, and the next run still starts.
+  A process the run never listed is left running.
+  Like `npm run bdd`, the sweep writes to stderr why it skipped a listed process, each line starting "bdd:repeat:",
+  and names one it left running because its start time couldn't be read.
+  Neither fails the run.
+  While the runs go on, `holdSignals` keeps a SIGINT, as from Ctrl+C, or a SIGTERM from ending the script,
+  and passes it on to cucumber-js, as `npm run bdd` does.
+  That run is then swept like any other, no further run starts,
+  and the script exits with 128 plus the signal's number.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:
   `error` for an error on its lock connection or a failed query on it,
@@ -5397,6 +5416,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the attempt fails as timed out.
     Inside a stage's retries the next attempt runs, and anywhere else the item is blocked.
     An address attempt whose addresser ends by saying it failed fails too, and nothing it left is pushed or posted.
+    A `FEATURE CHANGE` request in any of its session's results is held for the stage's next attempt in the same claim (#843).
   - In `src/policy/policy.ts`,
     per Run contract 11:
     - `type Criterion = { index: number; text: string; run: string | null }` and `type Verdict = { index: number; criterion: string; status: "passed" | "failed" | "person"; reason: string }`.
@@ -6384,6 +6404,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     since PBI 509 it first puts each `bash -c`, `sh -c`, `zsh -c` (or `dash`, `ksh`) call outside quotes,
     its shell named by a path such as `/bin/sh` or given options such as `-l` in `bash -lc`,
     as its quoted string in parentheses (`unwrapShells`, recursively),
+    a string that follows a `--` after `-c` or is quoted as `$'...'`, with its ANSI-C escapes such as `\'` and `\n` read but not its octal, hex or unicode ones, among them (#841),
     so the quoted command's program, and any `&` or `nohup` in it, are read as the command's own;
     it splits the command on `;`, `&&`, `||`, `|`, `&` and line ends,
     skips leading variable assignments and words such as `nohup`, `env` or `time`,
@@ -8880,7 +8901,11 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Any locked file it put back is committed as `<stage>(<tag>): restore the locked feature files`,
   so the edited form is never pushed and the next attempt or round starts from the lock (PBI 152).
   When the stage's answer asks to change a locked file it edited,
-  with a line `FEATURE CHANGE: <path>: <reason>`,
+  with a line `FEATURE CHANGE: <path>: <reason>`
+  in any result of the stage's session (#843),
+  read by `sessionReport` from the call's `earlierResults` and its `text`,
+  which `foldMessages` keeps for each turn of one call and `ask` gathers across the calls it resumes the session with,
+  a path named again keeping the later result's reason,
   the engine reads that file's version before the restore,
   and after the restore's commit it pushes,
   ends the attempt failed,
@@ -8892,6 +8917,19 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   Once a commit passes, `settleHeld` restores the locked files, commits the restore and throws `FeatureChange` with the held request, so `finish` pushes as above.
   A commit still failing fails the attempt with nothing pushed and no request sent.
   `heldAsk` carries to the stage's next attempt, and `begin` clears it when another stage begins (`heldAt`).
+  When the PR addresser's call at address ends in failure, `runAddresser` calls `keepLock` with `hold` if any of the session's results asks for a change (#843),
+  so the locked file stays as the session left it, nothing is pushed, and the request goes to the stage's next attempt in the same claim.
+  A session stopped at its stage's time limit hands on the results it gave before it as `TimedOut.report` (#843).
+  When one asks for a change, `say` calls `keepLock` before the timeout goes on:
+  at address with `hold`, as for a failed call, and at red, green, self-review and open-pr without it,
+  so the attempt fails as timed out, its work so far is committed and pushed, and the request goes to the owner at once.
+  The exception is Green while a base merge's request is held in `mergeAsk` (PBI 840):
+  `joinMergeAsk` catches the `FeatureChange` from `keepLock` and adds Green's files to the held request, the merge's version winning for a file both name,
+  both when Green's call ends and when it's stopped at its time limit (#843).
+  After a time limit the attempt still fails as timed out, with its work so far committed and the locked files restored,
+  but nothing is pushed and nothing goes to the owner yet.
+  A later Green attempt sends the joined request through `sendMergeAsk`, once its commit passes the Definition of Done lines that name no CI check.
+  If Green runs out of attempts first, no request is sent.
   A `PushFailed` from the feature change's push in `finish` goes through `finish` again, as `StoppedWaiting` and `RateLimitedCall` do,
   so the failed report ends the claim through attempt_failed and counts towards the push-failure cap (PBI 634),
   and a `ReportRejected` from that second `finish` goes to `refused`, which blocks the item (#806).

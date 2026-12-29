@@ -66,6 +66,8 @@ export type RetroRecord = {
   digest?: DigestEntry[];
   /** #1052: each commit the item's branch gained between two stage attempts, with whether it merged the base. */
   commits?: RecordCommit[];
+  /** #1346: true on the one record stageRecords was asked to give whole. */
+  whole?: true;
 };
 
 /** #1052: one entry of a transcript digest. `at` is the entry's time as an ISO string, or null when the line had none. */
@@ -354,6 +356,9 @@ const REVIEW_STAGES = new Set(["self-review", "pr-review"]);
 
 /** Cuts a long text the factory keeps down to `max` characters, so one record can't fill the prompt. */
 const clip = (t: string, max = 600) => (t.length > max ? `${t.slice(0, max)}…` : t);
+/** #1346: clip, or for the record given whole, a stand-in that cuts nothing. */
+type Cut = typeof clip;
+const uncut: Cut = (t) => t;
 const iso = (d: Date | null) => (d ? d.toISOString() : null);
 
 /**
@@ -374,16 +379,27 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  *   and after, and the owner's decision on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
  * A record is named by its run when the item has had more than one.
  * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
+ * (#1346) `whole` names one record to give in full, marked `whole`: no text in it is cut, and a transcript's digest
+ * holds every entry. The other digests then share what it leaves of RETRO_DIGESTS_LIMIT. A name the Retro read while
+ * the item had one run still finds its record once a later run puts "Run 1" before it.
  */
-export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, sources: RecordSources = {}): Promise<RetroRecord[]> {
+export async function stageRecords(
+  c: pg.Pool | pg.PoolClient, itemId: string, sources: RecordSources = {}, whole?: string,
+): Promise<RetroRecord[]> {
   const out: RetroRecord[] = [];
   const transcripts: { record: RetroRecord; entries: DigestEntry[]; head: string; said: string }[] = [];
+  let firstRun: number | null = null;
+  const isWhole = (name: string) => whole !== undefined && (name === whole || (firstRun !== null && name === `Run ${firstRun} ${whole}`));
+  const cutFor = (name: string): Cut => (isWhole(name) ? uncut : clip);
+  /** The record `name`, its detail written with the cut that name gets. */
+  const recordOf = (stage: string, record: string, detail: (cut: Cut) => string): RetroRecord =>
+    ({ stage, record, detail: detail(cutFor(record)), ...(isWhole(record) ? { whole: true as const } : {}) });
   const checks = (await c.query<{ kind: string; child: string | null; verdict: Verdict | null; ran_at: Date }>(
     "select kind, child, verdict, ran_at from readiness_check where item_id = $1 order by ran_at, id", [itemId],
   )).rows;
   checks.forEach((k, i) => {
     const what = k.kind === "split" ? "a split" : k.child ? `the split child ${JSON.stringify(k.child)}` : "the item";
-    out.push({ stage: "Readiness", record: `Readiness check ${i + 1}`, detail: `judged ${what} at ${iso(k.ran_at)}: ${verdictText(k.verdict)}` });
+    out.push(recordOf("Readiness", `Readiness check ${i + 1}`, (cut) => `judged ${what} at ${iso(k.ran_at)}: ${verdictText(k.verdict, cut)}`));
   });
 
   const rows = (await c.query<{
@@ -408,6 +424,7 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
   }
   const unknownSaid = new Set<number>();
   const runs = new Set(rows.map((r) => r.run_number)).size;
+  if (runs > 1) firstRun = rows[0].run_number;
   const prefix = (n: number | null) => (runs > 1 && n !== null ? `Run ${n} ` : "");
   const asked = (await c.query<{ at: Date; payload: { featureChange?: FeatureChangeFile[] } }>(
     `select at, payload from event where item_id = $1 and kind = 'transition' and payload->>'event' = 'feature_change_requested'
@@ -422,7 +439,7 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
     const answer = decided.find((d) => d.at.getTime() >= e.at.getTime() && d.at.getTime() < next);
     return {
       at: e.at,
-      record: { stage: "Feature change", record: `Feature change request ${i + 1}`, detail: `${featureChangeText(e.at, e.payload.featureChange ?? [])} ${decisionText(answer)}` },
+      record: recordOf("Feature change", `Feature change request ${i + 1}`, (cut) => `${featureChangeText(e.at, e.payload.featureChange ?? [], cut)} ${decisionText(answer, cut)}`),
     };
   });
   /** Lists each feature change request made before `until`, or every one left when it's null. */
@@ -436,33 +453,41 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
     if (before && before.run_number === s.run_number && commitsOf.get(s.run_number) === null) {
       if (!unknownSaid.has(s.run_number)) {
         unknownSaid.add(s.run_number);
-        out.push({
-          stage: s.stage_id, record: `${prefix(s.run_number)}Commits of ${s.branch}`,
-          detail: `the commits ${s.branch} gained couldn't be read, as when the branch is gone and no PR lists them. So no record says which commits it gained between attempts, and that's unknown, not none`,
-        });
+        out.push(recordOf(s.stage_id, `${prefix(s.run_number)}Commits of ${s.branch}`, () =>
+          `the commits ${s.branch} gained couldn't be read, as when the branch is gone and no PR lists them. So no record says which commits it gained between attempts, and that's unknown, not none`));
       }
     } else if (before && before.run_number === s.run_number) {
       const commits = commitsBetween(commitsOf.get(s.run_number) ?? [], before.ended_at ?? before.started_at, s.started_at);
       const beforeName = `${prefix(before.run_number)}${before.stage_id} attempt ${before.attempt}`;
-      if (commits.length) out.push(commitsRecord(s.stage_id, `${prefix(s.run_number)}Commits before ${s.stage_id} attempt ${s.attempt}`, s.branch ?? "the branch", beforeName, commits));
+      if (commits.length) {
+        const record = commitsRecord(s.stage_id, `${prefix(s.run_number)}Commits before ${s.stage_id} attempt ${s.attempt}`, s.branch ?? "the branch", beforeName, commits);
+        out.push(isWhole(record.record) ? { ...record, whole: true } : record);
+      }
     }
     const time = `, started ${iso(s.started_at)}${s.ended_at ? `, ended ${iso(s.ended_at)}` : ", not ended"}`;
     const spent = s.tokens_in === null ? "" : `, ${s.tokens_in} tokens in, ${s.tokens_out ?? 0} out, $${(s.cost_usd ?? 0).toFixed(4)}`;
-    const said = s.message ? `. Its last message: ${clip(s.message)}` : "";
+    const cut = cutFor(`${name} transcript`);
+    const said = s.message ? `. Its last message: ${cut(s.message)}` : "";
     // #1052: a transcript that can't be read throws, so the Retro sends nothing and is tried again, instead of being told none was stored.
     const stored = s.transcript_ref && sources.transcript ? await sources.transcript(s.transcript_ref) : null;
-    const record: RetroRecord = { stage: s.stage_id, record: `${name} transcript`, detail: `${s.status}${time}${spent}${stored === null ? ". No transcript was stored" : ""}${said}` };
+    const record = recordOf(s.stage_id, `${name} transcript`, () => `${s.status}${time}${spent}${stored === null ? ". No transcript was stored" : ""}${said}`);
     out.push(record);
-    if (stored !== null) transcripts.push({ record, entries: transcriptEntries(stored), head: `${s.status}${time}${spent}`, said });
+    if (stored !== null) transcripts.push({ record, entries: transcriptEntries(stored, cut), head: `${s.status}${time}${spent}`, said });
     if (REVIEW_STAGES.has(s.stage_id) && s.message) {
-      out.push({ stage: s.stage_id, record: `${prefix(s.run_number)}${s.stage_id} round ${s.attempt} findings`, detail: clip(s.message) });
+      const message = s.message;
+      out.push(recordOf(s.stage_id, `${prefix(s.run_number)}${s.stage_id} round ${s.attempt} findings`, (cut) => cut(message)));
     }
-    if (s.ci_failure) out.push({ stage: s.stage_id, record: `${name} CI failure`, detail: ciFailureText(s.ci_failure) });
+    const failure = s.ci_failure;
+    if (failure) out.push(recordOf(s.stage_id, `${name} CI failure`, (cut) => ciFailureText(failure, cut)));
   }
   changesBefore(null);
   // The digests share RETRO_DIGESTS_LIMIT, so they're cut once every stored transcript is read.
-  const limits = digestLimits(transcripts.map((t) => digestSize(t.entries)));
-  transcripts.forEach((t, i) => {
+  // #1346: the one given whole takes its size out of that first, and is never cut itself.
+  const kept = transcripts.find((t) => t.record.whole);
+  if (kept) kept.record.digest = kept.entries;
+  const others = transcripts.filter((t) => t !== kept);
+  const limits = digestLimits(others.map((t) => digestSize(t.entries)), Math.max(0, RETRO_DIGESTS_LIMIT - (kept ? digestSize(kept.entries) : 0)));
+  others.forEach((t, i) => {
     const digest = trimDigest(t.entries, limits[i]);
     const cut = digest.left > 0
       ? `. Its transcript digest leaves out ${digest.left} entries from the middle${digest.shortened ? ", and shortens long ones," : ""} to stay within ${limits[i]} characters`
@@ -482,13 +507,12 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
   questions.forEach((q, i) => {
     const stage = q.stage_id ?? (q.kind === "sign_off" ? "SignOff" : "NeedsInput");
     const by = q.stage_id ? ` by ${prefix(q.run_number)}${q.stage_id} attempt ${q.attempt}` : "";
-    const answer = q.answer !== null
-      ? `answered at ${iso(q.answered_at)}: ${clip(q.answer)}`
-      : q.closed_at ? `closed unanswered at ${iso(q.closed_at)}` : "never answered";
-    out.push({
-      stage, record: `Question ${i + 1}`,
-      detail: `${q.kind === "sign_off" ? "a sign-off" : "a question"} asked${by} at ${iso(q.asked_at)}: ${clip(q.body)}. It was ${answer}`,
-    });
+    out.push(recordOf(stage, `Question ${i + 1}`, (cut) => {
+      const answer = q.answer !== null
+        ? `answered at ${iso(q.answered_at)}: ${cut(q.answer)}`
+        : q.closed_at ? `closed unanswered at ${iso(q.closed_at)}` : "never answered";
+      return `${q.kind === "sign_off" ? "a sign-off" : "a question"} asked${by} at ${iso(q.asked_at)}: ${cut(q.body)}. It was ${answer}`;
+    }));
   });
 
   const reruns = (await c.query<{ run_number: number; sha: string; checks: string[]; requested_at: Date }>(
@@ -496,10 +520,7 @@ export async function stageRecords(c: pg.Pool | pg.PoolClient, itemId: string, s
      where r.item_id = $1 order by x.requested_at, x.sha`, [itemId],
   )).rows;
   for (const x of reruns) {
-    out.push({
-      stage: "CI", record: `${prefix(x.run_number)}CI re-run of ${x.sha.slice(0, 7)}`,
-      detail: `re-ran ${x.checks.join(", ") || "no checks"} at ${iso(x.requested_at)}`,
-    });
+    out.push(recordOf("CI", `${prefix(x.run_number)}CI re-run of ${x.sha.slice(0, 7)}`, () => `re-ran ${x.checks.join(", ") || "no checks"} at ${iso(x.requested_at)}`));
   }
   return out;
 }
@@ -519,9 +540,9 @@ export function transcriptDigest(jsonl: string, limit = TRANSCRIPT_DIGEST_LIMIT)
 /**
  * #1052: every entry of a stored transcript's digest, uncut: each agent message's text and each tool call's command, in
  * order, each with its time. A Bash call is its command, and any other tool call its name and input. Each text has its
- * credentials removed (removeCredentials), and is then cut to ENTRY_MAX characters.
+ * credentials removed (removeCredentials), and is then cut to ENTRY_MAX characters, unless `cut` says otherwise.
  */
-export function transcriptEntries(jsonl: string): DigestEntry[] {
+export function transcriptEntries(jsonl: string, cut: Cut = clip): DigestEntry[] {
   const all: DigestEntry[] = [];
   for (const line of jsonl.split("\n")) {
     if (!line.trim()) continue;
@@ -535,7 +556,7 @@ export function transcriptEntries(jsonl: string): DigestEntry[] {
     const at = typeof m.timestamp === "string" && !Number.isNaN(Date.parse(m.timestamp)) ? new Date(m.timestamp).toISOString() : null;
     for (const b of m.message.content as { type?: unknown; text?: unknown; name?: unknown; input?: unknown }[]) {
       if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
-        all.push({ kind: "agent message", text: clip(removeCredentials(b.text), ENTRY_MAX), at });
+        all.push({ kind: "agent message", text: cut(removeCredentials(b.text), ENTRY_MAX), at });
       } else if (b?.type === "tool_use") {
         const input = (b.input ?? {}) as { command?: unknown };
         // Each string of another tool's input loses its credentials before it's turned into JSON, which writes a line
@@ -543,7 +564,7 @@ export function transcriptEntries(jsonl: string): DigestEntry[] {
         const text = b.name === "Bash" && typeof input.command === "string"
           ? removeCredentials(input.command)
           : `${String(b.name)} ${JSON.stringify(b.input ?? {}, (_k, v) => (typeof v === "string" ? removeCredentials(v) : v))}`;
-        all.push({ kind: "tool call", text: clip(text, ENTRY_MAX), at });
+        all.push({ kind: "tool call", text: cut(text, ENTRY_MAX), at });
       }
     }
   }
@@ -632,37 +653,42 @@ function commitsRecord(stage: string, record: string, branch: string, before: st
 type Verdict = { outcome?: string; lines?: { criterion?: string; reason?: string }[]; flags?: unknown[] };
 type CiFailure = { sha?: string; checks?: { name?: string; failingTests?: string[] }[] };
 
-function verdictText(v: Verdict | null): string {
+function verdictText(v: Verdict | null, cut: Cut): string {
   if (!v?.outcome) return "its verdict wasn't kept";
   const lines = (v.lines ?? []).map((l) => `${l.criterion ?? "?"}: ${l.reason ?? ""}`);
   const flags = (v.flags ?? []).map((f) => (typeof f === "string" ? f : JSON.stringify(f)));
-  return clip([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
+  return cut([v.outcome, ...lines, ...(flags.length ? [`flags: ${flags.join("; ")}`] : [])].join(". "));
 }
 
-function featureChangeText(at: Date, files: FeatureChangeFile[]): string {
-  const each = files.map((f) => `${f.path}: ${clip(f.reason, 300)} Before: ${clip(f.before, 300)} After: ${clip(f.after, 300)}`);
+function featureChangeText(at: Date, files: FeatureChangeFile[], cut: Cut): string {
+  const each = files.map((f) => `${f.path}: ${cut(f.reason, 300)} Before: ${cut(f.before, 300)} After: ${cut(f.after, 300)}`);
   return `requested at ${iso(at)} to change ${files.length === 1 ? "a locked feature file" : `${files.length} locked feature files`}. ${each.join(" ")}`;
 }
 
 /** PBI 917: what the owner decided on a feature change request, since only an approved one changed the feature files. */
-function decisionText(d: { at: Date; payload: { kind?: string; text?: string } } | undefined): string {
+function decisionText(d: { at: Date; payload: { kind?: string; text?: string } } | undefined, cut: Cut): string {
   if (!d) return "The owner hasn't decided on it, so the locked feature files stayed as they were.";
-  const said = d.payload.text?.trim() ? `: ${clip(d.payload.text, 300)}` : ".";
+  const said = d.payload.text?.trim() ? `: ${cut(d.payload.text, 300)}` : ".";
   return d.payload.kind === "approve"
     ? `The owner approved it at ${iso(d.at)}, so the feature files were changed as it asked${said}`
     : `The owner turned it down at ${iso(d.at)}, so the locked feature files stayed as they were${said}`;
 }
 
-function ciFailureText(f: CiFailure): string {
+function ciFailureText(f: CiFailure, cut: Cut): string {
   const checks = (f.checks ?? []).map((k) => `${k.name ?? "?"}${k.failingTests?.length ? ` (${k.failingTests.join(", ")})` : ""}`);
-  return clip(`CI failed on ${f.sha?.slice(0, 7) ?? "an unknown commit"}: ${checks.join("; ") || "no check named"}`);
+  return cut(`CI failed on ${f.sha?.slice(0, 7) ?? "an unknown commit"}: ${checks.join("; ") || "no check named"}`);
+}
+
+/** One record as a prompt lists it: its stage, its name, and what the factory knows of it. */
+export function recordLine(r: RetroRecord): string {
+  return `- Stage: ${r.stage}. Record: ${r.record}${r.detail ? `. ${r.detail}` : ""}${digestText(r.digest)}`;
 }
 
 /** The Retro agent's prompt for the item: its title, each record by stage and name, and the reply shape asked for. */
 export function retroPrompt(title: string, records: RetroRecord[]): string {
   const list = records.length === 0
     ? "The factory holds no records of this item's run."
-    : records.map((r) => `- Stage: ${r.stage}. Record: ${r.record}${r.detail ? `. ${r.detail}` : ""}${digestText(r.digest)}`).join("\n");
+    : records.map(recordLine).join("\n");
   return [
     "You are running the Retro on a Product Backlog Item the software factory has just closed.",
     `The item: ${JSON.stringify(title)}.`,

@@ -18,7 +18,7 @@ import { assertNamed, type Effort } from "../store/effort.ts";
 import { matchesLock, restoreLock } from "../bdd/lock.ts";
 import { cellSelection, classify, finishedFindings, greenGate, notDryRun, redGate, traceability, unfinishedFinding, unfinishedRun, type Results } from "../bdd/messages.ts";
 import { DEFAULT_CI_PENDING_MINUTES, DEFAULT_COMMAND_TIMEOUT_MINUTES, parseRepoConfig, type RepoConfig } from "../config/repo-config.ts";
-import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile } from "../core/feature-change.ts";
+import { FEATURE_CHANGE, featureChangeAsks, type FeatureChangeFile, type MergeRequest } from "../core/feature-change.ts";
 import { fenced } from "../core/fence.ts";
 import { CI_BACK_TO_GREEN } from "../core/questions.ts";
 import { FACTORY_END, factoryPartsOut, fixedThreadsIn, hasSection, NEW_SUMMARY_KEY, newSummaryFindings, newSummaryIn, personSections, summaryOf, summaryPart, SUMMARY_THREADS_KEY, summaryThreadsIn } from "./pr-body.ts";
@@ -119,7 +119,9 @@ export type CellContext = {
   gateRuns?: GateRun[];
   /**
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
-   * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again.
+   * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again,
+   * unless `retry` holds findings for address or open-pr, or `unread` ones for green: its agent runs on those (PBI 840), at
+   * open-pr once CI on the commit has finished (#701).
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
    * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each thread its attempt read and left open, with
    * the thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
@@ -143,9 +145,22 @@ export type CellContext = {
    * retries left, so its cell ended the claim at that attempt boundary. `tried` is how many of the stage's tries it had
    * spent, and `findings` are that attempt's, for the next attempt's brief. A pass back to green from open-pr, pr-review
    * or address runs while the run is still at that stage, so its carry names green while `nextStage` names that stage.
-   * Absent or null otherwise.
+   * It also holds the Product Owner's note on a turned-down feature change request, a stage's (PBI 365) or a base merge's
+   * (PBI 840). Absent or null otherwise.
    */
   retry?: RetryCarry | null;
+  /**
+   * PBI 840: the Product Owner's note on a base merge's turned-down request, when a claim at address or pr-review also
+   * carries another stage's findings in `retry`, as a pass back to green's. The claim's stage briefs its agent with it.
+   * Also the note the run's last attempt, an Open PR one, held for the PR review after it (`unreadNote`), at any stage.
+   * Absent otherwise, since `retry` holds the note then.
+   */
+  mergeNote?: string[];
+  /**
+   * PBI 840: the feature change request an earlier claim's merge of the base recorded and never sent, with the commit
+   * its push was to put on the branch. Absent when none waits, as once a request was sent or the lock moved.
+   */
+  mergeRequest?: MergeRequest;
   /**
    * #1075: the PR body's findings Open PR's last attempt held when it went back to Green on a failed line about the
    * branch, for Open PR's next brief. Absent or empty when none wait.
@@ -195,7 +210,9 @@ export type CellContext = {
 export type PassedReview = { attempt: number; sha: string; scenarioNotes: string[]; ref?: string; tip?: string };
 
 /** What a stage's tries carry from one claim to the next when a cell ends its claim at an attempt boundary (PBI 393). */
-export type RetryCarry = { stageId: string; tried: number; findings: string[] };
+// `unread` (PBI 840) says no agent has read some of green's findings, the note on a merge's turned-down request, beside a
+// CI wait. Green's own carry beside a wait holds what its agent was briefed with, so without the mark it only reads CI.
+export type RetryCarry = { stageId: string; tried: number; findings: string[]; unread?: true };
 
 /** What a stage attempt is recorded under: an SOP stage, or the merge pass that opens a claim. */
 type Recorded = StageId | "merge";
@@ -378,8 +395,8 @@ class HistoryRewritten extends Error {
  */
 class FeatureChange extends Error {
   readonly files: FeatureChangeFile[];
-  constructor(files: FeatureChangeFile[]) {
-    super(`The stage asks to change ${files.map((f) => f.path).join(", ")}`);
+  constructor(files: FeatureChangeFile[], message = `The stage asks to change ${files.map((f) => f.path).join(", ")}`) {
+    super(message);
     this.files = files;
   }
 }
@@ -716,6 +733,14 @@ async function showAt(dir: string, rev: string, path: string): Promise<string> {
   const { stdout } = await run("git", ["ls-tree", "-z", "--name-only", rev, "--", path], { cwd: dir, maxBuffer: MAX_OUTPUT });
   if (!stdout.split("\0").includes(path)) return "";
   return (await run("git", ["show", `${rev}:${path}`], { cwd: dir, maxBuffer: MAX_OUTPUT })).stdout;
+}
+
+/** The tree git alone makes of merging `theirs` into `ours`, conflict markers and all, without touching the checkout. */
+async function mergedTree(dir: string, ours: string, theirs: string): Promise<string> {
+  const { stdout } = await run("git", ["merge-tree", "--write-tree", "--no-messages", ours, theirs], { cwd: dir, maxBuffer: MAX_OUTPUT })
+    // Exit code 1 is a conflict, whose tree is printed all the same.
+    .catch((e: { code?: unknown; stdout?: string }) => { if (e.code === 1 && e.stdout) return { stdout: e.stdout }; throw e; });
+  return stdout.split("\n")[0]!.trim();
 }
 
 /** Every tracked or new .feature file in the checkout, by repo-relative path. */
@@ -1977,8 +2002,12 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     meter.open(stageId, attempt);
     // PBI 784: a `started` report the cell API turns down, as one whose ciFailure names a check outside the repo, is
     // handled as a closing report turned down is: the attempt is reported failed and the item blocked.
+    // PBI 840: an Open PR attempt names the note that waits for the PR review after it as it starts, so the next claim gets
+    // it however the attempt ends: passed, failed, stopped or stalled. It stays apart from Open PR's own findings and tries.
+    const unread = stageId === "open-pr" ? [...new Set([...unreadNote, ...mergeNote, ...(carry?.stageId === "pr-review" ? carry.findings : [])])] : [];
     const report: StageReport = { stageId, attempt, status: "started", model: modelOf(stageId), effort, tokensIn: 0, tokensOut: 0, costUsd: 0,
-      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}), ...(briefed.length ? { briefedFindings: briefed } : {}) };
+      ...(stageId === "green" && fixing ? { ciFailure: fixing } : {}), ...(briefed.length ? { briefedFindings: briefed } : {}),
+      ...(unread.length ? { unreadNote: unread } : {}) };
     startedReport = report;
     await sendStage(report).catch((e: unknown) => {
       if (e instanceof ReportRejected) {
@@ -2037,7 +2066,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ...(c.restates?.length ? { restates: c.restates } : {}),
       ...(c.ciFailure ? { ciFailure: c.ciFailure } : {}),
       ...(status === "passed" && c.gateRun ? { gateRun: c.gateRun } : {}),
-      ...((status === "failed" || (status === "stopped" && c.ciPending)) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
+      ...((status === "failed" || (status === "stopped" && (c.ciPending || c.questionFollows || c.supersededBy || c.rateLimitedUntil))) && c.retryCarry ? { retryCarry: c.retryCarry } : {}),
       ...(status === "failed" && c.bodyFindings?.length ? { bodyFindings: c.bodyFindings } : {}),
       ...(status === "failed" && c.evidenceBack ? { evidenceBack: c.evidenceBack } : {}),
       ...(c.evidenceJudged ? { evidenceJudged: true as const } : {}),
@@ -2238,6 +2267,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // #962: the request a stage made while its push is held, by path, until settleHeld. Another stage drops it.
   let heldAsk = new Map<string, FeatureChangeFile>();
   let heldAt: Recorded | null = null;
+  // PBI 840: the request the claim's base merge made at address or PR review, held until a commit passes the Definition
+  // of Done lines that name no CI check, since those stages push no merge that fails one (#1074). `note` is the message
+  // of the attempt that sends it. sendMergeAsk throws it as FeatureChange, so `finish` pushes and asks.
+  let mergeAsk = null as { files: FeatureChangeFile[]; note: string } | null;
+  const sendMergeAsk = (): void => {
+    if (!mergeAsk) return;
+    const { files, note: said } = mergeAsk;
+    mergeAsk = null;
+    if (current) current.message = current.message ? `${current.message}\n\n${said}` : said;
+    throw new FeatureChange(files, said);
+  };
   // From red on, whatever the agent left is committed, then any locked feature file it changed is put back as it was
   // at the lock commit, in a commit of its own, so the next attempt or round starts from the signed-off scenarios
   // (PBI 152). Returns the note that names the restore, empty when the lock held. The note joins the attempt's message,
@@ -2369,12 +2409,19 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the Product Owner's note on a feature change request pr-review's addresser raised.
   let carry = ctx.retry && (ctx.retry.stageId === ctx.nextStage || ((ctx.retry.stageId === "green" || ctx.retry.stageId === "pr-review") && backStage))
     ? ctx.retry : null;
-  const carriedOver = (stageId: StageId): { spent: number; findings: string[] } => {
+  const carriedOver = (stageId: StageId): { spent: number; findings: string[]; unread?: true } => {
     const c = carry?.stageId === stageId ? carry : null;
     // Address runs before the pass back to green it may lead to, so it leaves green's carry for that pass. Pr-review's
     // carry waits for pr-review, whichever stages run in this claim before it.
     if (c || !((stageId === "address" && carry?.stageId === "green") || carry?.stageId === "pr-review")) carry = null;
-    return c ? { spent: c.tried, findings: c.findings } : { spent: 0, findings: [] };
+    return c ? { spent: c.tried, findings: c.findings, unread: c.unread } : { spent: 0, findings: [] };
+  };
+  // PBI 840: the note beside another stage's carry goes to the first of address, pr-review and green to run in the claim.
+  let mergeNote = ctx.mergeNote ?? [];
+  const takeMergeNote = () => {
+    const n = mergeNote;
+    mergeNote = [];
+    return n;
   };
   // PBI 393: after a failed attempt with retries left, the lease is checked afresh. Under a drain or a restart being
   // prepared the cell starts no further attempt. A stop is left to the renewal's handling, as mid-attempt.
@@ -2467,6 +2514,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // the log line the body's "Live evidence" section names. Green can't fix a PR body, so the run goes back to Open PR,
   // whose agent writes the body again on its own retry, and Green and Self-review don't run.
   let bodyBack = false;
+  // PBI 840: the carried findings, the owner's note among them, of a PR review that went back to Open PR before its first
+  // round. No agent has read them, so the next PR review pass takes them, or Green when Open PR goes back there first.
+  let unreadNote: string[] = [];
+  const takeUnread = () => {
+    const n = unreadNote;
+    unreadNote = [];
+    return n;
+  };
   // #1075: the PR review rounds a pass spent before it went back to Open PR on a stale body. The next pass goes on from
   // them, so `max_rounds` covers the passes on both sides of each rewrite and a fix that keeps making the body stale
   // still ends in Needs input, as Green's spent tries ended the cycle when the run went back through Green.
@@ -3164,14 +3219,17 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   // findings, each failed check with its URL and the scenarios the control plane read from its job log as failing, so
   // the next attempt's brief names them. A pass sets gateRun with each check the Definition of Done names. Null when CI
   // can't stand in, as when no CI ran on the commit or none of those checks did, so the gate runs in the cell.
-  const ciGate = async (waited: { sha: string; since: string } | null): Promise<string[] | null> => {
+  // PBI 840: `ranFirst` is the wait of a claim whose agent ran before CI was read. A head it left on that commit keeps
+  // the wait's start.
+  const ciGate = async (waited: { sha: string; since: string } | null, ranFirst: { sha: string; since: string } | null): Promise<string[] | null> => {
     let sha: string;
     let ci: CheckAnswer;
     if (waited) ({ sha, ci } = await ciAfterWait(waited));
     else {
       await push();
       sha = await git.head();
-      ci = await readCi(sha);
+      if (ranFirst) keptNote(sha);
+      ci = await readCi(sha, ranFirst?.sha === sha ? ranFirst.since : undefined);
     }
     const short = sha.slice(0, 7);
     if (ci.status === "failure") {
@@ -3237,6 +3295,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return [finding];
   };
 
+  // PBI 840: what Green is told while the merge's request is held, so it leaves the scenarios the owner is asked about.
+  const mergeAskNote = () => mergeAsk
+    ? `## The merge of the base asks to change a locked feature file\n\nThe merge of \`${ctx.base}\` changed ${mergeAsk.files.map((f) => `\`${f.path}\``).join(", ")}. The factory restored the signed-off text and asks the owner for the change once your commit passes the Definition of Done lines below that failed. Fix only those lines. The item's scenarios may fail on the merged base until the owner answers, so leave them as they are.`
+    : "";
+
   // Green's attempts are counted across the run, so open-pr sending the item back to green spends the same budget.
   let greenTries = 0;
   const green = async (carried: string[]) => {
@@ -3254,10 +3317,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const told = new Set(from.findings.map(ciShaOf).filter(Boolean));
       carried = [...new Set([...from.findings, ...carried.filter((f) => !told.has(ciShaOf(f)))])];
     }
+    carried = [...takeMergeNote(), ...carried];
     if (greenTries >= max) throw new Exhausted(`Green failed after ${max} attempts:\n${carried.map((f) => `- ${f}`).join("\n")}`);
     fixing = fix;
     // PBI 550: the wait an earlier claim's Green ended on, while CI on its pushed commit still ran. The first attempt
     // takes it and reads CI there instead of running Green's agent again.
+    // PBI 840: when the claim also carries the Product Owner's note on a merge's turned-down request, no agent has read
+    // it, so Green's agent runs on it first, and CI is read on the head it leaves.
     let wait = takeWait("green");
     const findings = await attempts("green", max, async (attempt, last) => {
       // The tries spent before this one, and the findings that brief it, which a stop on running CI hands the next claim.
@@ -3265,13 +3331,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const briefed = last.length ? last : carried;
       greenTries++;
       gateRun = null;
-      const waited = wait;
+      const waited = from.unread ? null : wait;
+      const ranFirst = from.unread ? wait : null;
       wait = null;
+      if (ranFirst) note(`The claim carried a note no agent had read, so Green's agent ran on it before CI was read. An earlier claim waited on CI for ${ranFirst.sha}.`);
       if (!waited) {
         const tree = await treeSnapshot();
         // #1322: every attempt until one passes is told of the send-back, since a retry's findings are its last attempt's.
         const sentBack = evidenceBack?.pending ? evidenceBackNote(evidenceBack) : "";
-        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed), sentBack));
+        const said = await say("green", brief(await promptOf("green"), item(), approvedNote(), answeredNow(), lockedNote(), mergeAskNote(), await commitNote(), dodText, ciGateBriefNote(gateChecks, gateCommands()), resumed("green"), retryNote(briefed), sentBack));
         const named = sentBack ? evidenceLineIn(said.text) : null;
         if (named !== null) {
           evidenceLine = named;
@@ -3279,13 +3347,26 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         }
         const left = await uncommitted(tree);
         if (left.length) return left;
-        const undone = await keepLock("green", `green(${tag}): implementation`, said.text);
+        const undone = await keepLock("green", `green(${tag}): implementation`, said.text).catch((e: unknown) => {
+          // A request of Green's own joins the merge's held one, which wins for a file both name.
+          if (!mergeAsk || !(e instanceof FeatureChange)) throw e;
+          const has = new Set(mergeAsk.files.map((f) => f.path));
+          mergeAsk.files.push(...e.files.filter((f) => !has.has(f.path)));
+          return [];
+        });
         if (undone.length) return undone;
+        // PBI 840: Green is here to fix the line the held merge fails. Once a commit passes, the request goes out before
+        // the gate, since the signed-off scenarios may not fit the merged base until the owner answers.
+        if (mergeAsk) {
+          const held = await holdFailingPush(async (failed) => failed);
+          if (held.length) return held;
+          sendMergeAsk();
+        }
         if (fix && (await git.head()) === fix.sha) throw new Blocked(askAboutCi(fix.sha));
       }
       // A claim that ends while CI on Green's commit still runs carries Green's budget over, as an attempt boundary does
       // (PBI 393). The next claim's attempt reads that CI as this try, so it counts the tries before this one.
-      const viaCi = gateChecks.length ? await ciGate(waited).catch((e) => {
+      const viaCi = gateChecks.length ? await ciGate(waited, ranFirst).catch((e) => {
         if (e instanceof CiRunning && current && (before || briefed.length)) current.retryCarry = { tried: before, findings: briefed };
         throw e;
       }) : null;
@@ -3793,7 +3874,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // #701: a wait open-pr ended on before its summary was done (`sessionAgain`) never takes this shortcut, even with
     // the PR open: the session, the Definition of Done check and the PR body update haven't run on the head yet.
     let waited = takeWait("open-pr");
-    if (waited && !waited.sessionAgain && ctx.prNumber !== null && !gateChecks.length) return openPrAfterCi(ctx.prNumber, waited);
+    // PBI 840: nor does a claim that carries findings, as the Product Owner's note on a merge's turned-down request. It
+    // runs Open PR's session on them, once CI has finished, so the PR isn't handed over with them unread.
+    const unread = carry?.stageId === "open-pr" && carry.findings.length > 0;
+    if (waited && !waited.sessionAgain && ctx.prNumber !== null && !gateChecks.length) {
+      if (!unread) return openPrAfterCi(ctx.prNumber, waited);
+      opened = prOf(ctx.prNumber);
+    }
     // This claim writes the PR body, so it takes up the self-review rounds and scenario results the wait handed on.
     const handed = waited?.pr ?? waited?.results;
     if (handed) takeResults(handed);
@@ -3806,7 +3893,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // so the claim goes back to green on the carry itself, and green spends its tries and findings.
     if (carry?.stageId === "green") return carry.findings;
     // #1322: an earlier claim's Open PR sent the item back to Green for its live evidence, and Green hasn't passed since.
-    if (evidenceBack?.pending) return [evidenceFinding(evidenceBack)];
+    // #840: findings the claim carries for Open PR, as the owner's note on a merge's turned-down request, go to Green with
+    // it, since Green runs first and drops Open PR's carry.
+    if (evidenceBack?.pending) return [...carriedOver("open-pr").findings, evidenceFinding(evidenceBack)];
     // Open-pr's own carry, from an earlier claim that ended at its attempt boundary (PBI 393), seeds its tries and findings.
     const from = carriedOver("open-pr");
     // PBI 754: a claim that began at Red, Green or Self-review with no PR open left the base unmerged. The PR is about to
@@ -3858,7 +3947,11 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       holdBody(bodyNow);
       // #701: every attempt, a first one, a retry in this claim or one carried from an earlier claim, and one that takes
       // the item back after a lease expired, reads CI before its session. CI still pending ends the claim with no session.
+      // PBI 840: an attempt that ends on that read hands its findings on, since no session has read them. The stops that
+      // hand on spent tries too put them in place of the 0 here.
+      if (current && last.length) current.retryCarry = { tried: 0, findings: last };
       if (await holdIfCiPending(waited, tried - 1, last)) waited = null;
+      if (current) current.retryCarry = undefined;
       toldPending = null;
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), await sinceEvidenceBack(), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
       await keepLock("open-pr", `open-pr(${tag}): summary`, reply.text);
@@ -3868,6 +3961,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // On the commit an earlier claim ended waiting on, the wait counts from when that one began. Past the cap CI is read
       // here, which asks the question as the read after the session does, so claims don't each run a session for nothing.
       if (told) {
+        // PBI 840: the next claim runs the session again, so it gets this one's findings too.
+        if (current && last.length) current.retryCarry = { tried: 0, findings: last };
         const since = waited?.sha === told.sha ? new Date(waited.since) : told.since;
         if (d.now().getTime() - since.getTime() >= ciCapMs) {
           await readPastCap(told.sha, since, tried - 1, last);
@@ -4108,35 +4203,55 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const maxReplies = Number(stage.max_replies ?? 2);
     // PBI 365: the Product Owner's note on a feature change request an earlier pr-review raised, for the addresser.
     // #1292: the attempt's `started` report names it, so a stall hands it to its retry.
-    const carriedFindings = carriedOver("pr-review").findings;
+    const carriedFindings = [...new Set([...takeUnread(), ...takeMergeNote(), ...carriedOver("pr-review").findings])];
     const attempt = await begin("pr-review", carriedFindings);
     const spent = reviewRoundsSpent;
     reviewRoundsSpent = 0;
     // A pass that goes back to Open PR before its first round keeps the rounds the passes before it spent.
     const keepSpent = <T>(back: T): T => { if (bodyBack) reviewRoundsSpent = spent; return back; };
     const carriedNote = retryNote(carriedFindings);
-    const tookUp = await takeUpEarlierClaims(pr.number);
-    // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
-    // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
-    const waited = takeWait("pr-review");
-    if (waited) {
-      const { sha, ci } = await ciAfterWait(waited);
-      const back = await afterFixCi(sha, ci, attempt);
-      if (back) return keepSpent(back);
-    }
-    // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
-    // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
-    // judged as any head the PR gets: CI is read on it, a failure goes back to Green, CI still running ends the claim
-    // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
-    if ((await git.head()) !== pushedTip) {
-      // #1074: the merge runs the Definition of Done lines that name no CI check before it is pushed. No thread is open
-      // for an addresser to work from, so a failed line goes back to Green, as one on the merge does once CI passes.
-      const held = await holdFailingPush(async (failed) => failed);
-      if (held.length) return keepSpent(await failOn(held));
-      const merged = await push();
-      const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
-      if (back) return keepSpent(back);
-    }
+    // PBI 840: the PR reviewer reads them too, since a review with no finding runs no addresser. A pass that goes back to
+    // Green before the review hands them to Green, and one that goes back to Open PR keeps them for the next pass here,
+    // so a turned-down request's note always reaches an agent.
+    const reviewerNote = carriedFindings.length
+      ? `## Carried from an earlier attempt\n\nJudge the head with these in mind, and post a finding for any the head doesn't meet:\n\n${carriedFindings.map((f) => `- ${f}`).join("\n")}` : "";
+    const unreviewed = (back: string[]) => {
+      if (!bodyBack) return [...new Set([...carriedFindings, ...back])];
+      unreadNote = carriedFindings;
+      return keepSpent(back);
+    };
+    // PBI 840: an attempt that ends before the review, as on CI still running, a pending-CI question or a pass back to
+    // another stage, hands the carried findings to the next claim, since no agent has read them.
+    if (current && carriedFindings.length) current.retryCarry = { tried: 0, findings: carriedFindings };
+    let tookUp = false;
+    const beforeReview = async (): Promise<string[] | null> => {
+      tookUp = await takeUpEarlierClaims(pr.number);
+      // PBI 515: an earlier claim's PR addresser pushed a fix, and that claim ended while CI on it still ran. The fix is
+      // read here, as the round that pushed it would have, before the PR reviewer looks at it. The addresser doesn't run.
+      const waited = takeWait("pr-review");
+      if (waited) {
+        const { sha, ci } = await ciAfterWait(waited);
+        const back = await afterFixCi(sha, ci, attempt);
+        if (back) return unreviewed(back);
+      }
+      // The review reads the PR's diff at the head and posts there, and GitHub has only the commits pushed to it. The
+      // claim's base merge may have made a commit only this clone holds, so the head is pushed first (PBI 727). It is then
+      // judged as any head the PR gets: CI is read on it, a failure goes back to Green, CI still running ends the claim
+      // waiting on it, and the Definition of Done is checked at it, before the PR reviewer looks at it.
+      if ((await git.head()) !== pushedTip) {
+        // #1074: the merge runs the Definition of Done lines that name no CI check before it is pushed. No thread is open
+        // for an addresser to work from, so a failed line goes back to Green, as one on the merge does once CI passes.
+        const held = await holdFailingPush(async (failed) => failed);
+        if (held.length) return unreviewed(await failOn(held));
+        const merged = await push();
+        const back = await afterFixCi(merged, await readCi(merged), attempt, `the claim's merge of \`origin/${ctx.base}\` into the branch`);
+        if (back) return unreviewed(back);
+      }
+      return null;
+    };
+    const unready = await beforeReview();
+    if (unready) return unready;
+    if (current) current.retryCarry = undefined;
     // A reply on one of the factory's threads. A finding in a review's summary has no thread, so it gets a PR comment
     // that quotes it instead (PBI 266).
     const answer = async (t: ReviewThread, body: string) => {
@@ -4156,7 +4271,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         `The PR is #${pr.number}, ${pr.url}. Review its head \`${head}\`, and no other commit. The base is \`origin/${ctx.base}\`.`,
         prText, await prSuiteNote(head),
         lockedNote() && brief(lockedNote(), "No finding you post may ask for a change to a scenario, because the feature files are locked, except a finding under the factory's check on a scenario that asks about the item's own branch, merge base, diff or PR, or whether a branch holds the default branch's newest commit: post that one even in a locked file, since its fix is a `FEATURE CHANGE:` line."),
-        pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), rewroteNote), "factory-pr-reviewer");
+        pushedReviewNote("post"), rubricOf(false), threadsBrief(threads), reviewerNote, rewroteNote), "factory-pr-reviewer");
       let review = readReview(r.text, threads);
       // PBI 190: an answer that can't be read gets one restate, in the reviewer's own session, saying why. It is no new
       // round and no new attempt. A run with no session to resume, or one that failed, blocks as before.
@@ -4438,7 +4553,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // since this cell can't tell whether that claim's agent changed it. A pass resolves the threads that claim's
     // addresser marked fixed, as it would have had CI passed within it, each against its comment count then, so one a
     // reviewer replied in since stays open.
+    // PBI 840: a claim that carries findings too, as the Product Owner's note on a merge's turned-down request, runs the
+    // addresser on them first, and reads CI on the head it leaves.
     let waited = takeWait("address");
+    const waitedOn = waited;
     let fixedCounts: Record<string, number> | undefined;
     // The comments the addresser's brief holds: every trusted one, or after a wait only those left unanswered (#808).
     let briefed = comments;
@@ -4450,10 +4568,37 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const trustedCount = (id: string) => comments.filter((c) => c.threadId === id).length;
     // #725: the CI failure on the head an `unread` wait read, which the addresser's brief names beside the review.
     let ciOwed: string[] = [];
+    // Takes up what the earlier claim's addresser left: the threads it fixed, and those with a comment no addresser has
+    // read, which are returned.
+    //
+    // #808: a trusted person may have commented while CI ran. A thread open now that the earlier attempt didn't
+    // read, or one that gained a trusted comment since, its reply counted, holds a comment no addresser has read.
+    // A comment from someone off the allowlist is never counted, so it runs nothing. Address doesn't pass with it unanswered: the addresser answers those threads in this
+    // attempt, and the threads the earlier claim fixed are resolved with its answers once CI passes. A summary
+    // comes back every round, so only threads count; a new review reaches address through the poller. A wait
+    // reported without `seen` predates it and passes as before.
+    // #725: a wait that says `unread` came before any addresser read the review, so every trusted comment is
+    // fresh, a review summary included, as on a claim that had no wait.
+    const takeUpThreads = (w: NonNullable<typeof waited>): Set<string> => {
+      // A thread a person resolved since is gone from this claim's comments, and needs nothing.
+      fixed = new Set(Object.keys(w.fixed ?? {}).filter((id) => byThread.has(id)));
+      const seen = w.seen;
+      const fresh = w.unread ? new Set(comments.map((c) => c.threadId))
+        : seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || trustedCount(c.threadId) > seen[c.threadId]))
+        .map((c) => c.threadId)) : new Set<string>();
+      carried = new Set([...fixed].filter((id) => !fresh.has(id)));
+      briefed = comments.filter((c) => fresh.has(c.threadId));
+      return fresh;
+    };
+    const own = carriedOver("address");
+    const from = { ...own, findings: [...takeMergeNote(), ...own.findings] };
     const findings = await attempts("address", retriesOf("address") + 1, async (attempt, last) => {
       const w = waited;
       waited = null;
-      if (w) {
+      if (w && last.length) {
+        takeUpThreads(w);
+        note(`The claim carried findings no addresser had read, so address ran the PR addresser on them before it read CI on the commit an earlier claim waited on, ${w.sha}.`);
+      } else if (w) {
         // CI still running ends this claim too, and the next one resolves the same threads.
         pendingFixed = w.fixed ?? null;
         pendingSeen = w.seen ?? null;
@@ -4477,24 +4622,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
           briefed = comments;
           note(`CI on ${sha} failed before any addresser read the review, so address ran the PR addresser on the review and the failure.`);
         } else {
-          // A thread a person resolved since is gone from this claim's comments, and needs nothing.
-          fixed = new Set(Object.keys(w.fixed ?? {}).filter((id) => byThread.has(id)));
+          const fresh = takeUpThreads(w);
           fixedCounts = w.fixed;
-          // #808: a trusted person may have commented while CI ran. A thread open now that the earlier attempt didn't
-          // read, or one that gained a trusted comment since, its reply counted, holds a comment no addresser has read.
-          // A comment from someone off the allowlist is never counted, so it runs nothing. Address doesn't pass with it unanswered: the addresser answers those threads in this
-          // attempt, and the threads the earlier claim fixed are resolved with its answers once CI passes. A summary
-          // comes back every round, so only threads count; a new review reaches address through the poller. A wait
-          // reported without `seen` predates it and passes as before.
-          // #725: a wait that says `unread` came before any addresser read the review, so every trusted comment is
-          // fresh, a review summary included, as on a claim that had no wait.
-          const seen = w.seen;
-          const fresh = w.unread ? new Set(comments.map((c) => c.threadId))
-            : seen ? new Set(comments.filter((c) => c.path !== null && (seen[c.threadId] === undefined || trustedCount(c.threadId) > seen[c.threadId]))
-            .map((c) => c.threadId)) : new Set<string>();
           if (!fresh.size) return freshDod("address", attempt);
-          carried = new Set([...fixed].filter((id) => !fresh.has(id)));
-          briefed = comments.filter((c) => fresh.has(c.threadId));
           note(w.unread ? `CI on ${sha} had finished, so address ran the PR addresser on the review, which no addresser had read yet.`
             : `A trusted person commented while CI on ${sha} ran, so address ran the PR addresser again on ${fresh.size === 1 ? "that thread" : `those ${fresh.size} threads`}.`);
         }
@@ -4653,7 +4783,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         // hasn't passed on the fix: the stopped report hands the fixed threads to the next claim, each with its comment
         // count at this claim plus the reply posted in it, and that claim resolves them once CI passes.
         keptNote(head);
-        const ci = await readCi(head).catch(async (e: unknown) => {
+        const ci = await readCi(head, waitedOn?.sha === head ? waitedOn.since : undefined).catch(async (e: unknown) => {
           // A re-run still pending at the cap ends the claim with a pending-CI question: the next claim takes up that
           // wait, so it needs the replies posted and the fixed and seen threads handed on as for a claim that ended.
           if (e instanceof CiRunning || e instanceof PendingCi) {
@@ -4687,7 +4817,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       // #1292: the brief holds the failed Definition of Done lines still owed as well as the last findings, as `toFix`
       // above has it, so the `started` report names both and a stall hands both to the retry.
-    }, undefined, (last) => [...new Set([...(last.some(isDodFinding) ? last.filter(isDodFinding) : owed), ...last])]);
+    }, from, (last) => [...new Set([...(last.some(isDodFinding) ? last.filter(isDodFinding) : owed), ...last])]);
     if (findings.length) throw new Blocked(`Address failed:\n${findings.map((f) => `- ${f}`).join("\n")}`);
     await answerThreads(replies, ciBack ? new Set() : fixed, fixedCounts);
     // The replies answer the reviewers whatever CI said, so they go out before the run goes back to Green.
@@ -4747,6 +4877,56 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     return resolved;
   };
 
+  // PBI 840: a merge of the base may change a locked feature file: the merge agent edits it to fit the base, as when the
+  // base renamed a step the item's scenarios use, or git takes the base's own change to it. Restoring it silently at the
+  // next stage would leave the item's own scenarios failing on the base, so the merge asks for the feature change instead.
+  // Each locked file the merge changed, against the branch before it, is put in the request with its text at the lock
+  // commit and the merge's (empty for a file it deleted). Every locked file that differs from the lock is restored in a
+  // commit of its own, so the branch keeps the signed-off files until the owner accepts, and the rest of the merge is
+  // pushed when FeatureChange ends the claim. A merge that changed none goes on.
+  // The request is recorded on the `merge` attempt before that push, with the commit the push will put on the branch: a
+  // claim that ends between the push and the transition leaves the base merged, so no later merge would ask again. The
+  // next claim sends the recorded request when its branch holds that commit, and merges and asks afresh when it doesn't.
+  // At address and PR review the request is held in `mergeAsk` instead, with the `merge` attempt left open: the
+  // Definition of Done lines that name no CI check need the repo's setup, so they run after it, before the push.
+  const askMergedLock = async (before: string, baseAt: string): Promise<void> => {
+    if (!ctx.lockSha || !ctx.lockedFiles.length) return;
+    const merged = new Map<string, string>();
+    for (const path of ctx.lockedFiles) merged.set(path, await showAt(dir, "HEAD", path));
+    const restored = await restoreLock(dir, ctx.lockSha, ctx.lockedFiles);
+    if (!restored.length) return;
+    await git.commitAll(`merge(${tag}): restore the locked feature files`);
+    const asked: FeatureChangeFile[] = [];
+    let auto: string | null = null;
+    for (const path of restored) {
+      const after = merged.get(path)!;
+      const was = await showAt(dir, before, path);
+      if (after === was) continue;
+      // What git alone makes of the merge tells the base's own change from the agent's edit. The agent may also have
+      // settled a conflict in the file by taking the base's version whole, which is the base's change too.
+      auto ??= await mergedTree(dir, before, baseAt);
+      const byGit = await showAt(dir, auto, path);
+      const basesOwn = after === byGit || (byGit !== was && after === await showAt(dir, baseAt, path));
+      asked.push({ path, merge: true, before: await showAt(dir, ctx.lockSha, path), after,
+        reason: basesOwn
+          ? `The merge of ${ctx.base} brought in ${ctx.base}'s own change to this file. Turning this request down keeps the signed-off file, which undoes that change on this branch.`
+          : `The merge of ${ctx.base} changed it to fit the base, where the agent resolved the conflict.` });
+    }
+    const note = asked.length
+      ? `The merge of ${ctx.base} asks to change ${asked.map((f) => f.path).join(", ")}. The factory restored ${restored.join(", ")} to the lock commit ${ctx.lockSha.slice(0, 7)}, pushed the rest of the merge and put the request before the owner.`
+      : `The factory undid an edit to ${restored.join(", ")} and restored it to the lock commit ${ctx.lockSha.slice(0, 7)}: the feature files are locked since the owner signed off the scenarios, so any change to one is undone.`;
+    if (asked.length) {
+      // The push takes skip-CI markers out of the commits it adds (#1132), so they go first: the record names the pushed commit.
+      const head = await git.dropSkipMarkers(pushedTip);
+      await sendStage({ ...startedReport!, mergeRequest: { head, files: asked } });
+    }
+    if (asked.length) {
+      mergeAsk = { files: asked, note };
+      if (ctx.nextStage !== "address" && ctx.nextStage !== "pr-review") sendMergeAsk();
+      return;
+    }
+    if (current) current.message = current.message ? `${current.message}\n\n${note}` : note;
+  };
   // Merges the base into the branch. A conflict gets one agent pass, then blocks with its paths. The pass is an
   // attempt of its own, `merge`, so its cost and transcript are recorded like any stage's. The base is fetched once:
   // the check after the pass merges the same commit again, so a base that moved while the agent worked doesn't block
@@ -4799,7 +4979,15 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       await git.commitAll(`merge ${ctx.base}`);
       const again = await git.mergeAt(ctx.base, baseAt, rewrote !== "");
       if (again.length) throw new Blocked(`Merging ${ctx.base} left conflicts in: ${again.join(", ")}`);
-      await end("passed");
+      await askMergedLock(before, baseAt);
+      if (!mergeAsk) await end("passed");
+    } else if (ctx.lockSha && ctx.lockedFiles.length && (await git.head()) !== before
+      && !(await matchesLock(dir, before, ctx.lockedFiles)) && !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles))) {
+      // PBI 840: git merged the base's own change to a locked file with no conflict, so no agent ran. The merge asks all
+      // the same, on a `merge` attempt of its own. One that changed no locked file records no attempt.
+      await begin("merge");
+      await askMergedLock(before, baseAt);
+      if (!mergeAsk) await end("passed");
     }
     return (await git.head()) !== before;
   };
@@ -4820,6 +5008,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await begin("address");
         throw new AlreadyMerged(`PR #${ctx.prNumber} for \`${ctx.branch}\` has already merged${state.mergeSha ? ` as ${state.mergeSha}` : ""}, so the factory has nothing to address on it.`);
       }
+    }
+
+    // PBI 840: an earlier claim's merge of the base changed a locked feature file, and the claim ended before it asked.
+    // When the branch holds that merge, no merge would ask again, so its recorded request goes out now, before any stage
+    // runs. When the push never got there, the base is merged afresh below, and that merge asks.
+    if (ctx.mergeRequest && await run("git", ["merge-base", "--is-ancestor", ctx.mergeRequest.head, "HEAD"], { cwd: dir }).then(() => true, () => false)) {
+      await transition({ event: "feature_change_requested", featureChange: ctx.mergeRequest.files });
+      return "waiting";
     }
 
     // PBI 317: a claim at green on the factory's answer to an older "Address failed" question naming only CI failures
@@ -4886,7 +5082,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
 
     const start = ctx.nextStage;
     let carried: string[] = ciOnHead ? backToGreen(ciOnHead) : [];
-    if (start === "address") {
+    // PBI 840: the held merge runs the Definition of Done lines that name no CI check, as any merge at address or PR
+    // review does before its push (#1074). One that passes is pushed and asks now. One that fails stays unpushed and goes
+    // back to Green, which sends the request once its commit passes.
+    const mergeHeld = mergeAsk !== null;
+    if (mergeAsk) {
+      const held = await holdFailingPush(async (failed) => failed);
+      if (!held.length) sendMergeAsk();
+      note(`The merge of ${ctx.base} asks to change ${mergeAsk.files.map((f) => f.path).join(", ")}. The factory restored the locked files and holds the request until a commit passes the failed Definition of Done lines.`);
+      carried = await failOn(held);
+      await atBoundary();
+    }
+    if (start === "address" && !mergeHeld) {
       // A PR review after address whose fix CI fails on goes back to green, as one after open-pr does.
       const back = await address();
       if (!back) return "done";
@@ -4902,11 +5109,14 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // would hand the PR over with the body that failed, and only Open PR reads the held findings, so the claim starts at
     // Open PR. Open PR checks every line, so a line about the branch that fails there still goes to Green. A pr-review
     // CI wait is taken by PR review first, since that fix's CI decides where the run goes.
-    const staleBody = start === "pr-review" && heldBodyFindings.length > 0 && ctx.ciWait?.stageId !== "pr-review";
+    const staleBody = !mergeHeld && start === "pr-review" && heldBodyFindings.length > 0 && ctx.ciWait?.stageId !== "pr-review";
     if (staleBody) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       bodyBack = true;
-    } else if (start === "pr-review") {
+      // PBI 840: PR review's note waits for the pass after Open PR, as when PR review goes back there in this claim.
+      if (carry?.stageId === "pr-review") unreadNote = carriedOver("pr-review").findings;
+      unreadNote = [...new Set([...takeMergeNote(), ...unreadNote])];
+    } else if (start === "pr-review" && !mergeHeld) {
       if (ctx.prNumber === null) throw new Blocked("a cell can't resume at pr-review without the run's PR");
       opened = prOf(ctx.prNumber);
       const handBack = async () => { await end("passed"); await transition({ event: "pr_opened", prNumber: ctx.prNumber! }); };
@@ -4938,7 +5148,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const backTo = () => { const at = bodyBack ? 3 : 1; bodyBack = false; return at; };
     let from = resumed ? backTo() : Math.max(order.indexOf(start), 1);
     for (;;) {
-      if (from <= 1) { await green(carried); await atBoundary(); }
+      if (from <= 1) { await green([...new Set([...takeUnread(), ...carried])]); await atBoundary(); }
       if (from <= 2) { await selfReview(); await atBoundary(); }
       let back = await openPr();
       // Open-pr passed and pr-review is next, in this cell. A claim ended here resumes at open-pr, as a stop's does.
@@ -5012,6 +5222,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     } catch {
       return { leased: false, pushed: false };
     }
+    // PBI 840: a merge whose request is held hasn't passed the lines its push waits on. The next claim merges afresh.
+    if (mergeAsk && current?.stageId === "merge") return { leased: true, pushed: false };
     const locked = ctx.lockSha ? !(await matchesLock(dir, ctx.lockSha, ctx.lockedFiles).catch(() => false)) : false;
     if (locked) {
       console.error(`not pushing the work in progress: a locked feature file differs from the lock commit: ${ctx.lockedFiles.join(", ")}`);
@@ -5154,7 +5366,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         await release();
         return "stopped";
       }
-      const { leased, pushed } = await pushWorkInProgress("work in progress, GitHub's rate limit");
+      // PBI 840: a merge isn't resumed, so its work isn't pushed: the next claim merges the base again, and asks again
+      // when that changes a locked feature file.
+      const { leased, pushed } = current.stageId === "merge" ? { leased: true, pushed: false }
+        : await pushWorkInProgress("work in progress, GitHub's rate limit");
       if (!leased) return "stopped";
       current.message = e.message;
       current.messageFirst = true;

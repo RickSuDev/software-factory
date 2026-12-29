@@ -49,6 +49,7 @@ import { loadPolicy, type DefaultPolicies, type Policy } from "../policy/policy.
 import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort } from "../store/effort.ts";
 import { repoName } from "../store/runs.ts";
+import type { CheckAgent, CheckCode } from "./retro-check.ts";
 import { MAX_TRIES, ranAStage, retryDelayMs, type Retro, type RetroImprovement } from "./retro.ts";
 
 /**
@@ -145,6 +146,10 @@ export type RetroFilingDeps = {
    * it has none. A retro PBI or comment about the item's feature files or code quotes the part of it the problem is about.
    */
   mergedDiff?: (itemId: string) => Promise<string | null>;
+  /** #1346: the agent that checks a claim no issue covers before it is filed. Nothing calls it yet. */
+  check?: CheckAgent;
+  /** #1346: the code a check's lookups are answered from. Nothing reads it yet. */
+  code?: CheckCode;
 };
 
 /**

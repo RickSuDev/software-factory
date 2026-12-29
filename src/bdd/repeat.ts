@@ -13,11 +13,15 @@
 // A process that outlives its cucumber-js may hold its output open, so the sweep doesn't wait for that output to end: it
 // starts once cucumber-js has exited and its output has ended or had a second to (src/bdd/drained.ts).
 //
+// A SIGINT, as from Ctrl+C, or a SIGTERM sent to the script while it repeats is passed on to cucumber-js, as `npm run bdd`
+// passes it on. The run then ends and is swept like any other, no further run starts, and the script exits with 128 plus
+// the signal's number.
+//
 // Each run, and the dry run that counts the scenarios, loads from features/steps only the step files the scenario needs
 // (#681, src/bdd/step-files.ts), not the few hundred others, so a run starts in a fraction of the time.
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { drained } from "./drained.ts";
 import { endRunProcesses, type ProcessReader, RUN_PROCESSES } from "./scenario-processes.ts";
@@ -66,14 +70,22 @@ const list = (ns: number[]) => (ns.length === 1 ? String(ns[0]) : `${ns.slice(0,
 /**
  * Runs `run` for runs 1 to `times`, one after another, each whatever the last one did. A failed run is named as
  * "run <i> of <n> failed" with its output, a passed one with its notes. The last line says how many passed. True only when every run passed.
+ * Once `stopped` gives a signal, no further run starts, a line says so, and it's false.
  */
-export async function repeat(times: number, run: (i: number) => Promise<RunResult>, say: (line: string) => void): Promise<boolean> {
+export async function repeat(
+  times: number,
+  run: (i: number) => Promise<RunResult>,
+  say: (line: string) => void,
+  stopped: () => NodeJS.Signals | undefined = () => undefined,
+): Promise<boolean> {
   const failed: number[] = [];
-  for (let i = 1; i <= times; i++) {
+  let passed = 0;
+  for (let i = 1; i <= times && !stopped(); i++) {
     const started = Date.now();
     const r = await run(i);
     const took = `${((Date.now() - started) / 1000).toFixed(1)}s`;
     if (r.passed) {
+      passed++;
       say(`run ${i} of ${times} passed (${took})`);
       for (const n of notes(r.output)) say(n);
       continue;
@@ -83,9 +95,33 @@ export async function repeat(times: number, run: (i: number) => Promise<RunResul
     say(r.output.trimEnd());
     say(`(end of run ${i}'s output)`);
   }
-  const passed = times - failed.length;
+  const signal = stopped();
+  if (signal) say(`Stopped by ${signal} after ${passed + failed.length} of ${times} runs.`);
   say(`${passed} of ${times} runs passed.${failed.length ? ` Run${failed.length > 1 ? "s" : ""} ${list(failed)} failed.` : ""}`);
-  return failed.length === 0;
+  return passed === times && !signal;
+}
+
+const STOP_SIGNALS = ["SIGINT", "SIGTERM"] as const;
+
+/**
+ * Keeps SIGINT and SIGTERM from ending this process until `off`, so a run they stop is still swept. Each goes to the
+ * last child given to `forwardTo`, where it does nothing once that child has exited. `signal` gives the first to come.
+ */
+export function holdSignals(): { signal: () => NodeJS.Signals | undefined; forwardTo: (child: ChildProcess) => void; off: () => void } {
+  let first: NodeJS.Signals | undefined;
+  let child: ChildProcess | undefined;
+  const handler = (signal: NodeJS.Signals) => {
+    first ??= signal;
+    child?.kill(signal);
+  };
+  for (const s of STOP_SIGNALS) process.on(s, handler);
+  return {
+    signal: () => first,
+    forwardTo: (c) => void (child = c),
+    off: () => {
+      for (const s of STOP_SIGNALS) process.off(s, handler);
+    },
+  };
 }
 
 /** Where and how cucumber-js runs, and the step files it loads: every one under features/steps when `steps` is unset. */
@@ -110,12 +146,13 @@ export function stepsFor(cwd: string, name: string): string[] {
  * Runs cucumber-js with the step definitions `c` names and `args`, and gives back its exit code and its output. It
  * settles `until` cucumber-js has exited and its output has drained, or its output has closed, however long that takes.
  * A run of a scenario takes "exit", as a process it left running may hold the output open until the sweep kills it.
- * The dry run starts no such process and needs the whole report, so it takes "close".
+ * The dry run starts no such process and needs the whole report, so it takes "close". `started` is given its process.
  */
-function cucumber(c: Cucumber, args: string[], until: "exit" | "close"): Promise<{ code: number | null; output: string }> {
+function cucumber(c: Cucumber, args: string[], until: "exit" | "close", started?: (child: ChildProcess) => void): Promise<{ code: number | null; output: string }> {
   const imports = (c.steps ?? [ALL_STEPS]).flatMap((f) => ["--import", f]);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [c.bin, ...imports, ...args], { cwd: c.cwd, env: c.env, stdio: ["ignore", "pipe", "pipe"] });
+    started?.(child);
     const out: Buffer[] = [];
     child.stdout.on("data", (b: Buffer) => out.push(b));
     child.stderr.on("data", (b: Buffer) => out.push(b));
@@ -174,13 +211,16 @@ export function runResult(r: { code: number | null; output: string }, left: numb
   return { passed: false, output: `${r.output}\nbdd:repeat: processes ${left.join(", ")} the run started were still running when it gave up on them\n` };
 }
 
-/** One run of the scenario, and the sweep of the processes it started, which waits up to `waitMs` for them to go, or KILL_MS when unset. */
-export async function runScenario(c: Cucumber, name: string, o: { waitMs?: number } = {}): Promise<RunResult> {
-  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name), "exit"), { waitMs: o.waitMs });
+/**
+ * One run of the scenario, and the sweep of the processes it started, which waits up to `waitMs` for them to go, or
+ * KILL_MS when unset. `started` is given the run's cucumber-js process.
+ */
+export async function runScenario(c: Cucumber, name: string, o: { waitMs?: number; started?: (child: ChildProcess) => void } = {}): Promise<RunResult> {
+  const { value, left } = await sweepingRun(c.env, (env) => cucumber({ ...c, env }, runArgs(name), "exit", o.started), { waitMs: o.waitMs });
   return runResult(value, left);
 }
 
-/** The script: exits 0 only when the scenario exists and every run of it passed. */
+/** The script: exits 0 only when the scenario exists and every run of it passed, and 128 plus the signal's number when SIGINT or SIGTERM stopped the runs. */
 export async function main(argv: string[], repo: string, env: NodeJS.ProcessEnv): Promise<number> {
   const args = parseRepeatArgs(argv);
   if ("error" in args) {
@@ -196,6 +236,13 @@ export async function main(argv: string[], repo: string, env: NodeJS.ProcessEnv)
     return 1;
   }
   console.log(`Running "${args.name}" ${args.times} time${args.times > 1 ? "s" : ""}, one run after another.`);
-  const ok = await repeat(args.times, () => runScenario(c, args.name), (line) => console.log(line));
-  return ok ? 0 : 1;
+  const held = holdSignals();
+  try {
+    const ok = await repeat(args.times, () => runScenario(c, args.name, { started: held.forwardTo }), (line) => console.log(line), held.signal);
+    const signal = held.signal();
+    if (signal) return 128 + constants.signals[signal];
+    return ok ? 0 : 1;
+  } finally {
+    held.off();
+  }
 }

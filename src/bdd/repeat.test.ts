@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -79,6 +79,15 @@ test("failed runs are named with their output, later runs still go ahead, and th
   assert.match(out, /output of run 2/);
   assert.doesNotMatch(out, /output of run 3/);
   assert.equal(lines.at(-1), "3 of 5 runs passed. Runs 2 and 4 failed.");
+});
+
+test("once a signal has stopped the runs no further run starts, and it doesn't succeed even when the run passed", async () => {
+  const r = runner([true, true, true]);
+  const lines: string[] = [];
+  const ok = await repeat(3, r.run, (l) => lines.push(l), () => (r.calls.length === 1 ? "SIGINT" : undefined));
+  assert.equal(ok, false);
+  assert.deepEqual(r.calls, [1]);
+  assert.deepEqual(lines.slice(-2), ["Stopped by SIGINT after 1 of 3 runs.", "1 of 3 runs passed."]);
 });
 
 test("a run selects the scenario by its exact name and exits once cucumber-js has finished, without waiting on idle handles", () => {
@@ -163,6 +172,72 @@ process.kill(process.pid, "SIGKILL");
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The signal goes to the script alone, so cucumber-js ends only if the script passes it on. The script's temp directory
+// is the test's own, so a list the sweep left behind shows there.
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+  test(`${signal} to the script ends its run, sweeps what the run started, and starts no further run`, { skip: process.platform === "win32" }, async () => {
+    const repo = join(import.meta.dirname, "..", "..");
+    const dir = mkdtempSync(join(tmpdir(), "bdd-repeat-signal-"));
+    const temp = join(dir, "tmp");
+    const runs = join(dir, "runs");
+    mkdirSync(temp);
+    mkdirSync(runs);
+    mkdirSync(join(dir, "features", "steps"), { recursive: true });
+    symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+    writeFileSync(join(dir, "package.json"), '{"type":"module"}');
+    writeFileSync(join(dir, "features", "p.feature"), "Feature: p\n  Scenario: Leaves a process\n    Given a stubborn process is started\n");
+    writeFileSync(join(dir, "features", "steps", "p.steps.ts"), `
+import { Given } from "@cucumber/cucumber";
+import { spawn } from "node:child_process";
+import { renameSync, writeFileSync } from "node:fs";
+import { keepProcess } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "scenario-processes.ts")).href)};
+const stubborn = "for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => {}); setInterval(() => {}, 1000); console.log('up')";
+Given("a stubborn process is started", { timeout: 600_000 }, async () => {
+  const child = spawn(process.execPath, ["-e", stubborn], { stdio: ["ignore", "pipe", "ignore"] });
+  keepProcess(child);
+  await new Promise((resolve) => child.stdout.once("data", resolve));
+  writeFileSync(${JSON.stringify(join(dir, "pids"))}, child.pid + " " + process.pid);
+  renameSync(${JSON.stringify(join(dir, "pids"))}, ${JSON.stringify(runs)} + "/" + process.pid);
+  await new Promise(() => {});
+});
+`);
+    let pids: number[] = [];
+    let out = "";
+    const script = spawn(process.execPath, [join(repo, "scripts", "bdd-repeat.ts"), "--times", "2", "--name", "Leaves a process"], {
+      env: { ...process.env, BDD_REPEAT_CWD: dir, TMPDIR: temp },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    for (const s of [script.stdout, script.stderr]) s.on("data", (b: Buffer) => void (out += b));
+    let ended = false;
+    const exit = new Promise<number | null>((resolve) => script.once("close", (c) => {
+      ended = true;
+      resolve(c);
+    }));
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const deadline = Date.now() + 120_000;
+      while (readdirSync(runs).length === 0) {
+        assert.ok(!ended, `the script ended before its run started a process:\n${out}`);
+        assert.ok(Date.now() < deadline, `the run started no process within 2 minutes:\n${out}`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      pids = readFileSync(join(runs, readdirSync(runs)[0]), "utf8").split(" ").map(Number);
+      script.kill(signal);
+      const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`the script still ran 2 minutes after ${signal}:\n${out}`)), 120_000)));
+      assert.equal(await Promise.race([exit, late]), code, out);
+      for (const pid of pids) assert.ok(!running(pid), `process ${pid} still runs:\n${out}`);
+      assert.deepEqual(readdirSync(temp).filter((f) => f.startsWith("bdd-repeat-processes-")), []);
+      assert.equal(readdirSync(runs).length, 1, "a second run began");
+      assert.match(out, new RegExp(`Stopped by ${signal} after 1 of 2 runs\\.`));
+    } finally {
+      clearTimeout(timer);
+      script.kill("SIGKILL");
+      for (const pid of pids) if (running(pid)) process.kill(pid, "SIGKILL");
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("a process the run didn't list is left running", async () => {
   const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });

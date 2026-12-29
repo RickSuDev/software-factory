@@ -2463,6 +2463,10 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Like `npm run bdd`, the sweep writes to stderr why it skipped a listed process, each line starting "bdd:repeat:",
   and names one it left running because its start time couldn't be read.
   Neither fails the run.
+  While the runs go on, `holdSignals` keeps a SIGINT, as from Ctrl+C, or a SIGTERM from ending the script,
+  and passes it on to cucumber-js, as `npm run bdd` does.
+  That run is then swept like any other, no further run starts,
+  and the script exits with 128 plus the signal's number.
   The worker's `done` rejects with a `LostLock` from `src/worker/main.ts`,
   whose `heardBy` names how it heard of its lost lock:
   `error` for an error on its lock connection or a failed query on it,

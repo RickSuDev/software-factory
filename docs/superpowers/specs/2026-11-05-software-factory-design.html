@@ -4753,6 +4753,10 @@ Feature: Export invoices to CSV
 
     So a run can find an earlier run's BFF when the 10 seconds ran out, when a start time couldn't be read, or when killing the BFF failed.
 
+    Stopping the script while it repeats, with Ctrl+C or a SIGTERM, ends the run in progress, and the script still kills what that run left running.
+
+    It then starts no further run and exits with a code other than 0.
+
     Under the fault that keeps the first worker working after it loses its lock connection,
 
     each run of the takeover scenario notes how the first worker heard of its lost lock, or that it never heard.

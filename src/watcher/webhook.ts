@@ -93,7 +93,7 @@ const github = { actor: "system", actorId: "github" } as const;
 /**
  * Plan Task 17: what a merge, a close or a review does to the item whose open run holds the PR. A merge moves InReview,
  * InProgress during address, NeedsInput (PBI 194), FeatureChangeRequest (PBI 364), or Queued waiting to be claimed at
- * address or pr-review (#596) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
+ * any stage (#596, #1340) to Accepted and records `merge_sha`; the scheduler's CI poll then decides Done or
  * Failed. A close without a merge withdraws the item. A changes-requested review with a summary from an allowlisted
  * login, newer than `run.reviews_seen_at`, sends an InReview item back to address (Run contract 10). An item another path moved
  * first is left alone.

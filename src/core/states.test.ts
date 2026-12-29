@@ -51,7 +51,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "rules_edited", "Eligible"], ["FeatureChangeRequest", "merged", "Accepted"],
   // PBI 365: the Product Owner's decision on the request queues the item to resume at the stage that asked.
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
-  // #596: a person may merge the PR while the item waits Queued at address or pr-review.
+  // #596: a person may merge the PR while the item waits Queued, at any stage (#1340).
   ["Queued", "merged_while_queued", "Accepted"],
   // PBI 583: an item left out of two board reads in a row waits on the owner, and an InReview one goes back once held.
   ["Queued", "taken_off_board", "NeedsInput"], ["InProgress", "taken_off_board", "NeedsInput"],

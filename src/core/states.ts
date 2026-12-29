@@ -38,7 +38,7 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
   // A person may merge the PR while the item waits on a question asked after the PR opened (PBI 194).
   ["NeedsInput", "merged", "Accepted"],
-  // A person may merge the PR while the item waits Queued at address or pr-review, and the poller or the webhook notices
+  // A person may merge the PR while the item waits Queued at any stage (#1340), and the poller or the webhook notices
   // (#596). Its own event, since PBI 7's table of `merged` edges leaves Queued out.
   ["Queued", "merged_while_queued", "Accepted"],
   // PBI 583: a second board read in a row left the item out while its issue stayed open and labelled, so the factory

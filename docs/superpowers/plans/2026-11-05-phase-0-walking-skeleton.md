@@ -3148,7 +3148,7 @@ Azure comes in Task 19.
     and `merged` to Accepted,
     as an InProgress item does (PBI 364).
     `merged_while_queued` moves a Queued item to Accepted
-    when a person merges its PR while it waits to be claimed at address or pr-review (#596).
+    when a person merges its PR while it waits to be claimed, at any stage (#596, #1340).
     It isn't `merged`,
     since PBI 7's table of the edges `merged` takes leaves Queued out.
     `feature_change_decided` moves a FeatureChangeRequest item to Queued once the Product Owner approves or turns down its request,
@@ -4750,8 +4750,8 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A FeatureChangeRequest item whose open run has a `pr_number` does the same,
     since a person may merge its PR while it waits on the owner (PBI 364).
     A Queued item whose open run has a `pr_number` does the same through `merged_while_queued`,
-    since a person may merge its PR while it waits to be claimed at address or pr-review,
-    and the scheduler passes such an item over (#596).
+    since a person may merge its PR while it waits to be claimed, at any stage,
+    and the scheduler passes such an item over (#596, #1340).
     The PRs of all five states are read before withdrawal,
     so a merge that closed the board item still counts as a merge.
   - **Closed PR.**
@@ -8050,10 +8050,14 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     so a full factory with no Start now item asks the repo host nothing.
     #596: so it is with the PRs of the items a claim could take,
     Queued or answered and neither held nor blocked,
-    whose run resumes at address or pr-review.
+    whose run records a PR, whatever stage it resumes at (#1340).
     `prGone` in `src/store/pr-gone.ts` reads each such PR once, all at once,
-    and the tick passes over each item whose PR answers `open: false`, merged or closed without a merge,
+    and the tick passes over each item whose PR answers `merged: true`,
+    and each at address or pr-review whose PR answers `open: false` without a merge,
     whether main is red or not.
+    An item at any other stage whose PR closed without a merge is claimed,
+    since open-pr opens a fresh PR.
+    The worker prints `MERGED_PR_LINE` as it starts, from `src/worker/start-lines/1340.ts`, as #1340's live evidence.
     It logs one line for each, naming the item, the PR and its state.
     Such an item starts no cell and records no attempt,
     and is left out of the PR work, so it keeps no slot and lends none,
@@ -11084,7 +11088,7 @@ from spec §6 rows 1 to 7:
     InProgress during address,
     NeedsInput (PBI 194),
     FeatureChangeRequest (PBI 364)
-    or Queued waiting to be claimed at address or pr-review (#596, through `merged_while_queued`) to Accepted through `merged`,
+    or Queued waiting to be claimed at any stage (#596, #1340, through `merged_while_queued`) to Accepted through `merged`,
     and stores `run.merge_sha`.
     When the cached check status of `merge_sha` reaches `success`,
     through `checks_completed` matched on `merge_sha` or the poll in Task 13,

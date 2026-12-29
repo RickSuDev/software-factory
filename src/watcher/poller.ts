@@ -491,8 +491,8 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   //    address on a review, a conflict or CI failing on its PR's head (PBI 235), and only reviews by allowlisted users
   //    count (Run contract 10). A NeedsInput item that waits on "no trusted review text to address" goes back too, once
   //    the factory answers it (PBI 305). An item waiting in FeatureChangeRequest has its PR's merge or close noticed too
-  //    (PBI 364), and so has a Queued item whose run has a PR, one the scheduler passes over at address or pr-review
-  //    since its PR merged or closed (#596). Nothing else about a Queued item's PR moves it.
+  //    (PBI 364), and so has a Queued item whose run has a PR, one the scheduler passes over since its PR merged
+  //    (#1340), or closed while it waited at address or pr-review (#596). Nothing else about a Queued item's PR moves it.
   const trusted = (await pool.query<{ github_login: string }>(`select github_login from "user" where github_login is not null`)).rows.map((u) => u.github_login);
   await each(await items(pool, sourceId, ["InReview", "InProgress", "NeedsInput", "FeatureChangeRequest", "Queued"]), (row) => `reading the PR of item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);

@@ -2585,6 +2585,14 @@ stateDiagram-v2
 
       A gate pass at any other commit stands in for nothing.
 
+      A claim that owes Green work a gate pass can't judge runs the agent even so:
+
+      a CI failure to fix, an earlier attempt's findings, the owner's answer, or Open PR's send-back for its live evidence (#1322) that Green hasn't passed since.
+
+      So does a claim whose head CI failed on.
+
+      A claim that ended on running CI reads that CI first, as above.
+
       Green's retries hold across the claims a CI wait spans:
 
       the claim that stops on running CI hands the next claim the tries Green had spent before it and the findings that briefed it,
@@ -6382,6 +6390,12 @@ Feature: Export invoices to CSV
     A claim with a CI failure, an earlier attempt's findings or the owner's answer to act on runs the agent instead,
 
     and so does one whose head CI failed on.
+
+    So does a claim Open PR sent back to Green for its live evidence (#1322), until a Green attempt passes,
+
+    since the gate can't judge that evidence.
+
+    A claim that takes up a CI wait reads that CI first.
 
     An attempt stopped before its gate passed hands on the findings it was briefed with, such as a failed merge check's,
 

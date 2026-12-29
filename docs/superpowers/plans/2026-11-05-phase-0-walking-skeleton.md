@@ -1470,6 +1470,9 @@ A task that touches one of them follows this section and does not restate it.
       and its brief names the failed lines under `## The Definition of Done failed at <commit>`.
       A claim that takes up a CI wait, fixes a CI failure, carries findings or briefs an owner's answer runs Green as before,
       and so does one whose `HEAD` is in `failedCiHeads`.
+      So does one with a pending `evidenceBack`, Open PR's send-back for its live evidence (#1322),
+      since the gate can't judge that evidence:
+      its agent runs with `evidenceBackNote` in the brief even when a gate run passed at `HEAD`.
     - **Base failures (PBI 215).**
       A `run:` line that fails is run again,
       before the failure counts against the item,

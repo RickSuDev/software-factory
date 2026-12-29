@@ -35,7 +35,7 @@ const LEADING_LONG_OPTIONS = /^(?:\s+(?:--(?:rcfile|init-file)\s+[^\s'";&|()]+|-
 
 /**
  * PBI 827: a command with `-o pipefail` put after the program, and any long options, of each `bash -c`, `zsh -c` or `ksh -c` call in it, outside
- * quotes, and of each such call inside the quoted string one runs. The option stays in the command: it is not exported,
+ * quotes, and of each such call inside the quoted string one runs, unless that string is a `$'...'` one with an escape in it (#841). The option stays in the command: it is not exported,
  * so a bash that the suite itself starts runs as it does in the gate and CI.
  */
 export function withShellPipefail(command: string): string {
@@ -57,7 +57,10 @@ export function withShellPipefail(command: string): string {
         const longs = HAS_PIPEFAIL.test(program) ? LEADING_LONG_OPTIONS.exec(head)![0] : head;
         const options = longs === head ? head : `${longs} -o pipefail${head.slice(longs.length)}`;
         const open = openingQuote(q);
-        out += program + options + open + withShellPipefail(q.slice(open.length, -1)) + q[q.length - 1];
+        const body = q.slice(open.length, -1);
+        // #841: this walk reads the text as written, so in `$'...'` it can't see a quote an escape writes, such as `\'` or
+        // `\x27`, and would take the text inside it for commands. A `$'...'` body that holds an escape stays as it is.
+        out += program + options + open + (open === "$'" && body.includes("\\") ? body : withShellPipefail(body)) + q[q.length - 1];
         i = end;
         continue;
       }

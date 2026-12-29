@@ -651,6 +651,7 @@ describe("a test run the call starts in the background (PBI 437)", () => {
     const runs = [`bash -c $'npm test'`, `bash -c -- "npm test"`, `bash -c -- 'npm test'`, `bash -c -- $'npm test'`, `sh -c $'npm test'`,
       `zsh -lc -- "npm run bdd"`, `bash -c $'npm run bdd -- --tags \\'@ac-1\\''`, `bash -c $'cd web && npm test'`, `bash -c $'npm run bdd > /tmp/bdd.log 2>&1'`];
     for (const c of runs) assert.ok(isTestRun(c), c);
+    assert.ok(isTestRun(String.raw`bash -c $'cd web\nnpm test'`), "a \\n in $'...' ends a command");
     for (const c of [`bash -c $'tail -f /tmp/bdd.log'`, `bash -c -- "tail -f /tmp/bdd.log"`, `bash -c $'until grep -q scenarios /tmp/bdd.log; do sleep 10; done'`, `bash -c $'echo npm test'`])
       assert.ok(!isTestRun(c), c);
     const taken: string[] = [];

@@ -188,6 +188,7 @@ function made(world: object): Ctx & { input: NonNullable<Ctx["input"]> } {
   const me = x(world);
   assert.ok(me.input, "the agent made no Bash call");
   settled(cell(world));
+  if (me.stepType === "Outcome") owed(me);
   return me as Ctx & { input: NonNullable<Ctx["input"]> };
 }
 
@@ -208,7 +209,7 @@ function ran(world: object, suite: string): string | null {
 // ---- Then ----
 
 // Written under a When, as in "When ... And the cell refuses the call", the step is part of what happens, not what it
-// checks: it leaves the refusal to the scenario's first Then that reads the run, which checks it before its own claim.
+// checks: it leaves the refusal to the scenario's first Then that reads the run, through `made`, which checks it before that Then's own claim.
 Then("the cell refuses the call", function () {
   const me = made(this);
   if (me.stepType === "Action") { me.refusalOwed = true; return; }
@@ -288,7 +289,6 @@ Then("the refusal it hears says the same as the first, with only the command cha
 
 Then(/^no "([^"]+)" is running$/, function (suite: string) {
   const me = made(this);
-  owed(me);
   const own = me.own.find((o) => o.background && o.command.includes(suite));
   assert.equal(own, undefined, `"${suite}" is running in the agent's own shell, from \`${own?.command}\`, where no limit reaches it`);
   for (const e of entries(mine(this)).filter((e) => e.cmd === key(suite) && e.event === "started")) {
@@ -301,7 +301,7 @@ Then(/^no "([^"]+)" is running$/, function (suite: string) {
 });
 
 Then(/^(Green|Red) is not waiting on the log of "([^"]+)"$/, function (stage: string, suite: string) {
-  owed(made(this));
+  made(this);
   const w = mine(this).wait;
   assert.ok(!w || w.how === "none" || w.how === "aborted" || w.how === "line", `${stage}'s agent is waiting on the log of "${suite}", which its own shell runs, and the stage never went on`);
 });

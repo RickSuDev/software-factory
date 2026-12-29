@@ -5,9 +5,9 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
   review capacity. An operator who presses Start now wants the item running now, not after the next cell ends.
   With this item, the scheduler claims a claimable Start now item on its next tick even when every WIP slot is
   taken, in a cell over the limit, and it stops no running cell to make room. Review capacity doesn't hold a
-  Start now item back either. Current WIP itself doesn't change. The Start now item counts among the items in flight,
-  so once the factory is over the cap, no item without Start now is claimed until fewer items are in flight
-  than current WIP.
+  Start now item back either, and a lease renewal at review capacity doesn't tell its cell to hand back. Current WIP
+  itself doesn't change. The Start now item counts among the items in flight, so once the factory is over the cap, no
+  item without Start now is claimed until fewer items are in flight than current WIP.
   Start now still gets an item past nothing else. The scheduler claims no Start now item while the factory
   drains, is paused, has its kill switch on or is paused for usage. While main is red it claims only the
   break's bug item (PBI 562). While CI on the item's PR head is still running it waits, as PBI 515 has it, and
@@ -340,7 +340,7 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
   Rule: Review capacity doesn't hold a Start now item back
 
     @ac-8
-    Scenario Outline: With <open> open factory PRs, at or over review capacity, a Start now item is claimed and an item about to open a PR without it isn't
+    Scenario Outline: With <open> open factory PRs waiting on a reviewer, a Start now item is claimed and an item about to open a PR without it isn't
       Given current WIP is 2
       And <open> items have open factory PRs, waiting on a reviewer
       And item "B" is Queued without Start now, first on the board, its run resuming at open-pr
@@ -356,7 +356,7 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
         | 4    |
 
     @ac-8
-    Scenario: With the factory's open PRs at review capacity and every slot taken, a Start now item is claimed in a slot over the limit
+    Scenario: With the open factory PRs at review capacity and every slot taken, a Start now item is claimed in a slot over the limit
       Given current WIP is 2
       And item "A" is running in cell "cell-a" with a live lease, without Start now
       And item "B" is running in cell "cell-b" with a live lease, without Start now
@@ -368,7 +368,19 @@ Feature: A Start now item starts at once, over the WIP limit if every slot is ta
       And current WIP is still 2
 
     @ac-8
-    Scenario: An item given Start now while the factory's open PRs are at review capacity is claimed on the next tick
+    Scenario: At review capacity, a Start now item's cell isn't told to hand back, and a cell without it is
+      Given current WIP is 2
+      And 3 items have open factory PRs, waiting on a reviewer
+      And item "S" is running in cell "cell-s" with a live lease, and marked Start now
+      And item "A" is running in cell "cell-a" with a live lease, without Start now
+      When cell "cell-s" renews its lease
+      And cell "cell-a" renews its lease
+      Then cell "cell-s"'s renewal tells it to carry on
+      And cell "cell-s"'s renewal doesn't tell it to end its claim at the next stage boundary
+      And cell "cell-a"'s renewal tells it to end its claim at the next stage boundary
+
+    @ac-8
+    Scenario: An item given Start now while review capacity holds new work back is claimed on the next tick
       Given current WIP is 2
       And 3 items have open factory PRs, waiting on a reviewer
       And item "S" is Queued, its run resuming at open-pr

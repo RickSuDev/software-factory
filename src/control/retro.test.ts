@@ -112,6 +112,7 @@ describe("the Retro asks only for problems the merged result still has (PBI 917)
     assert.ok(p.includes('"match"') && p.includes("A process problem has no part, no lines and no match."), p);
     assert.ok(asks(p, [/copied word for word from a record/, /a feature change request's after/]), p);
     assert.ok(asks(p, [/leave the match out when no record shows one/]), p);
+    assert.ok(asks(p, [/scenario's title line as the match/, /a step often stands in several scenarios/]), p);
     const kept = (match: unknown, part: unknown = "src/cart.ts", about = "code") => parseRetro(JSON.stringify({
       "What went well": [], "What can be improved": [{ text: "t", kind: "mistake", stage: "Green", record: "r", about, part, match }],
     }), given)?.canBeImproved[0];

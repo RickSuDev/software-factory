@@ -792,6 +792,7 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     `A code problem also gives its "part": the path of the feature file or code file it is about, as the item's merged diff names it.`,
     `It also gives its "lines" when it can: the line or lines of that file, as merged, the problem is about, such as "138-146" or "140".`,
     `When it can't give its lines, it gives its "match" instead: the text of one line of that file the problem is on, copied word for word from a record that shows it, such as a step from a feature change request's after, without the marker before it. Pick a line that is likely to stand only once in the file, and leave the match out when no record shows one.`,
+    `For a problem in a feature file, give the scenario's title line as the match when a record shows it, since a step often stands in several scenarios of one file.`,
     "",
     "A later stage can change what an earlier one made, as when a feature change rewrites a scenario Specify wrote, or an address round changes code a review flagged.",
     "For the item's feature files and code, list only problems the run's merged result still has.",

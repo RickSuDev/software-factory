@@ -11616,12 +11616,15 @@ A later stage can change what an earlier one made, so the Retro is asked only fo
   A code problem gives a `part`, the path it is about as the merged diff names it, and `parseRetro` keeps a non-blank one on a code problem only.
   It may also give `lines`, the new-file line or range of that part, such as `"138-146"` or `140`, which `lineRange` reads as `{ from, to }` and `parseRetro` keeps beside a part only.
   When it can't give `lines`, it gives a `match`, the text of one line of that file, copied word for word from a record that shows it, and `parseRetro` keeps a non-blank one beside a part only (#938).
+  For a problem in a feature file, the prompt asks for the scenario's title line as the match, since a step often stands in several scenarios (#938).
 - `RetroFilingDeps.mergedDiff` gives the item's merged diff, read once per Retro and only when a code problem names a part.
   `main` builds it from `mergedPullOf`, the PR of the item's latest run with a `merge_sha`, in the run's repo or else the item's, and `githubPullDiff`, which reads the PR in GitHub's diff format and gives null for a 404, 406 or 422.
   A diff that can't be read for another reason fails that improvement, so it is tried again.
 - `diffPart` finds that file's hunks, and when the improvement has `lines`, `focusPart` keeps only the hunk lines whose new-file numbers, counted from each `@@` header, fall in that range with `QUOTE_CONTEXT` (3) lines around it; a range outside the diff quotes from the top.
   When the improvement has no `lines` the diff holds, `matchLine` finds its `match` in the file's hunks, and `focusPart` focuses the quote on that one line the same way (#938).
   It takes the first line that is the match, without regard to the space around it, or else the first that contains it, and never a removed line.
+  When several lines match the same way, the quote says it shows the first of them, and how many there are.
+  `focusPart` keeps only the last `QUOTE_CONTEXT` of a run of removed lines at or above the range's first line, with `…` for the rest, so the cut below can't leave the range out (#938).
   A match those hunks don't hold quotes from the top.
   The worker prints the start line in `src/worker/start-lines/938.ts` as its live evidence.
   Then `retroPbiBody` and `retroComment` quote them under the occurrence in a fenced `diff` block, longer than any run of backticks inside it.

@@ -180,10 +180,33 @@ describe("where a retro PBI goes and what it says", () => {
 
   test("matchLine finds a match's new-file line, a whole line before one that only contains it, and never a removed line (#938)", () => {
     const part = ["@@ -1,3 +1,3 @@", " a", "-gone()", "+  total(1); // sum", " c", "@@ -20,2 +20,4 @@ total(1);", " t", "+\ttotal(1);", "+total(1);", "\\ No newline at end of file"];
-    assert.equal(matchLine(part, "total(1);"), 21);
-    assert.equal(matchLine(part, " total(1); // "), 2);
-    assert.equal(matchLine(part, "c"), 3);
+    assert.deepEqual(matchLine(part, "total(1);"), { line: 21, count: 2 });
+    assert.deepEqual(matchLine(part, " total(1); // "), { line: 2, count: 1 });
+    assert.deepEqual(matchLine(part, "c"), { line: 3, count: 1 });
     for (const none of ["gone()", "No newline at end of file", "+20,4", "Total(1);", " "]) assert.equal(matchLine(part, none), null, none);
+  });
+
+  test("a quote on a match that stands on several lines says it shows the first of them (#938)", () => {
+    const added = ["--- /dev/null", "+++ b/x.feature", "@@ -0,0 +1,40 @@", ...Array.from({ length: 40 }, (_, i) => ([12, 30].includes(i + 1) ? "+    When it ticks" : `+  line ${i + 1}`))].join("\n");
+    const quoted = (match: string) => retroComment({ imp: { ...imp, part: "x.feature", match }, source, marker: "m", diff: added });
+    const twice = quoted("When it ticks");
+    assert.ok(twice.includes("around line 12 as merged, the first of 2 lines that hold the Retro's text:"), twice);
+    assert.ok(quoted("line 25").includes("around line 25 as merged:"));
+  });
+
+  test("a long run of removed lines at or above the focused line is left out but for its last three, so the quote holds the line (#938)", () => {
+    const match = "Then the cart shows a total";
+    const old = Array.from({ length: 60 }, (_, i) => `-  old ${i + 1}`);
+    const quoted = (hunk: string[], more: Partial<RetroImprovement>) => retroComment({
+      imp: { ...imp, part: "x.feature", ...more }, source, marker: "m", diff: ["--- a/x.feature", "+++ b/x.feature", "@@ -10,64 +10,5 @@", ...hunk].join("\n"),
+    });
+    const above = [" a", " b", " c", ...old, `+    ${match}`, " d"];
+    for (const more of [{ match }, { lines: { from: 13, to: 13 } }]) {
+      const body = quoted(above, more);
+      assert.ok(body.includes(` c\n…\n-  old 58\n-  old 59\n-  old 60\n+    ${match}\n d\n`), body);
+    }
+    const first = quoted([...old, " a", " b", `+    ${match}`], { match });
+    assert.ok(first.includes(`@@ -10,64 +10,5 @@\n…\n-  old 58\n-  old 59\n-  old 60\n a\n b\n+    ${match}\n`), first);
   });
 
   test("a quote's lines and its whole are cut in characters, saying how much isn't shown (PBI 917)", () => {

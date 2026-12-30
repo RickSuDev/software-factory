@@ -239,7 +239,9 @@ export const QUOTE_CONTEXT = 3;
 /**
  * PBI 917: the hunk lines of a file's diff part (from diffPart) whose new-file line numbers fall in `from`..`to`, with
  * QUOTE_CONTEXT lines around them, each hunk's kept lines under its "@@" header. A removed line counts at the new-file
- * line it stood before. Null when no line of the part falls in the range, so the caller quotes from the top.
+ * line it stood before, and a run of them at or above the range's first line keeps only its last QUOTE_CONTEXT, so a
+ * long one can't push the range past the quote's cut (#938). Null when no line of the part falls in the range, so the
+ * caller quotes from the top.
  */
 export function focusPart(part: string[], from: number, to: number): string[] | null {
   const lo = from - QUOTE_CONTEXT;
@@ -249,7 +251,7 @@ export function focusPart(part: string[], from: number, to: number): string[] | 
   let n = 0;
   let any = false;
   let gap = false;
-  for (const line of part) {
+  for (const [i, line] of part.entries()) {
     const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
     if (h) {
       header = line;
@@ -262,6 +264,14 @@ export function focusPart(part: string[], from: number, to: number): string[] | 
     if (!line.startsWith("-") && !line.startsWith("\\")) n++;
     if (at < lo || at > hi) {
       if (out.length) gap = true;
+      continue;
+    }
+    // Still followed by QUOTE_CONTEXT more removed lines of its run, so it is one of those left out.
+    const run = part.slice(i, i + QUOTE_CONTEXT + 1);
+    if (at <= from && run.length > QUOTE_CONTEXT && run.every((l) => l.startsWith("-"))) {
+      if (header !== "") out.push(header);
+      header = "";
+      gap = true;
       continue;
     }
     if (header !== "") {
@@ -277,13 +287,14 @@ export function focusPart(part: string[], from: number, to: number): string[] | 
 
 /**
  * #938: the new-file line number of the first line of a file's diff part (from diffPart) that is `match`, without regard
- * to the space around either, or else of the first that contains it. A removed line isn't in the merged file, so it
- * never matches. Null when no line holds the text.
+ * to the space around either, or else of the first that contains it, with how many lines match the same way. A removed
+ * line isn't in the merged file, so it never matches. Null when no line holds the text.
  */
-export function matchLine(part: string[], match: string): number | null {
+export function matchLine(part: string[], match: string): { line: number; count: number } | null {
   const text = match.trim();
   if (!text) return null;
-  let containing: number | null = null;
+  const equal: number[] = [];
+  const containing: number[] = [];
   let n = 0;
   for (const line of part) {
     const h = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
@@ -293,11 +304,12 @@ export function matchLine(part: string[], match: string): number | null {
     }
     if (line.startsWith("-") || line.startsWith("\\")) continue;
     const merged = line.slice(1);
-    if (merged.trim() === text) return n;
-    if (containing === null && merged.includes(text)) containing = n;
+    if (merged.trim() === text) equal.push(n);
+    else if (merged.includes(text)) containing.push(n);
     n++;
   }
-  return containing;
+  const found = equal.length ? equal : containing;
+  return found.length ? { line: found[0], count: found.length } : null;
 }
 
 /**
@@ -314,13 +326,15 @@ function mergedQuote(imp: RetroImprovement, diff: string | null | undefined): st
   let lines = imp.lines;
   let focused = lines ? focusPart(whole, lines.from, lines.to) : null;
   const matched = !focused && imp.match ? matchLine(whole, imp.match) : null;
-  if (matched !== null) {
-    lines = { from: matched, to: matched };
-    focused = focusPart(whole, matched, matched);
+  if (matched) {
+    lines = { from: matched.line, to: matched.line };
+    focused = focusPart(whole, matched.line, matched.line);
   }
+  // The first of several is a guess, so the quote says so.
+  const several = matched && matched.count > 1 ? `, the first of ${matched.count} lines that hold the Retro's text` : "";
   const part = focused ?? whole;
   const where = focused && lines
-    ? `, around ${lines.from === lines.to ? `line ${lines.from}` : `lines ${lines.from} to ${lines.to}`} as merged`
+    ? `, around ${lines.from === lines.to ? `line ${lines.from}` : `lines ${lines.from} to ${lines.to}`} as merged${several}`
     : "";
   const shown: string[] = [];
   let total = 0;

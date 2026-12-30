@@ -733,12 +733,13 @@ A task that touches one of them follows this section and does not restate it.
    One that ends on the pending-CI question carries all its findings with the tries spent,
    so the next claim gives a spent try's findings to Open PR's session once CI passes, and never to Green.
    Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead.
+   Once one has passed, `/context` drops a carry with no try spent.
    When that note sits in front of a spent try's findings, `/context` names it in `retry`'s `unreadFindings`,
    and a claim that ends before its session keeps it there in `retryCarry`,
    so Green gets the note without the findings about the reply.
    The attempt's own failures about its reply don't go to Green,
    and findings about the PR body wait for Open PR's next brief.
-   The worker prints `OPEN_PR_FAILED_CI_LINE` once as it starts, from `src/worker/start-lines/1483.ts`, as its live evidence.
+   The worker prints the line in `src/worker/start-lines/1483.ts` once as it starts, as its live evidence.
    When the cell's head isn't the branch head it knows is on GitHub, as after its base merge,
    it restores any changed locked feature file and pushes that head before the read,
    so CI there answers `pending` and the claim ends with no session.

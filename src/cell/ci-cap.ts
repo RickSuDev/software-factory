@@ -70,6 +70,3 @@ export const CANCELLED_CI_LINE = "worker: a CI run a person cancelled ends the c
 
 /** #701: the worker prints this as it starts, the live evidence that open-pr reads CI before each attempt's agent session. */
 export const OPEN_PR_CI_CHECK_LINE = "worker: open-pr reads CI once before each attempt's agent session, and while a check is queued or running it ends the claim as CI pending instead of starting the session (#701)";
-
-/** #1483: the worker prints this as it starts, the live evidence that open-pr acts on CI that failed before its session. */
-export const OPEN_PR_FAILED_CI_LINE = "worker: open-pr acts on a failed CI read of the head before it starts its agent session, re-running the failed checks once and sending the item back to Green, or to the base question, when they fail again (#1483)";

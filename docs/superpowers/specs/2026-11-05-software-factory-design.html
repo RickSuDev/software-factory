@@ -10789,7 +10789,21 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     CI workflows and anything else under <code>.github/</code>,
 
-    top-level dotfiles such as <code>.gitignore</code>),
+    top-level dotfiles such as <code>.gitignore</code>)
+
+    or the <code>.factory/</code> policy files
+
+    (<code>dod.md</code>, <code>dor.md</code>, <code>scenarios.md</code>, <code>pr-review.md</code> and <code>risk.md</code>),
+
+    which the control plane and the worker read from a commit, through the repo host or from the <code>main</code> they last fetched, and never from their checkout's working tree
+
+    (any other <code>.factory/</code> file,
+
+    such as <code>.factory/config.yml</code>,
+
+    which the worker reads from its checkout as it starts,
+
+    still needs a restart),
 
     it rebuilds the image from <code>main</code>'s newest commit,
 

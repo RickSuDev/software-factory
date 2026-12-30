@@ -78,10 +78,10 @@ export interface BacklogAdapter {
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>;
   /**
    * #1548: puts `label` on the item's issue. One already there changes nothing. Given the issue's `repo`, it goes straight
-   * to the issue, as `comment` does.
+   * to the issue, as `comment` does. On a deleted issue it does nothing, as no later try could succeed.
    */
   addLabel(externalId: string, label: string, repo?: string | null): Promise<void>;
-  /** #1548: takes `label` off the item's issue. One that isn't there changes nothing. `repo` is as in `addLabel`. */
+  /** #1548: takes `label` off the item's issue. One that isn't there, or a deleted issue, changes nothing. `repo` is as in `addLabel`. */
   removeLabel(externalId: string, label: string, repo?: string | null): Promise<void>;
   /** #1548: every label change on the item's issue, oldest first, the factory's own included. `repo` is as in `addLabel`. */
   labelChanges(externalId: string, repo?: string | null): Promise<LabelChange[]>;

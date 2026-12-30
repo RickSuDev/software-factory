@@ -120,7 +120,8 @@ async function setControl(
 /**
  * Writes each label that doesn't match its item's hold or Start now, once the tick has applied the overrides. A finished
  * item, Done, Abandoned or Split, gets no on-hold label. A write GitHub refuses is logged and holds nothing else up: the
- * label stays unmatched, so the next tick tries again.
+ * label stays unmatched, so the next tick tries again. On a deleted issue the adapter's write does nothing, so the label
+ * is recorded as matching and isn't tried again.
  */
 export async function writeLabels(d: { pool: pg.Pool; backlogFor: (sourceId: string) => BacklogAdapter; stop?: () => boolean }): Promise<void> {
   for (const l of LABELS) {

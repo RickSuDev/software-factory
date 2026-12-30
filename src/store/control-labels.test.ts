@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, test } from "node:test";
 import { fakeBacklog } from "../adapters/fake.ts";
+import { githubBacklog } from "../adapters/github/backlog.ts";
 import { labelClock, takeInLabels, writeLabels } from "./control-labels.ts";
 import { dbTest, startTestDb } from "./test-db.ts";
 
@@ -83,6 +84,33 @@ describe("the on-hold and start-now labels", dbTest, () => {
     backlog.adapter.labelChanges = labelChanges;
     await takeIn();
     assert.deepEqual(await row(), { held: true, on_hold_label: true, start_now_label: false });
+  });
+
+  test("a label on a deleted issue is tried once, then recorded as matching", async () => {
+    let writes = 0;
+    const client = {
+      async request(route: string) {
+        if (route === "GET /repos/{owner}/{repo}") return { data: { has_issues: true } };
+        if (route.includes("/labels")) writes++;
+        throw Object.assign(new Error("This issue was deleted"), { status: 410 });
+      },
+      async graphql() { throw new Error("the board was read"); },
+    };
+    const adapter = githubBacklog({
+      app: { octokit: client, getInstallationOctokit: async () => client } as never, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 1,
+      fieldMap: { acceptanceCriteriaHeading: "Acceptance criteria", statusField: "Status", optInLabel: "factory", sprintField: null, readinessFields: [], statusFor: {} as never },
+    });
+    const tick = () => writeLabels({ pool: db.pool, backlogFor: () => adapter });
+    await db.pool.query("update item set state = 'Abandoned', repo = 'o/r', start_now_label = true where id = $1", [id]);
+    await tick();
+    await tick();
+    assert.equal(writes, 1);
+    assert.equal((await row()).start_now_label, false);
+    // A Failed item stays Failed when its issue is deleted, and can still be put on hold.
+    await db.pool.query("update item set state = 'Failed', held = true where id = $1", [id]);
+    await tick();
+    await tick();
+    assert.equal(writes, 2);
   });
 
   test("no label is written while the writes are stopped", async () => {

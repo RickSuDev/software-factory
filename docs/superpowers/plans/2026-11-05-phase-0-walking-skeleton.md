@@ -4430,6 +4430,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       keeping the `labeled` and `unlabeled` ones (#1548).
       `removeLabel` counts a 404 as done only when GitHub says the label doesn't exist,
       since it answers 404 for an issue the App can't see too.
+      A 404 or 410 also counts as done, for `addLabel` as well, when `readIssue`'s check says the issue was deleted.
       `claim`,
       `comment`,
       `setStatus` and the adapter's other writes find an item's repo and project item in what the last read saw,
@@ -8379,6 +8380,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
     A Done, Abandoned or Split item gets no `on-hold`.
     A refused write is logged and stops neither the other writes nor the tick,
     and the next tick tries it again.
+    A write to a deleted issue counts as done, so it isn't tried again.
     While GitHub's rate limit holds the installation back, no label is written.
     A tick the kill switch stops writes none either.
     The worker prints the line in `src/worker/start-lines/1548.ts` once as it starts, as its live evidence.

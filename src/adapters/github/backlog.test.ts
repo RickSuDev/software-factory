@@ -87,6 +87,31 @@ describe("githubBacklog", () => {
     await assert.rejects(refusing("Bad gateway", 502).removeLabel("9", "on-hold", "o/r"), /Bad gateway/);
   });
 
+  /** A client whose label writes answer `write`, whose issue read answers `read`, or finds the issue, and whose repo has Issues on or off. */
+  const refusingWrites = (write: number, read: number | null, hasIssues = true) => labelClient((route) => {
+    const refuse = (status: number, what: string) => { throw Object.assign(new Error(`${what} refused`), { status }); };
+    if (route.includes("/labels")) refuse(write, "write");
+    if (route === "GET /repos/{owner}/{repo}") return { has_issues: hasIssues };
+    return read === null ? { number: 9, state: "open", labels: [] } : refuse(read, "read");
+  });
+
+  test("a label write to a deleted issue is done, whether GitHub answers 410 or 404 (#1548)", async () => {
+    for (const status of [410, 404]) {
+      const { adapter, calls } = refusingWrites(status, status);
+      await adapter.removeLabel("9", "start-now", "o/r");
+      await adapter.addLabel("9", "on-hold", "o/r");
+      assert.equal(calls.length, 6, "each write reads the issue and its repo once");
+    }
+  });
+
+  test("a refused label write to an issue that isn't known to be deleted throws the write's error (#1548)", async () => {
+    // The issue still reads, its repo has Issues turned off, or its read fails some other way.
+    for (const { adapter } of [refusingWrites(404, null), refusingWrites(410, 410, false), refusingWrites(404, 502)]) {
+      await assert.rejects(adapter.removeLabel("9", "on-hold", "o/r"), /write refused/);
+      await assert.rejects(adapter.addLabel("9", "on-hold", "o/r"), /write refused/);
+    }
+  });
+
   test("the label changes are read from every page of the issue's events (#1548)", async () => {
     const first = Array.from({ length: 100 }, () => ({ event: "mentioned" }));
     const last = [{ event: "labeled", label: { name: "on-hold" }, actor: { login: "octo" } }, { event: "closed" }, { event: "unlabeled", label: { name: "on-hold" }, actor: null }];

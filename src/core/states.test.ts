@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { next, overrideTo, type ItemEvent, type ItemState } from "./states.ts";
+import { mergeEvent, next, overrideTo, type ItemEvent, type ItemState } from "./states.ts";
 
 const edges: [ItemState, ItemEvent, ItemState][] = [
   ["Eligible", "readiness_failed", "NotReady"], ["NotReady", "item_edited", "Eligible"],
@@ -51,8 +51,10 @@ const edges: [ItemState, ItemEvent, ItemState][] = [
   ["FeatureChangeRequest", "rules_edited", "Eligible"], ["FeatureChangeRequest", "merged", "Accepted"],
   // PBI 365: the Product Owner's decision on the request queues the item to resume at the stage that asked.
   ["FeatureChangeRequest", "feature_change_decided", "Queued"],
-  // #596: a person may merge the PR while the item waits Queued at address or pr-review.
+  // #596: a person may merge the PR while the item waits Queued, at any stage (#1340).
   ["Queued", "merged_while_queued", "Accepted"],
+  // #1340: so may one merge the PR an unlocked item kept, while it waits in SignOff.
+  ["SignOff", "merged_in_sign_off", "Accepted"],
   // PBI 583: an item left out of two board reads in a row waits on the owner, and an InReview one goes back once held.
   ["Queued", "taken_off_board", "NeedsInput"], ["InProgress", "taken_off_board", "NeedsInput"],
   ["InReview", "taken_off_board", "NeedsInput"], ["NeedsInput", "back_on_board", "InReview"],
@@ -98,4 +100,11 @@ test("taken_off_board moves only a Queued, InProgress or InReview item, and back
 test("merged_while_queued moves only a Queued item, and merged moves no Queued item (#596)", () => {
   for (const s of ["InReview", "InProgress", "NeedsInput", "Accepted", "Failed"] as ItemState[]) assert.equal(next(s, "merged_while_queued"), null);
   assert.equal(next("Queued", "merged"), null);
+});
+test("merged_in_sign_off moves only a SignOff item, and merged moves no SignOff item (#1340)", () => {
+  for (const s of ["Queued", "InReview", "InProgress", "NeedsInput", "Accepted", "Failed"] as ItemState[]) assert.equal(next(s, "merged_in_sign_off"), null);
+  assert.equal(next("SignOff", "merged"), null);
+});
+test("a merge's event moves every state that can wait or work with a PR open to Accepted (#1340)", () => {
+  for (const s of ["Queued", "InProgress", "SignOff", "NeedsInput", "InReview", "FeatureChangeRequest"] as ItemState[]) assert.equal(next(s, mergeEvent(s)), "Accepted");
 });

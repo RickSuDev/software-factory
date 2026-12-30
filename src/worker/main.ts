@@ -45,6 +45,7 @@ import { OUTBOX_MS, workOutbox } from "./outbox.ts";
 import { onRewriteAccepted, recheckAccepted } from "./rechecks.ts";
 import { retroSources, runDueRetros, stageRecords, type RecordSources, type RetroDeps } from "../control/retro.ts";
 import { agentCovering, fileDueRetros, mergedPullOf, sourceBoards, type RetroFilingDeps } from "../control/retro-filing.ts";
+import { githubCheckCode } from "../adapters/github/repo-code.ts";
 import { githubFlakyTracker, githubPullDiff, githubRetroTracker } from "../adapters/github/retro-tracker.ts";
 import type { FlakyTracker } from "../control/flaky-filing.ts";
 import { takeoverWatch } from "./takeover.ts";
@@ -128,7 +129,7 @@ export type WorkerDeps = {
    * Where and how a recorded Retro's improvements are filed as retro PBIs or comments (PBI 452). With it, each Retro
    * sweep is followed by a filing sweep. Without it, recorded Retros wait to be filed.
    */
-  retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor">;
+  retroFiling?: Omit<RetroFilingDeps, "pool" | "now" | "defaults" | "boardFor" | "sources">;
   /**
    * The issue host flaky-test issues are filed through: by the scheduler, for a main check that failed and passed on its
    * re-run (#1019), and by the poller, for a CI re-run it asked for on a PR in review or on a merge check that passed
@@ -667,7 +668,8 @@ function jobs(
       await runDueRetros({ pool: d.pool, agent: retro.agent, model: retro.model, now, records: (itemId) => stageRecords(d.pool, itemId, retro.sources) });
       // PBI 452: each recorded Retro's improvements become retro PBIs, or comments on open ones that cover them.
       // Each goes on the board that maps the repo it's filed in, so the factory picks it up there.
-      if (filing) await fileDueRetros({ ...filing, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
+      // #1346: a check of a claim reads the same records the Retro did, from the same sources.
+      if (filing) await fileDueRetros({ ...filing, sources: retro.sources, pool: d.pool, now, boardFor: sourceBoards(d.pool, d.sources), ...(defaults ? { defaults } : {}) });
     }, runs, log));
   }
   // The outbox starts the pass an /approve asks for and goes on, so a tick under way never holds up its rows. Stop
@@ -790,6 +792,9 @@ export async function main(env: NodeJS.ProcessEnv, egress: Egress = ensureEgress
       factoryRepo, optInLabel: "factory", model: sop.models.coding, writer: (a) => runAgent(a),
       tracker: githubRetroTracker(() => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
       covering: agentCovering(runAgent, sop.models.coding, pool),
+      // #1346: each claim no issue covers is checked before it's filed, its lookups answered from the default branch.
+      check: (a) => runAgent(a),
+      code: githubCheckCode(repoHost.defaultBranchSha.bind(repoHost), () => app.getInstallationOctokit(installationId) as unknown as Promise<GitHubClient>),
       // PBI 917: a code problem's retro PBI quotes the part of the item's merged PR diff it is about.
       mergedDiff: async (itemId) => {
         const pr = await mergedPullOf(pool, itemId);

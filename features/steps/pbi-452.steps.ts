@@ -23,6 +23,7 @@
 //   whatever their labels or state, and (PBI 666) each issue whose body holds the text of a problem a scenario says is
 //   the same problem; it records each question it is asked. deps.writer replies with one JSON object, {"title", "body", "acceptanceCriteria"},
 //   whatever it is asked, and records each request with the repo it is for.
+// - (#1346) deps.check answers every claim that it holds and deps.code holds no file, unless a scenario sets its own.
 // - A retro PBI or a comment "describes" an improvement when its body holds the improvement's text, says its kind and
 //   stage when asked, and names its record. It "links back" or "links to" issue N in a repo when its body holds that
 //   issue's address, https://github.com/<repo>/issues/<N> (src/core/links.ts's issueUrl), or "<repo>#<N>". A retro
@@ -34,6 +35,7 @@ import { SPEC_PATH } from "../../src/gate/rule-changes.ts";
 import type { AgentArgs, AgentResult } from "../../src/agent/run.ts";
 import { issueUrl } from "../../src/core/links.ts";
 import { loadPolicy } from "../../src/policy/policy.ts";
+import type { CheckAgent } from "../../src/control/retro-check.ts";
 import type { RetroImprovement } from "../../src/control/retro.ts";
 import {
   fileDueRetros, fileRetro, type RepoLabel, type RetroFilingDeps, type RetroIssue, type RetroTracker,
@@ -75,6 +77,9 @@ type Ctx = {
    * to refuse the call, as GitHub refusing it for the rate limit.
    */
   gate?: (repo: string, method: string) => void;
+  /** #1346: the check of a claim and the code its lookups read, when a scenario scripts them. */
+  check?: RetroFilingDeps["check"];
+  code?: RetroFilingDeps["code"];
   /** PBI 666: improvement text to the texts a scenario says are the same problem; an issue describing one covers the others. */
   same: Map<string, Set<string>>;
   /** PBI 666: each coverage question the factory asked, the improvement's text with the candidates it weighed. */
@@ -189,6 +194,12 @@ function writer(world: object): RetroFilingDeps["writer"] {
   };
 }
 
+/** #1346: a check that answers that every claim holds, for the scenarios that aren't about the check. */
+const holds: CheckAgent = async (a) => ({
+  ok: true, text: JSON.stringify({ verdict: "holds", evidence: "The record shows it." }), model: a.model,
+  tokensIn: 500, tokensOut: 40, costUsd: 0.01, usage: null, transcript: "", limit: null,
+});
+
 /** The filing's deps over this file's fakes. #1167 reuses them. */
 export function deps(world: object): RetroFilingDeps {
   const c = ctx(world);
@@ -197,6 +208,7 @@ export function deps(world: object): RetroFilingDeps {
     // One board maps both repos and picks work up by the factory's opt-in label, as the factory's own board does.
     boardFor: async () => ({ optInLabel: c.optInLabel, add: async () => {} }),
     tracker: tracker(world), writer: writer(world), model: "claude-opus-5-5", mergedDiff: c.mergedDiff,
+    check: c.check ?? holds, code: c.code ?? { newestCommit: async () => "0".repeat(40), files: async () => [] },
     covering: async (imp: RetroImprovement, candidates: RetroIssue[]) => {
       c.weighed.push({ text: imp.text, candidates: candidates.map((i) => ({ ...i })) });
       // PBI 666: an issue whose body describes a problem a scenario says is the same as this one covers it too.
@@ -216,7 +228,7 @@ onSweep.push(async (world) => {
   await fileDueRetros(deps(world));
 });
 
-Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666 or (@pbi-1167 and @ac-3)" }, function () {
+Before({ tags: "@pbi-452 or @pbi-547 or @pbi-710 or @pbi-752 or @pbi-917 or @pbi-1028 or @pbi-666 or @pbi-1346 or (@pbi-1167 and @ac-3)" }, function () {
   ctx(this);
 });
 

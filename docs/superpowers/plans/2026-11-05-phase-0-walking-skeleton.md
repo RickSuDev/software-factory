@@ -1348,8 +1348,14 @@ A task that touches one of them follows this section and does not restate it.
       A cell's clone has none of the repo's dependencies,
       so `commands.setup`,
       when set,
-      runs once per cell after the base merge and before any stage,
-      and a non-zero exit blocks the run with its output.
+      runs after the base merge and before any stage,
+      and a non-zero exit there blocks the run with its output.
+      When the base merge conflicts,
+      it also runs before the conflict pass,
+      where a non-zero exit blocks nothing and the pass's brief says how it failed (#918).
+      It then runs again once the merge is committed,
+      and a non-zero exit there blocks the run.
+      It runs again too when open-pr merges the base late and the merge moves the head (PBI 754).
       This repo's is `npm ci`.
       Without it,
       a cell that resumes past green runs its first gate command with nothing installed.
@@ -8948,6 +8954,15 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   and runs `commands.setup` again when the merge moved the head (PBI 754).
   On a conflict it runs the coding agent once to resolve it,
   in the `merge` attempt.
+  It runs `commands.setup` before that pass, when the repo sets one, so the agent's commands find their tools (#918).
+  A setup that fails there, as it can on a file holding conflict markers, blocks nothing: the brief says how it failed.
+  `asItWas` in `src/cell/as-it-was.ts` then puts back each tracked file setup changed, conflicted ones included,
+  and hides the untracked files from git until the merge is committed, so the merge commit holds none of setup's writes.
+  Setup runs again after the merge, and a failure then goes to `blocked` as before.
+  The pass's brief holds `conflictCommandsNote`: the config's `bdd.run`, `commands.test` and `commands.lint` word for word,
+  the rule to run only single scenarios, with `bdd.run` and a further `--tags` filter, or single test files,
+  and a ban on the full suite, in one run or in shards, and on a bare `npm run bdd`.
+  As it starts, the worker prints the line in `src/worker/start-lines/918.ts`, since a conflict is rare.
   A conflict still left goes to `blocked`,
   with the conflicting paths.
   The check after the pass calls `mergeAt` with that same commit and doesn't fetch again,

@@ -7800,11 +7800,33 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     when set,
 
-    runs once per cell after the base merge and before any stage.
+    runs after the base merge and before any stage.
 
-    A failure blocks the run with the command's output,
+    A failure there blocks the run with the command's output,
 
     because every gate after it would fail for the same reason.
+
+    When the base merge conflicts,
+
+    setup also runs before the conflict pass,
+
+    so the commands the pass's brief names find their tools (#918).
+
+    A failure before the pass doesn't block the run,
+
+    since a file that holds conflict markers can cause it:
+
+    the brief tells the agent how setup failed.
+
+    What setup writes in the checkout there stays out of the merge commit.
+
+    Setup then runs again once the merge is committed,
+
+    and a failure there blocks the run.
+
+    When Open PR merges the base late and the merge moves the head,
+
+    setup runs again after that merge too (PBI 754).
 
     A cell that resumes past Green runs no agent that would install anything itself.
 
@@ -10279,6 +10301,12 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
     A claim at Open PR with no PR yet that resumes a wait on CI skips it when git finds that the base merges cleanly into the branch (PBI 928).
 
     A conflict the agent can't resolve goes to Needs input.
+
+    The conflict pass's brief names the repo's own bdd.run, with its tag filter, and its commands.test and commands.lint, as the run's pinned .factory/config.yml sets them.
+
+    It tells the agent to check its resolution with single scenarios, run with bdd.run and a --tags filter, or with single test files, and never with the full suite or a bare npm run bdd.
+
+    So a pass never runs the @local scenarios that need the owner's machine.
 
     The cell fetches the base once per claim,
 

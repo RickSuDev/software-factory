@@ -5022,6 +5022,22 @@ describe("runCell", () => {
     assert.deepEqual(h.started(), ["self-review", "open-pr", "pr-review"], "the run went back to Green");
   });
 
+  test("a setup that fails on conflict markers doesn't block the late merge's conflict pass after self-review's push took in a commit (#918)", async () => {
+    const h = harness({ nextStage: "self-review", conflict: true, ctx: { prNumber: null }, script: (a, stage) => {
+      if (a.agent === "factory-self-reviewer") landOther(h, "landed.txt", "landed\n");
+      if (stage !== "merge") return;
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "commit", "-q", "--no-edit");
+    } });
+    const log = fwd(join(h.root, "setup-runs"));
+    h.deps.config.commands.setup = `if grep -q '^<<<<<<<' app.txt; then echo markers >> "${log}"; echo app.txt holds markers >&2; exit 3; fi; echo ran >> "${log}"`;
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.started(), ["self-review", "merge", "open-pr", "pr-review"]);
+    assert.match(h.agentCalls.find((a) => a.stage === "merge")!.prompt, /commands\.setup exited 3: app\.txt holds markers/);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["ran", "markers", "ran"], "setup runs at the claim, once before the pass and once after the merge");
+  });
+
   test("commands.setup runs again when Open PR's own push takes in a commit, before the check runs again (#713)", async () => {
     const h = harness({ nextStage: "open-pr", ctx: { prNumber: null } });
     const runs = needsSetup(h);

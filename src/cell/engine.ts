@@ -5217,6 +5217,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // #918: the pass's commands need the repo's tools, so setup runs first. It can fail on a file that holds conflict
       // markers, such as package.json, so a failure here goes in the brief: only the run after the merge blocks.
       const setupFailed = await runSetup();
+      // This run also covers a commit taken in earlier, so `begin` below doesn't run setup again and block on the markers.
+      setupStale = false;
       await begin("merge");
       // #1181: a merge before Red leaves the answer for Red, which keeps getting it until an attempt of its own passes.
       await say("merge", brief("# Resolve a merge conflict",

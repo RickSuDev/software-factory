@@ -7318,11 +7318,31 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
 
     when set,
 
-    runs once per cell after the base merge and before any stage.
+    runs after the base merge and before any stage.
 
-    A failure blocks the run with the command's output,
+    A failure there blocks the run with the command's output,
 
     because every gate after it would fail for the same reason.
+
+    When the base merge conflicts,
+
+    setup also runs before the conflict pass,
+
+    so the commands the pass's brief names find their tools (#918).
+
+    A failure before the pass doesn't block the run,
+
+    since a file that holds conflict markers can cause it:
+
+    the brief tells the agent how setup failed.
+
+    Setup then runs again once the merge is committed,
+
+    and a failure there blocks the run.
+
+    When Open PR merges the base late and the merge moves the head,
+
+    setup runs again after that merge too (PBI 754).
 
     A cell that resumes past Green runs no agent that would install anything itself.
 

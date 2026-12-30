@@ -1192,8 +1192,14 @@ A task that touches one of them follows this section and does not restate it.
       A cell's clone has none of the repo's dependencies,
       so `commands.setup`,
       when set,
-      runs once per cell after the base merge and before any stage,
-      and a non-zero exit blocks the run with its output.
+      runs after the base merge and before any stage,
+      and a non-zero exit there blocks the run with its output.
+      When the base merge conflicts,
+      it also runs before the conflict pass,
+      where a non-zero exit blocks nothing and the pass's brief says how it failed (#918).
+      It then runs again once the merge is committed,
+      and a non-zero exit there blocks the run.
+      It runs again too when open-pr merges the base late and the merge moves the head (PBI 754).
       This repo's is `npm ci`.
       Without it,
       a cell that resumes past green runs its first gate command with nothing installed.

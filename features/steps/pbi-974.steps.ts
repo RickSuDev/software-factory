@@ -250,6 +250,7 @@ function ready(world: object) {
 
 Before({ tags: "@pbi-974" }, function () {
   const m = mine(this);
+  ci292(this).headFailsOncePrOpen = true;
   overlayReruns(this, (sha, x) => overlay(this, sha, x));
   // PBI 140's "the factory is preparing to restart" reaches this file's cell through this.
   (this as { preparingRestart?: () => void }).preparingRestart = () => {

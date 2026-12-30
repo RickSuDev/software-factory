@@ -3167,15 +3167,21 @@ stateDiagram-v2
 
       Open PR also reads CI on the branch's head before its agent runs, on every attempt: the first, a retry, a resume, and the first attempt of a claim after a lease expired.
 
-      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes starts the agent as before.
+      CI still running there ends the claim the same way, with no agent session started, and the claim after that run finishes reads CI on the head again before its agent runs.
 
-      CI on the head that has finished starts the agent as before.
+      CI that failed on the head starts no agent session.
+
+      Its failed checks are re-run once, unless they were already re-run on that commit, and a re-run still going ends the claim through ci_pending.
+
+      Checks that fail again, or that GitHub won't re-run, are handled as a CI failure after the session is: the item goes back to stage 5 with the failed checks as findings, or to the base question when the base fails the same tests.
+
+      Any other finished CI on the head starts the agent as before.
 
       The open-pr agent's reads of CI answer at once and never wait, sleep or poll.
 
       An open-pr agent that reads CI still running ends its session, and the claim ends the same way, with no retry spent and the item not failed.
 
-      Either stop (#701) comes before Open PR's summary is done, so the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
+      Either stop (#701) comes before Open PR's summary is done, so unless CI on the head failed, the next claim runs Open PR's agent session, its Definition of Done check and the PR body update again, even with the PR already open.
 
       So does the claim after an answer to the pending-CI question, when Open PR asked it before its summary was done.
 
@@ -3219,7 +3225,7 @@ stateDiagram-v2
 
       as Green's does on that note, though not on findings its agent has read already.
 
-      Open PR still reads CI on the branch's head first, and its agent runs on them once that CI has finished.
+      Open PR still reads CI on the branch's head first, and its agent runs on them once that CI has finished, or Green does when that CI failed (#1483).
 
       An Open PR claim that ends on running CI or a pending-CI question, before its agent runs or because its agent read CI still running, hands them to the next claim.
 

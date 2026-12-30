@@ -84,6 +84,11 @@ type Ctx = {
   /** The first Green attempt that makes no commit, or null when every attempt makes its own. */
   noCommitFrom: number | null;
   reads: number;
+  /**
+   * #1483: the failure on the PR's first head is of the run the PR started, so until a PR is open CI passes there. Open-pr
+   * acts on a failure it reads before its session, and #315's and #974's scenarios are about one it reads after its PR.
+   */
+  headFailsOncePrOpen?: boolean;
   installedOn: CellCtx | null;
 };
 
@@ -173,7 +178,10 @@ function classify(c: Ctx, run: CellCtx, sha: string): string {
 }
 
 function checksOn(c: Ctx, run: CellCtx, sha: string): Check[] {
-  return c.rules.get(classify(c, run, sha)) ?? [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/1", failingTests: [] }];
+  const key = classify(c, run, sha);
+  const prOpen = run.prNumber !== null || [...(run.earlierCalls ?? []), ...run.calls].some((x) => x.route === "/pr");
+  const rules = key === "head" && c.headFailsOncePrOpen && !prOpen ? undefined : c.rules.get(key);
+  return rules ?? [{ name: "ci", conclusion: "success", url: "https://github.com/acme/widgets/actions/runs/1", failingTests: [] }];
 }
 
 /** PBI 233's steps lay re-runs over the checks this CI reports on a commit. */

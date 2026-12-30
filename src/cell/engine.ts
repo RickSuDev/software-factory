@@ -121,7 +121,7 @@ export type CellContext = {
    * PBI 515: the stage an earlier claim ended while CI on the commit it pushed was still running, that commit, and when
    * the stage began waiting on it. The claim goes on from that CI read, without the stage's agent running again,
    * unless `retry` holds findings for address or open-pr, or `unread` ones for green: its agent runs on those (PBI 840), at
-   * open-pr once CI on the commit has finished (#701).
+   * open-pr once CI on the commit has finished (#701) without a failure (#1483).
    * Address's names `fixed`: each thread its addresser marked fixed, with the thread's comment count when it did, for
    * this claim to resolve once CI passes on the fix (PBI 258), and `seen`: each thread its attempt read and left open, with
    * the thread's trusted comment count then, its reply counted, so this claim answers a trusted comment left since (#808). `pr` is what
@@ -2869,7 +2869,13 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       : api.rerunFailedChecks && api.ciChecks && !rerunShas.has(sha) ? async () => stillRunning(await orNull(api.ciChecks!(sha))) : undefined;
     const endClaim = !d.holdClaimOnPendingCi;
     const began = since ? new Date(since) : d.now();
-    let ci = await waitForChecks(sha, undefined, { since: began, endClaim, running, rerun: !!asked });
+    return settleCi(sha, await waitForChecks(sha, undefined, { since: began, endClaim, running, rerun: !!asked }), endClaim, began);
+  };
+  // What a finished read of CI on `sha` leads to before it's acted on: a re-run an earlier claim asked for is noted as it
+  // ended, and a failure nobody re-ran has its failed checks re-run once. Open-pr's read before its session (#1483) and
+  // readCi share it.
+  const settleCi = async (sha: string, ci: CheckAnswer, endClaim: boolean, began: Date): Promise<CheckAnswer> => {
+    const asked = rerunWaits.get(sha);
     if (asked) {
       rerunWaits.delete(sha);
       if (current && asked.notes?.length) current.notes = [...(current.notes ?? []), ...asked.notes];
@@ -3827,17 +3833,21 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       if (e instanceof CiRunning && current && spent > 0) current.retryCarry = { tried: spent, findings };
       throw e;
     });
-  // Returns true when no CI ran on the commit at all, as in a repo whose CI runs only on `pull_request`, before the PR
+  // #1483: CI that failed there starts no session either. Its failed checks are re-run once, as after the session, and a
+  // re-run still going ends the claim through CI pending. Checks that fail again, or that the repo host won't re-run,
+  // are the attempt's CI failure: `failed` is returned, for the pass back to Green, unless the base fails the same tests.
+  // Returns `none` when no CI ran on the commit at all, as in a repo whose CI runs only on `pull_request`, before the PR
   // is open. The wait an earlier claim ended on is over then: CI that starts once the PR opens is waited on from then.
-  const holdIfCiPending = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]): Promise<boolean> => {
-    if (d.holdClaimOnPendingCi) return false;
+  const actOnCi = async (waited: { sha: string; since: string } | null, spent: number, findings: string[]): Promise<"none" | "read" | { failed: CiFailure }> => {
+    if (d.holdClaimOnPendingCi) return "read";
     let head = await git.head();
     if (head !== pushedTip) {
       const undone = await keepLock("open-pr", `open-pr(${tag}): work before the summary`);
       if (current && undone.length) current.notes = [...(current.notes ?? []), ...undone];
       head = await push();
     }
-    if (failedHeads.has(head)) return false;
+    const known = failedHeads.get(head);
+    if (known) return { failed: known };
     const since = waited?.sha === head ? new Date(waited.since) : d.now();
     const pastCap = d.now().getTime() - since.getTime() >= ciCapMs;
     const s = await (pastCap ? readPastCap(head, since, spent, findings) : api.checks(head).catch((e: unknown) => {
@@ -3853,9 +3863,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       console.error(`reading CI on ${head} before open-pr's session failed, so the session starts:`, e);
       return null;
     });
-    if (!s) return false;
-    if (pastCap) return s.status === "none";
-    if (await pendingOn(head, s)) {
+    if (!s) return "read";
+    // Past the cap, readPastCap returned only once CI had finished.
+    if (!pastCap && await pendingOn(head, s)) {
       // PBI 809: a resumed wait that left a clean base unmerged says so, naming the commit CI was read on.
       keptNote(head);
       console.log(`open-pr: CI on ${head} is pending, so no agent session starts and the claim ends with the reason "${CI_PENDING_REASON}"`);
@@ -3866,7 +3876,32 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       const now = await git.branchHead({ signal: fence.signal });
       if (now && now !== head) throw new Superseded(head, now);
     }
-    return s.status === "none";
+    if (s.status !== "failure") return s.status === "none" ? "none" : "read";
+    console.log(`open-pr: CI on ${head} failed, so no agent session starts before its failed checks have passed a re-run`);
+    const ci = await settleCi(head, s, true, since).catch((e: unknown) => {
+      // The summary isn't done, so the claim after the re-run or the question's answer runs the session.
+      if (e instanceof CiRunning || e instanceof PendingCi) {
+        e.sessionAgain = true;
+        keptNote(head);
+      }
+      if ((e instanceof CiRunning || e instanceof RateLimitedCall) && current && spent > 0) current.retryCarry = { tried: spent, findings };
+      throw e;
+    });
+    if (ci.status !== "failure") return ci.status === "none" ? "none" : "read";
+    keptNote(head);
+    return { failed: await ciFailed(head) };
+  };
+  // #1483: CI that failed before the session fails each Definition of Done line whose `ci:` check failed, as the check
+  // after the session has it (PBI 807). Only those lines are judged, on what CI reported, so no agent or command runs.
+  // Another line's verdict is kept only when it was reached at this commit. The findings go first in the attempt's message.
+  const failedCiLines = async (attempt: number, f: CiFailure): Promise<string[]> => {
+    const failed = (c: Criterion) => c.ci !== undefined && f.checks.some((x) => x.name === c.ci);
+    if (!policies.dod.criteria.some(failed)) return [];
+    if (dodSha !== f.sha) dodVerdicts = [];
+    ciReadAt = f.sha;
+    const lines = dodFindings((await checkDod("open-pr", attempt, failed)).filter((v) => policies.dod.criteria.some((c) => c.index === v.index && failed(c))));
+    if (current) current.notes = [...(current.notes ?? []), ...lines];
+    return lines;
   };
   // #701: the CI status tool an open-pr session gets. It reads CI on the commit once and answers at once: it never
   // waits, sleeps or polls, so each read is tried once and a failed one is the tool's error. A pending answer is kept,
@@ -3969,8 +4004,18 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       // PBI 840: an attempt that ends on that read hands its findings on, since no session has read them. The stops that
       // hand on spent tries too put them in place of the 0 here.
       if (current && last.length) current.retryCarry = { tried: 0, findings: last };
-      if (await holdIfCiPending(waited, tried - 1, last)) waited = null;
+      const before = await actOnCi(waited, tried - 1, last);
+      if (before === "none") waited = null;
       if (current) current.retryCarry = undefined;
+      // #1483: CI failed on the head, so the item goes back to Green with no session. Findings the claim carried for a
+      // session that hasn't run, as the owner's note on a merge's turned-down request, go to Green too, since Green runs
+      // next and Open PR's carry is spent. The body's findings wait for Open PR's next brief.
+      if (typeof before === "object") {
+        heldBodyFindings = bodyNow;
+        const unreadBySession = tried === 1 ? from.findings.filter((f) => !bodyNow.includes(f)) : [];
+        const lines = await failedCiLines(attempt, before.failed);
+        return failOn([...unreadBySession, ...lines, ...backToGreen(before.failed)]);
+      }
       toldPending = null;
       const reply = await say("open-pr", brief(await promptOf("open-pr"), item(), answeredNow(), `The base is \`origin/${ctx.base}\`.`, sectionsNote(), lockedNote(), await commitNote(), resumed("open-pr"), retryNote(last), await sinceEvidenceBack(), CI_STATUS_NOTE), undefined, undefined, { ciStatus });
       await keepLock("open-pr", `open-pr(${tag}): summary`, sessionReport(reply));

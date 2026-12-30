@@ -386,12 +386,12 @@ describe("githubRepoHost", () => {
 
   test("postReview returns the threads its own line comments opened, by the review's id", async () => {
     const thread = (id: string, review: number, path: string, line: number, body: string) =>
-      ({ id, path, line, comments: { nodes: [{ body, pullRequestReview: { databaseId: review } }] } });
+      ({ id, path, line, comments: { nodes: [{ body, url: `https://github.com/o/r/pull/3#${id}`, pullRequestReview: { databaseId: review } }] } });
     const seen: any[] = [];
     const { host } = stubGitHub({ "POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => ({ id: 42 }) }, (q, v) => (seen.push({ q, v }),
       { repository: { pullRequest: { reviewThreads: { nodes: [thread("PRT_old", 41, "a.ts", 1, "Older"), thread("PRT_1", 42, "a.ts", 4, "Name it")] } } } }));
     const r = await host.postReview({ repo: "o/r", prNumber: 3, commitSha: "abc", body: "One thing", comments: [{ path: "a.ts", line: 4, body: "Name it" }] });
-    assert.deepEqual(r, { threads: [{ threadId: "PRT_1", path: "a.ts", line: 4, body: "Name it" }] });
+    assert.deepEqual(r, { reviewId: "42", threads: [{ threadId: "PRT_1", path: "a.ts", line: 4, body: "Name it", url: "https://github.com/o/r/pull/3#PRT_1" }] });
     assert.deepEqual(seen[0].v, { owner: "o", repo: "r", number: 3 });
     assert.doesNotMatch(seen[0].q, /mutation/);
   });
@@ -399,13 +399,13 @@ describe("githubRepoHost", () => {
   test("postReview with no line comments asks GitHub for no threads", async () => {
     const seen: any[] = [];
     const { host } = stubGitHub({ "POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews": () => ({ id: 42 }) }, (q) => (seen.push(q), {}));
-    assert.deepEqual(await host.postReview({ repo: "o/r", prNumber: 3, commitSha: "abc", body: "Clean", comments: [] }), { threads: [] });
+    assert.deepEqual(await host.postReview({ repo: "o/r", prNumber: 3, commitSha: "abc", body: "Clean", comments: [] }), { threads: [], reviewId: "42" });
     assert.equal(seen.length, 0);
   });
 
   test("the cell's repo host can post a review, resolve a thread and read the open threads", () => {
     const host = cellRepoHost(async () => "t");
-    for (const k of ["postReview", "resolveThread", "openReviewComments", "prReviews"] as const) assert.equal(typeof host[k], "function", k);
+    for (const k of ["postReview", "editReview", "resolveThread", "openReviewComments", "prReviews"] as const) assert.equal(typeof host[k], "function", k);
   });
 
   test("prReviews lists the PR's submitted reviews oldest first, with each author's login and state (PBI 318)", async () => {
@@ -419,6 +419,23 @@ describe("githubRepoHost", () => {
       { id: "3", author: "owner", state: "approved", body: "" },
     ]);
     assert.deepEqual(calls[0].params, { owner: "o", repo: "r", pull_number: 3, per_page: 100 });
+  });
+
+  test("editReview replaces a posted review's body, and a refusal rejects with GitHub's status (#1533)", async () => {
+    const route = "PUT /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}";
+    const { calls, host } = stubGitHub({ [route]: () => ({ id: 42 }) });
+    await host.editReview!({ repo: "o/r", prNumber: 3, reviewId: "42", body: "With links" });
+    assert.deepEqual(calls, [{ route, params: { owner: "o", repo: "r", pull_number: 3, review_id: 42, body: "With links" } }]);
+    const refused = stubGitHub({ [route]: () => { throw Object.assign(new Error("no"), { status: 422 }); } });
+    await assert.rejects(refused.host.editReview!({ repo: "o/r", prNumber: 3, reviewId: "42", body: "x" }), { status: 422 });
+  });
+
+  test("openReviewComments gives each comment its own page, which it asks GitHub for (#1533)", async () => {
+    let query = "";
+    const nodes = [{ author: { __typename: "User", login: "dev" }, body: "a", url: "https://github.com/o/r/pull/3#discussion_r1" }, { author: null, body: "b" }];
+    const { host } = stubGitHub({}, (q) => (query = q, { repository: { pullRequest: { reviewThreads: { nodes: [{ id: "t", isResolved: false, path: "a.ts", line: 1, comments: { nodes } }] }, reviews: { nodes: [] } } } }));
+    assert.deepEqual((await host.openReviewComments("o/r", 3)).map((c) => c.url), ["https://github.com/o/r/pull/3#discussion_r1", undefined]);
+    assert.match(query, /body url/);
   });
 
   test("postReview ignores an event a caller slips in", async () => {

@@ -60,10 +60,11 @@ export const CELL_SIDE = ["sop/", "policy/", "cell/", "src/cell/"];
  */
 export const SHARED_CELL_FILES = ["sop/default.yml", "src/cell/sop-move.ts"];
 /**
- * Files neither the control plane nor the worker runs, nor a cell: docs, the factory's own scenarios and tests, and the
- * CI workflows and other files under .github/, which only GitHub runs.
+ * Files neither the control plane nor the worker runs, nor a cell: docs, the factory's own scenarios and tests, the CI
+ * workflows and other files under .github/, which only GitHub runs, and files under the top-level .claude/, such as the
+ * watch-floor skill, which people's own Claude sessions use (#949).
  */
-const INERT = ["docs/", "features/", "reports/", ".github/"];
+const INERT = ["docs/", "features/", "reports/", ".github/", ".claude/"];
 
 /**
  * Whether a change to `path` leaves the control plane and the worker as they are. Cell-side files and files no process

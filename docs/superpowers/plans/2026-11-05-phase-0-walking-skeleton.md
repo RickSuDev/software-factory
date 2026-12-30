@@ -7761,7 +7761,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   `needsNoRestart` passes cell-side files other than `sop/default.yml` and `src/cell/sop-move.ts`,
   and files no process runs:
   `docs/`, `features/`, `reports/`, tests, top-level Markdown,
-  anything under `.github/` and top-level dotfiles such as `.gitignore` (PBI 445).
+  anything under `.github/`, files under the top-level `.claude/` (#949) and top-level dotfiles such as `.gitignore` (PBI 445).
   A dotfile below the top level,
   such as `src/scheduler/.eslintrc`,
   still needs a restart,

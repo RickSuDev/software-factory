@@ -5076,11 +5076,13 @@ Feature: Export invoices to CSV
 
     Some scenarios put a fake <code>npm</code> first on <code>PATH</code> in the cucumber worker's own process, which the worker's next scenarios share.
 
-    A Before hook in <code>features/support</code>, which every run loads, notes <code>PATH</code> before any step file's hook runs,
+    A Before hook in <code>features/support</code>, which <code>npm run bdd</code> and the nested runs started through the shared helper load, notes <code>PATH</code> before any step file's hook runs,
 
     and an After hook there puts it back once every step file's After hook has run,
 
     whether the scenario passed or failed (#874).
+
+    <code>bdd:repeat</code>'s runs load only step files, so they don't have these hooks.
 
     <span class="tag call">My call</span></li>
 

@@ -200,6 +200,7 @@ Given("PBI874_SETTING is {string} when bdd:repeat begins", function (value: stri
 
 Given("bdd:repeat is started in the harness's process to run the practice scenario {int} times", function (times: number) {
   const c = ctx(this);
+  assert.ok(!c.repeat, "bdd:repeat has already begun");
   const dir = writePracticeProject(c);
   c.practice = dir;
   process.env.BDD_REPEAT_CWD = dir;
@@ -513,6 +514,7 @@ function suite(world: object): NonNullable<Ctx["suite"]> {
 }
 
 Given("`npm run bdd` runs with {int} workers", function (workers: number) {
+  assert.ok(workers > 1, `the suite needs more than one worker to run its scenarios in parallel, not ${workers}`);
   ctx(this).suite = { workers, fakeFirst: false, names: [] };
 });
 
@@ -558,7 +560,17 @@ When("the suite runs", suiteStep, async function () {
     slot: false,
   }));
   // #997's Then "the scenario {string} passes" reads the run's verdicts.
-  p997(this).ci = { out: s.run, verdicts: readVerdicts(s.run.report) };
+  const verdicts = readVerdicts(s.run.report);
+  p997(this).ci = { out: s.run, verdicts };
+  // Without a fake npm put on PATH in every worker, #376's scenarios would pass on a clean PATH and show nothing.
+  for (const n of fakeNames) {
+    const v = verdicts.find((x) => x.name === n);
+    assert.equal(v?.status, "PASSED", `"${n}" ${v ? `${v.status}: ${v.failure ?? ""}` : "has no verdict"} (exit ${s.run.status}):\n${tail(s.run.out)}`);
+  }
+  if (s.fakeFirst) {
+    const ready = readdirSync(barrier).filter((f) => f.startsWith("ready-"));
+    assert.equal(ready.length, s.workers, `a fake npm was put on PATH in ${ready.length} of the ${s.workers} workers: ${ready.join(", ")}`);
+  }
 });
 
 Then("the takeover scenario passes", function () {

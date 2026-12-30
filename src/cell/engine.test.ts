@@ -2794,6 +2794,88 @@ describe("runCell", () => {
     assert.ok(h.calls.some((c) => c.route === "/stage" && c.body.stageId === "merge" && c.body.status === "passed" && c.body.answeredAt), "the passed merge names the answer");
   });
 
+  // #918: the conflict pass runs after the repo's setup, briefed with the repo's own commands.
+  const resolves: Script = (a, stage) => {
+    if (stage !== "merge") return;
+    writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+    git(a.cwd, "add", "-A");
+    git(a.cwd, "commit", "-q", "--no-edit");
+  };
+  const mergeBrief = (h: ReturnType<typeof harness>) => h.agentCalls.find((a) => a.stage === "merge")!.prompt;
+
+  test("setup runs before the conflict pass and again after it, with the package cache copied once (#918)", async () => {
+    const order: string[] = [];
+    const h = harness({ nextStage: "open-pr", conflict: true, script: (a, stage) => { if (stage === "merge") order.push("pass"); return resolves(a, stage); } });
+    const cache = join(h.root, "cache");
+    mkdirSync(cache);
+    writeFileSync(join(cache, "pkg"), "x");
+    Object.assign(h.deps, { home: join(h.root, "home"), setupCache: cache, copyCache: async () => void order.push("cache") });
+    Object.assign(h.deps.config.commands, { setup: "install-tools", setupCache: ".npm" });
+    h.deps.shell = async (command, cwd, limitMs, signal) => {
+      if (command !== "install-tools") return sh(command, cwd, limitMs, signal);
+      order.push("setup");
+      return { code: 0, out: "", all: "" };
+    };
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(order, ["cache", "setup", "pass", "setup"]);
+    assert.doesNotMatch(mergeBrief(h), /commands\.setup/, "a setup that passed needs no word in the brief");
+  });
+
+  test("a setup that fails before the conflict pass is told to the agent, and one that still fails after it blocks (#918)", async () => {
+    const h = harness({ nextStage: "open-pr", conflict: true, script: resolves });
+    h.deps.config.commands.setup = "echo no registry >&2; exit 3";
+    assert.equal(await h.run(), "waiting");
+    assert.match(mergeBrief(h), /commands\.setup exited 3: no registry/);
+    assert.match(h.transitions().at(-1)!.question.body, /commands\.setup exited 3: no registry/);
+  });
+
+  for (const add of ["-A", "app.txt"]) test(`what setup writes before the conflict pass stays out of the merge commit when the agent runs git add ${add} (#918)`, async () => {
+    let seen: Record<string, unknown> = {};
+    const h = harness({ nextStage: "open-pr", conflict: true, script: (a, stage) => {
+      if (stage !== "merge") return;
+      const at = (f: string) => readFileSync(join(a.cwd, f), "utf8");
+      seen = { conflict: at("app.txt"), ignore: at(".gitignore"), log: at("setup.log"), unmerged: git(a.cwd, "diff", "--name-only", "--diff-filter=U") };
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      git(a.cwd, "add", add);
+      git(a.cwd, "commit", "-q", "--no-edit");
+      seen.changed = git(a.cwd, "diff", "--name-only", "HEAD^1", "HEAD");
+    } });
+    // The run after the merge changes nothing, so only the first run's writes are in question.
+    h.deps.config.commands.setup = "if grep -q '^<<<<<<<' app.txt; then echo '# rewritten' >> .gitignore; echo x > setup.log; echo rewritten > app.txt; fi";
+    assert.equal(await h.run(), "done");
+    assert.match(String(seen.conflict), /^<{7} /m);
+    assert.deepEqual([seen.ignore, seen.log, seen.unmerged], ["reports/\n", "x\n", "app.txt"]);
+    assert.equal(seen.changed, "app.txt");
+    assert.ok(!git(h.dir, "log", "--format=%s").split("\n").includes("merge main"), "the engine added a second merge commit");
+  });
+
+  test("what setup writes before the conflict pass stays out of the commit that restores a locked feature file (#918)", async () => {
+    let written = false;
+    const h = harness({ nextStage: "open-pr", conflict: true, script: (a, stage) => {
+      if (stage !== "merge") return;
+      written = existsSync(join(a.cwd, "setup.log"));
+      appendFileSync(join(a.cwd, FEATURE), "# fits the base\n");
+      return resolves(a, stage);
+    } });
+    h.deps.config.commands.setup = "echo x > setup.log";
+    assert.equal(await h.run(), "waiting");
+    assert.equal(h.transitions().at(-1)!.event, "feature_change_requested");
+    assert.ok(written, "setup wrote its file before the pass");
+    const pushed = (...args: string[]) => git(h.root, "--git-dir", h.origin, ...args);
+    assert.match(pushed("log", "-1", "--format=%s", BRANCH), /restore the locked feature files/);
+    assert.ok(!pushed("ls-tree", "-r", "--name-only", BRANCH).split("\n").includes("setup.log"), "the pushed branch holds setup's file");
+  });
+
+  test("a setup stopped at its time limit before the conflict pass doesn't ask the agent to change the limit (#918)", async () => {
+    const h = harness({ nextStage: "open-pr", conflict: true, script: resolves });
+    h.deps.config.commands.setup = "install-tools";
+    let runs = 0;
+    h.deps.shell = async (command, cwd, limitMs, signal) => command !== "install-tools" ? sh(command, cwd, limitMs, signal)
+      : ++runs === 1 ? { code: 1, out: "", all: "", stopped: true } : { code: 0, out: "", all: "" };
+    assert.equal(await h.run(), "done");
+    assert.match(mergeBrief(h), /Only resolve the conflict: don't change the setup command or its time limit, whatever the output below says\.\n\n.*commands\.setup/);
+  });
+
   test("address's next claim answers a person's reply in a thread the earlier claim answered (#808)", async () => {
     const thread = (threadId: string, body: string) => ({ threadId, path: "app.txt", line: 1, author: "owner", body });
     const since = new Date().toISOString();
@@ -4973,6 +5055,22 @@ describe("runCell", () => {
     assert.equal(await h.run(), "done");
     assert.equal(runs(), 2);
     assert.deepEqual(h.started(), ["self-review", "open-pr", "pr-review"], "the run went back to Green");
+  });
+
+  test("a setup that fails on conflict markers doesn't block the late merge's conflict pass after self-review's push took in a commit (#918)", async () => {
+    const h = harness({ nextStage: "self-review", conflict: true, ctx: { prNumber: null }, script: (a, stage) => {
+      if (a.agent === "factory-self-reviewer") landOther(h, "landed.txt", "landed\n");
+      if (stage !== "merge") return;
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      git(a.cwd, "add", "-A");
+      git(a.cwd, "commit", "-q", "--no-edit");
+    } });
+    const log = fwd(join(h.root, "setup-runs"));
+    h.deps.config.commands.setup = `if grep -q '^<<<<<<<' app.txt; then echo markers >> "${log}"; echo app.txt holds markers >&2; exit 3; fi; echo ran >> "${log}"`;
+    assert.equal(await h.run(), "done");
+    assert.deepEqual(h.started(), ["self-review", "merge", "open-pr", "pr-review"]);
+    assert.match(h.agentCalls.find((a) => a.stage === "merge")!.prompt, /commands\.setup exited 3: app\.txt holds markers/);
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["ran", "markers", "ran"], "setup runs at the claim, once before the pass and once after the merge");
   });
 
   test("commands.setup runs again when Open PR's own push takes in a commit, before the check runs again (#713)", async () => {

@@ -2510,7 +2510,7 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   `WITHOUT_HELPER` in the same file lists by name, each with its reason, the step files that start cucumber-js some other way,
   such as #390's, #468's, #486's and #649's, which check `npm run bdd` itself, and #376's, which checks `bdd:repeat`.
   #681's @ac-3 scenarios read every step file, comments taken out, for cucumber-js's bin, `npx cucumber-js`, `npm run bdd`, `npm run bdd:repeat`,
-  cucumber-js's API, `scripts/bdd.ts` and `src/bdd/run.ts`'s `main`, and fail on a file that names one and isn't on that list.
+  cucumber-js's API, `scripts/bdd.ts` and the `main` of `src/bdd/run.ts` or `src/bdd/repeat.ts`, and fail on a file that names one and isn't on that list.
   `findRepeats` in `src/bdd/repeats.ts` reads the When steps of the scenarios CI runs, outlines filled in, for a number of runs and a quoted name of one of the suite's scenarios,
   and #681's @ac-4 scenario fails on any that repeats one more than 3 times.
   So #798's and #829's CI scenarios run their scenario 3 times in a row, not 20.
@@ -2669,6 +2669,14 @@ Tests sit next to their code as `*.test.ts` and run with `node --test "src/**/*.
   Some of those change `process.env` while they run,
   as PBI 215's, 399's, 437's and 550's steps put a fake `npm` first on `PATH`.
   So every script started ahead takes the environment as it was when the first of them started.
+  #874 does the same inside the script:
+  `main` in `src/bdd/repeat.ts` copies the environment it's called with before it does anything else,
+  and the dry run and every run get that copy.
+  `src/bdd/repeat.test.ts` changes the caller's environment after `main` has begun, and checks the run sees none of it.
+  #874 also keeps a fake `npm` from outliving its scenario.
+  `features/support/path.ts` notes the cucumber worker's `PATH` before any step file's `Before` hook runs,
+  and puts it back after every step file's `After` hook has run, whether the scenario passed or failed.
+  `keepPath` in `src/bdd/worker-path.ts` holds that rule, and `src/bdd/worker-path.test.ts` covers it.
   #726 adds `npm run coverage` (`scripts/coverage.ts`, with its logic in `src/coverage/run.ts`).
   It runs `scripts/bdd.ts` with `--tags "not @local"`, as CI does, and any arguments after `--`, under `NODE_V8_COVERAGE` set to a temp directory of the run's own, which Node passes on to every process under it.
   Once the suite ends it reads the coverage each process wrote of the files under `src/`, and writes `reports/coverage-summary.json` in istanbul's json-summary shape: an entry per source file under `src/`, keyed `src/a.ts`, unit tests left out, and the totals as `total`.

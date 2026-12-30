@@ -124,17 +124,32 @@ test("the judge's rules are read as spec sections and policy paths", () => {
   assert.deepEqual(judgedRuleNames(["§5 NotReady state", "the leases in §6", "Spec §7.2"]).map((r) => r.name), [
     "spec section §5 (NotReady state)", "spec section §6 (leases)", "spec section §7",
   ]);
-  // Only a "§" or a "§§" list makes a number a section, and only a policy file's whole path is a path (#857).
-  assert.deepEqual(judgedRules(["§6 leases/claims", "§6 leases, e.g. renewal", "§6 and 10-minute leases", "docs/superpowers/specs/2026-11-05-software-factory-design.html §6", "§7, 6", "dor.md §5"]), ["§6", "§7", "§5"]);
+  // Only a "§" or a "§§" list makes a number a section, and only a policy file's whole path or a bare Markdown name is a path (#857).
+  assert.deepEqual(judgedRules(["§6 leases/claims", "§6 leases, e.g. renewal", "§6 and 10-minute leases", "docs/superpowers/specs/2026-11-05-software-factory-design.html §6", "§7, 6", "dor.md §5"]), ["§6", "§7", "§5", "dor.md"]);
   assert.equal(placeName({ kind: "spec", section: "§6" }), "spec section §6");
 });
 
-test("#857: the judge's rules keep only spec sections and policy files of the factory", () => {
+test("#857: a path no rule change can name is dropped from the judge's rules", () => {
   assert.deepEqual(judgedRules(["sop/default.yml", "§6"]), ["§6"]);
   assert.deepEqual(judgedRules(["`sop/default.yml`", "spec §6"]), ["§6"]);
   assert.deepEqual(judgedRules(["sop/default.yml", "src/gate/readiness.ts"]), []);
   assert.deepEqual(judgedRules(["docs/superpowers/plans/2026-11-05-phase-0-walking-skeleton.md", SPEC_PATH, "§6"]), ["§6"]);
   assert.deepEqual(judgedRules([".factory/dor.md", "`policy/pr-review.md`", "§6"]), [".factory/dor.md", "policy/pr-review.md", "§6"]);
+});
+
+test("#857: a rule the judge names only in words, or a policy file by its bare name, still needs cover", () => {
+  for (const named of ["the state machine", "section 5", "policy file format", "dor.md", "the approvals", "leases/claims", "policy/", "policy/*.md", "the lock, e.g. renewal", "the state machine in src/store/items.ts"]) {
+    assert.deepEqual(judgedRuleNames(["§6", named]), [
+      { key: "§6", name: "spec section §6", rule: true }, { key: named, name: named, rule: true },
+    ], named);
+    assert.deepEqual(judgedRules([named]), [named]);
+  }
+  assert.deepEqual(judgedRules(["the rules line of dor.md", ".factory/dod.md (dod.md)"]), ["dor.md", ".factory/dod.md"]);
+});
+
+test("#857: a path no rule change can name is dropped with the plain words around it", () => {
+  for (const named of ["sop/default.yml (the default SOP)", "src/gate/readiness.ts:68", "src/policy/policy.ts.", "src/policy/", "docs/*.md", "default.yml", "CLAUDE.md", ".factory/config.yml", SPEC_PATH])
+    assert.deepEqual(judgedRules([named]), [], named);
 });
 
 test("#857: a policy file the judge names is kept whatever words surround its path", () => {
@@ -156,8 +171,8 @@ test("#857: a path that only contains a policy file's path isn't a policy file",
     assert.deepEqual(judgedRules(["§6", named]), ["§6"], named);
 });
 
-test("#857: a name no entry can name is dropped from the named rules too, and never leaves §7 passing alone", () => {
-  assert.deepEqual(judgedRuleNames(["sop/default.yml", "§6", "policy/pr-review.md (the review rubric)", "dor.md"]), [
+test("#857: a path no entry can name is dropped from the named rules too, and never leaves §7 passing alone", () => {
+  assert.deepEqual(judgedRuleNames(["sop/default.yml", "§6", "policy/pr-review.md (the review rubric)"]), [
     { key: "§6", name: "spec section §6", rule: true }, { key: "policy/pr-review.md", name: "policy/pr-review.md", rule: true },
   ]);
   // The raw list still shows the dropped name, and an entry that hides one behind §7 needs §7 covered.

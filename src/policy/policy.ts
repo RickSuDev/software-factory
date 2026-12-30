@@ -133,7 +133,7 @@ export type ReadinessLogic = { judgePrompt: string; version: number; splitPrompt
 // 4 (PBI 395): an item's "Changes the factory's rules" section is held to main, and one that changes them waits for the owner.
 // 5 (PBI 414): the engine passes the rules line for an item whose section is held to main and covers every judged rule.
 // 6 (PBI 687): an item with no rules section that changes only spec §7 or §8 passes the rules line.
-// 7 (PBI 857): of the rules the judge names, the rules section is held only to spec sections and policy files.
+// 7 (PBI 857): the rules section isn't held to a path the judge names that no rule change can name, such as sop/default.yml.
 export const READINESS_VERSION = 7;
 
 /**

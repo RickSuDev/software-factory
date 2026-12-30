@@ -5590,11 +5590,11 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the Before must appear in it as whole words.
     The judge's last line carries `"rules":[...]`,
     each rule it finds the item changes.
-    `judgedRules` reads each as every `§N` and every policy file path found in its text,
-    and drops a name with neither (PBI 857),
-    such as `sop/default.yml`,
-    since no entry can name it,
-    so the section is held only to spec sections and policy files.
+    `judgedRules` reads each as every `§N` and every policy file path or bare `.md` name found in its text.
+    One with none of these is kept as its own text,
+    so a rule named only in words, such as `the state machine` or `section 5`, still needs cover,
+    unless it names a path no entry can name, such as `sop/default.yml`, with no rule in the words around it,
+    which is dropped (PBI 857).
     The worker prints `JUDGED_RULES_LINE` as it starts, from `src/worker/start-lines/857.ts`, as #857's live evidence.
     After the judge,
     an entry with no Before,
@@ -5602,7 +5602,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     A found rule the section misses fails the `dor.md` line whose text names the factory's rules,
     its reason naming the sections to cover,
     or adds a `rule change` verdict when no line does.
-    `judgedRuleNames` reads every place an entry names, each `§N` and each policy file's path, as its own rule,
+    `judgedRuleNames` reads every place an entry names, each `§N` and each policy file, as its own rule,
     and keeps a §6 stage's name from an entry such as `§6 address stage`,
     and a few words naming a rule from one such as `§5 NotReady state`,
     so the reason names the stage or rule (PBI 687).
@@ -5613,7 +5613,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     and the judge either passed the line or failed it for a reason `namesOtherRule` finds names no other rule,
     the engine sets the rules line to passed with its own reason.
     When every found rule is §7 or §8 and that pass doesn't apply, and no section holds against `main`, each found §7 or §8 is one to cover after all, so the line fails and asks for the section, whatever the judge said of it.
-    `entryPlaces` reads a second number after `§N` only under `§§`, and a path only when it's a policy file's, a `.md` file directly under `policy/` or `.factory/` (PBI 857),
+    `entryPlaces` reads a second number after `§N` only under `§§`, and a path only when it's a policy file's, a `.md` file directly under `policy/` or `.factory/`, or a bare `.md` name (PBI 857),
     `onlyOutsideRules` reads the judge's raw list, so a dropped name such as `sop/default.yml` beside `§7` still keeps the engine from passing the line on §7 alone,
     and `onlyOutsideRules` and `namesOtherRule` both treat the rules `dor.md` names in words (a stage, the state machine and its states, leases, the scenario lock, red proof, approval counting, path floors, a policy file) as another rule.
     `rewrite`, which `proposeRewrite`, `repairChild` and `checkChildren` all go through,
@@ -5655,7 +5655,7 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     so PBI 414 raised `READINESS_VERSION` to 5.
     PBI 687's pass for a §7 or §8 item is one too,
     so PBI 687 raised `READINESS_VERSION` to 6.
-    Dropping the judge's names no entry can name (PBI 857) is one as well,
+    Dropping the paths the judge names that no entry can name (PBI 857) is one as well,
     so `READINESS_VERSION` is 7,
     and each raise re-checks every NotReady item under the new rules.
     This repo's `.factory/dor.md` rules line says that what a stage does is what its row in the §6 stage table says, so a change leaving every row's words true, such as what a stage records, logs or shows, or the wording of an agent's brief, changes no rule (PBI 604).

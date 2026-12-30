@@ -42,6 +42,22 @@ const SECTIONS = /§§\s*(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and|or)\s*\d+(?:\.\d+)*)*
  */
 const POLICY_IN_TEXT = /(?<![\w./-])(?:\.?\/)?((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/g;
 /**
+ * A bare Markdown file name, such as "dor.md", which may be short for a policy file's path. The names of a repo's own
+ * root files, such as CLAUDE.md, are left out, since they never are.
+ */
+const BARE_MD_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?!(?:CLAUDE|AGENTS|README)\.md)([A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/g;
+/** The extensions that make a word with no "/" a file's name, so "e.g" isn't one. */
+const BARE_FILE = /^[\w-]+(?:\.[\w-]+)*\.(?:md|[cm]?[jt]sx?|ya?ml|json|toml|html?|css|sql|sh|feature)$/i;
+
+/** `text` without its file and folder paths, but for the folders `policy/` and `.factory/` themselves. */
+function withoutPaths(text: string): string {
+  return text.replace(/[\w./-]+/g, (word) => {
+    const w = word.replace(/[.-]+$/, "");
+    const folder = w.endsWith("/") && !/^(?:\.?\/)?(?:policy|\.factory)\/$/.test(w);
+    return folder || /\/[^/]*\.[A-Za-z]\w*(?:\/|$)/.test(w) || BARE_FILE.test(w) ? " " : word;
+  });
+}
+/**
  * The factory's rules dor.md's rules line names in words: the state machine and its states, leases, the scenario lock,
  * red proof, approval counting, path floors, a stage, and a policy file or its format. Text naming one names a rule.
  * "State" counts only as a noun, as in "the NotReady state" or "a state", so "The item states it ..." names no rule.
@@ -53,9 +69,10 @@ type EntryPlace = { key: string; match?: string };
 
 /**
  * PBI 687: every place one entry of the judge's `rules` list names, each its own rule: each spec section any "§" in it
- * names, as "§N", and the path of each policy file in it, whatever words the judge puts around it. #857: an entry with
- * neither, such as `sop/default.yml` or the spec's own path, names no place an entry of the section can name, so it
- * gives none, and the section is held only to the places a rule change can name.
+ * names, as "§N", the path of each policy file in it, whatever words the judge puts around it, and each bare Markdown
+ * file name, such as "dor.md". An entry with none of these is one place, its trimmed text, so a rule named only in
+ * words, such as "the state machine" or "section 5", still needs cover. #857: unless what it names is a path no rule
+ * change can name, such as `sop/default.yml` or the spec's own path, with no rule in the words around it. That gives none.
  */
 function entryPlaces(entry: string): EntryPlace[] {
   const out: EntryPlace[] = [];
@@ -66,13 +83,18 @@ function entryPlaces(entry: string): EntryPlace[] {
     for (const n of (m[1] ?? m[2]).split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
   }
   for (const m of entry.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
+  for (const m of entry.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
+  if (out.length === 0) {
+    const words = withoutPaths(entry);
+    if (words === entry || namesOtherRule(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });
+  }
   return out;
 }
 
-/** #857: the live evidence that a name no rule change can name is dropped, which is rare; the worker prints it as it starts. */
-export const JUDGED_RULES_LINE = "readiness: of the rules the judge names, an item's rules section is held only to spec sections and policy files (#857)";
+/** #857: the live evidence that a path no rule change can name is dropped, which is rare; the worker prints it as it starts. */
+export const JUDGED_RULES_LINE = "readiness: an item's rules section isn't held to a path the judge names that no rule change can name, such as sop/default.yml (#857)";
 
-/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, and each policy file's path in it (PBI 687). */
+/** The judge's `rules` list as places' keys: "§N" for each spec section an entry names, each policy file in it, and the text of one naming a rule only in words (PBI 687). */
 export function judgedRules(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const out: string[] = [];

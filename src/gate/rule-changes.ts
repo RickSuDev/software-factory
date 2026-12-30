@@ -37,10 +37,20 @@ export function placeKey(p: RulePlace): string {
  */
 const SECTIONS = /§§\s*(\d+(?:\.\d+)*(?:\s*(?:,|\/|&|and|or)\s*\d+(?:\.\d+)*)*)|§\s*(\d+(?:\.\d+)*)/gi;
 /**
- * Each policy file of the factory named in free text, with or without a leading `./` or `/`. It must stand as a whole
- * path, so `docs/policy/x.md` and `policy/x.md.bak` name none.
+ * The branch or commit in a GitHub link, up to the path. `main`, `HEAD` and a commit are one part, so a folder after one
+ * is the path's own. Any other branch's name may hold a "/", so where it ends can't be told, and any folder may be in it.
  */
-const POLICY_IN_TEXT = /(?<![\w./-])(?:\.?\/)?((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)/g;
+const REF = String.raw`(?:(?:refs\/heads\/)?(?:main|HEAD|[0-9a-f]{40})\/|(?!(?:refs\/heads\/)?(?:main|HEAD|[0-9a-f]{40})\/)(?:[^\s\/]+\/)+?)`;
+/** What may stand before a policy file's path and still name the file at the repo's root: a GitHub link, or a path through the repo's name. */
+const ROOT = String.raw`(?:https?:\/\/)?(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:blob|blame|edit|raw|tree)\/${REF}|(?:https?:\/\/)?raw\.githubusercontent\.com\/[\w.-]+\/[\w.-]+\/${REF}|(?:[\w.-]*\/)*software-factory\/`;
+/**
+ * Each policy file of the factory named in free text, with or without a leading `./` or `/`, a GitHub link or the repo's
+ * name in front. It must stand as a whole path, so `docs/policy/x.md` and `policy/x.md.bak` name none. The repo has one
+ * `.factory/`, at its root, so a path that ends in a file directly under `.factory/` names that file whatever is in front.
+ */
+const POLICY_IN_TEXT = new RegExp(String.raw`(?:(?<![\w./-])(?:${ROOT}|\.?\/)?(?=policy\/)|(?<![\w.-])(?=\.factory\/))((?:policy|\.factory)\/[A-Za-z0-9_-]+\.md)(?![\w/-]|\.\w)`, "g");
+/** The "/" that joins a file or a "§N" to a rule named after it, as in `.factory/dor.md/.factory/dod.md`, `dor.md/dod.md` or `§6/policy/dor.md`. */
+const JOINING_SLASH = /(?<=\.(?:md|[cm]?[jt]sx?|ya?ml|json|html?)|§\s*\d+(?:\.\d+)*)\/(?=§|\.?\/?(?:policy|\.factory)\/|[\w-]+\.md(?![\w/-]|\.\w))/g;
 /**
  * A bare Markdown file name, such as "dor.md", which may be short for a policy file's path. The names of a repo's own
  * root files, such as CLAUDE.md, are left out, since they never are.
@@ -49,12 +59,15 @@ const BARE_MD_IN_TEXT = /(?<![\w./-])(?:\.?\/)?(?!(?:CLAUDE|AGENTS|README)\.md)(
 /** The extensions that make a word with no "/" a file's name, so "e.g" isn't one. */
 const BARE_FILE = /^[\w-]+(?:\.[\w-]+)*\.(?:md|[cm]?[jt]sx?|ya?ml|json|toml|html?|css|sql|sh|feature)$/i;
 
+/** A file with no extension, by its well-known name or its leading ".", such as `cell/Dockerfile` or `.gitignore`, but not `.factory` or a bare `.md`. */
+const NO_EXTENSION = /(?:^|\/)(?:Dockerfile|Containerfile|Makefile|CODEOWNERS|LICENSE|\.(?!(?:factory|md)$)[A-Za-z][\w-]*)$/;
+
 /** `text` without its file and folder paths, but for the folders `policy/` and `.factory/` themselves. */
 function withoutPaths(text: string): string {
   return text.replace(/[\w./-]+/g, (word) => {
     const w = word.replace(/[.-]+$/, "");
     const folder = w.endsWith("/") && !/^(?:\.?\/)?(?:policy|\.factory)\/$/.test(w);
-    return folder || /\/[^/]*\.[A-Za-z]\w*(?:\/|$)/.test(w) || BARE_FILE.test(w) ? " " : word;
+    return folder || /\/[^/]*\.[A-Za-z]\w*(?:\/|$)/.test(w) || BARE_FILE.test(w) || NO_EXTENSION.test(w) ? " " : word;
   });
 }
 /**
@@ -82,8 +95,9 @@ function entryPlaces(entry: string): EntryPlace[] {
   for (const m of entry.matchAll(SECTIONS)) {
     for (const n of (m[1] ?? m[2]).split(/\s*(?:,|\/|&|and|or)\s*/i)) if (n) add({ key: `§${parseInt(n, 10)}`, match: m[0] });
   }
-  for (const m of entry.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
-  for (const m of entry.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
+  const paths = entry.replace(JOINING_SLASH, " ");
+  for (const m of paths.matchAll(POLICY_IN_TEXT)) add({ key: m[1] });
+  for (const m of paths.matchAll(BARE_MD_IN_TEXT)) if (!out.some((o) => o.key.endsWith(`/${m[1]}`))) add({ key: m[1] });
   if (out.length === 0) {
     const words = withoutPaths(entry);
     if (words === entry || namesOtherRule(words)) add({ key: entry.trim().replace(/^`|`$/g, "") });

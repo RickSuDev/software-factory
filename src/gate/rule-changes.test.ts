@@ -148,7 +148,9 @@ test("#857: a rule the judge names only in words, or a policy file by its bare n
 });
 
 test("#857: a path no rule change can name is dropped with the plain words around it", () => {
-  for (const named of ["sop/default.yml (the default SOP)", "src/gate/readiness.ts:68", "src/policy/policy.ts.", "src/policy/", "docs/*.md", "default.yml", "CLAUDE.md", ".factory/config.yml", SPEC_PATH])
+  for (const named of ["sop/default.yml (the default SOP)", "src/gate/readiness.ts:68", "src/policy/policy.ts.", "src/policy/", "docs/*.md", "default.yml", "CLAUDE.md", ".factory/config.yml", SPEC_PATH,
+    "cell/Dockerfile", "Dockerfile", "`cell/Dockerfile` (the cell's image)", ".github/CODEOWNERS", "CODEOWNERS", ".dockerignore", ".gitignore", "aspire-apphost/.gitignore",
+    "https://github.com/RickSuDev/software-factory/blob/main/sop/default.yml"])
     assert.deepEqual(judgedRules([named]), [], named);
 });
 
@@ -166,8 +168,31 @@ test("#857: a policy file the judge names is kept whatever words surround its pa
   assert.deepEqual(judgedRules(["policy/pr-review.md and .factory/dor.md"]), ["policy/pr-review.md", ".factory/dor.md"]);
 });
 
+test("#857: a policy file named by its GitHub link, through the repo's name or in a slash-joined list still needs cover", () => {
+  const repo = "https://github.com/RickSuDev/software-factory";
+  for (const path of [".factory/dor.md", "policy/dor.md"]) {
+    for (const named of [
+      `${repo}/blob/main/${path}`,
+      `[the rubric](${repo}/blob/main/${path}#L8)`,
+      `${repo}/blob/${"0a".repeat(20)}/${path}?plain=1`,
+      `${repo}/blob/factory/pbi-857-r1/${path}`,
+      `https://raw.githubusercontent.com/RickSuDev/software-factory/refs/heads/main/${path}`,
+      `software-factory/${path}`,
+      `RickSuDev/software-factory/${path}`,
+      `/home/me/software-factory/${path}`,
+    ]) assert.deepEqual(judgedRules(["§6", named]), ["§6", path], named);
+    assert.deepEqual(judgedRules([`${path}/.factory/dod.md`]), [path, ".factory/dod.md"]);
+    assert.deepEqual(judgedRules([`.factory/dod.md/${path}`]), [".factory/dod.md", path]);
+    assert.deepEqual(judgedRules([`sop/default.yml/${path}`]), [path]);
+    assert.deepEqual(judgedRules([`§6/${path}`]), ["§6", path]);
+    assert.deepEqual(judgedRules([`${path}/§6`]), ["§6", path]);
+  }
+  assert.deepEqual(judgedRules(["dor.md/dod.md"]), ["dor.md", "dod.md"]);
+});
+
 test("#857: a path that only contains a policy file's path isn't a policy file", () => {
-  for (const named of ["docs/policy/x.md", "./docs/policy/x.md", "../policy/x.md", "my-policy/x.md", "src/policy/policy.ts", "policy/x.md.bak", "policy/x.md/y", "policy/sub/x.md"])
+  for (const named of ["docs/policy/x.md", "./docs/policy/x.md", "../policy/x.md", "my-policy/x.md", "src/policy/policy.ts", "policy/x.md.bak", "policy/x.md/y", "policy/sub/x.md",
+    "software-factory/docs/policy/x.md", "https://github.com/RickSuDev/software-factory/blob/main/docs/policy/x.md"])
     assert.deepEqual(judgedRules(["§6", named]), ["§6"], named);
 });
 

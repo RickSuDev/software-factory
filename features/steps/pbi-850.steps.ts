@@ -314,6 +314,10 @@ async function runNext(world: object): Promise<void> {
     const at = [...m.attempts.values()].filter((a) => a.gateAt && shaOf(world, a.gateAt) === head);
     assert.deepEqual(at.map((a) => a.n), [], "an earlier attempt's gate passed at the head of the run's branch");
   }
+  if (m.noCiCheck) {
+    const named = [...p.lines].filter(([, text]) => /`ci:[^`]*`/.test(text));
+    assert.deepEqual(named, [], "a Definition of Done line names a CI check");
+  }
   if (headLabel) p.checkedAt = headLabel;
 
   // The commands a step said fail at a commit.

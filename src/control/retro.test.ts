@@ -401,6 +401,24 @@ describe("the Retro queue", dbTest, () => {
     assert.deepEqual((await closeRecord(db.pool, id))?.close, { event: "override", from: "Abandoned", to: "Done", at: later(3), by: "person" });
   });
 
+  test("closeRecord never says a person closed an item whose issue a bot closed, and says the factory did for its own bot (#879)", async () => {
+    // trusted_bot may be stored without "[bot]" (issue #79).
+    const repo = (await db.pool.query<{ id: string }>(
+      "insert into repo (host_adapter, url, trusted_bot) values ('github', 'https://github.com/acme/closed-by-bot', 'software-factory') returning id",
+    )).rows[0].id;
+    const closed = async (closedBy: string) => {
+      const id = await item("SignOff");
+      await db.pool.query("update run set repo_id = $2 where item_id = $1", [id, repo]);
+      await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system, { closedBy }, { at }));
+      const r = await closeRecord(db.pool, id);
+      return [r?.close?.by, r?.close?.login, r?.detail?.split(`${at.toISOString()}. `)[1]];
+    };
+    assert.deepEqual(await closed("Software-Factory[bot]"), ["factory", "Software-Factory[bot]", "The factory closed it, Software-Factory[bot]"]);
+    assert.deepEqual(await closed("github-actions[bot]"), ["bot", "github-actions[bot]", "Closed by a bot, github-actions[bot]"]);
+    // A person's account with the bot's bare name is a person's.
+    assert.deepEqual(await closed("software-factory"), ["person", "software-factory", "Closed by a person, software-factory"]);
+  });
+
   test("stageRecords lists each feature change request between the attempts around it, with its files (PBI 917)", async () => {
     const id = await item("Done", false);
     const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;

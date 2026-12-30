@@ -370,7 +370,10 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     };
     const adapter = githubBacklog({ app: { octokit: client, getInstallationOctokit: async () => client }, installationId: 1, owner: { type: "org", login: "acme" }, projectToken: null, projectNumber: 7, fieldMap });
     const close = { closed: true, labels: [], closedAs: "not_planned", closedBy: "maria", closedAt: "2026-12-20T10:15:00Z" };
-    assert.deepEqual(await adapter.readIssue!("7", "acme/gadgets"), {
+    // Only a withdrawal asks for the comments, so any other read spends no request on them.
+    assert.deepEqual(await adapter.readIssue!("7", "acme/gadgets"), close);
+    assert.deepEqual(asked, []);
+    assert.deepEqual(await adapter.readIssue!("7", "acme/gadgets", { closeComments: true }), {
       ...close, comments: [{ login: "maria", body: "Not needed.", postedAt: "2026-12-20T10:15:00Z" }, { login: "", body: "", postedAt: "2026-12-20T10:15:01Z" }],
     });
     assert.deepEqual(asked, [{ owner: "acme", repo: "gadgets", issue_number: 7, since: "2026-12-20T10:14:00.000Z", per_page: 100 }]);
@@ -381,7 +384,7 @@ describe("githubBacklog: one board read per poll (PBI 470)", () => {
     const error = console.error;
     console.error = () => {};
     try {
-      assert.deepEqual(await adapter.readIssue!("7", "acme/gadgets"), close);
+      assert.deepEqual(await adapter.readIssue!("7", "acme/gadgets", { closeComments: true }), close);
     } finally {
       console.error = error;
     }

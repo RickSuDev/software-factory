@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { after, before, describe, test } from "node:test";
-import { fakeRepoHost } from "../adapters/fake.ts";
+import { fakeBacklog, fakeRepoHost } from "../adapters/fake.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { handleWebhook, verifySignature } from "./webhook.ts";
 
@@ -135,6 +135,38 @@ describe("handleWebhook", dbTest, () => {
       const { item, pr } = await inReview(null);
       await send({ kind: "pr_closed", prNumber: pr, repo: "o/r", by: "dev" });
       assert.equal(await state(item), "Abandoned");
+    });
+
+    test("a closed PR whose issue a person closed first records who closed it and their comment, and a failed read still withdraws (#879)", async () => {
+      const closedAt = "2026-12-20T10:15:00Z";
+      const adapter = fakeBacklog().adapter;
+      const close = async (readIssue: typeof adapter.readIssue) => {
+        const { item, pr } = await inReview(null);
+        const source = (await db.pool.query("select source_id from item where id = $1", [item])).rows[0].source_id;
+        const event = { kind: "pr_closed" as const, prNumber: pr, repo: "o/r", by: "maria" };
+        await handleWebhook({
+          pool: db.pool, secret, parse: () => event,
+          backlogFor: (id) => {
+            assert.equal(id, source);
+            return { ...adapter, readIssue };
+          },
+        }, { headers: headers(`d-879-${pr}`, sign("sha256", body)), rawBody: body });
+        assert.equal(await state(item), "Abandoned");
+        const p = (await db.pool.query("select payload from event where item_id = $1 and payload->>'event' = 'withdrawn'", [item])).rows[0].payload;
+        return [p.closedBy, p.closeComment];
+      };
+      assert.deepEqual(await close(async (_ext, repo, opts) => {
+        assert.deepEqual([repo, opts], ["o/r", { closeComments: true }]);
+        return { closed: true, labels: [], closedBy: "maria", closedAt, comments: [{ login: "maria", body: "Not needed any more.", postedAt: closedAt }] };
+      }), ["maria", "Not needed any more."]);
+      assert.deepEqual(await close(async () => ({ closed: false, labels: ["factory"] })), [undefined, undefined]);
+      const error = console.error;
+      console.error = () => {};
+      try {
+        assert.deepEqual(await close(async () => { throw new Error("502"); }), [undefined, undefined]);
+      } finally {
+        console.error = error;
+      }
     });
 
     test("the factory's own close leaves the item alone, and another App's close withdraws it", async () => {

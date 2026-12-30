@@ -42,6 +42,7 @@
 import { removeCredentials } from "../core/credentials.ts";
 import { tmpdir } from "node:os";
 import type pg from "pg";
+import { botKey, loginKey } from "../adapters/types.ts";
 import type { AgentArgs, AgentResult } from "../agent/run.ts";
 import { ISSUE_REFERENCE_RULE } from "../core/issue-refs.ts";
 import { withTx } from "../store/db.ts";
@@ -77,9 +78,12 @@ export type RetroRecord = {
  * `withdrawn`, `timed_out` or `dod_verified`, `from` the state it left and `to` the state it reached, Done or Abandoned,
  * and `at` when. `by` says who closed it: a person, for a withdrawal, since only someone closing the item's issue or PR
  * or taking its label off withdraws it, or for a person's override, whose event is `override`, or the factory, for any
- * other move. `login` and `comment` are the person's who closed the issue, and the comment they closed it with, where the withdrawal recorded them (src/core/issue-close.ts).
+ * other move. A withdrawal whose issue a bot closed is no person's: `by` is the factory when the bot is the repo's trusted
+ * bot, as when a PR the factory merged closed the issue, and `bot` for any other, such as a stale-issue workflow.
+ * `login` is who closed the issue, and `comment` the comment they closed it with, where the withdrawal recorded them
+ * (src/core/issue-close.ts).
  */
-export type ClosedHow = { event: string; from: string; to: string; at: Date; by: "person" | "factory"; login?: string; comment?: string };
+export type ClosedHow = { event: string; from: string; to: string; at: Date; by: "person" | "bot" | "factory"; login?: string; comment?: string };
 
 /** #1052: one entry of a transcript digest. `at` is the entry's time as an ISO string, or null when the line had none. */
 export type DigestEntry = { kind: "agent message" | "tool call"; text: string; at: string | null };
@@ -551,9 +555,12 @@ const CLOSE_RECORD = "Close record";
  */
 export async function closeRecord(c: pg.Pool | pg.PoolClient, itemId: string, whole = false): Promise<RetroRecord | null> {
   const e = (await c.query<{
-    actor: string; kind: string; at: Date; payload: { event?: string; from: string; to: string; closedBy?: string; closeComment?: string };
+    actor: string; kind: string; at: Date; trusted_bot: string | null;
+    payload: { event?: string; from: string; to: string; closedBy?: string; closeComment?: string };
   }>(
-    `select e.actor, e.kind, e.at, e.payload from event e join item i on i.id = e.item_id
+    `select e.actor, e.kind, e.at, e.payload,
+       (select repo.trusted_bot from run r join repo on repo.id = r.repo_id where r.item_id = i.id order by r.run_number desc limit 1) as trusted_bot
+     from event e join item i on i.id = e.item_id
      where e.item_id = $1 and e.kind in ('transition', 'override') and i.final_stage is not null
        and i.state in ('Done', 'Abandoned') and e.payload->>'to' = i.state
      order by e.at desc, e.id desc limit 1`, [itemId],
@@ -561,12 +568,15 @@ export async function closeRecord(c: pg.Pool | pg.PoolClient, itemId: string, wh
   if (!e) return null;
   const { from, to, closedBy, closeComment } = e.payload;
   const event = e.payload.event ?? e.kind;
-  const by = event === "withdrawn" || (e.kind === "override" && e.actor === "human") ? "person" : "factory";
+  // REST names every App's login with "[bot]", so a login without it is a person's (issue #79).
+  const bot = closedBy !== undefined && loginKey(closedBy).endsWith("[bot]");
+  const by = event === "withdrawn" ? (!bot ? "person" : e.trusted_bot && loginKey(closedBy) === botKey(e.trusted_bot) ? "factory" : "bot")
+    : e.kind === "override" && e.actor === "human" ? "person" : "factory";
   const close: ClosedHow = {
     event, from, to, at: e.at, by, ...(closedBy ? { login: closedBy } : {}), ...(closeComment ? { comment: closeComment } : {}),
   };
-  const who = by === "factory" ? "The factory closed it"
-    : `Closed by a person${closedBy ? `, ${closedBy}` : ""}${closeComment ? `, with the comment ${JSON.stringify((whole ? uncut : clip)(closeComment))}` : ""}`;
+  const closer = by === "factory" ? "The factory closed it" : `Closed by a ${by}`;
+  const who = `${closer}${closedBy ? `, ${closedBy}` : ""}${closeComment ? `, with the comment ${JSON.stringify((whole ? uncut : clip)(closeComment))}` : ""}`;
   return {
     stage: "Close", record: CLOSE_RECORD, detail: `${event}: the item went from ${from} to ${to} at ${iso(e.at)}. ${who}`, close,
     ...(whole ? { whole: true as const } : {}),

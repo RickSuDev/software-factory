@@ -1,8 +1,8 @@
 // #879: who closed an item's issue, and the comment they closed it with, as the withdrawal records them. Pure: no I/O.
 //
-// When the poller withdraws an item because a person closed its issue, it reads the issue back
-// (BacklogAdapter.readIssue) and puts withdrawalDetail's answer on the `withdrawn` transition's payload. A Retro's close
-// record (src/control/retro.ts closeRecord) reads them from there, so the Retro knows a person stopped the work and why.
+// When the poller or the pr_closed webhook withdraws an item whose issue is closed, it reads the issue back
+// (src/watcher/close-detail.ts) and puts withdrawalDetail's answer on the `withdrawn` transition's payload. A Retro's close
+// record (src/control/retro.ts closeRecord) reads them from there, so the Retro knows who stopped the work and why.
 
 /** One comment on an issue: its author's login, its text, and when it was posted, GitHub's ISO `created_at`. */
 export type IssueComment = { login: string; body: string; postedAt: string };

@@ -229,8 +229,9 @@ describe("pollOnce", dbTest, () => {
     await seed({ externalId: unlabelled.ext, labels: [] });
     host.prs.find((p) => p.number === prClosed.pr)!.open = false;
     const read: string[] = [];
-    fake.adapter.readIssue = async (ext) => {
+    fake.adapter.readIssue = async (ext, _repo, opts) => {
       read.push(ext);
+      assert.equal(opts?.closeComments, true);
       if (ext === unread.ext) throw new Error("502");
       return { closed: true, labels: ["factory"], closedBy: "maria", closedAt, comments: [{ login: "maria", body: `Dropped ${ext}`, postedAt: closedAt }] };
     };

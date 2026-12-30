@@ -28,6 +28,7 @@ import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { retryFailedFilings, tryFileWorkerReruns } from "./flaky-reruns.ts";
+import { readCloseDetail } from "./close-detail.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
@@ -425,7 +426,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   const withdrawnIssue = async (row: Row): Promise<IssueStanding | null> => {
     const repo = row.repo ?? repoFromUrl(row.run_repo_url);
     try {
-      const issue = adapter.readIssue ? await adapter.readIssue(row.external_id, repo) : await adapter.getItem(row.external_id);
+      const issue = adapter.readIssue ? await adapter.readIssue(row.external_id, repo, { closeComments: true }) : await adapter.getItem(row.external_id);
       // No answer is no ground to withdraw: GitHub says 404 for an issue the App can't see as well as a missing one.
       if (!issue) throw new Error("the issue wasn't found");
       return issue.closed || !issue.labels.includes(label) ? issue : null;
@@ -436,17 +437,9 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
 
   // #879: who closed the issue of an item about to be withdrawn, and the comment they closed it with, for the withdrawal
   // to record and the item's Retro to read. The board read names neither, so the issue is read. An open issue closed
-  // nobody's item, so it isn't read. A failed read is logged and the item is withdrawn without them: a person stopped the
-  // work, and that never waits on naming who.
-  const closeDetail = async (row: Row, fi: FactoryItem | null): Promise<ReturnType<typeof withdrawalDetail>> => {
-    if (!adapter.readIssue || (fi && !fi.closed)) return {};
-    try {
-      return withdrawalDetail(await adapter.readIssue(row.external_id, fi?.repo ?? row.repo ?? repoFromUrl(row.run_repo_url)));
-    } catch (e) {
-      console.error(`reading who closed issue ${row.external_id} failed, so its item is withdrawn without it:`, e);
-      return {};
-    }
-  };
+  // nobody's item, so it isn't read. A failed read gives none (readCloseDetail).
+  const closeDetail = async (row: Row, fi: FactoryItem | null) =>
+    fi && !fi.closed ? {} : readCloseDetail(adapter, row.external_id, fi?.repo ?? row.repo ?? repoFromUrl(row.run_repo_url));
 
   // PBI 583: the board read left the item out while its issue is open and labelled. The first such poll records a miss;
   // the next moves the item to NeedsInput, asking the owner on the issue and on Floor whether to withdraw it. The

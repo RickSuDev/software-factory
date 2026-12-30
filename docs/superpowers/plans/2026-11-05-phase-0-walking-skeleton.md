@@ -671,7 +671,7 @@ A task that touches one of them follows this section and does not restate it.
    `/context` sets the same mark when that note comes beside a green `resume`, where there's no CI to read first,
    and there it only picks the brief's heading, as `retry` above says (#850).
    Open-pr with `retry` findings reads CI on the branch head first, as before every session (#701, below),
-   and its agent runs on them once that CI has finished.
+   and its agent runs on them once that CI has finished, or Green does when that CI failed (#1483, below).
    An open-pr claim that ends on running CI or the pending-CI question, at that read or after a session told `pending`,
    hands them to the next claim as `retryCarry`, with `tried: 0` when no try is spent,
    and so does a pr-review claim that ends that way before the review (PBI 840).
@@ -711,17 +711,44 @@ A task that touches one of them follows this section and does not restate it.
    Otherwise the cell logs the failed read and starts the session anyway.
    When that read answers `cancelled` and the branch on GitHub has moved on to another commit,
    the attempt ends through `ci_superseded` with no session, charging no retry (#423).
-   `cancelled` with the branch still on the commit starts the session, as `success`, `failure` and `none` do.
+   `cancelled` with the branch still on the commit starts the session, as `success` and `none` do.
+   Since #1483 a `failure` there with no check still running starts no session, on any attempt.
+   When the branch on GitHub has moved on from the commit CI failed on, as when a person pushed after the clone,
+   no check is re-run and the attempt ends through `ci_superseded`, charging no retry,
+   so the next claim starts from the person's commit.
+   Otherwise the failure is acted on.
+   `actOnCi` puts it through `settleCi`, which `readCi` uses for the read after the session too:
+   the failed checks are re-run once through `rerunOnce`,
+   and a re-run still going ends the claim with `ciPending`, its `rerun` and `sessionAgain: true`.
+   A re-run an earlier claim asked for is noted as it ended, with no second one.
+   A re-run that has passed by the next read starts the session.
+   Checks that failed again, that were re-run before, or that GitHub refused to re-run end the attempt `failed` with `ciFailure`,
+   and the item goes back to Green with the failed checks as findings,
+   or to Needs input with the base question when the base commit fails the same tests.
+   Each Definition of Done line whose `ci:` check failed is stored as failed first, with no judge and no command run.
+   Findings the claim carried for a session that hasn't run go to Green with the failure.
+   The failed report carries them as `retryCarry` too,
+   so a claim that ends before Green starts hands them to the next one, which gives them to Green.
+   An attempt that ends on the base question carries only those findings too, and none that a spent try left about its reply.
+   One that ends on the pending-CI question carries all its findings with the tries spent,
+   so the next claim gives a spent try's findings to Open PR's session once CI passes, and never to Green.
+   Once a Green attempt since has failed with a carry of its own, `/context` hands on Green's instead.
+   Once one has passed, `/context` drops a carry with no try spent.
+   When that note sits in front of a spent try's findings, `/context` names it in `retry`'s `unreadFindings`,
+   and a claim that ends before its session keeps it there in `retryCarry`,
+   so Green gets the note without the findings about the reply.
+   The attempt's own failures about its reply don't go to Green,
+   and findings about the PR body wait for Open PR's next brief.
+   The worker prints the line in `src/worker/start-lines/1483.ts` once as it starts, as its live evidence.
    When the cell's head isn't the branch head it knows is on GitHub, as after its base merge,
    it restores any changed locked feature file and pushes that head before the read,
    so CI there answers `pending` and the claim ends with no session.
    Once the wait on that head has passed `ci_pending_minutes`,
    CI still running there asks the pending-CI question with no session,
-   and CI that has finished starts the session.
+   and CI that has finished without failing starts the session.
    A re-run an earlier claim asked for on that head (#974) counts as `pending` until every re-run check shows its new run finished.
-   The cell skips the read, and starts the session,
-   when CI already failed on that head in this run,
-   or with `holdClaimOnPendingCi`.
+   When CI already failed on that head in this run, the cell skips the read and goes back to Green with no session (#1483).
+   With `holdClaimOnPendingCi` it skips the read and starts the session.
    CI is read again after the session, since a check may be re-run while it runs.
    The session gets `ciStatus` in its `AgentArgs`, served as the `ci_status` tool of an in-process MCP server,
    and its brief says to use that tool and never wait on CI.
@@ -3811,6 +3838,7 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     or on a green attempt stopped with `ciPending` after Green had spent a try or had findings to brief (PBI 550),
     or on an open-pr or pr-review attempt that ended on running CI or the pending-CI question with findings to hand on,
     or on a pr-review attempt that went back to another stage before its review with findings no agent had read (PBI 840),
+    or on an open-pr attempt that went back to Green, or asked the base question, on failed CI before its session with such findings (#1483),
     or, at open-pr, with tries spent (#701, PBI 840),
     or on a failed green attempt that a usage limit, a failed push or another error ended,
     with the findings its brief held and the tries spent before it,
@@ -3824,6 +3852,8 @@ test("answer alone does not move state", () => assert.equal(next("NeedsInput", "
     and leaves the other findings and the spent tries (PBI 840).
     It takes the note out of each attempt's `briefed_findings` too,
     since `/context` hands a stopped green attempt's on as `retry` (#850).
+    With a try spent at open-pr, an optional `unreadFindings` lists those of `findings` no session has read (#1483),
+    kept to the same limits, and approving a later request takes the note out of it too.
     `POST /stage` takes it as `retryCarry` on a `failed` report,
     or on a `stopped` one that has `ciPending` (PBI 550),
     `questionFollows`, `supersededBy` or `rateLimitedUntil` (PBI 840),

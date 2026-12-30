@@ -100,7 +100,7 @@ export type StageReport = {
    * PBI 840: a pr-review attempt that ends before its review sends the findings it carried, which no agent has read,
    * whether it failed or stopped with `ciPending`, `questionFollows`, `supersededBy` or `rateLimitedUntil`.
    */
-  retryCarry?: { tried: number; findings: string[] };
+  retryCarry?: { tried: number; findings: string[]; unreadFindings?: string[] };
   /** #1102: set on an attempt whose agent's brief carried the owner's answer: when the owner answered, as an ISO time. */
   answeredAt?: string;
   /**

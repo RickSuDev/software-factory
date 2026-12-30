@@ -123,6 +123,7 @@ Given("in the first claim CI reports the check {string} failed on the PR's first
   function (check: string, label: string, url: string, test: string) {
     own(this);
     const c = ci292(this);
+    c.headFailsOncePrOpen = true;
     const role = { kind: "head" } as const;
     c.roles.set(label, role);
     const list = c.rules.get(keyOf(role)) ?? [];

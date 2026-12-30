@@ -11607,14 +11607,15 @@ A claim, one entry under "What can be improved", that no issue covers is checked
 **The Retro skips problems a later stage fixed (PBI 917).**
 A later stage can change what an earlier one made, so the Retro is asked only for problems the merged result still has, and a code problem's retro PBI quotes the merged diff.
 - `stageRecords` lists each self-review or pr-review attempt's message as `<stage> round <attempt> findings`, right after its transcript.
-  It lists each `feature_change_requested` transition as `Feature change request <n>` under the stage "Feature change", with each file's path, reason, before and after.
+  It lists each `feature_change_requested` transition as `Feature change request <n>` under the stage "Feature change", with each file's path, its reason and the lines it changes, from `lineDiff`, up to `FEATURE_CHANGE_LIMIT` (4,000) characters a file (#938).
+  The record given whole holds each file's before and after instead.
   Its detail ends with the owner's answer, the first `decision` event with `about: "feature_change"` after it and before the next request: approved or turned down at its time, with the owner's text, or not decided yet.
   Each request goes among the stage attempts by its time, after every attempt that started before it.
 - `retroPrompt` asks the Retro to list only problems in the item's feature files and code that the run's merged result still has, and to leave out any a later record shows fixed.
   It asks it to still list a process problem, such as a stage that cost a retry, even when a later record shows the item's code fixed.
   A code problem gives a `part`, the path it is about as the merged diff names it, and `parseRetro` keeps a non-blank one on a code problem only.
   It may also give `lines`, the new-file line or range of that part, such as `"138-146"` or `140`, which `lineRange` reads as `{ from, to }` and `parseRetro` keeps beside a part only.
-  When it can't give `lines`, it gives a `match`, the text of one line of that file, copied as merged, and `parseRetro` keeps a non-blank one beside a part only (#938).
+  When it can't give `lines`, it gives a `match`, the text of one line of that file, copied word for word from a record that shows it, and `parseRetro` keeps a non-blank one beside a part only (#938).
 - `RetroFilingDeps.mergedDiff` gives the item's merged diff, read once per Retro and only when a code problem names a part.
   `main` builds it from `mergedPullOf`, the PR of the item's latest run with a `merge_sha`, in the run's repo or else the item's, and `githubPullDiff`, which reads the PR in GitHub's diff format and gives null for a 404, 406 or 422.
   A diff that can't be read for another reason fails that improvement, so it is tried again.

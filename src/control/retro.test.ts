@@ -110,6 +110,8 @@ describe("the Retro asks only for problems the merged result still has (PBI 917)
   test("asks a code problem without lines for a match, and parseRetro keeps it beside a part only (#938)", () => {
     const p = retroPrompt("Checkout", []);
     assert.ok(p.includes('"match"') && p.includes("A process problem has no part, no lines and no match."), p);
+    assert.ok(asks(p, [/copied word for word from a record/, /a feature change request's after/]), p);
+    assert.ok(asks(p, [/leave the match out when no record shows one/]), p);
     const kept = (match: unknown, part: unknown = "src/cart.ts", about = "code") => parseRetro(JSON.stringify({
       "What went well": [], "What can be improved": [{ text: "t", kind: "mistake", stage: "Green", record: "r", about, part, match }],
     }), given)?.canBeImproved[0];
@@ -454,6 +456,28 @@ describe("the Retro queue", dbTest, () => {
     for (const s of ["2026-12-05T10:00:00.000Z", "features/checkout.feature", "It checks the wrong total.", "Then a total in euros"]) {
       assert.ok(change.detail?.includes(s), s);
     }
+  });
+
+  test("a feature change request's changed line far down a long file reaches the prompt whole (#938)", async () => {
+    const id = await item("Done", false);
+    const run = (await db.pool.query<{ id: string }>("select id from run where item_id = $1", [id])).rows[0].id;
+    const file = (changed: (n: number) => string | undefined) => Array.from({ length: 167 }, (_, i) => `${changed(i + 1) ?? `      And step ${i + 1} of the file`}\n`).join("");
+    const step = '      Then the slot holds "L", and not "M"';
+    const before = file(() => undefined);
+    const ask = async (at: string, after: string) => db.pool.query(
+      "insert into event (actor, actor_id, item_id, kind, payload, at) values ('agent', $2, $1, 'transition', $3, $4)",
+      [id, run, { event: "feature_change_requested", featureChange: [{ path: "features/slot.feature", reason: "Drop M.", before, after }] }, at],
+    );
+    await ask("2026-12-05T10:00:00Z", file((n) => (n === 140 ? step : undefined)));
+    await ask("2026-12-05T11:00:00Z", file((n) => `      And new step ${n} of the file`));
+    const [one, all] = (await stageRecords(db.pool, id)).filter((r) => r.stage === "Feature change");
+    const lines = retroPrompt("Slots", [one]).split("\n");
+    assert.ok(lines.includes(`    +${step}`), lines.join("\n"));
+    assert.ok(lines.includes("    -      And step 140 of the file") && lines.includes("           And step 139 of the file"), lines.join("\n"));
+    assert.ok(!one.detail!.includes("step 1 of the file"), one.detail!);
+    assert.ok(all.detail!.length < 6_000 && /\d+ more lines of the change aren't shown\./.test(all.detail!), all.detail!);
+    const whole = (await stageRecords(db.pool, id, {}, "Feature change request 2")).find((r) => r.whole);
+    assert.ok(whole?.detail?.includes("And step 167 of the file") && whole.detail.includes("And new step 167 of the file"));
   });
 
   test("a feature change request's record says whether the owner approved it, turned it down, or hasn't decided (PBI 917)", async () => {

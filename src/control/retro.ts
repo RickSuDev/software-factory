@@ -32,7 +32,8 @@
 // among the stage attempts. A code problem names its `part`, the path of the feature file or code file it is about, so
 // its retro PBI can quote that part of the merged diff (src/control/retro-filing.ts), and may name the new-file `lines`
 // of it, such as "138-146", so the quote shows those lines and not the file's first ones. #938: when it can't give
-// lines, it may give a `match`, the text of one line of that file, copied as merged, to focus the quote by. Each feature change request's
+// lines, it may give a `match`, the text of one line of that file, copied from a record that shows it, to focus the quote
+// by, so each feature change request's record lists the lines it changes, wherever in the file they are. That
 // record says what the owner decided on it, approved or turned down and when, or that it still waits, since only an
 // approved one changed the feature files that merged.
 //
@@ -51,7 +52,7 @@ import { repoName } from "../store/runs.ts";
 import { codingModelInUse, currentCodingModel } from "../store/coding-model.ts";
 import { currentEffort, type Effort } from "../store/effort.ts";
 import { finalOfMove, type FinalStage } from "../core/final-stage.ts";
-import type { FeatureChangeFile } from "../core/feature-change.ts";
+import { lineDiff, type FeatureChangeFile } from "../core/feature-change.ts";
 
 export { finalOfMove, parentFinal, type FinalStage } from "../core/final-stage.ts";
 
@@ -372,6 +373,9 @@ export async function retroWaiting(c: pg.Pool | pg.PoolClient, itemId: string): 
 /** PBI 917: the stages whose attempts end with review findings, listed as a round's findings of their own. */
 const REVIEW_STAGES = new Set(["self-review", "pr-review"]);
 
+/** #938: the characters of one file's changed lines a feature change request's record lists. */
+const FEATURE_CHANGE_LIMIT = 4_000;
+
 /** Cuts a long text the factory keeps down to `max` characters, so one record can't fill the prompt. */
 const clip = (t: string, max = 600) => (t.length > max ? `${t.slice(0, max)}…` : t);
 /** #1346: clip, or for the record given whole, a stand-in that cuts nothing. */
@@ -393,8 +397,9 @@ const iso = (d: Date | null) => (d ? d.toISOString() : null);
  * - Each CI failure an attempt was sent back to fix, under that attempt's stage, with its commit and failed checks.
  * - Each question with its answer, under the stage that asked it, or NeedsInput or SignOff when no attempt did.
  * - Each commit whose failed checks were re-run, under CI, with the checks and when.
- * - (PBI 917) Each feature change request, under "Feature change", with when it was made, each file's reason, before
- *   and after, and the owner's decision on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
+ * - (PBI 917) Each feature change request, under "Feature change", with when it was made, each file's reason and the
+ *   lines it changes (#938), or its whole before and after in the record given whole, and the owner's decision
+ *   on it: approved or turned down and when, or still waiting. It is listed among the stage attempts by its time, after the attempts that started before it.
  * - (#879) Last, for a closed item, its close record: see closeRecord.
  * A record is named by its run when the item has had more than one.
  * Not covered yet, since the factory doesn't keep them apart: each review finding on its own with its verdict.
@@ -722,8 +727,31 @@ function verdictText(v: Verdict | null, cut: Cut): string {
 }
 
 function featureChangeText(at: Date, files: FeatureChangeFile[], cut: Cut): string {
-  const each = files.map((f) => `${f.path}: ${cut(f.reason, 300)} Before: ${cut(f.before, 300)} After: ${cut(f.after, 300)}`);
+  const each = files.map((f) => `${f.path}: ${cut(f.reason, 300)} ${cut === uncut ? `Before: ${f.before} After: ${f.after}` : changedLines(f, cut)}`);
   return `requested at ${iso(at)} to change ${files.length === 1 ? "a locked feature file" : `${files.length} locked feature files`}. ${each.join(" ")}`;
+}
+
+/**
+ * #938: the lines a feature change request changes in one file, with the lines around them, so the Retro can copy one
+ * as a code problem's match wherever in the file it is. Whole lines are listed up to FEATURE_CHANGE_LIMIT characters.
+ */
+function changedLines(f: FeatureChangeFile, cut: Cut): string {
+  const diff = lineDiff(f.before, f.after).map((l) => (l === null ? "@@" : `${l.side === "before" ? "-" : l.side === "after" ? "+" : " "}${cut(l.text)}`));
+  if (diff.length === 0) return "It changes no line.";
+  let used = 0;
+  const shown: string[] = [];
+  for (const line of diff) {
+    used += line.length + 1;
+    if (used > FEATURE_CHANGE_LIMIT) break;
+    shown.push(line);
+  }
+  const left = diff.length - shown.length;
+  return [
+    'The lines it changes, each after a one-character marker: "-" for a line only in the before, "+" for one only in the after, a space for one in both, and "@@" where lines are left out:',
+    ...shown.map((l) => `    ${l}`),
+    ...(left > 0 ? [`${left} more lines of the change aren't shown.`] : []),
+    "",
+  ].join("\n");
 }
 
 /** PBI 917: what the owner decided on a feature change request, since only an approved one changed the feature files. */
@@ -763,7 +791,7 @@ export function retroPrompt(title: string, records: RetroRecord[]): string {
     `Each also says what it is about: "process" when the problem lies in how the software factory works (its stages, prompts, policies or checks), or "code" when it lies in the item's own repo and code.`,
     `A code problem also gives its "part": the path of the feature file or code file it is about, as the item's merged diff names it.`,
     `It also gives its "lines" when it can: the line or lines of that file, as merged, the problem is about, such as "138-146" or "140".`,
-    `When it can't give its lines, it gives its "match" instead: the text of one line of that file the problem is on, copied exactly as merged. Pick a line whose text stands only once in the file, and never guess one.`,
+    `When it can't give its lines, it gives its "match" instead: the text of one line of that file the problem is on, copied word for word from a record that shows it, such as a step from a feature change request's after, without the marker before it. Pick a line that is likely to stand only once in the file, and leave the match out when no record shows one.`,
     "",
     "A later stage can change what an earlier one made, as when a feature change rewrites a scenario Specify wrote, or an address round changes code a review flagged.",
     "For the item's feature files and code, list only problems the run's merged result still has.",

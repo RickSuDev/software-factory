@@ -7695,7 +7695,7 @@ commands:                       # what the SOP's cmd checks call
   setup: npm ci                 # optional: installs dependencies in each fresh checkout
   setup_cache: .npm # optional: the folder under the cell user's home that setup reads downloaded packages from
   test: npm test
-  lint: npm run lint            # optional: a repo without one has no lint step in Green's gate
+  lint: npm run lint
 failed_recheck_hours: 8         # optional: how often an item that failed on main is re-checked
 command_timeout_minutes: 15     # optional: the minutes a cell gives each command it runs
 live_evidence_hours: 24         # optional: the hours the factory waits for an item's live evidence
@@ -7785,6 +7785,8 @@ merge_check: merge-check        # optional: the GitHub check that must pass on t
     since a file that holds conflict markers can cause it:
 
     the brief tells the agent how setup failed.
+
+    What setup writes in the checkout there stays out of the merge commit.
 
     Setup then runs again once the merge is committed,
 

@@ -5420,14 +5420,12 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
 **Interfaces:**
 - Produces:
   - `parseRepoConfig(yamlText: string | null): RepoConfig`,
-    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint?: string; setup?: string; setupCache?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
+    where `RepoConfig = { sensitivePaths: string[]; reviewers: string[]; webTools: WebTool[]; bdd: { parse: string; run: string; report: string }; commands: { test: string; lint: string; setup?: string; setupCache?: string }; failedRecheckHours: number; commandTimeoutMinutes?: number }` and `type WebTool = "WebSearch" | "WebFetch"`.
     Defaults:
     `sensitivePaths: []`,
     `reviewers: []` and `webTools: []`,
     read from the YAML key `web_tools`.
     A missing `bdd` or `commands` key throws `ConfigError` naming the key.
-    `commands.lint` may be left out, and Green's gate then runs no lint command and no brief names one (#918).
-    An empty one throws `ConfigError` naming `commands.lint`.
     `commands.setup` may be left out,
     and an empty one throws `ConfigError` naming `commands.setup`.
     `commands.setupCache` is the YAML key `commands.setup_cache`, and may be left out (PBI 1076).
@@ -8945,6 +8943,8 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   in the `merge` attempt.
   It runs `commands.setup` before that pass, when the repo sets one, so the agent's commands find their tools (#918).
   A setup that fails there, as it can on a file holding conflict markers, blocks nothing: the brief says how it failed.
+  `asItWas` in `src/cell/as-it-was.ts` then puts back each tracked file setup changed, conflicted ones included,
+  and hides the untracked files from git until the merge is committed, so the merge commit holds none of setup's writes.
   Setup runs again after the merge, and a failure then goes to `blocked` as before.
   The pass's brief holds `conflictCommandsNote`: the config's `bdd.run`, `commands.test` and `commands.lint` word for word,
   the rule to run only single scenarios, with `bdd.run` and a further `--tags` filter, or single test files,

@@ -7,7 +7,8 @@
 //   there. The claim resumes at address with PR 7 open, which GitHub reports as conflicting, unless a step names another
 //   stage. Both stages merge the base before they run.
 // - The repo's settings are written as a .factory/config.yml and read by parseRepoConfig, as a cell reads them. A config
-//   it refuses starts no cell, so there is no brief, and the Thens say why.
+//   it refuses starts no cell, so there is no brief, and the Thens say why. parseRepoConfig refuses a config with no
+//   commands.lint, so for one the engine gets the parsed config of the repo's other settings, with no lint command.
 // - Of the repo's commands, only commands.setup runs for real, by the engine's own `sh`. The others are recorded and
 //   pass, since the scratch repo has no npm project. Each command, and the conflict pass, is numbered as it starts, and
 //   each command again as it ends, so the steps compare that order and no clock.
@@ -123,7 +124,12 @@ async function runClaim(world: object): Promise<void> {
   assert.ok(m.conflicts, "no step made the branch conflict with its base");
   let config: RepoConfig;
   try {
-    config = parseRepoConfig(configYaml(m));
+    if (m.settings.has("commands.lint")) config = parseRepoConfig(configYaml(m));
+    else {
+      assert.throws(() => parseRepoConfig(configYaml(m)), (e: unknown) => e instanceof ConfigError && e.key === "commands.lint");
+      config = parseRepoConfig(configYaml({ ...m, settings: new Map([...m.settings, ["commands.lint", "stand-in"]]) }));
+      delete (config.commands as { lint?: string }).lint;
+    }
   } catch (e) {
     if (!(e instanceof ConfigError)) throw e;
     m.refused = e.message;

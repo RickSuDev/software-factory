@@ -2828,17 +2828,34 @@ describe("runCell", () => {
     assert.match(h.transitions().at(-1)!.question.body, /commands\.setup exited 3: no registry/);
   });
 
-  test("Green's gate runs no lint command for a repo that sets none (#918)", async () => {
-    const h = harness({ nextStage: "green" });
-    delete h.deps.config.commands.lint;
-    const ran: string[] = [];
-    h.deps.shell = async (command, cwd, limitMs, signal) => (ran.push(command), sh(command, cwd, limitMs, signal));
+  for (const add of ["-A", "app.txt"]) test(`what setup writes before the conflict pass stays out of the merge commit when the agent runs git add ${add} (#918)`, async () => {
+    let seen: Record<string, unknown> = {};
+    const h = harness({ nextStage: "open-pr", conflict: true, script: (a, stage) => {
+      if (stage !== "merge") return;
+      const at = (f: string) => readFileSync(join(a.cwd, f), "utf8");
+      seen = { conflict: at("app.txt"), ignore: at(".gitignore"), log: at("setup.log"), unmerged: git(a.cwd, "diff", "--name-only", "--diff-filter=U") };
+      writeFileSync(join(a.cwd, "app.txt"), "both sides\n");
+      git(a.cwd, "add", add);
+      git(a.cwd, "commit", "-q", "--no-edit");
+      seen.changed = git(a.cwd, "diff", "--name-only", "HEAD^1", "HEAD");
+    } });
+    // The run after the merge changes nothing, so only the first run's writes are in question.
+    h.deps.config.commands.setup = "if grep -q '^<<<<<<<' app.txt; then echo '# rewritten' >> .gitignore; echo x > setup.log; echo rewritten > app.txt; fi";
     assert.equal(await h.run(), "done");
-    assert.ok(ran.includes(h.deps.config.commands.test));
-    assert.ok(ran.every((c) => typeof c === "string"), "every command run is one the repo sets");
-    const passed = h.calls.find((c) => c.route === "/stage" && c.body.stageId === "green" && c.body.status === "passed")!.body;
-    assert.deepEqual(passed.gate.map((g: any) => g.line), ["bdd.run", "commands.test"]);
-    assert.equal(passed.gateRun.commands.length, 2);
+    assert.match(String(seen.conflict), /^<{7} /m);
+    assert.deepEqual([seen.ignore, seen.log, seen.unmerged], ["reports/\n", "x\n", "app.txt"]);
+    assert.equal(seen.changed, "app.txt");
+    assert.ok(!git(h.dir, "log", "--format=%s").split("\n").includes("merge main"), "the engine added a second merge commit");
+  });
+
+  test("a setup stopped at its time limit before the conflict pass doesn't ask the agent to change the limit (#918)", async () => {
+    const h = harness({ nextStage: "open-pr", conflict: true, script: resolves });
+    h.deps.config.commands.setup = "install-tools";
+    let runs = 0;
+    h.deps.shell = async (command, cwd, limitMs, signal) => command !== "install-tools" ? sh(command, cwd, limitMs, signal)
+      : ++runs === 1 ? { code: 1, out: "", all: "", stopped: true } : { code: 0, out: "", all: "" };
+    assert.equal(await h.run(), "done");
+    assert.match(mergeBrief(h), /Only resolve the conflict: don't change the setup command or its time limit, whatever the output below says\.\n\n.*commands\.setup/);
   });
 
   test("address's next claim answers a person's reply in a thread the earlier claim answered (#808)", async () => {

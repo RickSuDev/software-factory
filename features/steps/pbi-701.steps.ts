@@ -75,18 +75,6 @@ function mine(world: object): Mine {
   return w.pbi701;
 }
 
-/** Whether the world is one of this feature's runs, for shared steps that hand over to it. */
-export const pbi701 = {
-  active: (world: object) => !!(world as { pbi701?: Mine }).pbi701,
-  /** PBI 899's "CI on <label> has finished with the check <check> failed", on this feature's fake CI. */
-  ciFinishedFailed(world: object, label: string, check: string) {
-    const m = mine(world);
-    assert.equal(label, m.label, `CI here is on "${m.label}" alone`);
-    for (const [name, s] of m.checks) if (s === "queued" || s === "in progress") m.checks.set(name, "passed");
-    m.checks.set(check, "failed");
-  },
-};
-
 function cell(world: object): CellCtx {
   const w = world as { pbi18?: CellCtx };
   assert.ok(w.pbi18, "no run was set up");
@@ -253,12 +241,6 @@ Given(re(`the check "([^"]+)" is re-run and (queued|in progress) on "([^"]+)" on
 
 Given(re(`the check "([^"]+)" is re-run and (queued|in progress) on "([^"]+)" when attempt 1 ends`), function (check: string, state: string, label: string) {
   onLabel(this, label).onAttempt1End.push([check, stateOf(state)]);
-});
-
-Given(re(`CI on "([^"]+)" hasn't failed in an earlier claim of the run`), function (label: string) {
-  onLabel(this, label);
-  const c = cell(this);
-  c.context = { ...c.context, failedCiHeads: [] };
 });
 
 // ---- the open-pr session ----

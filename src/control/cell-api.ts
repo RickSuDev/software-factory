@@ -130,13 +130,19 @@ export function redEvidenceOf(v: unknown): { report: string; scenarios: { name: 
  * briefed with findings, as one PR review sent back to Green, has spent no tries before it, so 0 is read (PBI 784).
  * #850: the findings can be the ones the attempt was briefed with, so each is cleaned and kept whole up to
  * BRIEFED_FINDING_CHARS, as briefedFindingsOf has it. A longer one is cut to 4,000 characters rather than left out: a
- * carry with no finding could let the next claim's Green pass on an earlier gate run that doesn't cover it. */
-export function retryCarryOf(v: unknown): { tried: number; findings: string[] } {
-  const r = v as { tried?: unknown; findings?: unknown } | null;
+ * carry with no finding could let the next claim's Green pass on an earlier gate run that doesn't cover it.
+ * `unreadFindings`, kept to the same limits, names the findings no agent has read though a try is spent (#1483). */
+export function retryCarryOf(v: unknown): { tried: number; findings: string[]; unreadFindings?: string[] } {
+  const r = v as { tried?: unknown; findings?: unknown; unreadFindings?: unknown } | null;
   if (!r || !Number.isInteger(r.tried) || (r.tried as number) < 0 || !Array.isArray(r.findings) || !r.findings.every((f) => typeof f === "string")) {
     throw new BadRequest("retryCarry must be { tried, findings }");
   }
-  return { tried: r.tried as number, findings: (r.findings as string[]).slice(0, 50).map(carriedFinding) };
+  const unread = r.unreadFindings;
+  if (unread !== undefined && (!Array.isArray(unread) || !unread.every((f) => typeof f === "string"))) {
+    throw new BadRequest("retryCarry.unreadFindings must be a list of strings when given");
+  }
+  const kept = (findings: string[]) => findings.slice(0, 50).map(carriedFinding);
+  return { tried: r.tried as number, findings: kept(r.findings as string[]), ...(unread?.length ? { unreadFindings: kept(unread) } : {}) };
 }
 
 /** One carried finding as retryCarryOf stores it. Postgres refuses NUL and unpaired surrogates in jsonb, so each becomes U+FFFD. */
@@ -1089,7 +1095,7 @@ const routes: Record<string, Route> = {
     // #1167: an attempt GitHub's rate limit stopped whose work didn't reach the branch has nothing there to resume, so
     // the next claim starts the stage afresh rather than tell its agent the work is on the branch.
     // #1320: so does one stopped while its push waited for the rate limit to reset, whose message starts PUSH_WAIT_STOPPED.
-    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; briefed_findings: string[] | null; gate_passed: boolean; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null; ended_at: Date }>(
+    const lastAt = (stageId: string | null) => c.query<{ stage_id: string; attempt: number; status: string; message: string | null; briefed_findings: string[] | null; gate_passed: boolean; restarted: boolean; main_red: boolean; superseded: boolean; rate_limited: boolean; unpushed: boolean; retry_carry: { tried: number; findings: string[]; unreadFindings?: string[] } | null; ci_wait: { sha: string; since: string; fixed: Record<string, number> | null; seen: Record<string, number> | null; unread: boolean | null; pr: CarriedPr | null; rerun: CarriedRerun | null; sessionAgain: boolean | null; results: CarriedResults | null } | null; answered_at: Date | null; ended_at: Date }>(
       `select s.stage_id, s.attempt, s.status, s.message, s.briefed_findings, s.gate_run is not null as gate_passed, s.retry_carry, s.answered_at, coalesce(s.ended_at, now()) as ended_at,
          (select jsonb_build_object('sha', e.payload->>'sha', 'since', e.payload->>'since', 'fixed', e.payload->'fixed', 'seen', e.payload->'seen', 'unread', e.payload->'unread', 'pr', e.payload->'pr', 'rerun', e.payload->'rerun', 'sessionAgain', e.payload->'sessionAgain', 'results', e.payload->'results') from event e
            where e.item_id = $3 and e.kind = 'transition' and e.payload->>'event' = 'ci_pending'
@@ -1182,14 +1188,15 @@ const routes: Record<string, Route> = {
     // PBI 393: when the next stage's last attempt failed and its cell ended the claim at that attempt boundary, under a
     // drain or a restart being prepared, the next claim spends only the stage's retries left and briefs its first
     // attempt with that attempt's findings, as a retry within one claim would.
-    let retry: { stageId: string | null; tried: number; findings: string[]; unread?: true } | null =
+    let retry: { stageId: string | null; tried: number; findings: string[]; unread?: true; unreadFindings?: string[] } | null =
       (l?.status === "failed" || l?.status === "stopped") && l.retry_carry ? { stageId: run.next_stage, ...l.retry_carry } : null;
     // A pass back to green from open-pr, pr-review or address runs while the run is still at that stage, so its carry
     // is green's, or pr-review's own: the run's last attempt, at any stage but a claim's base merge, when that was green's and it failed
     // with a carry. The next claim goes back to green, through failedCiHeads or on the carry itself, and spends it there.
     // PBI 840: a pr-review attempt that went back before its review keeps the note it left unread as its carry, and the
     // run stays at pr-review. Green reads the note in that pass, so a failed Green attempt since hands on its own carry.
-    if ((!retry || run.next_stage === "pr-review") && run.next_stage !== null && BACK_TO_GREEN_FROM.has(run.next_stage)) {
+    // #1483: so does an open-pr attempt that went back on failed CI before its session, and the run stays at open-pr.
+    if ((!retry || run.next_stage === "pr-review" || run.next_stage === "open-pr") && run.next_stage !== null && BACK_TO_GREEN_FROM.has(run.next_stage)) {
       const latest = await c.query<{ stage_id: string; status: string; retry_carry: { tried: number; findings: string[] } | null }>(
         `select stage_id, status, retry_carry from stage_run where run_id = $1 and stage_id <> 'merge'
          order by started_at desc, attempt desc limit 1`,
@@ -1201,6 +1208,12 @@ const routes: Record<string, Route> = {
       // and the Product Owner turned down leaves the note on pr-review's attempt. The next claim's pr-review reads it.
       if (g?.stage_id === "pr-review" && g.status === "failed" && g.retry_carry) retry = { stageId: "pr-review", ...g.retry_carry };
     }
+    // #1483: findings an open-pr attempt left with no try spent went to Green, so a Green attempt that started since and
+    // passed has acted on them. A carry with a try spent stays, since its findings are about open-pr's own reply.
+    if (retry?.stageId === "open-pr" && retry.tried === 0 && (await c.query(
+      `select from stage_run g where g.run_id = $1 and g.stage_id = 'green' and g.status = 'passed'
+         and g.started_at > (select o.started_at from stage_run o where o.run_id = $1 and o.stage_id = 'open-pr' order by o.attempt desc limit 1)
+       limit 1`, [run.run_id])).rowCount) retry = null;
     // #1102: a question a stage after Specify asked, since the run's sign-off, and a person's answer to it (the poller's
     // own answers leave answered_by null), for the brief of the claim's next agent that can change the branch, until an attempt briefed with it passes, itself or through the claim that takes over its CI wait. Of two
     // unused answers, only the newer.
@@ -1254,6 +1267,9 @@ const routes: Record<string, Route> = {
       )).rows[0]?.retry_carry;
       if (noted && retry && retry.stageId !== run.next_stage && (run.next_stage === "address" || run.next_stage === "pr-review")) mergeNote = noted.findings;
       else if (noted) retry = retry ? { ...retry, findings: [...noted.findings, ...retry.findings] } : { stageId: run.next_stage, ...noted };
+      // #1483: with a try spent, open-pr's findings are ones its session has read, so the note is named as unread, for
+      // Green to get it when CI has failed on the head and no session runs.
+      if (noted && retry?.stageId === "open-pr" && retry.tried > 0) retry.unreadFindings = [...noted.findings, ...(retry.unreadFindings ?? [])];
       // Green's findings beside a CI wait are ones its agent has read, so the note is marked as unread for it to run on.
       // #850: so are those beside a stopped attempt the claim resumes, which was never given the note.
       if (noted && retry?.stageId === "green" && (ciWait?.stageId === "green" || resume?.stageId === "green")) retry.unread = true;

@@ -39,7 +39,8 @@ type Verdict = { name: string; status: string; failure?: string };
 type CiRun = { out: Outcome; verdicts: Verdict[] };
 type Ctx = { kind?: "with-fix" | "without-fix" | "main"; newer?: number; originHoldsFix?: boolean; ci?: CiRun };
 
-function ctx(world: object): Ctx {
+/** The scenario's state; #874's run of `npm run bdd` hands its verdicts to this file's Thens through it. */
+export function ctx(world: object): Ctx {
   const w = world as { pbi997?: Ctx };
   w.pbi997 ??= {};
   return w.pbi997;
@@ -129,7 +130,7 @@ function scratchClone(history: History): string {
 }
 
 /** Each scenario's verdict and the message of its first step that didn't pass, from a cucumber messages report. */
-function readVerdicts(report: string): Verdict[] {
+export function readVerdicts(report: string): Verdict[] {
   const pickles = new Map<string, string>();
   const cases = new Map<string, string>();
   const started = new Map<string, string>();

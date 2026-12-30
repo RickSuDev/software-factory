@@ -222,6 +222,10 @@ export const WITHOUT_HELPER: WithoutHelper[] = [
     reason: "A @local step that runs `npm run bdd` and `npm run bdd:repeat` over the suite or some of its scenarios inside a factory cell, through the cell's shell, where the helper can't start it; CI never runs it.",
   },
   {
+    file: "features/steps/pbi-874.steps.ts",
+    reason: "It checks that bdd:repeat's runs keep the environment it started with while the harness's own process.env changes, so it calls src/bdd/repeat.ts's main in this process, which starts cucumber-js itself, over a practice project.",
+  },
+  {
     file: "features/steps/pbi-990.steps.ts",
     reason: "A @local step that runs `npm run bdd -- --tags \"not @local\"` over the whole suite in a scratch copy of the repo, through PBI 390's runInScratch, as CI runs it; CI never runs that step.",
   },

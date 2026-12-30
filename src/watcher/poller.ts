@@ -3,12 +3,13 @@ import type { RateLimitScope } from "../adapters/github/rate-limit.ts";
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import type { FlakyTracker } from "../control/flaky-filing.ts";
-import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type RepoHost } from "../adapters/types.ts";
+import { judgedFields, loginKey, type BacklogAdapter, type ChangeCause, type CloseReason, type FactoryItem, type IssueStanding, type RepoHost } from "../adapters/types.ts";
 import { mergeCheckName, parseRepoConfig } from "../config/repo-config.ts";
 import { githubFailed } from "../adapters/github/errors.ts";
 import { minutes, SLOW_POLL_MS, watch, watched, type Slow, type Watch } from "../control/slow-work.ts";
 import type { Clock } from "../clock.ts";
 import { basePassedAnswer, CI_BACK_TO_GREEN, NO_REVIEW_TEXT, offBoardQuestion, olderCiFailedQuestion, pendingCiAnswer, pendingCiShaOf } from "../core/questions.ts";
+import { withdrawalDetail } from "../core/issue-close.ts";
 import { mergeEvent, type ItemEvent, type ItemState } from "../core/states.ts";
 import { readinessLogic } from "../agent/run.ts";
 import { gate, type GateContext } from "../gate/readiness.ts";
@@ -27,6 +28,7 @@ import type { CarriedRerun } from "../core/ci-wait.ts";
 import { failedDodAtHead, logAttemptedMerge, mergeBlocker, mergedNote, type MergeWithheld } from "./merge.ts";
 import { fixesStandingBreak, headCiFailure, rerunLedger, sendBackForCi, type HeadCiFailure } from "./ci-head.ts";
 import { retryFailedFilings, tryFileWorkerReruns } from "./flaky-reruns.ts";
+import { readCloseDetail } from "./close-detail.ts";
 import { dropMergeCheckBranch, MERGE_BASE, mergeCheck, sendBackForMergeCheck } from "./merge-check.ts";
 import { IllegalTransition, keepMovesInPlace, transitionItem, upsertItem, withdrawnBeforeQueue } from "../store/items.ts";
 import { recordReadinessCheck } from "../store/readiness-checks.ts";
@@ -421,17 +423,23 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   // to tell whether it's withdrawn: closed, or without the opt-in label, the two grounds spec §5 names (PBI 520). A
   // deleted issue reads as closed (PBI 579). A failed read throws, so the item stays put and the next poll looks again.
   const leftOut = (ext: string): boolean => onBoard !== undefined && !onBoard.has(ext);
-  const withdrawnIssue = async (row: Row): Promise<boolean> => {
+  const withdrawnIssue = async (row: Row): Promise<IssueStanding | null> => {
     const repo = row.repo ?? repoFromUrl(row.run_repo_url);
     try {
-      const issue = adapter.readIssue ? await adapter.readIssue(row.external_id, repo) : await adapter.getItem(row.external_id);
+      const issue = adapter.readIssue ? await adapter.readIssue(row.external_id, repo, { closeComments: true }) : await adapter.getItem(row.external_id);
       // No answer is no ground to withdraw: GitHub says 404 for an issue the App can't see as well as a missing one.
       if (!issue) throw new Error("the issue wasn't found");
-      return issue.closed || !issue.labels.includes(label);
+      return issue.closed || !issue.labels.includes(label) ? issue : null;
     } catch (e) {
       throw new Error(`reading issue ${row.external_id}${repo ? ` in ${repo}` : ""} directly failed: ${(e as Error)?.message ?? e}`, { cause: e });
     }
   };
+
+  // #879: who closed the issue of an item about to be withdrawn, and the comment they closed it with, for the withdrawal
+  // to record and the item's Retro to read. The board read names neither, so the issue is read. An open issue closed
+  // nobody's item, so it isn't read. A failed read gives none (readCloseDetail).
+  const closeDetail = async (row: Row, fi: FactoryItem | null) =>
+    fi && !fi.closed ? {} : readCloseDetail(adapter, row.external_id, fi?.repo ?? row.repo ?? repoFromUrl(row.run_repo_url));
 
   // PBI 583: the board read left the item out while its issue is open and labelled. The first such poll records a miss;
   // the next moves the item to NeedsInput, asking the owner on the issue and on Floor whether to withdraw it. The
@@ -523,7 +531,7 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
     } else if (row.state === "SignOff") {
       return;
     } else if (!pr.open) {
-      await move(pool, row.id, "withdrawn");
+      await move(pool, row.id, "withdrawn", undefined, await closeDetail(row, fi));
       await dropMergeCheckBranch(repoHost, repo, row.pr_number, "closed");
     } else if (row.state === "NeedsInput" && !row.held && ((await requeueForAddress(pool, row, pr)) || (await requeueForGreen(pool, row)))) {
       // The factory answered the item's "no trusted review text to address" question, and the scheduler claims it
@@ -568,17 +576,18 @@ async function pollSteps(deps: PollDeps, w: Watch, board: { name: string }): Pro
   await each(await items(pool, sourceId, [...GATING, ...ACTIVE]), (row) => `checking item ${row.external_id}`, async (row) => {
     const fi = await itemOf(row.external_id);
     if (leftOut(row.external_id)) {
-      if (!(await withdrawnIssue(row))) {
+      const issue = await withdrawnIssue(row);
+      if (!issue) {
         await offBoardMiss(row);
         return;
       }
       await closeOpenPr(repoHost, row.repo ?? repoFromUrl(row.run_repo_url), row, "This PR's item was withdrawn from the backlog.");
-      await move(pool, row.id, "withdrawn");
+      await move(pool, row.id, "withdrawn", undefined, withdrawalDetail(issue));
       return;
     }
     if (!eligible(fi)) {
       await closeOpenPr(repoHost, fi?.repo ?? repoFromUrl(row.run_repo_url), row, "This PR's item was withdrawn from the backlog.");
-      await move(pool, row.id, "withdrawn");
+      await move(pool, row.id, "withdrawn", undefined, await closeDetail(row, fi));
       return;
     }
     // PBI 583: a read that holds the item clears its recorded miss, and sends one waiting off the board back to work.

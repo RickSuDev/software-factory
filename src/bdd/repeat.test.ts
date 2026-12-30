@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { keepProcess, type ProcessReader, running, RUN_PROCESSES } from "./scenario-processes.ts";
 import { waitFor } from "../testing/wait.ts";
-import { exactName, notes, parseRepeatArgs, repeat, runArgs, runResult, runScenario, sweepingRun, type RunResult } from "./repeat.ts";
+import { exactName, main, notes, parseRepeatArgs, repeat, runArgs, runResult, runScenario, sweepingRun, type RunResult } from "./repeat.ts";
 
 test("--times and --name are read in either order", () => {
   assert.deepEqual(parseRepeatArgs(["--times", "3", "--name", "Counts to three"]), { times: 3, name: "Counts to three" });
@@ -282,4 +282,34 @@ test("a run that leaves nothing running passes or fails as cucumber-js did, its 
   assert.deepEqual(runResult({ code: 0, output: "ok" }, []), { passed: true, output: "ok" });
   assert.deepEqual(runResult({ code: 1, output: "no" }, []), { passed: false, output: "no" });
   assert.deepEqual(runResult({ code: null, output: "" }, []), { passed: false, output: "" });
+});
+
+// #874: the caller's environment, process.env in the script, can change while the runs go on.
+test("a run gets the environment main was called with, whatever changes in it after that", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "repeat-env-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "repeat-env", private: true, type: "module" }));
+    symlinkSync(join(process.cwd(), "node_modules"), join(dir, "node_modules"), "dir");
+    mkdirSync(join(dir, "features", "steps"), { recursive: true });
+    writeFileSync(join(dir, "features", "a.feature"), "Feature: A\n\n  Scenario: A\n    Given it notes its environment\n");
+    writeFileSync(join(dir, "features", "steps", "a.steps.ts"), `import { Given } from "@cucumber/cucumber";
+import { writeFileSync } from "node:fs";
+Given("it notes its environment", () => {
+  const { PATH, REPEAT_CHANGED, REPEAT_REMOVED, REPEAT_SET } = process.env;
+  writeFileSync("seen.json", JSON.stringify({ PATH, REPEAT_CHANGED, REPEAT_REMOVED, REPEAT_SET }));
+});
+`);
+    const env: NodeJS.ProcessEnv = { ...process.env, BDD_REPEAT_CWD: dir, REPEAT_CHANGED: "as started", REPEAT_REMOVED: "as started" };
+    const path = env.PATH;
+    const ended = main(["--times", "1", "--name", "A"], process.cwd(), env);
+    // main is still counting the scenarios, so no run has started yet.
+    env.PATH = `/fake-npm:${path}`;
+    env.REPEAT_CHANGED = "changed";
+    env.REPEAT_SET = "leaked";
+    delete env.REPEAT_REMOVED;
+    assert.equal(await ended, 0);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "seen.json"), "utf8")), { PATH: path, REPEAT_CHANGED: "as started", REPEAT_REMOVED: "as started" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

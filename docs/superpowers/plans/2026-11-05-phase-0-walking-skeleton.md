@@ -4212,7 +4212,7 @@ export interface BacklogAdapter {
   capabilities: { webhooks: boolean };
   listEligible(cursor: string | null): Promise<{ items: FactoryItem[]; cursor: string; board?: FactoryItem[]; since?: (cursor: string | null) => FactoryItem[] }>; // board: every item the read found (PBI 470); since: that read's opted-in items changed since an earlier cursor (PBI 578)
   getItem(externalId: string): Promise<FactoryItem | null>;
-  readIssue?(externalId: string, repo: string | null): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), and whether it was deleted (PBI 579)
+  readIssue?(externalId: string, repo: string | null, opts?: { closeComments?: boolean }): Promise<{ closed: boolean; labels: string[]; closedAs?: "completed" | "not_planned" | "duplicate"; deleted?: true; closedBy?: string; closedAt?: string; comments?: { login: string; body: string; postedAt: string }[] }>; // the issue itself, read directly (PBI 520), how it was closed (PBI 426), whether it was deleted (PBI 579), and who closed it and when, with the comments around the close when closeComments asks (#879)
   openDependencies(externalId: string, repo?: string | null): Promise<string[]>; // given the repo, no board read finds the issue first (PBI 470)
   claim(externalId: string): Promise<void>; release(externalId: string, repo?: string | null): Promise<void>; // release given the repo, as comment (PBI 583)
   comment(externalId: string, body: string, dedupeKey: string, repo?: string | null): Promise<void>; // given the issue's repo, no board read finds the issue first (PBI 583)
@@ -4371,6 +4371,9 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       and answers whether it's closed and which labels it carries (PBI 520).
       A closed issue also says how it was closed, from its `state_reason`: completed, not planned or a duplicate (PBI 426).
       One closed before GitHub kept a reason says nothing.
+      A closed issue also gives who closed it and when, from `closed_by` and `closed_at`,
+      and, only when asked with `closeComments`, as a withdrawal does, the comments GitHub lists since a minute before the close (#879).
+      Comments that can't be read are left out, and the log says so.
       A deleted issue answers as closed, with no labels and `deleted: true` (PBI 579):
       one GitHub answers 410 Gone or 404 for while `GET /repos/{owner}/{repo}` reads with `has_issues: true`.
       Any other failed read throws: a 404 in a repo that answers 404 too,
@@ -4799,6 +4802,10 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
     Either way the poller closes the run's PR if it's still open,
     with a comment that names the kept branch,
     since Run contract 8's hook only arrives in Task 12.
+    When the item's issue is closed,
+    the `withdrawn` event also records who closed it and the comment they closed it with,
+    as `closedBy` and `closeComment` (#879).
+    A failed read of either is logged and never holds the withdrawal up.
   - **Withdrawal before the queue.**
     An Eligible or NotReady item with the label gone,
     or closed,
@@ -11564,6 +11571,23 @@ A later stage can change what an earlier one made, so the Retro is asked only fo
   A note under it says how many lines were cut short and how many more aren't shown.
   A part the diff doesn't change is named as such, and a process problem, or an item with no merged PR, quotes nothing.
 - Tests: `src/control/retro.test.ts`, `src/control/retro-filing.test.ts`, `src/adapters/github/retro-tracker.test.ts` and `features/pbi-917-retro-skips-problems-a-later-stage-fixed.feature`.
+
+**The Retro reads how its item closed (#879).**
+An item the owner closed by hand looked to its Retro like one the factory stalled on, so the records now end with how it closed.
+- `closeRecord` in `src/control/retro.ts` gives the last of the records `stageRecords` builds, `Close record` under the stage "Close".
+  It reads the item's latest move to the Done or Abandoned it is in, and gives none for an item that isn't closed.
+  Its `close` holds the event, the states it left and reached, the time, and `by`: `person` for `withdrawn` or a person's override, `factory` for any other event, such as `timed_out` or `dod_verified`.
+  A withdrawal whose issue or PR a bot closed is `factory` when the bot is the repo's trusted bot, and `bot` for any other.
+  Its detail says the same in words, so the Retro's prompt shows it.
+- `withdrawalDetail` in `src/core/issue-close.ts` picks what the poller, or the `pr_closed` webhook, records on the `withdrawn` event from `readIssue`: the login of the person who closed the issue, and that person's newest comment posted in the minute up to the close.
+  An older comment isn't the one they closed it with.
+  The comment is made text Postgres takes, and its credentials are removed, before it's recorded.
+  Both read it through `readCloseDetail` in `src/watcher/close-detail.ts`, and a failed read is logged and never holds the withdrawal up.
+  The webhook gives the read `WEBHOOK_CLOSE_READ_MS` (5 seconds), since GitHub wants its answer within 10, and a slower one counts as failed.
+  When the issue is open or its read fails, the webhook records the login that closed the PR, as `closedBy`, with no comment.
+  Taking the label off records neither, nor does a poll that finds only the PR closed, and the close record still says a person closed the item.
+- The worker prints the line in `src/worker/start-lines/879.ts` as it starts.
+- Tests: `src/core/issue-close.test.ts`, `src/control/retro.test.ts`, `src/watcher/poller.test.ts`, `src/watcher/webhook.test.ts`, `src/adapters/github/backlog.test.ts` and `features/pbi-879-retro-reads-how-its-item-closed.feature`.
 
 **The item page's Retro section (PBI 453).**
 `retroView` in `src/control/retro-filing.ts` reads an item's Retro for its Run detail, and `itemDetail` answers it as `retro` on `GET /v1/items/{id}`.

@@ -7,7 +7,7 @@ const system = { actor: "system" as const, actorId: "unit" };
 import { overrideItem, transitionItem } from "../store/items.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import {
-  finalOfMove, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
+  closeRecord, finalOfMove, finalStageOf, parentFinal, parseRetro, retroCalls, retroPrompt, retryDelayMs, retrosOf, retroWaiting,
   retroSources, runDueRetros, stageRecords, MAX_TRIES, RETRY_BASE_MS, RETRY_MAX_MS, type RetroDeps, type RetroRecord,
 } from "./retro.ts";
 
@@ -368,6 +368,55 @@ describe("the Retro queue", dbTest, () => {
       },
       { stage: "CI", record: "CI re-run of abcdef1", detail: "re-ran ci at 2026-12-05T11:30:00.000Z" },
     ]);
+  });
+
+  test("closeRecord says who closed the item, how and when, from its latest close, and an open item has none (#879)", async () => {
+    const id = await item("SignOff");
+    assert.equal(await closeRecord(db.pool, id), null);
+    await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system, { closedBy: "maria", closeComment: 'Not "now"\nLater' }, { at }));
+    assert.deepEqual(await closeRecord(db.pool, id), {
+      stage: "Close", record: "Close record",
+      detail: `withdrawn: the item went from SignOff to Abandoned at ${at.toISOString()}. Closed by a person, maria, with the comment "Not \\"now\\"\\nLater"`,
+      close: { event: "withdrawn", from: "SignOff", to: "Abandoned", at, by: "person", login: "maria", comment: 'Not "now"\nLater' },
+    });
+    // Its detail clips a long comment, unless it's the record given whole (#1346).
+    const long = "x".repeat(1000);
+    const wordy = await item("SignOff");
+    await withTx(db.pool, (c) => transitionItem(c, wordy, "withdrawn", system, { closedBy: "maria", closeComment: long }, { at }));
+    const clipped = (await stageRecords(db.pool, wordy)).at(-1);
+    assert.ok(clipped?.close && !clipped.whole && !clipped.detail?.includes(long));
+    const whole = (await stageRecords(db.pool, wordy, {}, "Close record")).at(-1);
+    assert.ok(whole?.whole && whole.detail?.includes(long));
+    // Reopened, it isn't closed, and its next close is the one the record names.
+    const later = (h: number) => new Date(at.getTime() + h * 3600_000);
+    await withTx(db.pool, (c) => transitionItem(c, id, "reopened_signoff", system, {}, { at: later(1) }));
+    assert.equal(await closeRecord(db.pool, id), null);
+    await withTx(db.pool, (c) => transitionItem(c, id, "timed_out", system, {}, { at: later(2) }));
+    const record = await closeRecord(db.pool, id);
+    assert.deepEqual(record?.close, { event: "timed_out", from: "SignOff", to: "Abandoned", at: later(2), by: "factory" });
+    assert.match(record?.detail ?? "", /The factory closed it$/);
+    assert.deepEqual((await stageRecords(db.pool, id)).at(-1), record);
+    // A person's override closes it by a person.
+    await withTx(db.pool, (c) => overrideItem(c, id, "Done", { actor: "human", actorId: "owner" }, "shipped by hand", { at: later(3) }));
+    assert.deepEqual((await closeRecord(db.pool, id))?.close, { event: "override", from: "Abandoned", to: "Done", at: later(3), by: "person" });
+  });
+
+  test("closeRecord never says a person closed an item whose issue a bot closed, and says the factory did for its own bot (#879)", async () => {
+    // trusted_bot may be stored without "[bot]" (issue #79).
+    const repo = (await db.pool.query<{ id: string }>(
+      "insert into repo (host_adapter, url, trusted_bot) values ('github', 'https://github.com/acme/closed-by-bot', 'software-factory') returning id",
+    )).rows[0].id;
+    const closed = async (closedBy: string) => {
+      const id = await item("SignOff");
+      await db.pool.query("update run set repo_id = $2 where item_id = $1", [id, repo]);
+      await withTx(db.pool, (c) => transitionItem(c, id, "withdrawn", system, { closedBy }, { at }));
+      const r = await closeRecord(db.pool, id);
+      return [r?.close?.by, r?.close?.login, r?.detail?.split(`${at.toISOString()}. `)[1]];
+    };
+    assert.deepEqual(await closed("Software-Factory[bot]"), ["factory", "Software-Factory[bot]", "The factory closed it, Software-Factory[bot]"]);
+    assert.deepEqual(await closed("github-actions[bot]"), ["bot", "github-actions[bot]", "Closed by a bot, github-actions[bot]"]);
+    // A person's account with the bot's bare name is a person's.
+    assert.deepEqual(await closed("software-factory"), ["person", "software-factory", "Closed by a person, software-factory"]);
   });
 
   test("stageRecords lists each feature change request between the attempts around it, with its files (PBI 917)", async () => {

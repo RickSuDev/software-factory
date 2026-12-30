@@ -1941,6 +1941,24 @@ stateDiagram-v2
 
     since only an approved one changed the feature files that merged (PBI 917).
 
+    The last record says how the PBI closed (#879):
+
+    the event that closed it,
+
+    the state it left and the one it reached,
+
+    when,
+
+    and whether a person, a bot or the factory closed it.
+
+    When a person closed the PBI's issue,
+
+    the record also carries their login and the comment they closed it with, if there was one,
+
+    and when only its PR was closed, the login GitHub's delivery names,
+
+    so the Retro doesn't blame the factory for work the owner chose to stop.
+
     One attempt's digest is cut to 40,000 characters, keeping the transcript's first and last entries,
 
     and every digest of the item shares 160,000 characters, so an item with many attempts still fits the model's context,

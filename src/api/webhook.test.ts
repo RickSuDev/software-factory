@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { after, before, describe, test } from "node:test";
+import { fakeBacklog } from "../adapters/fake.ts";
 import { CONSUMER } from "../store/outbox.ts";
 import { dbTest, startTestDb } from "../store/test-db.ts";
 import { webhookIntake } from "./webhook.ts";
@@ -38,5 +39,22 @@ describe("webhookIntake", dbTest, () => {
     assert.deepEqual([events[0].payload.event.kind, events[0].payload.event.externalId, events[0].payload.event.body], ["comment", "4287", "/approve"]);
     const rows = (await db.pool.query("select event_id, item_id from outbox where consumer = $1 and item_id = $2", [CONSUMER.commentCommands, item])).rows;
     assert.deepEqual(rows, [{ event_id: events[0].id, item_id: item }]);
+  });
+
+  test("a closed PR's delivery reads who closed the item's issue from the board it's given (#879)", async () => {
+    const source = (await db.pool.query<{ id: string }>("insert into backlog_source (adapter, url) values ('fake', 'api-webhook-879') returning id")).rows[0].id;
+    const repo = (await db.pool.query<{ id: string }>("insert into repo (host_adapter, url) values ('github', 'https://github.com/o/r879') returning id")).rows[0].id;
+    const item = (await db.pool.query<{ id: string }>(
+      "insert into item (source_id, external_id, title, state) values ($1, '879', 't', 'InReview') returning id", [source])).rows[0].id;
+    await db.pool.query("insert into run (item_id, repo_id, pr_number) values ($1, $2, 880)", [item, repo]);
+    const b = Buffer.from(JSON.stringify({
+      action: "closed", repository: { full_name: "o/r879" }, sender: { login: "maria", type: "User" }, pull_request: { number: 880, merged: false },
+    }));
+    const closedAt = "2026-12-20T10:15:00Z";
+    const adapter = { ...fakeBacklog().adapter, readIssue: async () => ({ closed: true, labels: [], closedBy: "maria", closedAt, comments: [{ login: "maria", body: "Not needed.", postedAt: closedAt }] }) };
+    const { status } = await webhookIntake({ pool: db.pool, secret, backlogFor: () => adapter }, { headers: { ...headers("api-d-879", b), "x-github-event": "pull_request" }, rawBody: b });
+    assert.equal(status, 204);
+    const p = (await db.pool.query("select payload from event where item_id = $1 and kind = 'transition'", [item])).rows[0]?.payload;
+    assert.deepEqual([p?.to, p?.closedBy, p?.closeComment], ["Abandoned", "maria", "Not needed."]);
   });
 });

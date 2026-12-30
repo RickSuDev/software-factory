@@ -836,6 +836,24 @@ flowchart LR
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Mentions only on purpose (#1560).</b>
+
+    GitHub reads a tag such as <code>@ac-1</code> as a mention and notifies whoever has that login.
+
+    So the GitHub adapters put each such name in a code span in every review, comment, reply, PR description and new issue the factory posts,
+
+    a person's words it quotes among them.
+
+    Names already in code or in an HTML comment,
+
+    email addresses and URLs stay as they were.
+
+    The answer to a person who may not approve still mentions that person,
+
+    and an edit to an issue's body keeps the mentions a person wrote there.
+
+    <span class="tag call">My call</span></li>
+
     <li><b>Next in line.</b>
 
     Azure DevOps Boards and Azure DevOps Repos in Phase 3.
@@ -4473,6 +4491,12 @@ Feature: Export invoices to CSV
     and a "skip-checks: true" trailer is dropped,
 
     so a message that only quotes a marker doesn't stop CI on the branch.
+
+    They also lose the <code>@</code> of each tag such as <code>@ac-1</code> (#1560),
+
+    since GitHub reads one in a commit message as a mention.
+
+    Email addresses, URLs and <code>Co-Authored-By</code> lines stay as they were.
 
     Each such commit keeps its files, its authors and the rest of its message.
 

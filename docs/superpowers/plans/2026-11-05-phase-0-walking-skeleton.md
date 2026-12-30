@@ -4441,6 +4441,23 @@ export type ReviewComment = { threadId: string; path: string | null; line: numbe
       and says GitHub's answer had no project,
       never a `TypeError`.
       The poll fails and the next one tries again.
+    - **Mentions only on purpose (#1560).**
+      GitHub reads an `@name` outside code as a mention, and the factory's texts are full of tags such as `@ac-1`.
+      `safeMentions(text, mentions?)` in `src/core/mentions.ts` puts each such name in a code span,
+      and leaves names already in a code span, a fenced block or an HTML comment, email addresses and URLs as they were.
+      In an HTML block, or beside a stray backtick, where backticks would make no code span, the name goes in a `<code>` element.
+      A text that went through it once comes back unchanged.
+      Each method that posts a text calls it:
+      `comment`, `fileItem` and the split board's `createIssue` in `backlog.ts`,
+      `commentOnPr`, `closePr`, `replyToThread`, `postReview`, `editReview` and `openOrUpdatePr` in `repo-host.ts`,
+      and `comment` and `fileIssue` in `retro-tracker.ts`.
+      `editBody` doesn't, since an issue's body holds a person's own mentions.
+      `comment` takes `mentions`, the logins it leaves bare, and `applyComment` passes the login of a person who may not approve.
+      Code that compares a text with the one GitHub holds compares them made safe:
+      `linkFindings`, `filedAsIs`, and `writeDescription` in the cell engine, which keeps the summary as it was posted.
+      `commitFiles` takes the `@` off with `plainMentions`, as the cell does.
+      The worker prints the line in `src/worker/start-lines/1560.ts` as it starts.
+      Tests: `src/core/mentions.test.ts` and `features/pbi-1560-posts-mention-only-on-purpose.feature`.
     - **Tokens.**
       Board reads and writes use `projectToken` when `owner.type` is `user`,
       and the App's installation token when it's `org`.
@@ -8898,7 +8915,7 @@ type Git = { fetchBase(base: string): Promise<string>;   // fetches the base onc
   mergeAt(base: string, commit: string, keepOurs?: boolean): Promise<string[]>;   // merges that commit, no fetch; the paths still in conflict; keepOurs passes -X ours (PBI 614)
   commitAll(msg: string): Promise<string>; push(): Promise<void>; head(): Promise<string>;
   historyFrom(tip: string): Promise<"adds" | "amends" | "rewrites">;   // how HEAD's history stands to the pushed tip (PBI 741)
-  dropSkipMarkers(keep: string | null): Promise<string> };   // rewords the commits to push that hold a skip-CI marker, returns HEAD (#1132)
+  dropSkipMarkers(keep: string | null): Promise<string> };   // rewords the commits to push that hold a skip-CI marker (#1132) or a mention (#1560), returns HEAD
 function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent; git: Git; dir: string;
   repoHost: ReturnType<typeof cellRepoHost>; sop: Sop; config: RepoConfig;
   policies: { scenarios: Policy; prReview: Policy; risk: Policy; dod: Policy }; now: () => Date;
@@ -9137,10 +9154,12 @@ function runCell(deps: { api: CellApi; ctx: CellContext; agent: typeof runAgent;
   On "amends" `keepPushed` puts the work back on top, as for the other stages.
   The engine's `push` makes the same check first, and throws `HistoryRewritten` unless the answer is "adds".
   Then it calls `git.dropSkipMarkers(pushedTip)` (#1132), and returns the commit it pushed, which callers read CI on.
-  `dropSkipMarkers` makes again each commit in HEAD's history that neither `pushedTip` nor a remote-tracking ref holds, when any of them holds a skip-CI marker.
+  `dropSkipMarkers` makes again each commit in HEAD's history that neither `pushedTip` nor a remote-tracking ref holds, when any of them holds a skip-CI marker or a mention.
   It keeps the commit's tree, authors and dates, drops a signature, and writes the message through `dropSkipMarkers` from `src/core/skip-ci.ts`, so a bracketed marker loses its brackets and a `skip-checks: true` line goes.
+  It then writes it through `plainMentions` from `src/core/mentions.ts` (#1560), so a tag such as `@ac-1` loses its `@`, while email addresses, URLs and `Co-Authored-By` lines stay as they were.
+  `keepLock` rewords right after a stage's commit too, so the SHAs the stage's checks and review record are the ones GitHub gets.
   The branch then moves to the new HEAD with `update-ref`, so the working tree and the index stay as they were, and main's commits a base merge took in keep their SHAs.
-  It runs before every push, so in the usual case it starts few git processes (PBI 1136): none when HEAD, read from the checkout's files, is `pushedTip`, and else one `rev-list --format=%B` over the commits to push, unless that finds a marker.
+  It runs before every push, so in the usual case it starts few git processes (PBI 1136): none when HEAD, read from the checkout's files, is `pushedTip`, and else one `rev-list --format=%B` over the commits to push, unless that finds a marker or a mention.
   The push of a stopped run's work in progress takes the same step, and pushes as it is when the step fails.
   The worker prints `SKIP_MARKERS_LINE` as it starts (`src/worker/start-lines/1132.ts`).
   Each brief that carries the note on commits already on GitHub gets it from `commitNote()`,

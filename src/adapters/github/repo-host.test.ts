@@ -492,6 +492,19 @@ describe("githubRepoHost", () => {
     assert.deepEqual(by("PATCH /repos/{owner}/{repo}/git/refs/{ref}"), { owner: "o", repo: "r", ref: "heads/factory/x-r1", sha: "new1", force: false });
   });
 
+  test("commitFiles takes the @ off a tag in the commit's message (#1560)", async () => {
+    const { host, calls } = stubGitHub({
+      "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "head" } }),
+      "GET /repos/{owner}/{repo}/git/commits/{commit_sha}": () => ({ tree: { sha: "t0" } }),
+      "POST /repos/{owner}/{repo}/git/trees": () => ({ sha: "t1" }),
+      "POST /repos/{owner}/{repo}/git/commits": () => ({ sha: "c1" }),
+      "PATCH /repos/{owner}/{repo}/git/refs/{ref}": () => ({}),
+    });
+    await host.commitFiles({ repo: "o/r", branch: "factory/x-r1", message: "Approved\n\n@ac-1 was wrong", files: [{ path: "a.feature", text: "@ac-1" }] });
+    const sent = calls.find((c) => c.route === "POST /repos/{owner}/{repo}/git/commits")!;
+    assert.equal(sent.params.message, "Approved\n\nac-1 was wrong");
+  });
+
   test("commitFiles makes no commit and answers the head when the new tree is the head's (PBI 412)", async () => {
     const { calls, host } = stubGitHub({
       "GET /repos/{owner}/{repo}/git/ref/{ref}": () => ({ object: { sha: "head1" } }),

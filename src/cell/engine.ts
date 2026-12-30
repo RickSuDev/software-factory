@@ -39,6 +39,7 @@ import { LeaseLost, Rejected, type CellApi, type CheckAnswer, type GateLine, typ
 import { baseQuestion, failingTests, runOnBase, sharedWithBase, type BaseLine } from "./base-run.ts";
 import { GROUPS, signalGroup } from "../core/process-group.ts";
 import { quoted } from "../core/ci-findings.ts";
+import { safeMentions } from "../core/mentions.ts";
 import { cancelledWaitEnds, latestCancel, type CarriedPr, type CarriedRerun, type CarriedResults } from "../core/ci-wait.ts";
 import { ciFailureOf, ciFindings, ciQuestion, sharedCiLines, type CiFailure } from "./ci-failure.ts";
 import { failedNames, firstRunNotes, firstRuns, flakyNotes, passedReruns, refusedNotes, rerunNotes, type FirstRun } from "./ci-rerun.ts";
@@ -2004,20 +2005,10 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     git, branch: ctx.branch, fence: f, knownTip: pushedTip, onTaken: (remote) => { pushedTip = remote; setupStale = true; },
     integrate: d.pushIntegration !== false, onEvent: d.onPush,
   });
-  // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
-  // does. It commits nothing when the lock held. True when it restored one.
-  const restoreOutsideEdit = async (): Promise<boolean> => {
-    const restored = ctx.lockSha && ctx.lockedFiles.length ? await restoreLock(dir, ctx.lockSha, ctx.lockedFiles) : [];
-    if (!restored.length) return false;
-    await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
-    restoredNote(restored, []);
-    return true;
-  };
-  // #1132: the commits it adds lose any skip-CI marker in their messages first, so CI runs on them, and it returns the
-  // commit GitHub's branch points at afterwards, whose SHA then differs from the head the caller read before.
-  const push = async (): Promise<string> => {
-    await guard();
-    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
+  // #1132: takes any skip-CI marker, and (#1560) the @ of any tag such as `@ac-1`, out of the messages of the commits a
+  // push would add, and returns HEAD, whose SHA then differs from the one before. It runs before every push, and right
+  // after each stage's commit, so the SHAs the stage's checks and review record are the ones GitHub gets.
+  const rewordNew = async (): Promise<string> => {
     const before = await git.head();
     const head = await git.dropSkipMarkers(pushedTip);
     // The rewrite changes messages only, never a tree, so Green's gate run at the old head held at the new one. It
@@ -2030,6 +2021,28 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       }
       gateRun = moved;
     }
+    return head;
+  };
+  // The same right after a stage's commit. One that fails there is tried again by the push, which fails with its reason.
+  const rewordEarly = () => rewordNew().catch((e: unknown) => {
+    console.error("rewording the stage's commits failed, so the push does it:", e);
+  });
+  // #713: puts back a locked feature file that a commit from outside the cell edited, in a commit of its own, as keepLock
+  // does. It commits nothing when the lock held. True when it restored one.
+  const restoreOutsideEdit = async (): Promise<boolean> => {
+    const restored = ctx.lockSha && ctx.lockedFiles.length ? await restoreLock(dir, ctx.lockSha, ctx.lockedFiles) : [];
+    if (!restored.length) return false;
+    await git.commitAll(`${current?.stageId ?? "cell"}(${tag}): restore the locked feature files`);
+    await rewordNew();
+    restoredNote(restored, []);
+    return true;
+  };
+  // #1132, #1560: the commits it adds are reworded first, by rewordNew, so CI runs on them and they mention no one, and
+  // it returns the commit GitHub's branch points at afterwards, whose SHA may differ from the head the caller read before.
+  const push = async (): Promise<string> => {
+    await guard();
+    if (pushedTip && (await git.historyFrom(pushedTip)) !== "adds") throw new PushFailed(new HistoryRewritten(await git.head(), pushedTip));
+    const head = await rewordNew();
     // A lease check before a retry that throws, a stop or a lost lease, and a fence that fired, end the run as they
     // would anywhere else. Only the push's own failure is a PushFailed. #1167: a token refused for GitHub's rate limit
     // isn't a failure, so its RateLimitedCall goes through as it is and the attempt stops.
@@ -2431,6 +2444,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
   const keepLock = async (stageId: Recorded, msg: string, report = "", hold = false): Promise<string[]> => {
     await keepPushed();
     await git.commitAll(msg);
+    await rewordEarly();
     const asks = featureChangeAsks(report);
     const proposed = new Map<string, string>();
     for (const path of asks.keys()) {
@@ -2447,6 +2461,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     const restored = await restoreLock(dir, ctx.lockSha!, ctx.lockedFiles);
     if (!restored.length) return [];
     await git.commitAll(`${stageId}(${tag}): restore the locked feature files`);
+    await rewordEarly();
     const asked: FeatureChangeFile[] = [];
     for (const [path, reason] of asks) {
       if (restored.includes(path)) asked.push({ path, reason, before: await showAt(dir, ctx.lockSha!, path), after: proposed.get(path)! });
@@ -3891,6 +3906,9 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
         byPerson = false;
       }
     }
+    // #1560: the repo host makes a mention in the description safe as it posts it. The summary kept to compare with
+    // GitHub's is that text too, so the factory's own change never reads as a person's edit.
+    summary = safeMentions(summary);
     const what = n !== null ? `the write of PR #${n}'s description` : `the write of the PR for \`${ctx.branch}\``;
     const pr = await withRetries(what, () => d.repoHost.openOrUpdatePr({ repo: ctx.repo, branch: ctx.branch, base: ctx.base, title: ctx.title, body: prBody(summary, risk, tail) }), {
       transient: transientStatus, sleep, signal: fence.signal,
@@ -5242,8 +5260,8 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
       ? `The merge of ${ctx.base} asks to change ${asked.map((f) => f.path).join(", ")}. The factory restored ${restored.join(", ")} to the lock commit ${ctx.lockSha.slice(0, 7)}, pushed the rest of the merge and put the request before the owner.`
       : `The factory undid an edit to ${restored.join(", ")} and restored it to the lock commit ${ctx.lockSha.slice(0, 7)}: the feature files are locked since the owner signed off the scenarios, so any change to one is undone.`;
     if (asked.length) {
-      // The push takes skip-CI markers out of the commits it adds (#1132), so they go first: the record names the pushed commit.
-      const head = await git.dropSkipMarkers(pushedTip);
+      // The push rewords the commits it adds (#1132, #1560), so that goes first: the record names the pushed commit.
+      const head = await rewordNew();
       await sendStage({ ...startedReport!, mergeRequest: { head, files: asked } });
     }
     if (asked.length) {
@@ -5571,7 +5589,7 @@ export async function runCell(d: CellDeps): Promise<Outcome> {
     // A retry checks the lease again, and a lease lost meanwhile ends the retries, as before the first try.
     const leased = async () => { await api.lease(); };
     await git.dropSkipMarkers(pushedTip).catch((e: unknown) => {
-      console.error("taking skip-CI markers out of the work in progress failed, so it's pushed as it is:", e);
+      console.error("rewording the commits of the work in progress failed, so it's pushed as it is:", e);
     });
     let tip: string | null = null;
     const once = () => sharedPush({ signal: fence.signal, beforeRetry: leased }).then((t) => { tip = t; });

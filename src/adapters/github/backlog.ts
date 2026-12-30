@@ -2,6 +2,7 @@
 // board and the App on an org one. Issue comments, labels and closing always go through the App.
 import { boardOctokit, type GitHubRateLimits } from "./rate-limit.ts";
 import { CLOSE_COMMENT_MS, type IssueClose } from "../../core/issue-close.ts";
+import { safeMentions } from "../../core/mentions.ts";
 import type { ItemState } from "../../core/states.ts";
 import { CLAIM_MARKER } from "../contract.ts";
 import type { ChildIssue, FileSplitDeps, SplitBoard } from "../../gate/file-split.ts";
@@ -306,7 +307,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
     async createIssue(repo, title, body, labels = []) {
       const [owner, name] = repo.split("/");
       // Labels go on in the same request, so a child never exists without the label it was filed with (PBI 237).
-      const params = { owner, repo: name, title, body, ...(labels.length > 0 ? { labels } : {}) };
+      const params = { owner, repo: name, title, body: safeMentions(body), ...(labels.length > 0 ? { labels } : {}) };
       const created = (await (await app()).request("POST /repos/{owner}/{repo}/issues", params)).data as RestIssue;
       return child(repo, created);
     },
@@ -357,6 +358,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       const editors = ((res.repository?.issue?.userContentEdits?.nodes ?? []) as { editor: { __typename?: string; login?: string } | null }[]).map((n) => n.editor);
       return { openedByApp: ours(opened.user), editedByOthers: editors.some((e) => !ours(e)), editedByApp: editors.some(ours) };
     },
+    // #1560: the body goes as given: it holds what a person wrote, and a mention of theirs stays one.
     async editBody(externalId, body) {
       await (await app()).request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", { ...(await ref(externalId)), body });
     },
@@ -430,7 +432,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       }
     },
 
-    async comment(externalId, body, dedupeKey, repo) {
+    async comment(externalId, body, dedupeKey, repo, mentions) {
       const gh = await app();
       // Given the issue's repo, the comment goes straight to the issue, so one taken off the board gets it too (PBI 583).
       const i = await issueIn(externalId, repo);
@@ -440,7 +442,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       // Only a bot's comment counts. The repo is public and the keys are guessable, so a person could otherwise post
       // the marker first and stop the factory's comment from ever appearing.
       if (existing.some((c) => c.user?.type === "Bot" && c.body?.includes(marker))) return;
-      await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...i, body: `${marker}\n${body}` });
+      await gh.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...i, body: `${marker}\n${safeMentions(body, mentions)}` });
     },
 
     async setStatus(externalId, status) {
@@ -475,7 +477,7 @@ export function githubBacklog(cfg: GitHubBacklogConfig): GitHubBacklog {
       // A retry after a lost answer finds the issue and still puts it on the board, which a second add leaves as it is.
       const [owner, name] = repo.split("/");
       const filed = (await splitBoard.findIssues(repo, marker))[0] ?? child(repo, (await (await app()).request("POST /repos/{owner}/{repo}/issues", {
-        owner, repo: name, title, body: `${marker}\n${body}`, labels: [...new Set([...labels, cfg.fieldMap.optInLabel])],
+        owner, repo: name, title, body: `${marker}\n${safeMentions(body)}`, labels: [...new Set([...labels, cfg.fieldMap.optInLabel])],
       })).data as RestIssue);
       const status = cfg.fieldMap.statusFor.Eligible ?? cfg.fieldMap.statusFor.NotReady;
       if (status) await splitBoard.addToBoard(filed.externalId, status);

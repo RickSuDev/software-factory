@@ -1,5 +1,6 @@
 // PBI 452: GitHub as the issue host a Retro files its retro PBIs, comments and `retro` label through, on the App's
 // installation token.
+import { safeMentions } from "../../core/mentions.ts";
 import type { CloseReason } from "../types.ts";
 import type { RepoLabel, RetroIssue, RetroTracker } from "../../control/retro-filing.ts";
 import type { FlakyTracker } from "../../control/flaky-filing.ts";
@@ -50,11 +51,11 @@ export function githubRetroTracker(client: () => Promise<Pick<GitHubClient, "req
     // PBI 547: an open ordinary PBI can cover a problem too, so the Retro reads every open issue, whatever its labels.
     openIssues: (repo) => list(repo, { state: "open" }),
     async fileIssue(repo, { title, body, labels }) {
-      const { data } = await (await client()).request("POST /repos/{owner}/{repo}/issues", { ...parts(repo), title, body, labels });
+      const { data } = await (await client()).request("POST /repos/{owner}/{repo}/issues", { ...parts(repo), title, body: safeMentions(body), labels });
       return data.number as number;
     },
     async comment(repo, number, body) {
-      await (await client()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...parts(repo), issue_number: number, body });
+      await (await client()).request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", { ...parts(repo), issue_number: number, body: safeMentions(body) });
     },
     async label(repo, name) {
       try {

@@ -27,6 +27,7 @@ import { shellGit } from "./git.ts";
 import { ADDRESS_DONE } from "./address-end.ts";
 import { PushFailure } from "./push.ts";
 import { PUSH_WAIT_STOPPED } from "../core/push-wait.ts";
+import { safeMentions } from "../core/mentions.ts";
 
 const BRANCH = "factory/pbi-482-r1";
 const FEATURE = "features/pbi-482.feature";
@@ -1677,6 +1678,34 @@ describe("runCell", () => {
     assert.equal(await again.run(), "done");
     assert.ok(again.prs.length >= 2);
     for (const { body } of [...first.prs, ...again.prs]) assert.ok(body.startsWith(`${edited}\n\nRefs #482\n`), body);
+  });
+
+  test("a summary the repo host posts with a tag in a code span isn't taken for a person's edit (#1560)", async () => {
+    const h = harness({ nextStage: "open-pr", ctx: { prNumber: null }, script: (a, stage) =>
+      stage === "open-pr" && a.mode === "cell" && !a.agent && !/criteri/i.test(a.prompt.slice(0, 400)) ? { text: "## Problem\n\nIt meets @ac-1." } : undefined });
+    const pr = liveHost(h, "");
+    const write = h.deps.repoHost.openOrUpdatePr;
+    h.deps.repoHost.openOrUpdatePr = async (p) => write({ ...p, body: safeMentions(p.body) });
+    assert.equal(await h.run(), "done");
+    assert.ok(h.prs.length >= 2, "the PR review writes the description again");
+    assert.ok(pr.body.startsWith("## Problem\n\nIt meets `@ac-1`.\n\nRefs #482\n"), pr.body);
+    const records = h.calls.filter((c) => c.route === "/stage" && c.body.prWrittenFrom).map((c) => c.body.prWrittenFrom);
+    assert.deepEqual(records.map((r) => [r.summary, r.byPerson ?? false]), records.map(() => ["## Problem\n\nIt meets `@ac-1`.", false]));
+  });
+
+  test("the checks and the review of a commit whose message names a tag are recorded at the commit the push sends (#1560)", async () => {
+    const h = harness({ nextStage: "green", script: (_a, stage) => {
+      if (stage !== "green" || existsSync(join(h.dir, "covered.txt"))) return;
+      writeFileSync(join(h.dir, "covered.txt"), "done\n");
+      git(h.dir, "add", "-A");
+      git(h.dir, "commit", "-q", "-am", "Cover @ac-1");
+    } });
+    await h.run();
+    const pushed = git(h.origin, "rev-list", BRANCH).split("\n");
+    assert.ok(git(h.origin, "log", "--format=%s", BRANCH).split("\n").includes("Cover ac-1"));
+    const shas = h.calls.flatMap((c) => [c.body?.checkedSha, c.body?.gateRun?.sha, c.body?.passedReview?.sha]).filter(Boolean);
+    assert.ok(shas.length > 2, "no check or review was recorded");
+    assert.deepEqual(shas.filter((s) => !pushed.includes(s)), []);
   });
 
   test("a section a person adds after the factory's end marker, with no heading, is kept (#1202)", async () => {

@@ -49,12 +49,14 @@ type Ctx = {
   given: RetroRecord[];
   /** Each item's merged diff: file to the lines it adds, in order. */
   diffs: Map<string, Map<string, string[]>>;
+  /** #938: the files each item's merged diff adds as new ones: file to all its lines. */
+  newFiles: Map<string, Map<string, string[]>>;
 };
 
-function ctx(world: object): Ctx {
+export function ctx(world: object): Ctx {
   const w = world as { pbi917?: Ctx };
   if (!w.pbi917) {
-    const c: Ctx = { given: [], diffs: new Map() };
+    const c: Ctx = { given: [], diffs: new Map(), newFiles: new Map() };
     w.pbi917 = c;
     const retro = retroCtx(world);
     retro.recordsOf = async (itemId) => {
@@ -68,7 +70,8 @@ function ctx(world: object): Ctx {
     };
     filingCtx(world).mergedDiff = async (itemId) => {
       const files = c.diffs.get(itemId);
-      return files ? unifiedDiff(files) : null;
+      const added = c.newFiles.get(itemId);
+      return files || added ? newFileDiff(added ?? new Map()) + unifiedDiff(files ?? new Map()) : null;
     };
   }
   return w.pbi917;
@@ -93,7 +96,19 @@ function unifiedDiff(files: Map<string, string[]>): string {
     `@@ -1,1 +1,${lines.length + 1} @@`,
     " // kept as it was",
     ...lines.map((l) => `+${l}`),
-  ]).join("\n") + "\n";
+  ]).map((l) => `${l}\n`).join("");
+}
+
+/** #938: the unified diff that adds each of `files` as a new file, as GitHub answers one. */
+function newFileDiff(files: Map<string, string[]>): string {
+  return [...files].flatMap(([path, lines]) => [
+    `diff --git a/${path} b/${path}`,
+    "new file mode 100644",
+    "--- /dev/null",
+    `+++ b/${path}`,
+    `@@ -0,0 +1,${lines.length} @@`,
+    ...lines.map((l) => `+${l}`),
+  ]).map((l) => `${l}\n`).join("");
 }
 
 /** The scenario's latest item, which a step naming no item is about. */

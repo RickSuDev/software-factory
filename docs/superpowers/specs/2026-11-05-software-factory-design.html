@@ -5072,6 +5072,18 @@ Feature: Export invoices to CSV
 
     <span class="tag call">My call</span></li>
 
+    <li><b>Each scenario leaves PATH as it found it.</b>
+
+    Some scenarios put a fake <code>npm</code> first on <code>PATH</code> in the cucumber worker's own process, which the worker's next scenarios share.
+
+    A Before hook in <code>features/support</code>, which every run loads, notes <code>PATH</code> before any step file's hook runs,
+
+    and an After hook there puts it back once every step file's After hook has run,
+
+    whether the scenario passed or failed (#874).
+
+    <span class="tag call">My call</span></li>
+
     <li><b>A coverage baseline for the suite.</b>
 
     <code>npm run coverage</code> runs the scenarios as <code>npm run bdd</code> runs them, arguments after <code>--</code> included,

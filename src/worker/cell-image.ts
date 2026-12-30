@@ -71,9 +71,6 @@ const INERT = ["docs/", "features/", "reports/", ".github/"];
  * worker reads it from its checkout as it starts.
  */
 export const POLICY_FILES = [".factory/dod.md"];
-/** The worker prints this as it starts (#884), as live evidence that a merge changing only POLICY_FILES needs no restart. */
-export const POLICY_NO_RESTART_LINE =
-  `worker: a change to ${POLICY_FILES.join(", ")} on main needs no restart, so the cell image rebuilds from main unless the merge also changes code the control plane or the worker runs (#884)`;
 
 /**
  * Whether a change to `path` leaves the control plane and the worker as they are. Cell-side files and files no process

@@ -7709,7 +7709,7 @@ export function haikuJudge(sop: Sop, run: typeof runAgent | undefined, effort: (
   The other files under `.factory/`, such as `.factory/config.yml`,
   which the worker reads from its checkout as it starts,
   still need a restart.
-  The worker prints `POLICY_NO_RESTART_LINE` as it starts, from `src/worker/start-lines/884.ts`.
+  The worker prints the start line in `src/worker/start-lines/884.ts` as it starts.
   A dotfile below the top level,
   such as `src/scheduler/.eslintrc`,
   still needs a restart,

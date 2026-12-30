@@ -32,11 +32,13 @@ describe("which changes need no restart", () => {
     }
   });
   // PBI 884.
-  test("the Definition of Done, .factory/dod.md, needs none", () => {
-    assert.equal(needsNoRestart(".factory/dod.md"), true);
+  test("each .factory/ policy file needs none", () => {
+    for (const p of [".factory/dod.md", ".factory/dor.md", ".factory/scenarios.md", ".factory/pr-review.md", ".factory/risk.md"]) {
+      assert.equal(needsNoRestart(p), true, p);
+    }
   });
-  test("the other .factory/ files, and a dod.md elsewhere, still need one", () => {
-    for (const p of [".factory/config.yml", ".factory/dor.md", "src/.factory/dod.md", ".factory/dod.md.bak"]) {
+  test(".factory/config.yml, any other .factory/ file, and a policy file's name elsewhere still need one", () => {
+    for (const p of [".factory/config.yml", ".factory/other.md", "src/.factory/dod.md", "src/.factory/dor.md", ".factory/dod.md.bak"]) {
       assert.equal(needsNoRestart(p), false, p);
     }
   });

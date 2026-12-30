@@ -10682,17 +10682,19 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     top-level dotfiles such as <code>.gitignore</code>)
 
-    or the Definition of Done <code>.factory/dod.md</code>,
+    or the <code>.factory/</code> policy files
+
+    (<code>dod.md</code>, <code>dor.md</code>, <code>scenarios.md</code>, <code>pr-review.md</code> and <code>risk.md</code>),
 
     which the control plane and the worker read from <code>main</code> through the repo host and never from their checkout
 
-    (the other <code>.factory/</code> files,
+    (any other <code>.factory/</code> file,
 
     such as <code>.factory/config.yml</code>,
 
     which the worker reads from its checkout as it starts,
 
-    still need a restart),
+    still needs a restart),
 
     it rebuilds the image from <code>main</code>'s newest commit,
 

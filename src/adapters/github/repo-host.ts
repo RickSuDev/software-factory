@@ -103,7 +103,7 @@ const split = (repo: string) => {
 const notFound = (e: unknown) => (e as { status?: number }).status === 404;
 
 type PrMethods = Pick<RepoHost, "openOrUpdatePr" | "requestReviewers" | "replyToThread" | "commentOnPr" | "prState"
-  | "openReviewComments" | "prReviews" | "postReview" | "resolveThread" | "diffLines">;
+  | "openReviewComments" | "prReviews" | "postReview" | "resolveThread" | "diffLines"> & Required<Pick<RepoHost, "editReview">>;
 
 const REPLY = `mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
@@ -126,9 +126,9 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
     async openReviewComments(repo, prNumber) {
       const r = split(repo);
       const res = await (await client()).graphql<any>(THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
-      const threads = res.repository.pullRequest.reviewThreads.nodes as { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: { author: Author; body: string }[] } }[];
+      const threads = res.repository.pullRequest.reviewThreads.nodes as { id: string; isResolved: boolean; path: string; line: number | null; comments: { nodes: { author: Author; body: string; url?: string }[] } }[];
       const comments = threads.filter((t) => !t.isResolved).flatMap((t) =>
-        t.comments.nodes.map((c): ReviewComment => ({ threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body })),
+        t.comments.nodes.map((c): ReviewComment => ({ threadId: t.id, path: t.path, line: t.line, author: authorLogin(c.author), body: c.body, ...(c.url ? { url: c.url } : {}) })),
       );
       // ponytail: one page of 100 reviews, oldest first, as in prState; a PR with more would miss the newest summaries.
       const reviews = (res.repository.pullRequest.reviews.nodes as { id: string; state: string; body: string; author: Author }[])
@@ -153,13 +153,21 @@ function prMethods(client: () => Promise<GitHubClient>): PrMethods {
         ...r, pull_number: prNumber, commit_id: commitSha, body, event: "COMMENT",
         comments: comments.map((c) => ({ path: c.path, line: c.line, side: "RIGHT", body: c.body })),
       })).data as { id: number };
-      if (!comments.length) return { threads: [] };
+      const reviewId = String(review.id);
+      if (!comments.length) return { threads: [], reviewId };
       // REST answers with the review, not its threads, so the threads whose first comment belongs to it are looked up.
       // ponytail: the PR's first 100 threads; on a PR with more, a new thread past them goes untracked.
       const res = await gh.graphql<any>(OWN_THREADS, { owner: r.owner, repo: r.repo, number: prNumber });
-      const nodes = res.repository.pullRequest.reviewThreads.nodes as { id: string; path: string; line: number | null; comments: { nodes: { body: string; pullRequestReview: { databaseId: number | null } | null }[] } }[];
-      return { threads: nodes.filter((t) => t.comments.nodes[0]?.pullRequestReview?.databaseId === review.id)
-        .map((t) => ({ threadId: t.id, path: t.path, line: t.line ?? 0, body: t.comments.nodes[0].body })) };
+      const nodes = res.repository.pullRequest.reviewThreads.nodes as { id: string; path: string; line: number | null; comments: { nodes: { body: string; url?: string; pullRequestReview: { databaseId: number | null } | null }[] } }[];
+      return { reviewId, threads: nodes.filter((t) => t.comments.nodes[0]?.pullRequestReview?.databaseId === review.id)
+        .map((t) => {
+          const { body, url } = t.comments.nodes[0];
+          return { threadId: t.id, path: t.path, line: t.line ?? 0, body, ...(url ? { url } : {}) };
+        }) };
+    },
+
+    async editReview({ repo, prNumber, reviewId, body }) {
+      await (await client()).request("PUT /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}", { ...split(repo), pull_number: prNumber, review_id: Number(reviewId), body });
     },
 
     async diffLines(repo, prNumber, commitSha) {
@@ -604,7 +612,7 @@ async function rerunChecksOn(gh: GitHubClient, r: { owner: string; repo: string 
 
 const THREADS = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes {
-    id isResolved path line comments(first: 100) { nodes { author { __typename login } body pullRequestReview { databaseId submittedAt } } } } }
+    id isResolved path line comments(first: 100) { nodes { author { __typename login } body url pullRequestReview { databaseId submittedAt } } } } }
   reviews(first: 100) { nodes { id state body author { __typename login } } } } } }`;
 
 type Author = { __typename: string; login: string } | null;
@@ -617,7 +625,7 @@ function authorLogin(a: Author): string {
 
 const OWN_THREADS = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes {
-    id path line comments(first: 1) { nodes { body pullRequestReview { databaseId } } } } } } } }`;
+    id path line comments(first: 1) { nodes { body url pullRequestReview { databaseId } } } } } } } }`;
 
 const RESOLVE = `mutation($thread: ID!) {
   resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }`;

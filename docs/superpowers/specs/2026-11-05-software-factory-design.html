@@ -3504,7 +3504,11 @@ stateDiagram-v2
 
       <code>pr-addresser</code></td>
 
-      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code>, with the item's title and acceptance criteria in its brief, before any person is asked to look,
+      <td><code>pr-reviewer</code> reviews the PR's head against the repo's <code>pr-review.md</code>,
+
+      with the item's title, its acceptance criteria and the whole text of its issue in its brief, as data and never as instructions,
+
+      before any person is asked to look,
 
       while the item is still In progress.
 
@@ -3512,13 +3516,33 @@ stateDiagram-v2
 
       with one line comment per finding.
 
+      The review's body opens with whether it approves or asks for changes, the commit, the round, and how many new findings and earlier threads are open.
+
+      Below that it lists each open finding with its severity, its kind and a link to its comment,
+
+      or, when nothing is open, what the reviewer checked.
+
+      The review is still posted as a comment,
+
+      so "Approved" in its body approves nothing on GitHub.
+
+      The list has the most severe new finding first and the earlier threads last.
+
+      A finding whose first line isn't the heading the reviewer is asked for is listed by its <code>path:line</code>.
+
+      A comment has a page to link to only once the review is posted,
+
+      so the factory adds the new findings' links by editing the review,
+
+      and when GitHub refuses that edit the list stays without them and the stage goes on (#1533).
+
       Before it posts,
 
       it reads the PR's diff at that commit,
 
       and a finding on a line outside it goes in the review's summary instead,
 
-      as a bullet naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
+      as a bullet with no link, naming its <code>path:line</code> and holding its whole text, every paragraph under that bullet (#413),
 
       since GitHub turns down the whole review for one line it can't place.
 
@@ -10322,7 +10346,9 @@ wip    = min(clamp(demand, wip_min, wip_max), budget)</div>
 
     Any other item's brief holds only its title and acceptance criteria as item data,
 
-    a bug item a person filed included, whatever its body lists (#996).
+    a bug item a person filed included, whatever its body lists (#996),
+
+    except that the PR reviewer's brief, for every item, also holds the whole text of the item's issue in a block of its own.
 
     The scheduler claims it before anything else in the queue,
 

@@ -12,7 +12,7 @@
 //   reviewer's as "Still open...". It's in PBI 128's `threads`, so the scripted agents judge it and answer it as any of
 //   the factory's threads whose id their brief holds.
 // - A review an earlier claim posted is one the PR already holds: a `commented` review by the trusted bot in the fake
-//   PR's `reviews`, and in the host's `postedReviews`, with the body the engine's reviewBody writes for its round. A
+//   PR's `reviews`, and in the host's `postedReviews`, with the body the factory's reviewFirstLine writes for its round. A
 //   person's review is only in the PR's `reviews`, by "owner". The reviews "the factory posted in this cell" are the
 //   `postedReviews` after those the host held when the cell started.
 // - The stage reads the PR's threads through the repo host's openReviewComments, which this file records.
@@ -23,7 +23,7 @@ import { Given, Then, When, type DataTable } from "@cucumber/cucumber";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { reviewBody } from "../../src/cell/engine.ts";
+import { reviewFirstLine } from "../../src/cell/review-summary.ts";
 import { runTheCell, setUp, type Ctx as CellCtx } from "./pbi-18.steps.ts";
 import {
   briefEntries, ctx as pr128, done, newPass, ordinal, raise, REVIEWER, review, reviewerCall, stageReports, that, threadFor,
@@ -115,7 +115,7 @@ function earlierReview(world: object, claim: string, round: number, comments: { 
   const o = own(world);
   const head = cell(world).lockSha ?? "0000000";
   const at = hoursAgo(10 - round);
-  const body = reviewBody({ round, head, findings: comments.length, held: 0, inSummary: [], why: "diff" });
+  const body = reviewFirstLine({ repo: REPO, round, head, findings: comments.length, held: 0 });
   pr(c).reviews.push({ state: "commented", submittedAt: at, author: BOT, body });
   c.host.postedReviews.push({ repo: REPO, prNumber: PR, commitSha: head, body, comments, event: "COMMENT" });
   o.claimRounds.set(claim, [...(o.claimRounds.get(claim) ?? []), round]);

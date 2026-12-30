@@ -1,12 +1,12 @@
 ---
 name: watch-floor
-description: Watch the factory's Floor, approve scenario sign-offs, start a reviewer on each PR that reaches InReview, restart the factory when it asks and keep five open bugs at each of Priority 1 and 2, until told to stop.
+description: Watch the factory's Floor, approve scenario sign-offs, start a reviewer on each PR that reaches InReview, restart the factory when it asks and keep three open bugs, or ordinary items once the bugs run out, at each of Priority 1 and 2, until told to stop.
 disable-model-invocation: true
 ---
 
 # Watch the Floor
 
-You stand in for the owner on four decisions. You approve every scenario sign-off, you put a reviewer on every PR that reaches InReview, you restart the factory when the Floor asks for a restart, and you keep at least five open bugs at Priority 1 and five at Priority 2. Everything else the Floor shows is the owner's to act on, and you report it.
+You stand in for the owner on four decisions. You approve every scenario sign-off, you put a reviewer on every PR that reaches InReview, you restart the factory when the Floor asks for a restart, and you keep at least three open bugs at Priority 1 and three at Priority 2, with ordinary items once the bugs run out. Everything else the Floor shows is the owner's to act on, and you report it.
 
 ## 1. Start the watch
 
@@ -73,7 +73,7 @@ gh issue list -R RickSuDev/software-factory --label bug --state open -L 1000 --j
 gh project item-list 4 --owner ricksu978 --format json -L 2000 | jq -r --slurpfile b "$bugs" '.items[] | select(.content.type == "Issue" and (.content.number as $n | [$b[0][].number] | index($n))) | "\(.priority // "none") #\(.content.number)"' | tr -d '\r'
 ```
 
-Each line gives a bug's priority and its number. The listing reads all 600 or so board items, a large share of the 5,000 GraphQL points an hour that every `gh` call on this account shares, reviewers included. Run it once per top-up, and after each move update the list you hold, since you know what you set. On `API rate limit exceeded`, `gh api graphql -f query='{rateLimit{remaining resetAt}}'` says when the quota resets, and still answers with a handful of points left: wait until then, since each retry spends more. If GraphQL refuses that query too, wait an hour, the quota's window. Read it from GraphQL, not `gh api rate_limit`: on 2026-12-18 that REST figure showed 4,998 GraphQL points left while GraphQL refused calls and reported 29. A bug that closes drops out of the list, which is how a closed Priority 1 or 2 bug leaves a gap. While fewer than five lines read `1`, or fewer than five read `2`, move one bug up at a time:
+Each line gives a bug's priority and its number. The listing reads all 600 or so board items, a large share of the 5,000 GraphQL points an hour that every `gh` call on this account shares, reviewers included. Run it once per top-up, and after each move update the list you hold, since you know what you set. On `API rate limit exceeded`, `gh api graphql -f query='{rateLimit{remaining resetAt}}'` says when the quota resets, and still answers with a handful of points left: wait until then, since each retry spends more. If GraphQL refuses that query too, wait an hour, the quota's window. Read it from GraphQL, not `gh api rate_limit`: on 2026-12-18 that REST figure showed 4,998 GraphQL points left while GraphQL refused calls and reported 29. A bug that closes drops out of the list, which is how a closed Priority 1 or 2 bug leaves a gap. While fewer than three lines read `1`, or fewer than three read `2`, move one bug up at a time:
 
 1. **Pick.** Read the last 7 days of failed and stopped attempts from the factory's database, which runs in Aspire's `pg` container:
 
@@ -87,7 +87,15 @@ Each line gives a bug's priority and its number. The listing reads all 600 or so
 2. **Set.** `gh project item-edit 4 --owner ricksu978 --url https://github.com/RickSuDev/software-factory/issues/<n> --field Priority --value <new>`. The value is the bare `1` or `2`, the option the board's other priority bugs carry. The factory reads only the bare numbers 1 to 5, so `P1` or `P2` would leave the bug at 3.
 3. **Comment.** `gh issue comment <n> -R RickSuDev/software-factory --body "Moving from priority <old> to <new>, because <reason>."` Write `no priority` for a bug that had none. The reason gives the matched rows and their counts, or says that no bug below the gap showed a cost in the last 7 days and this one is the oldest.
 
-A bug moved from Priority 2 to Priority 1 opens a gap at 2, so carry on down the list you hold. Only move bugs up. Done when five or more lines read `1`, five or more read `2`, and every bug you moved has its comment. When no bug is left below a gap, stop there and report the gap. Report each move with its reason.
+A bug moved from Priority 2 to Priority 1 opens a gap at 2, so carry on down the list you hold. Only move bugs up. Done when three or more lines read `1`, three or more read `2`, and every item you moved has its comment. Report each move with its reason.
+
+**No bug left below a gap.** Fill it with an ordinary item. Run the listing above without `--label bug`, so ordinary items already at Priority 1 or 2 count towards the three. Then rank the open items by how often a Retro found the same problem again:
+
+```
+gh issue list -R RickSuDev/software-factory --state open -L 1000 --json number,title,labels,comments --jq '[.[] | select([.labels[].name] | index("bug") | not) | {n: .number, t: .title, again: ([.comments[] | select(.body | contains("This happened again"))] | length)}] | sort_by(-.again, .n) | .[:20][] | "\(.again) #\(.n) \(.t)"'
+```
+
+Take the item with the highest count that is Queued and at Priority 3 or has no priority, since the owner parks an item at 4 or 5 on purpose. `select state from item where external_id = '<n>'`, run as in step 1, gives its state. Read it against `main` before you move it. If newer work already covers it, report it to the owner to close and take the next one. Set and comment as in steps 2 and 3, with the count as the reason. Start now stays the owner's.
 
 **Reading a lost claim.** A `lease_expired` transition has three sources, told apart by the process that logs it:
 
